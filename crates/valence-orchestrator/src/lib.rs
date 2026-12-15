@@ -1,0 +1,18 @@
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+//! Tri-Element escalating orchestrator, shared-prefix subagent forking,
+//! zero-idle cron heartbeat scheduler, and Antigravity sidecar exporter.
+
+pub mod engine;
+pub mod error;
+pub mod heartbeat;
+pub mod router;
+
+pub use engine::{ForkReport, Orchestrator, OrchestratorConfig, TaskOutcome};
+pub use error::OrchestratorError;
+pub use heartbeat::{
+    AgentPermissionsBlueprint, AntigravitySidecarBlueprint, CronExpr, HeartbeatReport,
+    HeartbeatScheduler, HeartbeatTask, build_antigravity_sidecar,
+};
+pub use router::{TierTransition, TriElementRouter};

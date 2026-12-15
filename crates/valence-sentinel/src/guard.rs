@@ -1,0 +1,121 @@
+use crate::error::SentinelError;
+use crate::policy::{CapabilityGrant, SentinelPolicy};
+use crate::vault::SecretVault;
+use std::path::{Path, PathBuf};
+
+/// Deep host-side Sentinel mediating capabilities, path jailing, surrogate secret resolution,
+/// and observation scrubbing behind one small interface.
+#[derive(Debug, Clone)]
+pub struct Sentinel {
+    policy: SentinelPolicy,
+    vault: SecretVault,
+}
+
+impl Sentinel {
+    /// Creates a `Sentinel` governing a jailed workspace policy and host-side `SecretVault`.
+    #[must_use]
+    pub fn new(policy: SentinelPolicy, vault: SecretVault) -> Self {
+        Self { policy, vault }
+    }
+
+    /// Creates a default workspace-jailed `Sentinel` with an empty `SecretVault`.
+    pub fn for_workspace(workspace_root: impl AsRef<Path>) -> Result<Self, SentinelError> {
+        Ok(Self {
+            policy: SentinelPolicy::for_workspace(workspace_root)?,
+            vault: SecretVault::new(),
+        })
+    }
+
+    /// Exposes the canonicalized workspace root.
+    #[must_use]
+    pub fn workspace_root(&self) -> &Path {
+        self.policy.workspace_root()
+    }
+
+    /// Adds a capability grant dynamically (e.g., during Cell initialization).
+    pub fn grant(&mut self, grant: CapabilityGrant) {
+        if let CapabilityGrant::SecretAccess {
+            ref handle,
+            ref allowed_tools,
+            ref allowed_targets,
+        } = grant
+        {
+            let _ = (handle, allowed_tools, allowed_targets);
+        }
+        self.policy.add_grant(grant);
+    }
+
+    /// Registers a secret into the host-side vault.
+    pub fn register_secret(
+        &mut self,
+        handle: impl Into<String>,
+        value: impl Into<String>,
+        allowed_tools: Vec<String>,
+        allowed_targets: Vec<String>,
+    ) {
+        self.vault
+            .register(handle, value, allowed_tools, allowed_targets);
+    }
+
+    /// Authorizes a filesystem read or list within policy bounds and returns the canonicalized path.
+    pub fn authorize_path_read(&self, path: impl AsRef<Path>) -> Result<PathBuf, SentinelError> {
+        self.policy.authorize_read(path)
+    }
+
+    /// Authorizes a filesystem write within policy bounds and returns the canonicalized path.
+    pub fn authorize_path_write(&self, path: impl AsRef<Path>) -> Result<PathBuf, SentinelError> {
+        self.policy.authorize_write(path)
+    }
+
+    /// Authorizes shell command execution and resolves any authorized `{{SECRET:...}}` surrogates.
+    pub fn authorize_and_resolve_exec(&self, command: &str) -> Result<String, SentinelError> {
+        self.policy.authorize_exec(command)?;
+        self.vault.resolve_placeholders("shell", command, command)
+    }
+
+    /// Authorizes outbound HTTP request to `host` and resolves any authorized `{{SECRET:...}}` surrogates.
+    pub fn authorize_http_with_payload(
+        &self,
+        host: &str,
+        payload: &str,
+    ) -> Result<String, SentinelError> {
+        self.policy.authorize_http(host)?;
+        self.vault.resolve_placeholders("http", host, payload)
+    }
+
+    /// Scrubs all registered secret values from any tool output or error string before it reaches context or logs.
+    #[must_use]
+    pub fn scrub_observation(&self, observation: &str) -> String {
+        self.vault.scrub(observation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn sentinel_combines_exec_policy_secret_resolution_and_scrubbing() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "gh api".to_owned(),
+        });
+        sentinel.register_secret(
+            "gh_token",
+            "ghp_real_secret_value",
+            vec!["shell".to_owned()],
+            vec!["gh api".to_owned()],
+        );
+
+        let cmd = sentinel
+            .authorize_and_resolve_exec("gh api user --header {{SECRET:gh_token}}")
+            .unwrap();
+        assert!(cmd.contains("ghp_real_secret_value"));
+
+        let cleaned = sentinel.scrub_observation("Header echoed: ghp_real_secret_value");
+        assert!(!cleaned.contains("ghp_real_secret_value"));
+        assert!(cleaned.contains("[REDACTED:gh_token]"));
+    }
+}

@@ -1,0 +1,7 @@
+/target
+/valence-cell
+.valence/
+.env
+.env.*
+*.log
+trajectory.jsonl
