@@ -1,0 +1,685 @@
+use crate::error::UiError;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+use valence_core::{BudgetLimit, ElementTier, EventLedger, TokenUsage};
+use valence_gemini::{
+    Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture,
+    ModelRequest, ModelResponse, PrefixFrame, ToolCall,
+};
+use valence_orchestrator::{Orchestrator, OrchestratorConfig};
+use valence_sentinel::{CapabilityGrant, Sentinel};
+use valence_tools::{SkillTool, ToolRegistry};
+
+pub const DEFAULT_CONSTITUTION: &str = "\
+You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
+Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
+Prefer unified action-dispatch tools (`fs`, `shell`, `memory`, `skill`) and concise verified results.";
+
+/// Per-Cell configuration stored in `<cell>/valence.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CellConfig {
+    /// Allowed shell command prefixes enforced by `Sentinel`.
+    pub exec_allowlist: Vec<String>,
+    /// Default USD expenditure limit for runs & chats.
+    pub default_budget_usd: f64,
+}
+
+impl Default for CellConfig {
+    fn default() -> Self {
+        Self {
+            exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
+            default_budget_usd: 1.0,
+        }
+    }
+}
+
+/// Persistent named agent profile stored in `<cell>/.valence/agents.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentProfile {
+    /// Stable lowercase identifier (`coordinator`, `researcher`, `verifier`, `architect`, etc.).
+    pub id: String,
+    /// Display name (used for `@Name` mentions in `#crew`).
+    pub name: String,
+    /// Short description of responsibilities.
+    pub role: String,
+    /// Optional fixed Element Tier (`None` uses automatic `Hydrogen -> Carbon -> Neon` escalation).
+    pub default_tier: Option<ElementTier>,
+    /// Persona/instruction focus appended to the task prompt (never mutating `PrefixFrame`).
+    pub system_focus: String,
+    /// Per-turn USD budget ceiling for this agent.
+    pub budget_usd: f64,
+}
+
+/// Persistent chat message recorded in `<cell>/.valence/chats/<channel_id>.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    /// Unique message ID.
+    pub id: String,
+    /// Channel (`"crew"` or an `AgentProfile::id`).
+    pub channel_id: String,
+    /// `"user"`, `"agent"`, or `"system"`.
+    pub sender_kind: String,
+    /// Human-readable sender name.
+    pub sender_name: String,
+    /// Message text body.
+    pub text: String,
+    /// UTC timestamp.
+    pub timestamp: DateTime<Utc>,
+    /// Element Tiers executed for this reply (empty for user messages).
+    #[serde(default)]
+    pub tier_trajectory: Vec<ElementTier>,
+    /// Active immutable `PrefixFrame` SHA-256 fingerprint.
+    #[serde(default)]
+    pub prefix_fingerprint: Option<String>,
+    /// Cache hit ratio (`0.0..=1.0`) when model was called.
+    #[serde(default)]
+    pub cache_hit_ratio: Option<f64>,
+    /// USD cost for this reply.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    /// Summary of tool calls/events executed during this turn.
+    #[serde(default)]
+    pub tool_events: Vec<String>,
+}
+
+/// Non-secret metadata exposed to the UI for registered host-side surrogate secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretPublicInfo {
+    /// Surrogate handle (`{{SECRET:<handle>}}`).
+    pub handle: String,
+    /// Tools permitted to resolve this handle.
+    pub allowed_tools: Vec<String>,
+    /// Target substrings permitted to receive the resolved secret.
+    pub allowed_targets: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct StoredSecret {
+    pub handle: String,
+    pub value: String,
+    pub allowed_tools: Vec<String>,
+    pub allowed_targets: Vec<String>,
+}
+
+impl fmt::Debug for StoredSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredSecret")
+            .field("handle", &self.handle)
+            .field("value", &"[REDACTED]")
+            .field("allowed_tools", &self.allowed_tools)
+            .field("allowed_targets", &self.allowed_targets)
+            .finish()
+    }
+}
+
+/// Summary of an execution triggered via the UI console or chats.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunHistoryEntry {
+    /// Unique run identifier.
+    pub id: String,
+    /// `"run"`, `"fork"`, or `"chat"`.
+    pub kind: String,
+    /// Human-readable label.
+    pub label: String,
+    /// Concise output summary.
+    pub summary: String,
+    /// Element Tiers used.
+    pub tier_trajectory: Vec<ElementTier>,
+    /// Pinned prefix fingerprint.
+    pub prefix_fingerprint: String,
+    /// Whether parallel workers verified identical prefix sharing.
+    pub shared_prefix_verified: Option<bool>,
+    /// Observed cache hit ratio (`0.0..=1.0`).
+    pub cache_hit_ratio: f64,
+    /// Total USD cost.
+    pub cost_usd: f64,
+    /// UTC timestamp.
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RuntimeState {
+    pub active_cell: PathBuf,
+    pub known_cells: Vec<PathBuf>,
+    pub api_key: Option<String>,
+    pub vault_secrets: Vec<StoredSecret>,
+    pub recent_runs: Vec<RunHistoryEntry>,
+}
+
+/// Thread-safe application state shared across `axum` handlers.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    inner: Arc<RwLock<RuntimeState>>,
+}
+
+impl AppState {
+    /// Initializes `AppState` rooted at `initial_cell`, ensuring the Cell exists on disk.
+    pub fn initialize(initial_cell: impl AsRef<Path>) -> Result<Self, UiError> {
+        let path = initial_cell.as_ref().to_path_buf();
+        ensure_cell_initialized(&path)?;
+        let canonical = fs::canonicalize(&path).unwrap_or(path);
+        let api_key = std::env::var("GEMINI_API_KEY")
+            .ok()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
+
+        Ok(Self {
+            inner: Arc::new(RwLock::new(RuntimeState {
+                known_cells: vec![canonical.clone()],
+                active_cell: canonical,
+                api_key,
+                vault_secrets: Vec::new(),
+                recent_runs: Vec::new(),
+            })),
+        })
+    }
+
+    /// Reads the current active Cell path.
+    pub async fn active_cell(&self) -> PathBuf {
+        self.inner.read().await.active_cell.clone()
+    }
+
+    /// Switches to or creates+initializes a Cell directory.
+    pub async fn select_cell(&self, path: &Path) -> Result<PathBuf, UiError> {
+        ensure_cell_initialized(path)?;
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut guard = self.inner.write().await;
+        if !guard.known_cells.contains(&canonical) {
+            guard.known_cells.push(canonical.clone());
+        }
+        guard.active_cell = canonical.clone();
+        Ok(canonical)
+    }
+
+    /// Snapshots known cells, whether an API key is configured, public secret metadata, and recent runs.
+    pub async fn snapshot_runtime(
+        &self,
+    ) -> (
+        PathBuf,
+        Vec<PathBuf>,
+        bool,
+        Vec<SecretPublicInfo>,
+        Vec<RunHistoryEntry>,
+    ) {
+        let guard = self.inner.read().await;
+        let secrets = guard
+            .vault_secrets
+            .iter()
+            .map(|s| SecretPublicInfo {
+                handle: s.handle.clone(),
+                allowed_tools: s.allowed_tools.clone(),
+                allowed_targets: s.allowed_targets.clone(),
+            })
+            .collect();
+        (
+            guard.active_cell.clone(),
+            guard.known_cells.clone(),
+            guard.api_key.is_some(),
+            secrets,
+            guard.recent_runs.clone(),
+        )
+    }
+
+    /// Updates the in-memory host API key (empty string clears; `None` preserves existing).
+    pub async fn set_api_key(&self, api_key: Option<String>) {
+        let Some(raw) = api_key else {
+            return;
+        };
+        let mut guard = self.inner.write().await;
+        let trimmed = raw.trim().to_owned();
+        guard.api_key = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
+
+    /// Registers or updates a write-only surrogate secret in host memory.
+    pub async fn upsert_secret(
+        &self,
+        handle: String,
+        value: String,
+        allowed_tools: Vec<String>,
+        allowed_targets: Vec<String>,
+    ) -> Result<(), UiError> {
+        let clean = sanitize_identifier(&handle)?;
+        if value.is_empty() {
+            return Err(UiError::BadRequest(
+                "secret value cannot be empty".to_owned(),
+            ));
+        }
+        let mut guard = self.inner.write().await;
+        guard.vault_secrets.retain(|s| s.handle != clean);
+        guard.vault_secrets.push(StoredSecret {
+            handle: clean,
+            value,
+            allowed_tools,
+            allowed_targets,
+        });
+        Ok(())
+    }
+
+    /// Removes a surrogate secret handle from host memory.
+    pub async fn delete_secret(&self, handle: &str) -> bool {
+        let mut guard = self.inner.write().await;
+        let before = guard.vault_secrets.len();
+        guard.vault_secrets.retain(|s| s.handle != handle);
+        guard.vault_secrets.len() != before
+    }
+
+    /// Appends a recent run entry (keeping the latest 30 entries).
+    pub async fn record_run(&self, entry: RunHistoryEntry) {
+        let mut guard = self.inner.write().await;
+        guard.recent_runs.insert(0, entry);
+        guard.recent_runs.truncate(30);
+    }
+
+    /// Builds a live `Gemini4Adapter` using the configured host API key.
+    pub async fn live_adapter(&self, mode: GeminiApiMode) -> Result<Arc<Gemini4Adapter>, UiError> {
+        let key = {
+            let guard = self.inner.read().await;
+            guard.api_key.clone()
+        };
+        let Some(api_key) = key else {
+            return Err(UiError::Provider(
+                valence_gemini::ProviderError::MissingApiKey,
+            ));
+        };
+        Ok(Arc::new(Gemini4Adapter::new(api_key, mode)?))
+    }
+
+    /// Constructs a ready-to-run `Orchestrator` bound to the active Cell's Sentinel, tools, skills, and ledger.
+    pub async fn build_orchestrator<A: ModelAdapter + 'static>(
+        &self,
+        actor_name: impl Into<String>,
+        adapter: Arc<A>,
+        budget_usd: Option<f64>,
+    ) -> Result<(PathBuf, Orchestrator<A>), UiError> {
+        let (cell_dir, secrets) = {
+            let guard = self.inner.read().await;
+            (guard.active_cell.clone(), guard.vault_secrets.clone())
+        };
+        ensure_cell_initialized(&cell_dir)?;
+        let cell_cfg = load_cell_config(&cell_dir)?;
+        let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
+
+        let mut sentinel = Sentinel::for_workspace(&cell_dir)?;
+        for prefix in &cell_cfg.exec_allowlist {
+            sentinel.grant(CapabilityGrant::ExecPrefix {
+                prefix: prefix.clone(),
+            });
+        }
+        for sec in secrets {
+            sentinel.register_secret(
+                sec.handle,
+                sec.value,
+                sec.allowed_tools,
+                sec.allowed_targets,
+            );
+        }
+
+        let tools = ToolRegistry::with_standard_tools(&cell_dir);
+        let frame = compute_prefix_frame(&cell_dir, &tools)?;
+        let ledger = EventLedger::open(cell_dir.join(".valence").join("ledger.jsonl"))?;
+        let config = OrchestratorConfig {
+            actor_name: actor_name.into(),
+            budget_limit: BudgetLimit {
+                max_usd: effective_budget,
+                max_total_tokens: 2_000_000,
+            },
+            per_worker_budget: BudgetLimit {
+                max_usd: (effective_budget / 2.0).max(0.10),
+                max_total_tokens: 500_000,
+            },
+            ..Default::default()
+        };
+
+        Ok((
+            cell_dir,
+            Orchestrator::new(adapter, sentinel, tools, frame, ledger, config),
+        ))
+    }
+}
+
+/// Ensures a Cell directory has `.valence/`, `MEMORY.md`, `USER.md`, `skills/gemini-4-cache/SKILL.md`,
+/// `valence.json`, `agents.json`, `chats/`, and `ledger.jsonl`.
+pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
+    fs::create_dir_all(dir)?;
+    let valence_dir = dir.join(".valence");
+    let chats_dir = valence_dir.join("chats");
+    let skills_dir = dir.join("skills").join("gemini-4-cache");
+    fs::create_dir_all(&chats_dir)?;
+    fs::create_dir_all(&skills_dir)?;
+
+    let memory_path = valence_dir.join("MEMORY.md");
+    if !memory_path.exists() {
+        fs::write(
+            &memory_path,
+            "# Valence Cell Memory\n- Pin PrefixFrame deterministically before spawning workers.\n",
+        )?;
+    }
+
+    let user_path = valence_dir.join("USER.md");
+    if !user_path.exists() {
+        fs::write(
+            &user_path,
+            "# User Preferences\n- Language: Rust 2024 (#![forbid(unsafe_code)])\n- Prefer concise verified summaries.\n",
+        )?;
+    }
+
+    let starter_skill = skills_dir.join("SKILL.md");
+    if !starter_skill.exists() {
+        fs::write(
+            &starter_skill,
+            "---\nname: gemini-4-cache\ndescription: Keep PrefixFrame sorted and append SystemSteering in the tail to retain Gemini 4 95% prefix caching.\n---\n\n# Gemini 4 Cache Hygiene\n\n1. Never inject timestamps into PrefixFrame.\n2. Place volatile telemetry in VolatileSuffix.\n",
+        )?;
+    }
+
+    let cfg_path = dir.join("valence.json");
+    if !cfg_path.exists() {
+        fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&CellConfig::default())?,
+        )?;
+    }
+
+    let agents_path = valence_dir.join("agents.json");
+    if !agents_path.exists() {
+        save_agents(dir, &default_agents())?;
+    }
+
+    let ledger_path = valence_dir.join("ledger.jsonl");
+    if !ledger_path.exists() {
+        File::create(&ledger_path)?;
+    }
+    let _ledger = EventLedger::open(&ledger_path)?;
+    Ok(())
+}
+
+/// Default named crew of Valence agents seeded into each new Cell.
+#[must_use]
+pub fn default_agents() -> Vec<AgentProfile> {
+    vec![
+        AgentProfile {
+            id: "coordinator".to_owned(),
+            name: "Coordinator".to_owned(),
+            role: "Tri-Element Orchestrator and task router".to_owned(),
+            default_tier: None,
+            system_focus:
+                "Break down goals cleanly, use jailed tools, and summarize outcomes concisely."
+                    .to_owned(),
+            budget_usd: 1.0,
+        },
+        AgentProfile {
+            id: "researcher".to_owned(),
+            name: "Researcher".to_owned(),
+            role: "Fast 1M-context workspace & memory explorer".to_owned(),
+            default_tier: Some(ElementTier::Hydrogen),
+            system_focus:
+                "Inspect workspace files, memory, and skills rapidly on Gemini 4 Hydrogen."
+                    .to_owned(),
+            budget_usd: 0.50,
+        },
+        AgentProfile {
+            id: "verifier".to_owned(),
+            name: "Verifier".to_owned(),
+            role: "Checks, tests, and Sentinel capability review".to_owned(),
+            default_tier: Some(ElementTier::Carbon),
+            system_focus:
+                "Verify claims against files, command outputs, and Sentinel policy boundaries."
+                    .to_owned(),
+            budget_usd: 0.75,
+        },
+        AgentProfile {
+            id: "architect".to_owned(),
+            name: "Architect".to_owned(),
+            role: "Deep system design and deadlock resolution".to_owned(),
+            default_tier: Some(ElementTier::Neon),
+            system_focus:
+                "Reason from first principles about module seams, cache physics, and trade-offs."
+                    .to_owned(),
+            budget_usd: 1.50,
+        },
+    ]
+}
+
+/// Loads `CellConfig` from `<cell>/valence.json`.
+pub fn load_cell_config(cell_dir: &Path) -> Result<CellConfig, UiError> {
+    let cfg_path = cell_dir.join("valence.json");
+    if !cfg_path.exists() {
+        return Ok(CellConfig::default());
+    }
+    let raw = fs::read_to_string(cfg_path)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+/// Persists `CellConfig` to `<cell>/valence.json`.
+pub fn save_cell_config(cell_dir: &Path, config: &CellConfig) -> Result<(), UiError> {
+    let cfg_path = cell_dir.join("valence.json");
+    fs::write(cfg_path, serde_json::to_string_pretty(config)?)?;
+    Ok(())
+}
+
+/// Loads `AgentProfile`s from `<cell>/.valence/agents.json`.
+pub fn load_agents(cell_dir: &Path) -> Result<Vec<AgentProfile>, UiError> {
+    let path = cell_dir.join(".valence").join("agents.json");
+    if !path.exists() {
+        return Ok(default_agents());
+    }
+    let raw = fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+/// Persists `AgentProfile`s to `<cell>/.valence/agents.json`.
+pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiError> {
+    let path = cell_dir.join(".valence").join("agents.json");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serde_json::to_string_pretty(agents)?)?;
+    Ok(())
+}
+
+/// Computes the deterministic `PrefixFrame` for a Cell's active tools and active skills.
+pub fn compute_prefix_frame(cell_dir: &Path, tools: &ToolRegistry) -> Result<PrefixFrame, UiError> {
+    let skills = SkillTool::new(cell_dir).discover()?;
+    let skills_digest: Vec<(String, String)> = skills
+        .into_iter()
+        .filter(|s| !s.quarantined)
+        .map(|s| (s.name, s.description))
+        .collect();
+    Ok(PrefixFrame::new(
+        DEFAULT_CONSTITUTION,
+        skills_digest,
+        tools.compact_catalog(),
+    ))
+}
+
+/// Reads chat messages from `<cell>/.valence/chats/<channel_id>.jsonl`.
+pub fn load_chat_messages(cell_dir: &Path, channel_id: &str) -> Result<Vec<ChatMessage>, UiError> {
+    let clean = sanitize_identifier(channel_id)?;
+    let path = cell_dir
+        .join(".valence")
+        .join("chats")
+        .join(format!("{clean}.jsonl"));
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let mut out = Vec::new();
+    for line_res in reader.lines() {
+        let line = line_res?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        out.push(serde_json::from_str(&line)?);
+    }
+    Ok(out)
+}
+
+/// Appends a single `ChatMessage` to `<cell>/.valence/chats/<channel_id>.jsonl`.
+pub fn append_chat_message(cell_dir: &Path, msg: &ChatMessage) -> Result<(), UiError> {
+    let clean = sanitize_identifier(&msg.channel_id)?;
+    let chats_dir = cell_dir.join(".valence").join("chats");
+    fs::create_dir_all(&chats_dir)?;
+    let path = chats_dir.join(format!("{clean}.jsonl"));
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", serde_json::to_string(msg)?)?;
+    Ok(())
+}
+
+/// Validates and normalizes channel/agent/secret identifiers (`[a-z0-9_-]`).
+pub fn sanitize_identifier(raw: &str) -> Result<String, UiError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(UiError::BadRequest(format!(
+            "invalid identifier `{raw}`: use 1-64 alphanumeric, `-`, or `_` characters"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Builds a realistic deterministic mock adapter for simulated single-agent runs/chats.
+#[must_use]
+pub fn build_simulated_agent_adapter(
+    agent_name: &str,
+    tier: ElementTier,
+    prompt: &str,
+) -> MockScriptedAdapter {
+    MockScriptedAdapter::new(vec![
+        ModelResponse {
+            text: format!("[{agent_name}] Inspecting Cell files via jailed `fs` tool."),
+            tool_calls: vec![ToolCall {
+                id: format!("sim_{}", Uuid::new_v4()),
+                name: "fs".to_owned(),
+                arguments: json!({"action": "list", "path": "."}),
+            }],
+            usage: TokenUsage {
+                input_tokens: 4_400,
+                cached_input_tokens: 0,
+                output_tokens: 45,
+                thinking_tokens: 0,
+            },
+            model_id: tier.model_id().to_owned(),
+        },
+        ModelResponse {
+            text: format!("[{agent_name}] Checking episodic memory via `memory` tool."),
+            tool_calls: vec![ToolCall {
+                id: format!("sim_{}", Uuid::new_v4()),
+                name: "memory".to_owned(),
+                arguments: json!({
+                    "action": "remember",
+                    "topic": agent_name.to_ascii_lowercase(),
+                    "fact": format!("{agent_name} processed: {prompt}")
+                }),
+            }],
+            usage: TokenUsage {
+                input_tokens: 4_900,
+                cached_input_tokens: 4_300,
+                output_tokens: 55,
+                thinking_tokens: 0,
+            },
+            model_id: tier.model_id().to_owned(),
+        },
+        ModelResponse {
+            text: format!(
+                "[{agent_name}] Completed on {} with pinned prefix cache. Inspected Cell workspace and recorded episodic note for `{prompt}`.",
+                tier.model_id()
+            ),
+            tool_calls: Vec::new(),
+            usage: TokenUsage {
+                input_tokens: 5_200,
+                cached_input_tokens: 4_850,
+                output_tokens: 85,
+                thinking_tokens: if tier == ElementTier::Hydrogen {
+                    0
+                } else {
+                    140
+                },
+            },
+            model_id: tier.model_id().to_owned(),
+        },
+    ])
+}
+
+/// Strips Windows `\\?\` extended-length path prefix for clean display.
+#[must_use]
+pub fn clean_display_path(path: &Path) -> String {
+    let raw = path.display().to_string();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+}
+
+/// Concurrent-safe mock adapter matching each scripted response by keyword in the request prompt.
+#[derive(Debug)]
+pub struct RoutedMockAdapter {
+    routes: Vec<(String, ModelResponse)>,
+}
+
+impl ModelAdapter for RoutedMockAdapter {
+    fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
+        Box::pin(async move {
+            let joined: String = request
+                .messages
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let found = self
+                .routes
+                .iter()
+                .find(|(needle, _)| joined.contains(needle.as_str()))
+                .or_else(|| self.routes.first())
+                .map(|(_, resp)| resp.clone());
+            found.ok_or(valence_gemini::ProviderError::MockQueueEmpty)
+        })
+    }
+}
+
+/// Builds a simulated adapter for parallel multi-agent worker fans.
+#[must_use]
+pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> RoutedMockAdapter {
+    let routes = items
+        .iter()
+        .map(|(agent_name, tier, slice_prompt)| {
+            let needle = if agent_name.starts_with("worker-") {
+                slice_prompt.clone()
+            } else {
+                format!("[Agent Role: {agent_name}")
+            };
+            let resp = ModelResponse {
+                text: format!(
+                    "[{agent_name} on {}] Completed parallel slice: {slice_prompt}",
+                    tier.model_id()
+                ),
+                tool_calls: Vec::new(),
+                usage: TokenUsage {
+                    input_tokens: 4_550,
+                    cached_input_tokens: 4_300,
+                    output_tokens: 92,
+                    thinking_tokens: if *tier == ElementTier::Hydrogen {
+                        0
+                    } else {
+                        90
+                    },
+                },
+                model_id: tier.model_id().to_owned(),
+            };
+            (needle, resp)
+        })
+        .collect();
+    RoutedMockAdapter { routes }
+}

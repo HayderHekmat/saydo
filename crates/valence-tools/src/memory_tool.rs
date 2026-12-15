@@ -1,0 +1,354 @@
+use crate::error::ToolError;
+use crate::registry::{Tool, ToolFuture, ToolOutput};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use valence_gemini::{ToolDescriptor, ToolSchema};
+use valence_sentinel::Sentinel;
+
+/// Single episodic observation recorded in `.valence/episodes.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpisodeRecord {
+    /// UTC timestamp when recorded.
+    pub timestamp: DateTime<Utc>,
+    /// Logical topic or tag (e.g., `"build"`, `"gemini-cache"`).
+    pub topic: String,
+    /// Concise factual observation.
+    pub fact: String,
+}
+
+/// Summary produced by an offline `DreamCycle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DreamReport {
+    /// Total raw episodes scanned.
+    pub scanned_episodes: usize,
+    /// Deduplicated episode count kept.
+    pub unique_episodes: usize,
+    /// Facts promoted to `MEMORY.md`.
+    pub promoted_facts: Vec<String>,
+    /// Path to any newly quarantined candidate `SKILL.md` draft.
+    pub drafted_skill_path: Option<PathBuf>,
+}
+
+/// Unified persistent memory & offline Dreaming tool (`remember`, `recall`, `forget`, `dream`).
+#[derive(Debug, Clone)]
+pub struct MemoryTool {
+    valence_dir: PathBuf,
+    skills_dir: PathBuf,
+}
+
+impl MemoryTool {
+    /// Creates a `MemoryTool` anchored inside `workspace_root/.valence` and `workspace_root/skills`.
+    #[must_use]
+    pub fn new(workspace_root: &Path) -> Self {
+        Self {
+            valence_dir: workspace_root.join(".valence"),
+            skills_dir: workspace_root.join("skills"),
+        }
+    }
+
+    fn memory_md(&self) -> PathBuf {
+        self.valence_dir.join("MEMORY.md")
+    }
+
+    fn episodes_path(&self) -> PathBuf {
+        self.valence_dir.join("episodes.jsonl")
+    }
+
+    /// Appends a fact to episodic storage.
+    pub fn remember_fact(&self, topic: &str, fact: &str) -> Result<(), ToolError> {
+        fs::create_dir_all(&self.valence_dir)?;
+        let record = EpisodeRecord {
+            timestamp: Utc::now(),
+            topic: topic.trim().to_owned(),
+            fact: fact.trim().to_owned(),
+        };
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.episodes_path())?;
+        writeln!(file, "{}", serde_json::to_string(&record)?)?;
+        Ok(())
+    }
+
+    /// Searches `MEMORY.md` and `episodes.jsonl` for lines/facts matching `query`.
+    pub fn recall(&self, query: &str) -> Result<Vec<String>, ToolError> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut hits = Vec::new();
+        if self.memory_md().exists() {
+            for line in fs::read_to_string(self.memory_md())?.lines() {
+                if (q.is_empty() || line.to_ascii_lowercase().contains(&q))
+                    && !line.trim().is_empty()
+                {
+                    hits.push(line.to_owned());
+                }
+            }
+        }
+        for ep in self.read_episodes()? {
+            let formatted = format!("[{}] {}", ep.topic, ep.fact);
+            if q.is_empty() || formatted.to_ascii_lowercase().contains(&q) {
+                hits.push(formatted);
+            }
+        }
+        Ok(hits)
+    }
+
+    /// Removes matching episodes by substring filter, returning how many were removed.
+    pub fn forget(&self, query: &str) -> Result<usize, ToolError> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() || !self.episodes_path().exists() {
+            return Ok(0);
+        }
+        let episodes = self.read_episodes()?;
+        let before = episodes.len();
+        let kept: Vec<EpisodeRecord> = episodes
+            .into_iter()
+            .filter(|e| {
+                !e.fact.to_ascii_lowercase().contains(&q)
+                    && !e.topic.to_ascii_lowercase().contains(&q)
+            })
+            .collect();
+        let removed = before.saturating_sub(kept.len());
+        self.write_episodes(&kept)?;
+        Ok(removed)
+    }
+
+    /// Runs an offline deterministic `DreamCycle`:
+    /// 1. Deduplicates `episodes.jsonl`.
+    /// 2. Promotes facts seen `>= 2` times into `.valence/MEMORY.md`.
+    /// 3. Synthesizes a quarantined draft `SKILL.md` into `skills/drafts/` for recurring topics.
+    pub fn dream(&self) -> Result<DreamReport, ToolError> {
+        fs::create_dir_all(&self.valence_dir)?;
+        let raw = self.read_episodes()?;
+        let scanned_episodes = raw.len();
+
+        let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut unique_records: Vec<EpisodeRecord> = Vec::new();
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+
+        for ep in raw {
+            let key = (ep.topic.clone(), ep.fact.clone());
+            *counts.entry(key.clone()).or_insert(0) += 1;
+            if seen.insert(key) {
+                unique_records.push(ep);
+            }
+        }
+        let unique_episodes = unique_records.len();
+        self.write_episodes(&unique_records)?;
+
+        let existing_memory = if self.memory_md().exists() {
+            fs::read_to_string(self.memory_md())?
+        } else {
+            "# Valence Memory\n".to_owned()
+        };
+
+        let mut promoted_facts = Vec::new();
+        let mut topic_counts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut updated_memory = existing_memory.clone();
+
+        for ((topic, fact), count) in &counts {
+            topic_counts
+                .entry(topic.clone())
+                .or_default()
+                .push(fact.clone());
+            if *count >= 2 && !updated_memory.contains(fact) {
+                let bullet = format!("- [{topic}] {fact}\n");
+                updated_memory.push_str(&bullet);
+                promoted_facts.push(fact.clone());
+            }
+        }
+
+        if !promoted_facts.is_empty() || !self.memory_md().exists() {
+            fs::write(self.memory_md(), updated_memory)?;
+        }
+
+        let mut drafted_skill_path = None;
+        if let Some((top_topic, facts)) = topic_counts.iter().find(|(_, facts)| facts.len() >= 2) {
+            let slug = slugify(top_topic);
+            let draft_dir = self.skills_dir.join("drafts").join(&slug);
+            fs::create_dir_all(&draft_dir)?;
+            let draft_file = draft_dir.join("SKILL.md");
+            let mut body = format!(
+                "---\nname: {slug}-playbook\ndescription: Quarantined auto-drafted skill consolidated from recurring `{top_topic}` episodes.\nstatus: quarantined\n---\n\n# {top_topic} Playbook (Quarantined Draft)\n\n"
+            );
+            for f in facts {
+                body.push_str("- ");
+                body.push_str(f);
+                body.push('\n');
+            }
+            fs::write(&draft_file, body)?;
+            drafted_skill_path = Some(draft_file);
+        }
+
+        Ok(DreamReport {
+            scanned_episodes,
+            unique_episodes,
+            promoted_facts,
+            drafted_skill_path,
+        })
+    }
+
+    fn read_episodes(&self) -> Result<Vec<EpisodeRecord>, ToolError> {
+        if !self.episodes_path().exists() {
+            return Ok(Vec::new());
+        }
+        let file = File::open(self.episodes_path())?;
+        let reader = BufReader::new(file);
+        let mut out = Vec::new();
+        for line_res in reader.lines() {
+            let line = line_res?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(rec) = serde_json::from_str::<EpisodeRecord>(&line) {
+                out.push(rec);
+            }
+        }
+        Ok(out)
+    }
+
+    fn write_episodes(&self, records: &[EpisodeRecord]) -> Result<(), ToolError> {
+        fs::create_dir_all(&self.valence_dir)?;
+        let mut file = File::create(self.episodes_path())?;
+        for rec in records {
+            writeln!(file, "{}", serde_json::to_string(rec)?)?;
+        }
+        Ok(())
+    }
+}
+
+impl Tool for MemoryTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "memory".to_owned(),
+            summary: "Persistent MEMORY.md, episodic storage, and offline Dreaming consolidation."
+                .to_owned(),
+            actions: vec![
+                "remember".to_owned(),
+                "recall".to_owned(),
+                "forget".to_owned(),
+                "dream".to_owned(),
+            ],
+        }
+    }
+
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "memory".to_owned(),
+            description: "Manage persistent cell memory (`remember`, `recall`, `forget`, `dream`)."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["remember", "recall", "forget", "dream"] },
+                    "topic": { "type": "string" },
+                    "fact": { "type": "string" },
+                    "query": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    fn execute<'a>(&'a self, args: Value, _sentinel: &'a Sentinel) -> ToolFuture<'a> {
+        Box::pin(async move {
+            let action = args.get("action").and_then(Value::as_str).ok_or_else(|| {
+                ToolError::InvalidArgs {
+                    tool: "memory".to_owned(),
+                    reason: "missing string `action`".to_owned(),
+                }
+            })?;
+
+            match action {
+                "remember" => {
+                    let topic = args
+                        .get("topic")
+                        .and_then(Value::as_str)
+                        .unwrap_or("general");
+                    let fact = args.get("fact").and_then(Value::as_str).ok_or_else(|| {
+                        ToolError::InvalidArgs {
+                            tool: "memory".to_owned(),
+                            reason: "missing string `fact`".to_owned(),
+                        }
+                    })?;
+                    self.remember_fact(topic, fact)?;
+                    Ok(ToolOutput::ok(format!("remembered [{topic}] {fact}")))
+                }
+                "recall" => {
+                    let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+                    let hits = self.recall(query)?;
+                    Ok(ToolOutput::ok(if hits.is_empty() {
+                        "no memory hits".to_owned()
+                    } else {
+                        hits.join("\n")
+                    }))
+                }
+                "forget" => {
+                    let query = args.get("query").and_then(Value::as_str).ok_or_else(|| {
+                        ToolError::InvalidArgs {
+                            tool: "memory".to_owned(),
+                            reason: "missing string `query`".to_owned(),
+                        }
+                    })?;
+                    let removed = self.forget(query)?;
+                    Ok(ToolOutput::ok(format!("removed {removed} episode(s)")))
+                }
+                "dream" => {
+                    let report = self.dream()?;
+                    Ok(ToolOutput::ok(serde_json::to_string_pretty(&report)?))
+                }
+                other => Err(ToolError::InvalidArgs {
+                    tool: "memory".to_owned(),
+                    reason: format!("unsupported memory action `{other}`"),
+                }),
+            }
+        })
+    }
+}
+
+fn slugify(raw: &str) -> String {
+    let mut slug = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "draft".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn dream_deduplicates_promotes_and_drafts_quarantined_skill() {
+        let dir = tempdir().unwrap();
+        let mem = MemoryTool::new(dir.path());
+        mem.remember_fact("cache", "Keep PrefixFrame sorted")
+            .unwrap();
+        mem.remember_fact("cache", "Keep PrefixFrame sorted")
+            .unwrap();
+        mem.remember_fact("cache", "Put timestamps in suffix")
+            .unwrap();
+
+        let report = mem.dream().unwrap();
+        assert_eq!(report.scanned_episodes, 3);
+        assert_eq!(report.unique_episodes, 2);
+        assert_eq!(report.promoted_facts, vec!["Keep PrefixFrame sorted"]);
+        let draft = report.drafted_skill_path.unwrap();
+        assert!(draft.to_string_lossy().contains("drafts"));
+        assert!(draft.exists());
+    }
+}
