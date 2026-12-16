@@ -1,10 +1,11 @@
 use crate::error::UiError;
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, PLAN_DECLINED,
-    RunHistoryEntry, SecretPublicInfo, append_chat_message, build_simulated_agent_adapter,
-    build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
-    clean_display_path, clear_chat, compute_prefix_frame, load_agents, load_cell_config,
-    load_chat_messages, room_memory, sanitize_identifier, save_agents, save_cell_config,
+    RunHistoryEntry, RunningTurn, SecretPublicInfo, append_chat_message,
+    build_simulated_agent_adapter, build_simulated_fork_adapter, build_simulated_plan_adapter,
+    cell_tools, chat_memory, clean_display_path, clear_chat, compute_prefix_frame, load_agents,
+    load_cell_config, load_chat_messages, room_memory, sanitize_identifier, save_agents,
+    save_cell_config,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -23,8 +24,8 @@ use valence_core::{ElementTier, EventKind, EventLedger, LedgerEntry, PriorTurn, 
 use valence_gemini::{GeminiApiMode, ModelAdapter};
 use valence_orchestrator::{
     AdvisorMode, AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport,
-    HeartbeatScheduler, HeartbeatTask, Orchestrator, ReviewOutcome, TaskOutcome, TaskStatus,
-    build_antigravity_sidecar,
+    HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
+    TaskStatus, build_antigravity_sidecar,
 };
 use valence_tools::{
     CODE_GRAPH_SERVER, DreamReport, EpisodeRecord, McpServerConfig, MemoryTool, SKILL_TEMPLATES,
@@ -74,6 +75,11 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
         .route("/api/chats/{channel_id}/decline", post(post_chat_decline))
+        .route("/api/chats/{channel_id}/stop", post(post_chat_stop))
+        .route(
+            "/api/files",
+            post(post_file).layer(axum::extract::DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES)),
+        )
         .route("/api/viz", get(get_viz))
         .route("/api/run", post(post_run))
         .route("/api/fork", post(post_fork))
@@ -344,6 +350,10 @@ struct StateResponse {
     agents: Vec<AgentProfile>,
     /// Chats (`"crew"` or an agent id) whose last message is a plan waiting for approval.
     plans_waiting: Vec<String>,
+    /// Chats with a turn running now, in any browser tab.
+    working: Vec<String>,
+    /// The last message of each chat that has one, shortened to one line.
+    previews: std::collections::HashMap<String, String>,
     active_skills: usize,
     draft_skills: usize,
     ledger_entries: usize,
@@ -395,16 +405,33 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
 
     // ponytail: reads every chat file on each state request; keep the answer per chat if a
     // folder ever holds chats large enough for this to show.
-    let plans_waiting = std::iter::once("crew")
-        .chain(agents.iter().map(|a| a.id.as_str()))
-        .filter(|channel| {
-            load_chat_messages(&active_cell, channel)
-                .ok()
-                .and_then(|messages| messages.last().map(|m| m.mode == "plan"))
-                .unwrap_or(false)
-        })
-        .map(str::to_owned)
-        .collect();
+    let mut plans_waiting = Vec::new();
+    let mut previews = std::collections::HashMap::new();
+    for channel in std::iter::once("crew").chain(agents.iter().map(|a| a.id.as_str())) {
+        let Some(last) = load_chat_messages(&active_cell, channel)
+            .ok()
+            .and_then(|mut messages| messages.pop())
+        else {
+            continue;
+        };
+        if last.mode == "plan" {
+            plans_waiting.push(channel.to_owned());
+        }
+        let line: String = last
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(90)
+            .collect();
+        let who = match last.sender_kind.as_str() {
+            "user" => "You: ",
+            "agent" if channel == "crew" => &format!("{}: ", last.sender_name),
+            _ => "",
+        };
+        previews.insert(channel.to_owned(), format!("{who}{line}"));
+    }
 
     Ok(StateResponse {
         active_cell: clean_display_path(&active_cell),
@@ -423,6 +450,8 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         secrets,
         agents,
         plans_waiting,
+        working: state.working(&active_cell),
+        previews,
         active_skills,
         draft_skills,
         ledger_entries,
@@ -750,10 +779,136 @@ struct ChatSendResp {
     shared_prefix_verified: Option<bool>,
 }
 
+/// Largest file a person can attach to a message.
+const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct AttachQuery {
+    name: String,
+}
+
+/// The last path component of `raw`, reduced to ASCII letters, digits, `.`, `-` and `_`.
+fn attachment_name(raw: &str) -> Result<String, UiError> {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    // No hidden files, and no names Windows cannot open or delete again: a trailing dot or
+    // a device name such as `NUL` or `COM1`.
+    let clean = clean.trim_matches('.');
+    let stem = clean
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|rest| {
+            rest.len() == 1 && rest != "0" && rest.chars().all(|c| c.is_ascii_digit())
+        })
+    };
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || numbered("COM")
+        || numbered("LPT");
+    if clean.is_empty() || device {
+        return Err(UiError::BadRequest(
+            "the file needs a plain name".to_owned(),
+        ));
+    }
+    Ok(clean.to_owned())
+}
+
+/// Saves a file the person attached into the `uploads` folder of the Cell, where the agents
+/// read it with their file tool. It goes through the same path check as an agent's write and
+/// never replaces a file: a name that is taken gets a number.
+async fn post_file(
+    State(state): State<AppState>,
+    Query(query): Query<AttachQuery>,
+    body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, UiError> {
+    if body.is_empty() {
+        return Err(UiError::BadRequest("the file is empty".to_owned()));
+    }
+    let name = attachment_name(&query.name)?;
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name.as_str(), ""),
+    };
+    let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
+    let sentinel = valence_sentinel::Sentinel::for_workspace(&cell)?;
+    for copy in 1..100 {
+        let relative = if copy == 1 {
+            format!("uploads/{name}")
+        } else {
+            format!("uploads/{stem}-{copy}{extension}")
+        };
+        let path = sentinel.authorize_path_write(&relative)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, &body)?;
+                return Ok(Json(
+                    serde_json::json!({ "path": relative, "bytes": body.len() }),
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(UiError::BadRequest(
+        "too many files with this name in uploads".to_owned(),
+    ))
+}
+
+/// Stops the turn running in a chat. It takes no lock, so it never waits for the turn it
+/// stops. The turn ends at its next safe point and answers the waiting send request.
+async fn post_chat_stop(
+    State(state): State<AppState>,
+    AxumPath(channel_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let channel = sanitize_identifier(&channel_id)?;
+    // ponytail: looks in the folder that is open now; a turn left running in a folder the
+    // person has since switched away from is stopped after switching back.
+    let cell = state.active_cell().await;
+    if !state.stop_turn(&cell, &channel) {
+        return Err(UiError::BadRequest(
+            "nothing is running in this chat".to_owned(),
+        ));
+    }
+    Ok(Json(serde_json::json!({ "stopping": true })))
+}
+
 async fn post_chat_send(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
     Json(req): Json<ChatSendReq>,
+) -> Result<Json<ChatSendResp>, UiError> {
+    // The turn runs as its own task. A browser that reloads or loses the connection drops
+    // this handler, and that must not cut a turn off between a tool call and its ledger
+    // entry. Only Stop ends a turn early.
+    tokio::spawn(chat_send(state, channel_id, req))
+        .await
+        .map_err(|err| UiError::Orchestrator(OrchestratorError::WorkerJoin(err.to_string())))?
+}
+
+async fn chat_send(
+    state: AppState,
+    channel_id: String,
+    req: ChatSendReq,
 ) -> Result<Json<ChatSendResp>, UiError> {
     let channel = sanitize_identifier(&channel_id)?;
     let text = req.message.trim().to_owned();
@@ -772,13 +927,14 @@ async fn post_chat_send(
         return Err(UiError::NotFound(format!("agent `{channel}` not found")));
     }
     let _chat = state.chat_guard(&cell, &channel).await;
+    let turn = state.begin_turn(&cell, &channel);
     let history = load_chat_messages(&cell, &channel)?;
     append_chat_message(&cell, &ChatMessage::new(&channel, "user", "You", &text))?;
 
     let sent = if channel == "crew" {
-        send_to_crew(&state, &cell, &agents, &history, &text, &req).await
+        send_to_crew(&state, &turn, &agents, &history, &text, &req).await
     } else {
-        send_to_agent(&state, &cell, &agents, &channel, &history, &text, &req).await
+        send_to_agent(&state, &turn, &agents, &history, &text, &req).await
     };
     let shared_prefix_verified = match sent {
         Ok(verified) => verified,
@@ -918,13 +1074,13 @@ fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bo
 
 async fn send_to_agent(
     state: &AppState,
-    cell: &Path,
+    turn: &RunningTurn,
     agents: &[AgentProfile],
-    channel: &str,
     history: &[ChatMessage],
     text: &str,
     req: &ChatSendReq,
 ) -> Result<Option<bool>, UiError> {
+    let (cell, channel, stop) = (turn.cell(), turn.channel(), &turn.stop);
     let agent = agents
         .iter()
         .find(|a| a.id == channel)
@@ -950,11 +1106,13 @@ async fn send_to_agent(
     let budget = req.budget_usd.or(Some(agent.budget_usd));
     let mut orch = state
         .build_orchestrator(cell, agent.id.clone(), adapter, budget, read_only)
-        .await?;
+        .await?
+        .with_stop(stop.clone());
     let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
 
     let mut reply = ChatMessage::from_outcome(channel, &agent.name, &turn.outcome);
-    if plan {
+    // A stopped turn proposed nothing: it must not show up as a plan to approve.
+    if plan && reply.mode.is_empty() {
         reply.mode = "plan".to_owned();
     }
     append_chat_message(cell, &reply)?;
@@ -1064,12 +1222,13 @@ fn room_tasks(
 
 async fn send_to_crew(
     state: &AppState,
-    cell: &Path,
+    turn: &RunningTurn,
     agents: &[AgentProfile],
     history: &[ChatMessage],
     text: &str,
     req: &ChatSendReq,
 ) -> Result<Option<bool>, UiError> {
+    let (cell, stop) = (turn.cell(), &turn.stop);
     let plan = req.mode == "plan";
     let targets = room_targets(text, agents, history);
     let subtasks = room_tasks(&targets, history, text, plan);
@@ -1091,7 +1250,8 @@ async fn send_to_crew(
     let adapter = state.adapter(simulated, req.api_mode).await?;
     let mut orch = state
         .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
-        .await?;
+        .await?
+        .with_stop(stop.clone());
     // Advisors stay read-only in the team room too, and so does everyone while planning.
     let read_only: Vec<String> = targets
         .iter()
@@ -1104,7 +1264,7 @@ async fn send_to_crew(
 
     for (agent, outcome) in targets.iter().zip(&report.worker_outcomes) {
         let mut reply = ChatMessage::from_outcome("crew", &agent.name, outcome);
-        if plan {
+        if plan && reply.mode.is_empty() {
             reply.mode = "plan".to_owned();
         }
         append_chat_message(cell, &reply)?;
@@ -1114,7 +1274,7 @@ async fn send_to_crew(
     // without one, by an agent that did not answer). It costs one call however many agents
     // answered. A REVISE verdict is shown; nobody revises automatically.
     let mut review_cost_usd = 0.0;
-    if req.review && !plan {
+    if req.review && !plan && !stop.is_stopped() {
         let reviewer = agents
             .iter()
             .find(|a| a.kind == AgentKind::Advisor)
@@ -2077,6 +2237,183 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_attached_file_lands_in_uploads_under_a_plain_name() {
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let attach = |name: &str, body: Vec<u8>| {
+            client
+                .post(format!("{base}/api/files"))
+                .query(&[("name", name)])
+                .body(body)
+                .send()
+        };
+
+        // A name with folders and odd characters is reduced to its last part.
+        let saved: serde_json::Value = attach("../../evil name!.txt", b"hello".to_vec())
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved["path"], "uploads/evil_name_.txt");
+        assert_eq!(saved["bytes"], 5);
+        let uploads = dir.path().join("uploads");
+        assert_eq!(fs::read(uploads.join("evil_name_.txt")).unwrap(), b"hello");
+
+        // The same name again does not replace the first file.
+        let again: serde_json::Value = attach("evil name!.txt", b"second".to_vec())
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(again["path"], "uploads/evil_name_-2.txt");
+        assert_eq!(fs::read(uploads.join("evil_name_.txt")).unwrap(), b"hello");
+
+        // Empty, nameless and oversized files are refused, and nothing else was written.
+        assert_eq!(
+            attach("a.txt", Vec::new()).await.unwrap().status().as_u16(),
+            400
+        );
+        assert_eq!(
+            attach("...", b"x".to_vec())
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            400
+        );
+        assert_eq!(
+            attach("nul.txt", b"x".to_vec())
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            400
+        );
+        // A page on another site cannot drop a file into the folder.
+        let foreign = client
+            .post(format!("{base}/api/files"))
+            .query(&[("name", "planted.txt")])
+            .header("Origin", "http://evil.example")
+            .body("x")
+            .send()
+            .await
+            .unwrap();
+        assert!(!foreign.status().is_success());
+        let big = vec![0_u8; MAX_ATTACHMENT_BYTES + 1];
+        assert_eq!(attach("big.bin", big).await.unwrap().status().as_u16(), 413);
+        assert_eq!(fs::read_dir(&uploads).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_running_turn_and_the_chat_stays_usable() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        // Each demo answer takes a minute, so the turn is still running when Stop arrives.
+        state.set_demo_delay_ms(60_000);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = build_router(state.clone());
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let send = format!("{base}/api/chats/researcher/send");
+        let stop = format!("{base}/api/chats/researcher/stop");
+        let ask = json!({ "message": "Look around", "simulate": true });
+
+        // Nothing runs yet, so there is nothing to stop.
+        let early = client.post(&stop).send().await.unwrap();
+        assert_eq!(early.status().as_u16(), 400);
+
+        let sending = {
+            let (client, send, ask) = (client.clone(), send.clone(), ask.clone());
+            tokio::spawn(async move { post_json(&client, send, ask).await })
+        };
+        let cell = state.active_cell().await;
+        for _ in 0..500 {
+            if !state.working(&cell).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let shown: serde_json::Value = client
+            .get(format!("{base}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(shown["working"], json!(["researcher"]));
+
+        post_json(&client, stop.clone(), json!({})).await;
+        // The send request answers at once, a minute before the demo answer would arrive.
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(10), sending)
+            .await
+            .expect("the stopped turn did not end")
+            .unwrap();
+        let last = reply["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(last["sender_kind"], "agent");
+        assert_eq!(last["mode"], "stopped");
+        assert_eq!(last["text"], valence_orchestrator::STOPPED_ANSWER);
+        assert!(state.working(&cell).is_empty());
+
+        // The stop ended with its turn: it is refused now.
+        let late = client.post(&stop).send().await.unwrap();
+        assert_eq!(late.status().as_u16(), 400);
+
+        // The team room: one stop ends every agent's turn, and no second opinion runs.
+        let room = {
+            let (client, url) = (client.clone(), format!("{base}/api/chats/crew/send"));
+            let ask = json!({ "message": "@researcher @verifier look around", "simulate": true, "review": true });
+            tokio::spawn(async move { post_json(&client, url, ask).await })
+        };
+        for _ in 0..500 {
+            if !state.working(&cell).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        post_json(&client, format!("{base}/api/chats/crew/stop"), json!({})).await;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(10), room)
+            .await
+            .expect("the stopped room turn did not end")
+            .unwrap();
+        let said: Vec<(String, String)> = reply["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["sender_kind"].as_str().unwrap().to_owned(),
+                    m["mode"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let stopped = ("agent".to_owned(), "stopped".to_owned());
+        assert_eq!(
+            said.iter().filter(|m| **m == stopped).count(),
+            2,
+            "{said:?}"
+        );
+        assert!(said.iter().all(|(_, mode)| mode != "review"), "{said:?}");
+
+        // The next message in the first chat is answered.
+        state.set_demo_delay_ms(0);
+        let next = post_json(&client, send, ask).await;
+        let last = next["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["sender_kind"], "agent");
+        assert_ne!(last["mode"], "stopped");
+    }
+
+    #[tokio::test]
     async fn a_declined_plan_is_closed_and_one_note_can_be_forgotten() {
         let (base, _dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -2490,6 +2827,14 @@ mod tests {
         assert_eq!(memory.len(), 15);
         assert_eq!(chat_memory(&history[..29])[0].text, "m10");
         assert_eq!(chat_memory(&history[..30])[0].text, "m20");
+
+        // A stopped turn is replayed with the steps it had finished.
+        let mut stopped = ChatMessage::new("coordinator", "agent", "x", "Stopped by you.");
+        stopped.mode = "stopped".to_owned();
+        stopped.tool_events = vec!["fs.write a.txt ok".to_owned()];
+        let asked = ChatMessage::new("coordinator", "user", "You", "write two files");
+        let replayed = &chat_memory(&[asked, stopped])[1].text;
+        assert!(replayed.ends_with("Steps finished before the stop:\n- fs.write a.txt ok"));
 
         // A long message keeps its head and tail; the cut counts characters, not bytes.
         let long = ChatMessage::new("coordinator", "user", "x", &"\u{e4}".repeat(9_000));

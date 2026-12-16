@@ -32,6 +32,8 @@
           <span class="section-label">Team</span>
           <button type="button" class="btn-ghost" id="new-agent-btn">+ Agent</button>
         </div>
+        <label class="sr-only" for="channel-filter">Filter chats</label>
+        <input class="input roster-filter" id="channel-filter" type="search" placeholder="Filter chats" autocomplete="off" />
       </div>
 
       <nav class="roster-list" id="channel-list" aria-label="Agents"></nav>
@@ -95,6 +97,7 @@
       <footer class="composer-dock">
         <form class="composer-box" id="chat-form" novalidate>
           <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
+          <div class="attach-strip is-hidden" id="attach-strip" aria-label="Attached files"></div>
           <label class="sr-only" for="chat-input">Message</label>
           <textarea
             class="composer-textarea"
@@ -113,6 +116,8 @@
               <label class="check-chip" title="A second agent reviews the answer. If it asks for changes, the first agent revises once.">
                 <input type="checkbox" id="opt-review" /> Second opinion
               </label>
+              <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here.">Attach</button>
+              <input type="file" id="attach-input" multiple hidden />
             </div>
             <button type="button" class="mode-link" id="composer-mode-btn" title="Change in Settings">
               <span id="composer-mode-label">Demo mode</span>

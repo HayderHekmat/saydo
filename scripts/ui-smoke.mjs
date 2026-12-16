@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [chrome, base, outDir] = process.argv.slice(2);
+const [chrome, base, outDir, mode] = process.argv.slice(2);
 mkdirSync(outDir, { recursive: true });
 const port = 9333;
 const proc = spawn(chrome, [
@@ -67,7 +67,7 @@ const check = (name, ok) => {
 };
 const text = (sel) => evaluate(`document.querySelector(${JSON.stringify(sel)})?.textContent.trim()`);
 
-try {
+run: try {
   ws = new WebSocket(await connect());
   await new Promise((resolve) => ws.addEventListener("open", resolve));
   ws.addEventListener("message", (ev) => {
@@ -96,6 +96,40 @@ try {
     await sleep(250);
   }
   console.log("title:", await text("#active-channel-title"));
+
+  // Stop needs a turn that takes time: start the UI with VALENCE_DEMO_DELAY_MS=6000 and pass
+  // "stop" as the fourth argument. Only these checks run then.
+  if (mode === "stop") {
+    await evaluate(`document.getElementById("chat-input").value = "Look around this folder"`);
+    await evaluate(`document.getElementById("chat-form").requestSubmit()`);
+    await sleep(3500);
+    check(
+      "working row counts the seconds and offers Stop",
+      await evaluate(`/ \\d+ s$/.test(document.querySelector("[data-pending-text]").textContent)
+        && document.querySelector("[data-stop-turn]").textContent === "Stop"`)
+    );
+    check("room activity shows the chat working", await evaluate(`document.getElementById("activity-summary").textContent.includes("1 working")`));
+    await shot("8_working");
+    // A reload must not cut the turn off, and the reloaded page still shows it working.
+    await send("Page.reload");
+    await sleep(1500);
+    check(
+      "a reload keeps the turn and shows it working",
+      await evaluate(`Boolean(document.querySelector("[data-stop-turn]")) && document.getElementById("chat-send-btn").disabled`)
+    );
+    await click("[data-stop-turn]");
+    await sleep(300);
+    check("Stop is acknowledged at once", await evaluate(`document.querySelector("[data-stop-turn]")?.textContent === "Stopping…" || !document.querySelector("[data-pending]")`));
+    await sleep(3000);
+    check(
+      "the stopped turn leaves a note and frees the chat",
+      await evaluate(`!document.querySelector("[data-pending]")
+        && [...document.querySelectorAll(".msg-row.is-stopped .badge")].some((b) => b.textContent === "Stopped")
+        && !document.getElementById("chat-send-btn").disabled`)
+    );
+    await shot("8b_stopped");
+    break run;
+  }
 
   // Plan first, then approve from the button.
   await evaluate(`document.getElementById("opt-plan").checked = true`);
@@ -134,16 +168,17 @@ try {
     "receipt lists file hashes and exit codes",
     await evaluate(`(() => {
       const html = receiptHtml({ tool_events: ["fs.write a.txt ok"], receipts: [
-        { kind: "file", path: "a.txt", before_sha256: null, after_sha256: "abc123", ledger_seq: 7 },
+        { kind: "file", path: "a.txt", before_sha256: null, after_sha256: "abc123", ledger_seq: 7, diff: "@@ -1,0 +1,2 @@\\n+first\\n+<b>second</b>" },
         { kind: "command", command: "cargo test", exit_code: 0, ledger_seq: 9 }] });
-      return html.includes("Created a.txt") && html.includes("After SHA-256 abc123") && html.includes("exit 0") && html.includes("1 file changed");
+      return html.includes("Created a.txt") && html.includes("After SHA-256 abc123") && html.includes("exit 0") && html.includes("1 file changed")
+        && html.includes("Exact diff · 2 changed lines") && html.includes('<span class="diff-add">+first') && html.includes("+&lt;b&gt;second");
     })()`)
   );
   // The receipt of a file change on screen (the demo agent itself writes no file).
   const sampleReceipt = `receiptHtml({ tier_trajectory: ["carbon"], cost_usd: 0.0021, tool_events: ["fs.write notes/todo.md ok", "shell.exec cargo test ok"], receipts: [
-    { kind: "file", path: "notes/todo.md", before_sha256: "6e66e366f0aefb84ad8110afcd9b2245702c643c831edf8316ff048fec739d2e", after_sha256: "3da84e03a46649da87a592588cd70e204eee956ff4c1d1b75ddd108b3fe630e4", ledger_seq: 12 },
+    { kind: "file", path: "notes/todo.md", before_sha256: "6e66e366f0aefb84ad8110afcd9b2245702c643c831edf8316ff048fec739d2e", after_sha256: "3da84e03a46649da87a592588cd70e204eee956ff4c1d1b75ddd108b3fe630e4", ledger_seq: 12, diff: "@@ -1,4 +1,4 @@\\n # Todo\\n-- [ ] fix the links\\n+- [x] fix the links\\n - [ ] ship" },
     { kind: "command", command: "cargo test", exit_code: 0, ledger_seq: 14 }] })`;
-  const showSample = `(() => { const box = document.createElement("div"); box.id = "sample-receipt"; box.className = "msg-main"; box.innerHTML = ${sampleReceipt}; document.getElementById("chat-messages").append(box); box.querySelector("details").open = true; scrollChatToEnd(); })()`;
+  const showSample = `(() => { const box = document.createElement("div"); box.id = "sample-receipt"; box.className = "msg-main"; box.innerHTML = ${sampleReceipt}; document.getElementById("chat-messages").append(box); box.querySelectorAll("details").forEach((d) => (d.open = true)); scrollChatToEnd(); })()`;
   await evaluate(showSample);
   await shot("1b_receipt");
   await evaluate(`document.getElementById("sample-receipt").remove()`);
@@ -237,6 +272,54 @@ try {
   await click("#confirm-ok-btn");
   await sleep(900);
   check("clear chat empties the chat", await evaluate(`Boolean(document.querySelector(".empty-stage"))`));
+  check(
+    "an empty chat asks what to work on and Plan a goal ticks Plan first",
+    await evaluate(`(() => {
+      const hero = document.querySelector(".hero-card");
+      hero.querySelector("[data-plan-goal]").click();
+      const ticked = document.getElementById("opt-plan").checked;
+      document.getElementById("opt-plan").checked = false;
+      return hero.textContent.includes("What should Verifier work on?") && ticked;
+    })()`)
+  );
+  // Attach a file: it is copied into uploads, listed above the box and named in the message.
+  await evaluate(`attachFiles([new File(["alpha\\nbeta\\n"], "my notes.txt")])`);
+  await sleep(600);
+  check("an attached file is listed above the message box", await evaluate(`document.getElementById("attach-strip").textContent.includes("uploads/my_notes.txt")`));
+  await evaluate(`document.getElementById("chat-input").value = "Summarise the attached notes"`);
+  await evaluate(`document.getElementById("chat-form").requestSubmit()`);
+  await sleep(2500);
+  check(
+    "the message names the attached file and the list is cleared",
+    await evaluate(`document.querySelector(".msg-row.is-user .msg-body").textContent.includes("Attached in the work folder: uploads/my_notes.txt")
+      && document.getElementById("attach-strip").classList.contains("is-hidden")`)
+  );
+  check(
+    "messages are dated and offer Copy, and Edit as new refills the box",
+    await evaluate(`(() => {
+      const dated = document.querySelector(".day-sep").textContent === "Today";
+      const tools = document.querySelectorAll("[data-copy-msg]").length === document.querySelectorAll(".msg-row").length;
+      document.querySelector("[data-edit-new]").click();
+      const input = document.getElementById("chat-input");
+      const refilled = input.value.startsWith("Summarise the attached notes");
+      input.value = "";
+      return dated && tools && refilled;
+    })()`)
+  );
+  check(
+    "the sidebar shows the last message and the filter narrows the list",
+    await evaluate(`(() => {
+      const filter = document.getElementById("channel-filter");
+      const preview = document.querySelector('[data-channel="verifier"] .channel-role').textContent;
+      filter.value = "archit";
+      filter.dispatchEvent(new Event("input"));
+      const narrowed = document.querySelectorAll("#channel-list [data-channel]").length === 1;
+      filter.value = "";
+      filter.dispatchEvent(new Event("input"));
+      return preview !== "Checks the work and runs the tests" && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
+    })()`)
+  );
+  await shot("4b_attached");
   await click("#theme-toggle-btn");
 
   // A declined plan is closed and nothing waits for approval.

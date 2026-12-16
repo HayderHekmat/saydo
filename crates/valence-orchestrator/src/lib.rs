@@ -11,7 +11,7 @@ pub mod router;
 
 pub use engine::{
     ADVISOR_TOOL, AdvisorMode, ForkReport, Orchestrator, OrchestratorConfig, ReviewOutcome,
-    TaskOutcome, TaskStatus,
+    STOPPED_ANSWER, StopSignal, TaskOutcome, TaskStatus,
 };
 pub use error::OrchestratorError;
 pub use heartbeat::{
