@@ -753,9 +753,21 @@ pub fn clear_chat(cell_dir: &Path, channel_id: &str) -> Result<(), UiError> {
 /// The window starts on a multiple of ten messages, so it shifts once every ten messages
 /// instead of on every message; between shifts the replayed history is byte-identical and the
 /// provider cache keeps hitting. Consecutive messages of one side are merged so turns alternate,
-/// the window always opens with a user turn, and each turn is capped at 2,000 characters.
+/// the window always opens with a user turn, and a message longer than 8,000 characters keeps
+/// its first 6,000 and last 2,000.
 #[must_use]
 pub fn chat_memory(history: &[ChatMessage]) -> Vec<PriorTurn> {
+    memory_turns(history, false)
+}
+
+/// As `chat_memory`, for the team room: every agent message starts with `[Name]`, so agents can
+/// tell who said what. Every agent in the room is given the same turns, so they share a cache.
+#[must_use]
+pub fn room_memory(history: &[ChatMessage]) -> Vec<PriorTurn> {
+    memory_turns(history, true)
+}
+
+fn memory_turns(history: &[ChatMessage], named: bool) -> Vec<PriorTurn> {
     const BLOCK: usize = 10;
     // Head and tail of a long message are kept, with a marker between them. The cut is the
     // same every time a message is replayed, so the replayed turns stay cacheable.
@@ -780,6 +792,11 @@ pub fn chat_memory(history: &[ChatMessage]) -> Vec<PriorTurn> {
                 "{head}\n[... {} characters left out ...]\n{tail}",
                 total - HEAD_CHARS - TAIL_CHARS
             )
+        };
+        let text = if named && !from_user {
+            format!("[{}] {text}", message.sender_name)
+        } else {
+            text
         };
         match turns.last_mut() {
             Some(last) if last.from_user == from_user => {
@@ -979,6 +996,21 @@ pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> 
             };
             (needle, resp)
         })
+        // Last, so it is never the fallback: the room's second opinion.
+        .chain(std::iter::once((
+            "ANSWER UNDER REVIEW".to_owned(),
+            ModelResponse {
+                text: "APPROVE\n- The replies answer the request.".to_owned(),
+                tool_calls: Vec::new(),
+                usage: TokenUsage {
+                    input_tokens: 900,
+                    cached_input_tokens: 0,
+                    output_tokens: 20,
+                    thinking_tokens: 40,
+                },
+                model_id: ElementTier::Carbon.model_id().to_owned(),
+            },
+        )))
         .collect();
     RoutedMockAdapter { routes }
 }

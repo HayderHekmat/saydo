@@ -443,8 +443,6 @@ function updateChannelHeader() {
   pill.disabled = !agent;
   pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : "Team room");
 
-  // The team room runs agents side by side: plan and review apply to one-to-one chats only.
-  document.getElementById("composer-options").classList.toggle("is-hidden", !agent);
   document.getElementById("chat-input").placeholder = agent
     ? `Message ${agent.name}…`
     : "Message the team. Use @name to pick who answers…";
@@ -1354,12 +1352,11 @@ function wireEvents() {
       setFieldError("chat-error", "Type a message first.", "chat-input");
       return;
     }
-    const oneToOne = Boolean(agentById(state.activeChannel));
     chatInput.value = "";
     chatInput.style.height = "auto";
     sendMessage(msg, {
-      plan: oneToOne && document.getElementById("opt-plan").checked,
-      review: oneToOne && document.getElementById("opt-review").checked,
+      plan: document.getElementById("opt-plan").checked,
+      review: document.getElementById("opt-review").checked,
     });
   });
 

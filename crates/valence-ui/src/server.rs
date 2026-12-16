@@ -4,7 +4,7 @@ use crate::state::{
     SecretPublicInfo, append_chat_message, build_simulated_agent_adapter,
     build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
     clean_display_path, clear_chat, compute_prefix_frame, load_agents, load_cell_config,
-    load_chat_messages, sanitize_identifier, save_agents, save_cell_config,
+    load_chat_messages, room_memory, sanitize_identifier, save_agents, save_cell_config,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Request, State};
@@ -672,7 +672,7 @@ async fn post_chat_send(
     append_chat_message(&cell, &ChatMessage::new(&channel, "user", "You", &text))?;
 
     let sent = if channel == "crew" {
-        send_to_crew(&state, &cell, &agents, &text, &req).await
+        send_to_crew(&state, &cell, &agents, &history, &text, &req).await
     } else {
         send_to_agent(&state, &cell, &agents, &channel, &history, &text, &req).await
     };
@@ -891,17 +891,50 @@ async fn send_to_agent(
     Ok(None)
 }
 
-async fn send_to_crew(
-    state: &AppState,
-    cell: &Path,
-    agents: &[AgentProfile],
+/// Agents that answer a room message: the mentioned ones; without a mention, the agents whose
+/// plans are the last thing in the room (so "Approved" reaches the agents that planned); and
+/// otherwise the first agent.
+fn room_targets(text: &str, agents: &[AgentProfile], history: &[ChatMessage]) -> Vec<AgentProfile> {
+    let mentioned = mentioned_agents(text, agents);
+    if !mentioned.is_empty() {
+        return mentioned;
+    }
+    let planners: Vec<AgentProfile> = history
+        .iter()
+        .rev()
+        .take_while(|m| m.sender_kind == "agent" && m.mode == "plan")
+        .filter_map(|m| agents.iter().find(|a| a.name == m.sender_name))
+        .cloned()
+        .collect();
+    if planners.is_empty() {
+        agents.first().cloned().into_iter().collect()
+    } else {
+        planners.into_iter().rev().collect()
+    }
+}
+
+/// One task per room agent. All of them get the same earlier room turns (shared cache); the
+/// persona sits in the new message, after them.
+fn room_tasks(
+    targets: &[AgentProfile],
+    history: &[ChatMessage],
     text: &str,
-    req: &ChatSendReq,
-) -> Result<Option<bool>, UiError> {
-    let targets = resolve_crew_mentions(text, agents);
-    // ponytail: the room has no chat memory; each agent sees only this message. Replay
-    // `chat_memory` here if agents need to build on earlier room replies.
-    let subtasks: Vec<TaskSpec> = targets
+    plan: bool,
+) -> Vec<TaskSpec> {
+    let mut prior = room_memory(history);
+    let mut request = text.to_owned();
+    // An unanswered earlier message (failed run) folds into this request so turns alternate.
+    if prior.last().is_some_and(|turn| turn.from_user)
+        && let Some(unanswered) = prior.pop()
+    {
+        request = format!("{}\n\n{request}", unanswered.text);
+    }
+    let plan_only = if plan {
+        "\n\n[Plan mode: read-only. Look at what you need, then answer with a short numbered plan. Change nothing.]"
+    } else {
+        ""
+    };
+    targets
         .iter()
         .map(|agent| {
             let advise_only = if agent.kind == AgentKind::Advisor {
@@ -912,14 +945,30 @@ async fn send_to_crew(
             let mut spec = TaskSpec::new(
                 format!("crew-{}-{}", agent.id, Uuid::new_v4()),
                 format!(
-                    "[Agent Role: {} ({})]\n{}{advise_only}\n\nShared room request: {text}",
-                    agent.name, agent.role, agent.system_focus
+                    "[Agent Role: {name} ({})]\n{}{advise_only}\nYour earlier replies in this room are marked [{name}].\n\nShared room request: {request}{plan_only}",
+                    agent.role,
+                    agent.system_focus,
+                    name = agent.name
                 ),
             );
             spec.initial_tier = agent.default_tier;
+            spec.prior_turns.clone_from(&prior);
             spec
         })
-        .collect();
+        .collect()
+}
+
+async fn send_to_crew(
+    state: &AppState,
+    cell: &Path,
+    agents: &[AgentProfile],
+    history: &[ChatMessage],
+    text: &str,
+    req: &ChatSendReq,
+) -> Result<Option<bool>, UiError> {
+    let plan = req.mode == "plan";
+    let targets = room_targets(text, agents, history);
+    let subtasks = room_tasks(&targets, history, text, plan);
     let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
 
     let simulated = req.simulate.then(|| {
@@ -939,21 +988,69 @@ async fn send_to_crew(
     let mut orch = state
         .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
         .await?;
-    // Advisors stay read-only in the team room too.
-    let advisors: Vec<String> = targets
+    // Advisors stay read-only in the team room too, and so does everyone while planning.
+    let read_only: Vec<String> = targets
         .iter()
-        .filter(|agent| agent.kind == AgentKind::Advisor)
+        .filter(|agent| plan || agent.kind == AgentKind::Advisor)
         .map(|agent| agent.id.clone())
         .collect();
     let report = orch
-        .fork_named_workers("crew-dispatch", subtasks, &names, &advisors)
+        .fork_named_workers("crew-dispatch", subtasks, &names, &read_only)
         .await?;
 
     for (agent, outcome) in targets.iter().zip(&report.worker_outcomes) {
-        append_chat_message(
-            cell,
-            &ChatMessage::from_outcome("crew", &agent.name, outcome),
-        )?;
+        let mut reply = ChatMessage::from_outcome("crew", &agent.name, outcome);
+        if plan {
+            reply.mode = "plan".to_owned();
+        }
+        append_chat_message(cell, &reply)?;
+    }
+
+    // Second opinion in the room: one review of the whole round, by the first advisor (or,
+    // without one, by an agent that did not answer). It costs one call however many agents
+    // answered. A REVISE verdict is shown; nobody revises automatically.
+    let mut review_cost_usd = 0.0;
+    if req.review && !plan {
+        let reviewer = agents
+            .iter()
+            .find(|a| a.kind == AgentKind::Advisor)
+            .or_else(|| agents.iter().find(|a| !names.contains(&a.id)));
+        let answers: Vec<String> = targets
+            .iter()
+            .zip(&report.worker_outcomes)
+            .filter(|(_, outcome)| outcome.status == TaskStatus::Completed)
+            .map(|(agent, outcome)| format!("[{}]\n{}", agent.name, outcome.answer))
+            .collect();
+        let skipped = match reviewer {
+            None => Some("nobody is left to give one.".to_owned()),
+            Some(_) if answers.is_empty() => Some("no answer is complete.".to_owned()),
+            Some(reviewer) => {
+                let reviewed = orch
+                    .review_answer(
+                        &reviewer.id,
+                        &reviewer.system_focus,
+                        text,
+                        &answers.join("\n\n"),
+                    )
+                    .await;
+                match reviewed {
+                    Ok(review) => {
+                        let mut note =
+                            ChatMessage::new("crew", "agent", &reviewer.name, &review.notes);
+                        note.mode = "review".to_owned();
+                        note.cost_usd = Some(review.cost_usd);
+                        append_chat_message(cell, &note)?;
+                        review_cost_usd = review.cost_usd;
+                        None
+                    }
+                    Err(err) => Some(err.to_string()),
+                }
+            }
+        };
+        if let Some(reason) = skipped {
+            let note = format!("Second opinion skipped: {reason}");
+            append_chat_message(cell, &ChatMessage::new("crew", "system", "Valence", &note))?;
+        }
     }
 
     state
@@ -973,7 +1070,7 @@ async fn send_to_crew(
                 .worker_outcomes
                 .first()
                 .map_or(0.0, |o| o.total_usage.cache_hit_ratio()),
-            cost_usd: report.combined_cost_usd,
+            cost_usd: report.combined_cost_usd + review_cost_usd,
             timestamp: Utc::now(),
         })
         .await;
@@ -982,7 +1079,13 @@ async fn send_to_crew(
 
 /// Agents addressed by a room message: every `@id` or `@Name` (spaces in a name are written
 /// as `-`), `@all` for everyone, and the first agent when nobody is mentioned.
+#[cfg(test)]
 fn resolve_crew_mentions(prompt: &str, agents: &[AgentProfile]) -> Vec<AgentProfile> {
+    room_targets(prompt, agents, &[])
+}
+
+/// Agents named in a room message with `@`; empty when nobody is named.
+fn mentioned_agents(prompt: &str, agents: &[AgentProfile]) -> Vec<AgentProfile> {
     let mentions: Vec<String> = prompt
         .split_whitespace()
         .filter_map(|word| word.strip_prefix('@'))
@@ -994,18 +1097,14 @@ fn resolve_crew_mentions(prompt: &str, agents: &[AgentProfile]) -> Vec<AgentProf
     if mentions.iter().any(|m| m == "all" || m == "everyone") {
         return agents.to_vec();
     }
-    let matched: Vec<AgentProfile> = agents
+    agents
         .iter()
         .filter(|a| {
             let name = a.name.to_lowercase().replace(' ', "-");
             mentions.iter().any(|m| *m == a.id || *m == name)
         })
         .cloned()
-        .collect();
-    if matched.is_empty() {
-        return agents.first().cloned().into_iter().collect();
-    }
-    matched
+        .collect()
 }
 
 async fn get_viz(State(state): State<AppState>) -> Result<Json<VisualizationSnapshot>, UiError> {
@@ -1858,6 +1957,101 @@ mod tests {
         assert!(is_loopback_host("[::1]:7878"));
         assert!(!is_loopback_host("0.0.0.0"));
         assert!(!is_loopback_host("127.0.0.1.evil.example"));
+    }
+
+    #[tokio::test]
+    async fn the_team_room_remembers_plans_and_gives_one_second_opinion() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let url = format!("{base}/api/chats/crew/send");
+        let senders = |reply: &serde_json::Value| -> Vec<(String, String)> {
+            reply["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    let field = |key: &str| m[key].as_str().unwrap_or_default().to_owned();
+                    (field("sender_name"), field("mode"))
+                })
+                .collect()
+        };
+        let pair = |name: &str, mode: &str| (name.to_owned(), mode.to_owned());
+
+        let planned = post_json(
+            &client,
+            url.clone(),
+            json!({ "message": "@verifier @researcher check the build", "simulate": true, "mode": "plan" }),
+        )
+        .await;
+        assert_eq!(
+            senders(&planned),
+            [
+                pair("You", ""),
+                pair("Researcher", "plan"),
+                pair("Verifier", "plan")
+            ]
+        );
+
+        // Approving names nobody: it goes to the two agents that planned, and one advisor
+        // review covers the round.
+        let done = post_json(
+            &client,
+            url,
+            json!({ "message": "Approved. Carry out the plan.", "simulate": true, "review": true }),
+        )
+        .await;
+        assert_eq!(
+            senders(&done)[3..],
+            [
+                pair("You", ""),
+                pair("Researcher", ""),
+                pair("Verifier", ""),
+                pair("Advisor", "review")
+            ]
+        );
+        let review = &done["messages"][6]["text"];
+        assert!(review.as_str().unwrap().starts_with("APPROVE"), "{review}");
+    }
+
+    #[test]
+    fn room_agents_share_named_memory_and_get_their_persona_after_it() {
+        let agents = crate::state::default_agents();
+        let said = |kind: &str, name: &str, text: &str| ChatMessage::new("crew", kind, name, text);
+        let history = [
+            said("user", "You", "@verifier @researcher look at the tests"),
+            said("agent", "Researcher", "Two tests are slow."),
+            said("agent", "Verifier", "One test fails."),
+            said(
+                "system",
+                "Valence",
+                "Second opinion skipped: nobody is left to give one.",
+            ),
+        ];
+        let targets = room_targets("@verifier fix it", &agents, &history);
+        assert_eq!(targets[0].id, "verifier");
+        let both: Vec<AgentProfile> = agents[1..3].to_vec();
+        let tasks = room_tasks(&both, &history, "fix it", true);
+
+        assert_eq!(tasks[0].prior_turns, tasks[1].prior_turns);
+        assert_eq!(tasks[0].prior_turns.len(), 2);
+        assert_eq!(
+            tasks[0].prior_turns[1].text,
+            "[Researcher] Two tests are slow.\n\n[Verifier] One test fails."
+        );
+        for (task, agent) in tasks.iter().zip(&both) {
+            assert!(
+                task.prompt
+                    .starts_with(&format!("[Agent Role: {}", agent.name))
+            );
+            assert!(task.prompt.contains(&format!("marked [{}]", agent.name)));
+            assert!(task.prompt.contains("Shared room request: fix it"));
+            assert!(task.prompt.ends_with("Change nothing.]"));
+        }
+        // One-to-one memory stays unnamed.
+        assert_eq!(
+            chat_memory(&history)[1].text,
+            "Two tests are slow.\n\nOne test fails."
+        );
     }
 
     #[tokio::test]
