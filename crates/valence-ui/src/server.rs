@@ -7,7 +7,7 @@ use crate::state::{
     load_chat_messages, room_memory, sanitize_identifier, save_agents, save_cell_config,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
-use axum::extract::{Path as AxumPath, Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -246,16 +246,15 @@ async fn guard_access(State(access): State<Access>, request: Request, next: Next
                     .filter_map(|pair| pair.trim().split_once('='))
                     .find_map(|(name, value)| (name == TOKEN_COOKIE).then_some(value))
             });
-            let query = request.uri().query().and_then(|query| {
-                query
-                    .split('&')
-                    .filter_map(|pair| pair.split_once('='))
-                    .find_map(|(name, value)| (name == "token").then_some(value))
-            });
+            // Decoded, so a token with `+`, `/` or `=` typed into the login form still matches.
+            let query =
+                Query::<std::collections::HashMap<String, String>>::try_from_uri(request.uri())
+                    .ok()
+                    .and_then(|Query(mut pairs)| pairs.remove("token"));
             let valid = |given: Option<&str>| given.is_some_and(|t| same_token(t, expected));
             if valid(bearer) || valid(cookie) {
                 Gate::Pass
-            } else if request.method() == Method::GET && valid(query) {
+            } else if request.method() == Method::GET && valid(query.as_deref()) {
                 Gate::SetCookie(request.uri().path().to_owned())
             } else {
                 Gate::Login
@@ -481,6 +480,9 @@ async fn post_config(
         // Only the built-in preset can be switched from the API; any other server command has
         // to be written into `valence.json` by the operator.
         config.mcp_servers.retain(|s| s.name != CODE_GRAPH_SERVER);
+        if !enable {
+            config.code_graph_project = None;
+        }
         if enable {
             let preset = codebase_memory_preset().ok_or_else(|| {
                 UiError::BadRequest(
@@ -504,9 +506,9 @@ async fn post_config(
     Ok(Json(build_state_response(&state).await?))
 }
 
-/// Indexes `cell` in the code graph in the background, so agents (read-only ones too) can
-/// query it at once under the project name in the `mcp` tool description. The outcome shows on
-/// the settings page.
+/// Indexes `cell` in the code graph in the background and stores the project name the server
+/// reports in the Cell config, so agents (read-only ones too) find it in the `mcp` tool
+/// description. The outcome shows on the settings page.
 async fn start_code_graph_index(state: &AppState, cell: &Path, server: McpServerConfig) {
     state
         .set_code_graph_status(cell, "Indexing this folder…")
@@ -514,7 +516,18 @@ async fn start_code_graph_index(state: &AppState, cell: &Path, server: McpServer
     let (state, cell) = (state.clone(), cell.to_path_buf());
     tokio::spawn(async move {
         let status = match index_code_graph(&server, &cell).await {
-            Ok(project) => format!("Indexed as {project}."),
+            Ok(project) => {
+                // ponytail: read-modify-write without a lock; a settings save in the same
+                // instant can drop the name, and "Index this folder again" brings it back.
+                let saved = load_cell_config(&cell).and_then(|mut config| {
+                    config.code_graph_project = Some(project.clone());
+                    save_cell_config(&cell, &config)
+                });
+                match saved {
+                    Ok(()) => format!("Indexed as {project}."),
+                    Err(err) => format!("Indexed as {project}, but the name was not saved: {err}"),
+                }
+            }
             Err(reason) => format!("Indexing failed: {reason}"),
         };
         state.set_code_graph_status(&cell, status).await;
@@ -665,10 +678,12 @@ async fn delete_chat(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
 ) -> Result<Json<Vec<ChatMessage>>, UiError> {
+    // The same spelling as a running send uses, so both wait on one lock.
+    let channel = sanitize_identifier(&channel_id)?;
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
-    let _chat = state.chat_guard(&cell, &channel_id).await;
-    clear_chat(&cell, &channel_id)?;
+    let _chat = state.chat_guard(&cell, &channel).await;
+    clear_chat(&cell, &channel)?;
     Ok(Json(Vec::new()))
 }
 
@@ -709,12 +724,13 @@ async fn post_chat_send(
     // the run to another folder.
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
-    let _chat = state.chat_guard(&cell, &channel).await;
     let agents = load_agents(&cell)?;
-    // Resolve the channel before anything is written, so a bad channel leaves no file behind.
+    // Resolve the channel before anything is written or locked, so a bad channel leaves no
+    // file and no lock behind.
     if channel != "crew" && !agents.iter().any(|a| a.id == channel) {
         return Err(UiError::NotFound(format!("agent `{channel}` not found")));
     }
+    let _chat = state.chat_guard(&cell, &channel).await;
     let history = load_chat_messages(&cell, &channel)?;
     append_chat_message(&cell, &ChatMessage::new(&channel, "user", "You", &text))?;
 
@@ -2110,7 +2126,8 @@ mod tests {
 
     #[tokio::test]
     async fn remote_access_needs_a_listed_host_and_the_login_token() {
-        let token = "correct-horse-battery-staple";
+        // With characters a login form encodes: the address carries them percent-encoded.
+        let token = "correct+horse/battery=staple";
         let access = remote_access(
             "0.0.0.0",
             Some("1"),
@@ -2161,7 +2178,7 @@ mod tests {
         let bearer = get("/api/state", "box.example").bearer_auth(token);
         assert_eq!(status(bearer.send().await.unwrap()), 200);
         // `?token=` logs in: the cookie takes over and the token leaves the address.
-        let login = get(&format!("/?token={token}"), "box.example")
+        let login = get("/?token=correct%2Bhorse%2Fbattery%3Dstaple", "box.example")
             .send()
             .await
             .unwrap();

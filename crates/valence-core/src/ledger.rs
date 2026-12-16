@@ -285,9 +285,11 @@ impl EventLedger {
 
         if let Some(path) = &self.path {
             let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-            let line = serde_json::to_string(&entry)?;
-            writeln!(file, "{line}")?;
-            self.synced_len += line.len() as u64 + 1;
+            // One write for the record and its line end: a half-written record is then a
+            // torn tail, never two records on one line.
+            let line = serde_json::to_string(&entry)? + "\n";
+            file.write_all(line.as_bytes())?;
+            self.synced_len += line.len() as u64;
         }
 
         self.entries.push(entry.clone());
@@ -357,15 +359,42 @@ impl EventLedger {
             fs::create_dir_all(parent)?;
         }
 
-        let mut trajectories: Vec<Vec<ShareGptTurn>> = Vec::new();
-        let mut current: Vec<ShareGptTurn> = Vec::new();
+        // Runs overlap in the ledger, so an entry is sorted into its task by `parent_seq` (the
+        // seq of the task's `TaskStarted`). An entry without a known parent joins the task
+        // that started last and is still open.
+        struct Task {
+            started_at: Option<u64>,
+            open: bool,
+            turns: Vec<ShareGptTurn>,
+        }
+        let mut tasks: Vec<Task> = Vec::new();
 
         for entry in &self.entries {
+            if matches!(entry.kind, EventKind::TaskStarted) {
+                tasks.push(Task {
+                    started_at: Some(entry.seq),
+                    open: true,
+                    turns: Vec::new(),
+                });
+            }
+            let own = tasks.iter().rposition(|task| {
+                task.started_at.is_some()
+                    && (task.started_at == entry.parent_seq || task.started_at == Some(entry.seq))
+            });
+            let at = own
+                .or_else(|| tasks.iter().rposition(|task| task.open))
+                .unwrap_or_else(|| {
+                    tasks.push(Task {
+                        started_at: None,
+                        open: true,
+                        turns: Vec::new(),
+                    });
+                    tasks.len() - 1
+                });
+            let task = &mut tasks[at];
+            let current = &mut task.turns;
             match entry.kind {
                 EventKind::TaskStarted => {
-                    if !current.is_empty() {
-                        trajectories.push(std::mem::take(&mut current));
-                    }
                     if let Some(prompt) = entry.payload.get("prompt").and_then(|v| v.as_str()) {
                         current.push(ShareGptTurn {
                             from: "human".to_owned(),
@@ -418,16 +447,16 @@ impl EventLedger {
                             value: answer.to_owned(),
                         });
                     }
-                    if !current.is_empty() {
-                        trajectories.push(std::mem::take(&mut current));
-                    }
+                    task.open = false;
                 }
                 _ => {}
             }
         }
-        if !current.is_empty() {
-            trajectories.push(current);
-        }
+        let trajectories: Vec<Vec<ShareGptTurn>> = tasks
+            .into_iter()
+            .map(|task| task.turns)
+            .filter(|turns| !turns.is_empty())
+            .collect();
 
         let mut file = File::create(out_ref)?;
         for convo in &trajectories {
@@ -661,5 +690,38 @@ mod tests {
         ledger.export_sharegpt(&out_path).unwrap();
         let exported = fs::read_to_string(&out_path).unwrap();
         assert!(!exported.contains("tool_call"), "{exported}");
+    }
+
+    #[test]
+    fn sharegpt_export_keeps_overlapping_tasks_apart() {
+        let dir = tempdir().unwrap();
+        let out_path = dir.path().join("sharegpt.jsonl");
+        let mut ledger = EventLedger::in_memory();
+        let mut add =
+            |parent, kind, payload| ledger.append("c", parent, kind, payload).unwrap().seq;
+        let a = add(None, EventKind::TaskStarted, json!({"prompt": "ask A"}));
+        let b = add(None, EventKind::TaskStarted, json!({"prompt": "ask B"}));
+        add(
+            Some(a),
+            EventKind::ModelCalled,
+            json!({"text": "thinking about A"}),
+        );
+        add(
+            Some(b),
+            EventKind::TaskCompleted,
+            json!({"answer": "B done"}),
+        );
+        add(
+            Some(a),
+            EventKind::TaskCompleted,
+            json!({"answer": "A done"}),
+        );
+
+        assert_eq!(ledger.export_sharegpt(&out_path).unwrap(), 2);
+        let exported = fs::read_to_string(&out_path).unwrap();
+        let lines: Vec<&str> = exported.lines().collect();
+        assert!(lines[0].contains("ask A") && lines[0].contains("thinking about A"));
+        assert!(lines[0].contains("A done") && !lines[0].contains("B done"));
+        assert!(lines[1].contains("ask B") && lines[1].contains("B done"));
     }
 }

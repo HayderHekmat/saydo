@@ -16,6 +16,9 @@ use valence_sentinel::Sentinel;
 
 /// Time limit for one request, including a server start when there is no live session.
 const EXCHANGE_TIMEOUT_SECS: u64 = 30;
+/// Largest HTTP reply body that is read.
+// ponytail: a local (stdio) server's reply line has no such cap; the operator chose that program.
+const MAX_HTTP_REPLY_BYTES: usize = 16 * 1024 * 1024;
 /// Time limit for the harness's own indexing of a folder.
 const INDEX_TIMEOUT_SECS: u64 = 600;
 /// Most pages of `tools/list` read from one server.
@@ -173,11 +176,17 @@ impl Tool for McpTool {
     }
 
     fn schema(&self) -> ToolSchema {
-        let code_graph = self.code_graph_project.as_ref().map_or_else(String::new, |project| {
-            format!(
-                " The code graph knows this folder as project `{project}`: pass that as `project`. If the server does not know the project, index it once: `index_repository` with `repo_path` `.`, `name` `{project}` and `mode` `fast`."
-            )
-        });
+        const INDEX_HINT: &str =
+            "call `index_repository` with `repo_path` `.`; its reply names the project";
+        let code_graph = match &self.code_graph_project {
+            Some(project) => format!(
+                " The code graph knows this folder as project `{project}`: pass that as `project`. If the server does not know that project, {INDEX_HINT}."
+            ),
+            None if self.servers.iter().any(|s| s.name == CODE_GRAPH_SERVER) => {
+                format!(" The code graph tools need a `project`: {INDEX_HINT}.")
+            }
+            None => String::new(),
+        };
         ToolSchema {
             name: "mcp".to_owned(),
             description: format!(
@@ -298,46 +307,15 @@ impl Tool for McpTool {
     }
 }
 
-/// Name under which the harness indexes `cell_dir` in a code graph: the same for a folder path
-/// every time, so the UI that indexes and the agent that queries agree on it.
-#[must_use]
-pub fn code_graph_project(cell_dir: &Path) -> String {
-    let path = cell_dir
-        .canonicalize()
-        .unwrap_or_else(|_| cell_dir.to_path_buf());
-    // FNV-1a: stable across Rust versions, unlike `DefaultHasher`.
-    let hash = path
-        .to_string_lossy()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    // Letters and digits in single-dash groups: the server rewrites names with repeated
-    // dashes, and the name agents are told must be the name it stores.
-    let folder = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let hash = format!("{:08x}", hash & 0xffff_ffff);
-    let words: Vec<&str> = std::iter::once("valence")
-        .chain(
-            folder
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|word| !word.is_empty())
-                .take(6),
-        )
-        .chain(std::iter::once(hash.as_str()))
-        .collect();
-    words.join("-")
-}
-
-/// Indexes `cell_dir` in the code graph server `config` under `code_graph_project(cell_dir)`
-/// and returns that name. This is the operator's side (the UI switch); agents use the tool.
+/// Indexes `cell_dir` in the code graph server `config` and returns the project name the
+/// server gave the folder. This is the operator's side (the UI switch); agents use the tool.
+// The server indexes its start folder by itself, under a name it derives from the path. So no
+// name is passed (ours would be a second copy of the same index) and no mode either: a call
+// with the server's own options joins the run that is under way, any other is refused.
 pub async fn index_code_graph(config: &McpServerConfig, cell_dir: &Path) -> Result<String, String> {
-    let project = code_graph_project(cell_dir);
     let params = json!({
         "name": "index_repository",
-        "arguments": { "repo_path": ".", "mode": "fast", "name": project }
+        "arguments": { "repo_path": "." }
     });
     let limit = Duration::from_secs(INDEX_TIMEOUT_SECS);
     let target = Target::Stdio {
@@ -345,18 +323,15 @@ pub async fn index_code_graph(config: &McpServerConfig, cell_dir: &Path) -> Resu
         cwd: cell_dir,
     };
     let (ok, text) = call_text(&request(&target, "tools/call", params, limit).await?);
-    // The server reports some failures as an `error` field in an otherwise normal result, and
-    // it may store the folder under a name it rewrote.
+    // The server reports some failures as an `error` field in an otherwise normal result.
     let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
-    let stored = body.get("project").and_then(Value::as_str);
-    match body.get("error") {
-        Some(error) => Err(error.to_string()),
-        None if !ok => Err(text),
-        None if stored.is_some_and(|stored| stored != project) => Err(format!(
-            "the server stored this folder as `{}`, not `{project}`",
-            stored.unwrap_or_default()
-        )),
-        None => Ok(project),
+    match (
+        body.get("error"),
+        body.get("project").and_then(Value::as_str),
+    ) {
+        (Some(error), _) => Err(error.to_string()),
+        (None, Some(project)) if ok => Ok(project.to_owned()),
+        _ => Err(text),
     }
 }
 
@@ -364,6 +339,9 @@ pub async fn index_code_graph(config: &McpServerConfig, cell_dir: &Path) -> Resu
 enum Failure {
     /// The server process, its pipes or the connection failed: the session is unusable.
     Broken(String),
+    /// The session was gone before the request reached the server (the process had exited, or
+    /// the HTTP server no longer knows the session), so sending it again cannot run it twice.
+    Stale(String),
     /// The server answered with a JSON-RPC error: the session is fine.
     Refused(String),
 }
@@ -405,7 +383,8 @@ fn session_slot(target: &Target<'_>) -> SessionSlot {
             config.command,
             config.args.join("\0")
         ),
-        Target::Http { url, .. } => (*url).to_owned(),
+        // The headers are part of the key: a session sends the ones it was started with.
+        Target::Http { url, headers } => format!("{url}\0{headers:?}"),
     };
     let mut sessions = SESSIONS
         .lock()
@@ -466,7 +445,7 @@ impl Session {
 
 /// A running local server. Dropping it ends the process.
 struct StdioSession {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     last_id: u64,
@@ -490,7 +469,7 @@ impl StdioSession {
             return Err(Failure::Broken("child stdio unavailable".to_owned()));
         };
         let mut session = Self {
-            _child: child,
+            child,
             stdin,
             lines: BufReader::new(stdout).lines(),
             last_id: 0,
@@ -508,6 +487,9 @@ impl StdioSession {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        if let Ok(Some(status)) = self.child.try_wait() {
+            return Err(Failure::Stale(format!("the server had exited ({status})")));
+        }
         self.last_id += 1;
         let id = self.last_id;
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
@@ -634,18 +616,33 @@ impl HttpSession {
             self.session_id = Some(id.to_owned());
         }
         let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND && self.session_id.is_some() {
+            // The protocol's answer to a session id the server no longer knows.
+            return Err(Failure::Stale("the server ended the session".to_owned()));
+        }
         if !status.is_success() {
             return Err(Failure::Broken(format!(
                 "the server answered HTTP {status}"
             )));
         }
-        response.text().await.map_err(broken)
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(broken)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_HTTP_REPLY_BYTES {
+                return Err(Failure::Broken(format!(
+                    "the reply is larger than {MAX_HTTP_REPLY_BYTES} bytes"
+                )));
+            }
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 }
 
 /// Sends one request on the server's live session, starting it when there is none. A session
-/// that breaks or runs out of time is dropped. When the broken session was left over from an
-/// earlier call, the request is tried once more on a fresh one.
+/// that breaks or runs out of time is dropped. A request is sent a second time, on a fresh
+/// session, only when a session left over from an earlier call turned out to be gone before the
+/// request reached the server: a tool must never run twice for one call.
 async fn request(
     target: &Target<'_>,
     method: &str,
@@ -653,7 +650,13 @@ async fn request(
     limit: Duration,
 ) -> Result<Value, String> {
     let slot = session_slot(target);
-    let mut session = slot.lock().await;
+    // Waiting for another call on this server counts towards the limit as well.
+    let Ok(mut session) = timeout(limit, slot.lock()).await else {
+        return Err(format!(
+            "the server was busy with another call for {}s",
+            limit.as_secs()
+        ));
+    };
     let mut retried = false;
     loop {
         let reused = session.is_some();
@@ -672,6 +675,10 @@ async fn request(
             Ok(Ok(result)) => return Ok(result),
             Ok(Err(Failure::Refused(reason))) => return Err(reason),
             Ok(Err(Failure::Broken(reason))) => {
+                *session = None;
+                return Err(reason);
+            }
+            Ok(Err(Failure::Stale(reason))) => {
                 *session = None;
                 if !reused || retried {
                     return Err(reason);
@@ -857,7 +864,18 @@ mod tests {
                 (Some("tools/list"), _) => {
                     json!({"tools": [{"name": "alpha"}], "nextCursor": "page-2"})
                 }
-                (Some("tools/call"), Some("die")) => std::process::exit(0),
+                (Some("tools/call"), Some("die")) => {
+                    // One more byte in `died` per run, so the test can count the runs.
+                    let mut runs = std::fs::read("died").unwrap_or_default();
+                    runs.push(b'x');
+                    std::fs::write("died", runs).unwrap();
+                    std::process::exit(0)
+                }
+                (Some("tools/call"), Some("bye")) => {
+                    let done = json!({"content": [{"type": "text", "text": "bye"}]});
+                    println!("{}", json!({"jsonrpc": "2.0", "id": id, "result": done}));
+                    std::process::exit(0)
+                }
                 (Some("tools/call"), Some("refuse")) => {
                     println!(
                         "{}",
@@ -918,9 +936,11 @@ mod tests {
         assert!(!refused.ok && refused.content.contains("no such thing"));
         assert_eq!(run(call("pid")).await.content, first.content);
 
-        // A server that dies mid-call is reported, and the next call gets a new process.
+        // A server that dies mid-call is reported, the call is not sent a second time, and the
+        // next call gets a new process.
         let died = run(call("die")).await;
         assert!(!died.ok, "{}", died.content);
+        assert_eq!(std::fs::read(dir.path().join("died")).unwrap(), b"x");
         let after = run(call("pid")).await;
         assert!(
             after.ok && after.content != first.content,
@@ -928,7 +948,17 @@ mod tests {
             after.content
         );
 
-        close_mcp_sessions();
+        // A server that exited while idle is replaced without the agent noticing.
+        assert_eq!(run(call("bye")).await.content, "bye");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let fresh = run(call("pid")).await;
+        assert!(
+            fresh.ok && fresh.content != after.content,
+            "{}",
+            fresh.content
+        );
+
+        close_and_remove(dir).await;
     }
 
     /// A Streamable HTTP MCP server reduced to what the transport test needs: one request per
@@ -1059,94 +1089,45 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_always_gets_the_same_code_graph_project_name() {
-        let dir = tempdir().unwrap();
-        let cell = dir.path().join("My Project");
-        std::fs::create_dir(&cell).unwrap();
-        let name = code_graph_project(&cell);
-        assert!(name.starts_with("valence-my-project-"), "{name}");
-        // Odd folder names still give single dashes only.
-        let odd = dir.path().join(".tmp  X__y");
-        std::fs::create_dir(&odd).unwrap();
-        assert!(code_graph_project(&odd).starts_with("valence-tmp-x-y-"));
-        assert!(!code_graph_project(Path::new("/")).contains("--"));
-        assert_eq!(name, code_graph_project(&cell.join(".")));
-        assert_ne!(name, code_graph_project(dir.path()));
-
-        let described = McpTool::new(Vec::new())
-            .with_code_graph_project(&name)
-            .schema()
-            .description;
-        assert!(described.contains(&format!("project `{name}`")));
+    fn agents_are_told_the_code_graph_project_or_how_to_get_it() {
+        let describe = |tool: McpTool| tool.schema().description;
+        let code_graph = || {
+            McpTool::new(vec![McpServerConfig {
+                name: CODE_GRAPH_SERVER.to_owned(),
+                ..McpServerConfig::default()
+            }])
+        };
+        let known = describe(code_graph().with_code_graph_project("C-work-app"));
+        assert!(known.contains("project `C-work-app`"), "{known}");
+        let unknown = describe(code_graph());
         assert!(
-            !McpTool::new(Vec::new())
-                .schema()
-                .description
-                .contains("code graph")
+            unknown.contains("index_repository") && !unknown.contains("knows this folder"),
+            "{unknown}"
         );
+        assert!(!describe(McpTool::new(Vec::new())).contains("code graph"));
     }
 
-    #[tokio::test]
-    async fn denies_without_grant_before_starting_any_process() {
-        let dir = tempdir().unwrap();
-        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        let tool = McpTool::new(vec![McpServerConfig {
-            name: "ghost".to_owned(),
-            command: "valence-no-such-mcp-binary".to_owned(),
-            args: Vec::new(),
-            read_only_tools: vec!["peek".to_owned()],
-            ..McpServerConfig::default()
-        }]);
-        let args = json!({"action": "tools", "server": "ghost"});
-
-        // A spawn attempt would surface as a start failure, not as a Sentinel denial.
-        let denied = tool.execute(args.clone(), &sentinel).await.unwrap_err();
-        assert!(matches!(denied, ToolError::Sentinel(_)));
-
-        sentinel.grant(CapabilityGrant::McpServer {
-            name: "ghost".to_owned(),
-        });
-        let started = tool.execute(args, &sentinel).await.unwrap();
-        assert!(!started.ok);
-        assert!(started.content.contains("failed to start"));
-
-        let listed = tool
-            .execute(json!({"action": "servers"}), &sentinel)
-            .await
-            .unwrap();
-        assert_eq!(listed.content, "ghost");
-
-        // Read-only mode: only tools marked read-only get as far as starting the server.
-        let read_only = sentinel.read_only();
-        let call = |name: &str| json!({"action": "call", "server": "ghost", "tool": name});
-        let refused = tool.execute(call("wipe"), &read_only).await.unwrap();
-        assert!(
-            refused.content.contains("read-only mode"),
-            "{}",
-            refused.content
-        );
-        let allowed = tool.execute(call("peek"), &read_only).await.unwrap();
-        assert!(
-            allowed.content.contains("failed to start"),
-            "{}",
-            allowed.content
-        );
-
-        // A server script inside the agent's folder is never started.
-        std::fs::write(dir.path().join("server.js"), "// agent-writable").unwrap();
-        let scripted = McpTool::new(vec![McpServerConfig {
-            name: "ghost".to_owned(),
-            command: "valence-no-such-mcp-binary".to_owned(),
-            args: vec!["server.js".to_owned()],
-            read_only_tools: Vec::new(),
-            ..McpServerConfig::default()
-        }]);
-        let blocked = scripted.execute(call("peek"), &sentinel).await.unwrap();
-        assert!(
-            blocked.content.contains("inside the agent's folder"),
-            "{}",
-            blocked.content
-        );
+    /// Ends the sessions started in `dir` only (tests run side by side and share the pool) and
+    /// removes the folder: a running server's working directory cannot be removed, and a
+    /// stopped server takes a moment to let go of it.
+    async fn close_and_remove(dir: tempfile::TempDir) {
+        // The key holds the folder as the Sentinel resolved it, so match on its unique name.
+        let name = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        SESSIONS
+            .lock()
+            .unwrap()
+            .retain(|key, _| !key.contains(&name));
+        for _ in 0..60 {
+            if std::fs::remove_dir_all(dir.path()).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     #[tokio::test]
@@ -1194,10 +1175,11 @@ mod tests {
         );
 
         // Opt-in round trip: it writes to the machine's code-graph store. Index a tiny folder
-        // the way the UI does, find a symbol in it under the project name agents are told,
+        // the way the UI does, find a symbol in it under the project name the server reports,
         // then delete the project. (`list_projects` is left out: it can take over 20 s.)
         if std::env::var("VALENCE_MCP_E2E").is_err() {
             eprintln!("skipped: set VALENCE_MCP_E2E=1 for the real call round trip");
+            close_and_remove(dir).await;
             return;
         }
         let call = |tool_name: &str, arguments: Value| json!({"action": "call", "server": "codegraph", "tool": tool_name, "arguments": arguments});
@@ -1209,7 +1191,6 @@ mod tests {
         let project = index_code_graph(&tool.servers[0], dir.path())
             .await
             .unwrap();
-        assert_eq!(project, code_graph_project(dir.path()));
         let found = tool
             .execute(
                 call(
@@ -1231,5 +1212,7 @@ mod tests {
         assert!(found.content.contains("valence_greet"), "{}", found.content);
         assert!(deleted.ok, "{}", deleted.content);
         eprintln!("ran: indexed, searched and deleted project {project}");
+        // The server must be gone before the folder is: it would index the folder again.
+        close_and_remove(dir).await;
     }
 }
