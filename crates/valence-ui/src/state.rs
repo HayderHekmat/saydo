@@ -15,7 +15,9 @@ use valence_gemini::{
     Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture,
     ModelRequest, ModelResponse, PrefixFrame, ToolCall,
 };
-use valence_orchestrator::{AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome};
+use valence_orchestrator::{
+    AdvisorMode, Orchestrator, OrchestratorConfig, StopSignal, TaskOutcome, TaskStatus,
+};
 use valence_sentinel::{CapabilityGrant, Sentinel};
 use valence_tools::{CODE_GRAPH_SERVER, McpServerConfig, McpTool, SkillTool, ToolRegistry};
 
@@ -183,6 +185,12 @@ impl ChatMessage {
             receipts: outcome.receipts.clone(),
             saved_prompt_chars: outcome.saved_prompt_chars,
             advisor_calls: outcome.advisor_calls,
+            // A stopped turn is never a plan or an answer; the UI shows it as a note.
+            mode: if outcome.status == TaskStatus::Stopped {
+                "stopped".to_owned()
+            } else {
+                String::new()
+            },
             ..Self::new(channel_id, "agent", sender_name, &outcome.answer)
         }
     }
@@ -260,6 +268,44 @@ pub struct AppState {
     inner: Arc<RwLock<RuntimeState>>,
     // ponytail: one entry per Cell and chat ever used; never pruned.
     locks: Arc<std::sync::Mutex<HashMap<PathBuf, CellLocks>>>,
+    /// The chat turns running now, by Cell and chat, each with the signal that stops it.
+    turns: Arc<std::sync::Mutex<HashMap<(PathBuf, String), StopSignal>>>,
+    /// Pause before each simulated answer, in milliseconds (`VALENCE_DEMO_DELAY_MS`). It lets
+    /// a demo run take time like a real one, for example to try Stop offline.
+    demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// One running chat turn. While it lives the chat counts as working and can be stopped;
+/// dropping it ends both, on every way out of the turn.
+#[derive(Debug)]
+pub struct RunningTurn {
+    turns: Arc<std::sync::Mutex<HashMap<(PathBuf, String), StopSignal>>>,
+    key: (PathBuf, String),
+    /// Fires when a person stops this turn.
+    pub stop: StopSignal,
+}
+
+impl RunningTurn {
+    /// The Cell the turn runs in.
+    #[must_use]
+    pub fn cell(&self) -> &Path {
+        &self.key.0
+    }
+
+    /// The chat the turn belongs to.
+    #[must_use]
+    pub fn channel(&self) -> &str {
+        &self.key.1
+    }
+}
+
+impl Drop for RunningTurn {
+    fn drop(&mut self) {
+        self.turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -282,6 +328,8 @@ pub enum AnyAdapter {
     Scripted(MockScriptedAdapter),
     /// Keyword-routed simulation for parallel workers.
     Routed(RoutedMockAdapter),
+    /// A simulation that waits before each answer.
+    Slow(std::time::Duration, Box<AnyAdapter>),
 }
 
 impl ModelAdapter for AnyAdapter {
@@ -290,6 +338,10 @@ impl ModelAdapter for AnyAdapter {
             Self::Live(adapter) => adapter.generate(request),
             Self::Scripted(adapter) => adapter.generate(request),
             Self::Routed(adapter) => adapter.generate(request),
+            Self::Slow(delay, adapter) => Box::pin(async move {
+                tokio::time::sleep(*delay).await;
+                adapter.generate(request).await
+            }),
         }
     }
 }
@@ -315,7 +367,61 @@ impl AppState {
                 code_graph_status: HashMap::new(),
             })),
             locks: Arc::default(),
+            turns: Arc::default(),
+            demo_delay_ms: Arc::new(
+                std::env::var("VALENCE_DEMO_DELAY_MS")
+                    .ok()
+                    .and_then(|ms| ms.trim().parse().ok())
+                    .unwrap_or(0)
+                    .into(),
+            ),
         })
+    }
+
+    /// Sets the pause before each simulated answer.
+    pub fn set_demo_delay_ms(&self, ms: u64) {
+        self.demo_delay_ms
+            .store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn turns(&self) -> std::sync::MutexGuard<'_, HashMap<(PathBuf, String), StopSignal>> {
+        self.turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Marks the turn of `channel` as running. Call it while holding the chat's guard, so a
+    /// chat has one running turn at most and a stop can only reach the turn it was meant for.
+    #[must_use]
+    pub fn begin_turn(&self, cell: &Path, channel: &str) -> RunningTurn {
+        let key = (cell.to_path_buf(), channel.to_owned());
+        let stop = StopSignal::default();
+        self.turns().insert(key.clone(), stop.clone());
+        RunningTurn {
+            turns: Arc::clone(&self.turns),
+            key,
+            stop,
+        }
+    }
+
+    /// Asks the turn running in `channel` to stop. False when nothing runs there.
+    #[must_use]
+    pub fn stop_turn(&self, cell: &Path, channel: &str) -> bool {
+        let key = (cell.to_path_buf(), channel.to_owned());
+        self.turns().get(&key).map(StopSignal::stop).is_some()
+    }
+
+    /// The chats of `cell` with a turn running now, sorted.
+    #[must_use]
+    pub fn working(&self, cell: &Path) -> Vec<String> {
+        let mut chats: Vec<String> = self
+            .turns()
+            .keys()
+            .filter(|(of_cell, _)| of_cell == cell)
+            .map(|(_, channel)| channel.clone())
+            .collect();
+        chats.sort();
+        chats
     }
 
     /// Reads the current active Cell path.
@@ -359,7 +465,14 @@ impl AppState {
         mode: GeminiApiMode,
     ) -> Result<Arc<AnyAdapter>, UiError> {
         if let Some(adapter) = simulated {
-            return Ok(Arc::new(adapter));
+            let delay = self
+                .demo_delay_ms
+                .load(std::sync::atomic::Ordering::Relaxed);
+            return Ok(Arc::new(if delay == 0 {
+                adapter
+            } else {
+                AnyAdapter::Slow(std::time::Duration::from_millis(delay), Box::new(adapter))
+            }));
         }
         let key = self.inner.read().await.api_key.clone();
         let api_key = key.ok_or(UiError::Provider(
@@ -839,6 +952,17 @@ fn memory_turns(history: &[ChatMessage], named: bool) -> Vec<PriorTurn> {
             format!(
                 "{head}\n[... {} characters left out ...]\n{tail}",
                 total - HEAD_CHARS - TAIL_CHARS
+            )
+        };
+        // A stopped agent is told what it had finished, or "continue" would repeat it.
+        let text = if message.mode != "stopped" {
+            text
+        } else if message.tool_events.is_empty() {
+            format!("{text}\nNo step had finished.")
+        } else {
+            format!(
+                "{text}\nSteps finished before the stop:\n- {}",
+                message.tool_events.join("\n- ")
             )
         };
         let text = if named && !from_user {

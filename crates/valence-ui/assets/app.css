@@ -436,6 +436,9 @@ kbd {
 }
 
 .bot-pill-role {
+  /* When the top bar is tight the role gives way before the name does. */
+  flex-shrink: 1000;
+  min-width: 0;
   font-size: var(--text-sm);
   color: var(--muted);
   overflow: hidden;
@@ -475,13 +478,114 @@ kbd {
 }
 
 .empty-stage {
-  margin: 48px auto 12px;
-  max-width: 520px;
-  text-align: center;
+  margin: 28px auto 12px;
+  max-width: 760px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
+}
+
+/* The start of a chat: one question, who is in the room, and a way to begin. */
+.hero-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 28px 32px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+
+.hero-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.hero-copy h2 {
+  margin: 0;
+  font-size: clamp(1.4rem, 1rem + 1.6vw, 2rem);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.hero-faces {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.hero-faces .avatar + .avatar {
+  margin-left: -14px;
+}
+
+.hero-faces .avatar {
+  box-shadow: 0 0 0 3px var(--surface);
+}
+
+.hero-faces .avatar:nth-child(odd) {
+  transform: rotate(-4deg);
+}
+
+.hero-faces .avatar:nth-child(even) {
+  transform: translateY(-6px) rotate(3deg);
+}
+
+.roster-filter {
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-size: var(--text-sm);
+}
+
+.roster-empty {
+  padding: 8px 10px;
+}
+
+/* Copy and "Edit as new" show on hover or focus, and always where there is no hover. */
+.msg-tools {
+  display: inline-flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.msg-tools .link-btn {
+  margin-left: 0;
+}
+
+.msg-row:hover .msg-tools,
+.msg-tools:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-tools {
+    opacity: 1;
+  }
+}
+
+.day-sep {
+  align-self: center;
+  font-size: var(--text-sm);
+  color: var(--muted);
+  padding: 2px 10px;
+}
+
+.is-pending .link-btn {
+  margin-left: 8px;
+}
+
+@media (max-width: 640px) {
+  .hero-card {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 20px;
+  }
 }
 
 .starter-grid {
@@ -670,8 +774,70 @@ kbd {
   border-radius: 0 6px 6px 0;
 }
 
-.receipt-change span {
+.receipt-change > span {
   display: block;
+}
+
+.receipt-diff pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+/* The mark at the start of each line says the same as the colour. */
+.receipt-diff .diff-add {
+  color: var(--ok);
+}
+
+.receipt-diff .diff-remove {
+  color: var(--danger);
+}
+
+.receipt-diff .diff-head {
+  color: var(--muted);
+}
+
+.attach-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 4px 2px 10px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  background: var(--rail);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow-wrap: anywhere;
+}
+
+.attach-chip .link-btn {
+  margin-left: 0;
+  text-decoration: none;
+}
+
+button.check-chip {
+  background: none;
+  font-family: inherit;
+}
+
+button.check-chip:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 /* Room activity: one line under the top bar that opens into a list. */

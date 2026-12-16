@@ -106,6 +106,44 @@ pub enum TaskStatus {
     MaxTurns,
     /// The task stopped on an error (forked workers only; `run_task` returns `Err` instead).
     Failed,
+    /// A person stopped the task before the model gave a final answer.
+    Stopped,
+}
+
+/// The answer of a task that a person stopped.
+pub const STOPPED_ANSWER: &str = "Stopped by you. Steps that finished before the stop are kept. \
+                                  A model call that was cut off may still be billed by the provider.";
+
+/// Lets a person stop a running task. Clones share one signal; a new signal never fires on its
+/// own. A stop takes effect between steps and during a model call. A tool call that has started
+/// always finishes and is logged, so the ledger and the receipts stay complete.
+#[derive(Debug, Clone)]
+pub struct StopSignal(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Default for StopSignal {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::watch::Sender::new(false)))
+    }
+}
+
+impl StopSignal {
+    /// Asks every task that holds this signal to stop at its next safe point.
+    pub fn stop(&self) {
+        self.0.send_replace(true);
+    }
+
+    /// Whether `stop` was called.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves once `stop` is called.
+    pub async fn stopped(&self) {
+        let mut seen = self.0.subscribe();
+        // The sender lives in `self`, so this wait cannot end on a closed channel.
+        let _ = seen.wait_for(|stopped| *stopped).await;
+    }
 }
 
 /// Complete telemetry & answer returned from executing one `TaskSpec`.
@@ -190,6 +228,7 @@ pub struct Orchestrator<A: ModelAdapter> {
     ledger: EventLedger,
     budget: BudgetBreaker,
     config: OrchestratorConfig,
+    stop: StopSignal,
 }
 
 impl<A: ModelAdapter + 'static> Orchestrator<A> {
@@ -212,7 +251,17 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             ledger,
             budget,
             config,
+            stop: StopSignal::default(),
         }
+    }
+
+    /// Makes this orchestrator, and every worker it forks, stop when `stop` fires.
+    /// ponytail: an advisor consult or a peer review in flight is not cut off; the stop waits
+    /// for that one call. Wrap `one_shot` the same way if that wait is ever too long.
+    #[must_use]
+    pub fn with_stop(mut self, stop: StopSignal) -> Self {
+        self.stop = stop;
+        self
     }
 
     /// Exposes the read-only `EventLedger`.
@@ -305,7 +354,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let mut largest_turn_usd = 0.0_f64;
         let mut largest_turn_tokens = 0_u64;
 
-        for turn_idx in 0..task.max_turns {
+        'turns: for turn_idx in 0..task.max_turns {
+            if self.stop.is_stopped() {
+                outcome.status = TaskStatus::Stopped;
+                break;
+            }
             if let Err(err) = self.budget.check_can_proceed(&actor) {
                 self.ledger.append(
                     &actor,
@@ -383,7 +436,14 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // switches tool calling off. A call that comes back anyway is not run (see below).
             compiled.request.tools_disabled = tools_off;
 
-            let response = self.adapter.generate(&compiled.request).await?;
+            let response = tokio::select! {
+                biased;
+                () = self.stop.stopped() => {
+                    outcome.status = TaskStatus::Stopped;
+                    break;
+                }
+                response = self.adapter.generate(&compiled.request) => response?,
+            };
             outcome.turns_executed += 1;
             outcome.tier_trajectory.push(tier);
             outcome.total_usage.add_assign(&response.usage);
@@ -452,6 +512,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let distinct_before = distinct_tools.len();
 
             for call in &response.tool_calls {
+                // Calls the model asked for but that have not started are not run after a stop.
+                if self.stop.is_stopped() {
+                    outcome.status = TaskStatus::Stopped;
+                    break 'turns;
+                }
                 signature_parts.push(format!("{}:{}", call.name, call.arguments));
 
                 let mut result = if advisor_on && call.name == ADVISOR_TOOL {
@@ -586,7 +651,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             steering.push(steer);
         }
 
-        if outcome.answer.is_empty() {
+        if outcome.status == TaskStatus::Stopped {
+            STOPPED_ANSWER.clone_into(&mut outcome.answer);
+        } else if outcome.answer.is_empty() {
             outcome.answer = if outcome.status == TaskStatus::Completed {
                 "The model returned an empty answer.".to_owned()
             } else {
@@ -864,6 +931,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let mut worker_cfg = self.config.clone();
             worker_cfg.actor_name = worker_actor.clone();
             worker_cfg.budget_limit = worker_limit;
+            let stop = self.stop.clone();
 
             join_set.spawn(async move {
                 let mut worker = Orchestrator::new(
@@ -873,7 +941,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     shared_frame,
                     EventLedger::in_memory(),
                     worker_cfg,
-                );
+                )
+                .with_stop(stop);
                 let result = worker.run_task(&subtask).await;
                 let spent = worker.budget().snapshot();
                 (
@@ -1414,6 +1483,88 @@ mod tests {
             config,
         );
         (adapter, orch)
+    }
+
+    /// Answers from a script. Once the script is used up a call never returns, like a model
+    /// that is still thinking.
+    struct StallingAdapter {
+        script: std::sync::Mutex<Vec<ModelResponse>>,
+        calls: tokio::sync::watch::Sender<usize>,
+    }
+
+    impl ModelAdapter for StallingAdapter {
+        fn generate<'a>(
+            &'a self,
+            _request: &'a ModelRequest,
+        ) -> valence_gemini::ModelAdapterFuture<'a> {
+            Box::pin(async move {
+                let next = {
+                    let mut script = self.script.lock().unwrap();
+                    (!script.is_empty()).then(|| script.remove(0))
+                };
+                self.calls.send_modify(|calls| *calls += 1);
+                match next {
+                    Some(response) => Ok(response),
+                    None => std::future::pending().await,
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_cuts_the_model_call_and_keeps_what_already_ran() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = mk_frame(&tools);
+        let write = json!({"action": "write", "path": "kept.txt", "content": "done"});
+        let adapter = Arc::new(StallingAdapter {
+            script: std::sync::Mutex::new(vec![reply("", vec![call("1", "fs", write)])]),
+            calls: tokio::sync::watch::Sender::new(0),
+        });
+        let stop = StopSignal::default();
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_stop(stop.clone());
+
+        // The person presses Stop while the second model call is in flight.
+        let mut calls = adapter.calls.subscribe();
+        let press_stop = async {
+            calls.wait_for(|calls| *calls == 2).await.unwrap();
+            stop.stop();
+        };
+        let task = TaskSpec::new("t-stop", "Write, then think");
+        let (outcome, ()) = tokio::join!(orch.run_task(&task), press_stop);
+        let outcome = outcome.unwrap();
+
+        assert_eq!(outcome.status, TaskStatus::Stopped);
+        assert_eq!(outcome.answer, STOPPED_ANSWER);
+        // The step before the stop ran, is logged and has its receipt.
+        assert_eq!(outcome.turns_executed, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("kept.txt")).unwrap(),
+            "done"
+        );
+        assert_eq!(outcome.receipts.len(), 1);
+        let entries = orch.ledger().entries();
+        assert!(entries.iter().any(|e| e.kind == EventKind::ToolExecuted));
+        let last = entries.last().unwrap();
+        assert_eq!(last.kind, EventKind::TaskCompleted);
+        assert_eq!(last.payload["status"], json!(TaskStatus::Stopped));
+
+        // A signal that has fired stops a later task before it calls the model at all.
+        let again = orch
+            .run_task(&TaskSpec::new("t-stop-2", "More"))
+            .await
+            .unwrap();
+        assert_eq!(again.status, TaskStatus::Stopped);
+        assert_eq!(*adapter.calls.borrow(), 2);
     }
 
     fn has_event(orch: &Orchestrator<MockScriptedAdapter>, wanted: &EventKind) -> bool {

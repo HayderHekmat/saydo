@@ -20,6 +20,16 @@ const state = {
   cmdkIndex: 0,
   // Chats waiting for a reply: channel id -> text of the "working" row.
   busy: new Map(),
+  // When each busy chat started, which are being stopped, and which were started in another
+  // tab or before a reload.
+  busySince: new Map(),
+  stopping: new Set(),
+  remote: new Set(),
+  remoteTimer: 0,
+  // The messages on screen, for the Copy and "Edit as new" buttons.
+  shown: [],
+  // Files attached to the message being written, per chat.
+  attachments: new Map(),
   editingAgentId: null,
   toastTimer: null,
 };
@@ -97,6 +107,13 @@ const fmtPct = new Intl.NumberFormat(localeList, {
   maximumFractionDigits: 1,
 });
 const fmtTime = new Intl.DateTimeFormat(localeList, { hour: "2-digit", minute: "2-digit" });
+const fmtDay = new Intl.DateTimeFormat(localeList, { weekday: "long", month: "long", day: "numeric" });
+
+function dayLabel(timestamp) {
+  const midnight = (d) => new Date(d).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(Date.now()) - midnight(timestamp)) / 86400000);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : fmtDay.format(new Date(timestamp));
+}
 
 function formatUsd(val) {
   return fmtUsd.format(Number.isFinite(val) ? val : 0);
@@ -349,6 +366,7 @@ async function refreshState() {
 // `state.app` can never lag behind what is on screen.
 function renderAppState(data) {
   state.app = data;
+  syncRemoteWork();
 
   const cellSel = document.getElementById("cell-select");
   cellSel.title = data.active_cell;
@@ -398,6 +416,31 @@ function renderAppState(data) {
   updateChannelHeader();
 }
 
+// Turns started in another tab, or before a reload, show as working here too. While one
+// runs the state is asked again every two seconds.
+function syncRemoteWork() {
+  const working = new Set(state.app.working || []);
+  const reload = (id) => id === state.activeChannel && loadChat(id).catch(() => {});
+  for (const id of [...state.remote]) {
+    if (working.has(id)) continue;
+    state.remote.delete(id);
+    state.busy.delete(id);
+    state.busySince.delete(id);
+    state.stopping.delete(id);
+    reload(id);
+  }
+  for (const id of working) {
+    if (state.busy.has(id)) continue;
+    state.remote.add(id);
+    state.busy.set(id, "Working");
+    state.busySince.set(id, Date.now());
+    reload(id);
+  }
+  document.getElementById("chat-send-btn").disabled = state.busy.has(state.activeChannel);
+  clearTimeout(state.remoteTimer);
+  if (state.remote.size) state.remoteTimer = setTimeout(() => refreshState().catch(() => {}), 2000);
+}
+
 function kindLabel(agent) {
   return agent.kind === "advisor" ? "Advisor" : "Co-worker";
 }
@@ -408,29 +451,35 @@ function renderChannels() {
   const waiting = new Set(state.app?.plans_waiting || []);
   const status = (id) =>
     state.busy.has(id) ? busyDot : waiting.has(id) ? `<span class="badge badge-plan">Needs you</span>` : "";
-  const row = (id, avatar, name, sub, badge) => `
-    <button type="button" class="channel-btn ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
+  // A chat with messages shows its last one; the role stays in the tooltip and the top bar.
+  const previews = state.app?.previews || {};
+  const filter = document.getElementById("channel-filter").value.trim().toLowerCase();
+  const row = (id, avatar, name, sub, badge) =>
+    filter && !`${name} ${sub} ${previews[id] || ""}`.toLowerCase().includes(filter)
+      ? ""
+      : `
+    <button type="button" class="channel-btn ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(sub)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
       <span class="channel-copy">
         <span class="channel-name" translate="no">${escapeHtml(name)}</span>
-        <span class="channel-role">${escapeHtml(sub)}</span>
+        <span class="channel-role">${escapeHtml(previews[id] || sub)}</span>
       </span>
       ${badge}
     </button>`;
 
   list.innerHTML =
     row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", status(TEAM)) +
-    agents()
-      .map((a) =>
-        row(
-          a.id,
-          avatarHtml(a),
-          a.name,
-          a.role,
-          status(a.id) || (a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : "")
+      agents()
+        .map((a) =>
+          row(
+            a.id,
+            avatarHtml(a),
+            a.name,
+            a.role,
+            status(a.id) || (a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : "")
+          )
         )
-      )
-      .join("");
+        .join("") || `<p class="muted-line roster-empty">No chat matches.</p>`;
 
   list.querySelectorAll("[data-channel]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -509,6 +558,11 @@ function planStates(messages) {
       st.events.push(["Approved", next.timestamp]);
       for (const later of messages.slice(j + 1)) {
         if (later.sender_kind === "user") break;
+        if (later.sender_kind === "agent" && later.sender_name === m.sender_name && later.mode === "stopped") {
+          st.status = "stopped";
+          st.events.push(["Stopped by you", later.timestamp]);
+          break;
+        }
         if (later.sender_kind === "agent" && later.sender_name === m.sender_name && !later.mode) {
           st.status = "done";
           st.events.push(["Completed", later.timestamp]);
@@ -527,6 +581,8 @@ function planStates(messages) {
 const PLAN_STATUS = {
   waiting: ["badge-plan", "Waiting for you · nothing changed yet"],
   approved: ["badge-ok", "Approved"],
+  running: ["badge-ok", "Approved · in progress"],
+  stopped: ["badge-warn", "Approved, then stopped by you"],
   done: ["badge-ok", "Approved and carried out"],
   declined: ["badge-warn", "Declined"],
   replaced: ["", "Followed by your reply"],
@@ -539,6 +595,7 @@ function selectChannel(channelId, pushHistory = true) {
   syncUrl(pushHistory);
   setFieldError("chat-error", "");
   document.getElementById("chat-send-btn").disabled = state.busy.has(state.activeChannel);
+  renderAttachments();
   loadChat(state.activeChannel).catch((e) => showToast(e.message, true));
 }
 
@@ -577,7 +634,13 @@ function emptyStateHtml(agent) {
       ? ["Review my plan before I start: ", "What are the risks of this approach: "]
       : ["Look around this folder and summarise what is here.", "What do you remember about this project?"]
     : ["@all introduce yourselves in one line each.", "@researcher @verifier check this folder together."];
-  const title = agent ? `Chat with ${agent.name}` : "Team room";
+  const title = agent ? `What should ${agent.name} work on?` : "What should the team work on?";
+  const faces = agent
+    ? avatarHtml(agent, "avatar-lg")
+    : agents()
+        .slice(0, 5)
+        .map((a) => avatarHtml(a, "avatar-lg"))
+        .join("");
   const blurb = agent
     ? agent.kind === "advisor"
       ? `${agent.name} is an advisor: it reads and gives a second opinion, and never changes files.`
@@ -585,18 +648,45 @@ function emptyStateHtml(agent) {
     : "Mention agents with @name and they answer side by side. Without a mention, the first agent answers.";
   return `
     <div class="empty-stage">
-      ${avatarHtml(agent, "avatar-lg")}
-      <h2 translate="no">${escapeHtml(title)}</h2>
-      <p class="muted-line">${escapeHtml(blurb)}</p>
+      <div class="hero-card">
+        <div class="hero-copy">
+          <h2>${escapeHtml(title)}</h2>
+          <p class="muted-line">${escapeHtml(blurb)}</p>
+          ${
+            agent && agent.kind === "advisor"
+              ? ""
+              : `<button type="button" class="btn btn-primary" data-plan-goal title="You describe the outcome and get a plan to approve. Nothing changes before that.">Plan a goal</button>`
+          }
+        </div>
+        <div class="hero-faces" aria-hidden="true">${faces}</div>
+      </div>
       <div class="starter-grid">
         ${starters
           .map(
             (s) =>
-              `<button type="button" class="starter-btn" data-starter="${escapeHtml(s)}">${escapeHtml(s)}</button>`
+              `<button type="button" class="starter-btn" data-starter="${escapeHtml(s)}">${escapeHtml(s)}<span aria-hidden="true"> →</span></button>`
           )
           .join("")}
       </div>
     </div>`;
+}
+
+// The exact change of one file write: removed lines red, added lines green, as text that
+// can be selected and copied.
+function diffHtml(diff, sameBytes) {
+  if (diff == null) return `<span>No diff: the file was not text before.</span>`;
+  if (!diff) {
+    return `<span>${sameBytes ? "Written again with the same content." : "Only line endings or the final newline changed."}</span>`;
+  }
+  const lines = diff.split("\n");
+  const changed = lines.filter((l) => l[0] === "+" || l[0] === "-").length;
+  const body = lines
+    .map((l) => {
+      const kind = l[0] === "+" ? "diff-add" : l[0] === "-" ? "diff-remove" : l[0] === "@" || l[0] === "…" ? "diff-head" : "";
+      return `<span class="${kind}">${escapeHtml(l)}\n</span>`;
+    })
+    .join("");
+  return `<details class="receipt-diff"><summary>Exact diff · ${fmtInt.format(changed)} changed ${changed === 1 ? "line" : "lines"}</summary><pre>${body}</pre></details>`;
 }
 
 function receiptHtml(m, plan) {
@@ -628,6 +718,7 @@ function receiptHtml(m, plan) {
         <strong>${r.before_sha256 ? "Changed" : "Created"} ${escapeHtml(r.path)}</strong>${escapeHtml(entry)}
         <span>Before SHA-256 ${escapeHtml(r.before_sha256 || "(new file)")}</span>
         <span>After SHA-256 ${escapeHtml(r.after_sha256)}</span>
+        ${diffHtml(r.diff, r.before_sha256 === r.after_sha256)}
       </li>`;
     }
     if (r.kind === "command") {
@@ -660,13 +751,16 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
     const note = m.text.startsWith(DECLINED_PREFIX) ? "msg-system is-note" : "msg-system";
     return `<div class="${note}" role="note">${escapeHtml(m.text)}</div>`;
   }
+  const copy = `<button type="button" class="link-btn" data-copy-msg="${escapeHtml(m.id)}">Copy</button>`;
   if (m.sender_kind === "user") {
     return `
       <div class="msg-row is-user">
         <div class="msg-bubble">
           <div class="msg-body">${renderText(m.text)}</div>
         </div>
-        <div class="msg-head"><span>You</span><span>${time}</span></div>
+        <div class="msg-head"><span>You</span><span>${time}</span>
+          <span class="msg-tools">${copy}<button type="button" class="link-btn" data-edit-new="${escapeHtml(m.id)}" title="Put this message back in the box to change and send again">Edit as new</button></span>
+        </div>
       </div>`;
   }
 
@@ -688,6 +782,8 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   } else if (m.mode === "review") {
     const approved = /^\s*APPROVE/i.test(m.text);
     badge = `<span class="badge ${approved ? "badge-ok" : "badge-warn"}">Second opinion · ${approved ? "approved" : "changes asked"}</span>`;
+  } else if (m.mode === "stopped") {
+    badge = `<span class="badge badge-warn">Stopped</span>`;
   } else if (canSave) {
     actions = `
       <div class="msg-actions">
@@ -703,6 +799,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
           <span class="msg-sender" translate="no">${escapeHtml(m.sender_name)}</span>
           <span>${time}</span>
           ${badge}
+          <span class="msg-tools">${copy}</span>
         </div>
         <div class="msg-bubble">
           ${planHead}
@@ -735,18 +832,38 @@ async function loadChat(channelId) {
         input.focus();
       });
     });
+    container.querySelector("[data-plan-goal]")?.addEventListener("click", () => {
+      const input = document.getElementById("chat-input");
+      document.getElementById("opt-plan").checked = true;
+      input.placeholder = "Describe the outcome. You get a plan to approve before anything changes…";
+      input.focus();
+    });
     return;
   }
 
   const last = messages[messages.length - 1];
   const plans = planStates(messages);
+  state.shown = messages;
+  // An approved plan whose run has not answered yet is in progress.
+  if (state.busy.has(channelId)) {
+    for (const plan of plans.values()) if (plan.status === "approved") plan.status = "running";
+  }
+  let day = "";
+  const daySeparator = (m) => {
+    const label = dayLabel(m.timestamp);
+    if (label === day) return "";
+    day = label;
+    return `<div class="day-sep" role="separator">${escapeHtml(label)}</div>`;
+  };
   // The answer to the latest request (a review may follow it) can be kept as a skill.
   const answer = messages
     .slice(messages.map((m) => m.sender_kind).lastIndexOf("user") + 1)
     .filter((m) => m.sender_kind === "agent" && !m.mode)
     .pop();
   container.innerHTML = messages
-    .map((m) => messageHtml(m, m === last && m.sender_kind === "agent", plans.get(m.id), m === answer))
+    .map(
+      (m) => daySeparator(m) + messageHtml(m, m === last && m.sender_kind === "agent", plans.get(m.id), m === answer)
+    )
     .join("");
   container.querySelector("[data-approve-plan]")?.addEventListener("click", () => {
     sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
@@ -800,12 +917,91 @@ function saveAsSkill(request, answer) {
   document.getElementById("skill-name").focus();
 }
 
+const MAX_ATTACH_FILES = 8;
+const MAX_ATTACH_BYTES = 5 * 1024 * 1024;
+
+function attached() {
+  if (!state.attachments.has(state.activeChannel)) state.attachments.set(state.activeChannel, []);
+  return state.attachments.get(state.activeChannel);
+}
+
+function renderAttachments() {
+  const strip = document.getElementById("attach-strip");
+  const files = attached();
+  strip.classList.toggle("is-hidden", !files.length);
+  strip.innerHTML = files
+    .map(
+      (f, i) =>
+        `<span class="attach-chip" translate="no">${escapeHtml(f.path)} · ${fmtInt.format(Math.ceil(f.bytes / 1024))} KB<button type="button" class="link-btn" data-detach="${i}" aria-label="Leave ${escapeHtml(f.path)} out of this message" title="Leaves it out of this message. The file stays in the folder.">×</button></span>`
+    )
+    .join("");
+}
+
+// Copies files into the work folder, where the agents can read them, and lists them above
+// the message box. The message then names their paths.
+async function attachFiles(fileList) {
+  const files = attached();
+  for (const file of fileList) {
+    if (files.length >= MAX_ATTACH_FILES) {
+      showToast(`A message takes up to ${MAX_ATTACH_FILES} files.`, true);
+      break;
+    }
+    if (!file.size || file.size > MAX_ATTACH_BYTES) {
+      showToast(`${file.name}: a file must not be empty or over 5 MB.`, true);
+      continue;
+    }
+    try {
+      files.push(
+        await api(`/api/files?name=${encodeURIComponent(file.name)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file,
+        })
+      );
+    } catch (err) {
+      showToast(`${file.name}: ${err.message}`, true);
+    }
+  }
+  renderAttachments();
+}
+
 function pendingRowHtml(channelId) {
-  return `<div class="msg-row is-agent is-pending">
+  const stopping = state.stopping.has(channelId);
+  return `<div class="msg-row is-agent is-pending" data-pending="${escapeHtml(channelId)}">
        ${avatarHtml(agentById(channelId))}
        <div class="msg-main"><div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
-       <span class="muted-line">${escapeHtml(state.busy.get(channelId) || "Working")}…</span></div></div>
+       <span class="muted-line" data-pending-text>${escapeHtml(pendingText(channelId))}</span>
+       <button type="button" class="link-btn" data-stop-turn ${stopping ? "disabled" : ""}>${stopping ? "Stopping…" : "Stop"}</button></div></div>
      </div>`;
+}
+
+// What the working row says: the task first, later how long it has been taking.
+function pendingText(channelId) {
+  const seconds = Math.round((Date.now() - (state.busySince.get(channelId) || Date.now())) / 1000);
+  const what = state.stopping.has(channelId)
+    ? "Stopping after the current step"
+    : seconds < 15
+      ? state.busy.get(channelId) || "Working"
+      : seconds < 45
+        ? "Still working"
+        : "Taking a while. Other chats stay usable";
+  return seconds < 3 ? `${what}…` : `${what} · ${fmtInt.format(seconds)} s`;
+}
+
+// Asks the server to stop the turn of a chat. The waiting send request then answers with
+// what was done before the stop.
+async function stopTurn(channel, btn) {
+  state.stopping.add(channel);
+  btn.disabled = true;
+  btn.textContent = "Stopping…";
+  try {
+    await post(`/api/chats/${encodeURIComponent(channel)}/stop`, {});
+  } catch (err) {
+    state.stopping.delete(channel);
+    btn.disabled = false;
+    btn.textContent = "Stop";
+    showToast(err.message, true);
+  }
 }
 
 // Shows the person's message and a "working" row at once, then swaps in the stored chat.
@@ -819,11 +1015,18 @@ async function sendMessage(text, { plan = false, review = false } = {}) {
   const who = agent ? agent.name : "The team";
 
   state.busy.set(channel, `${who} is ${plan ? "planning" : "working"}`);
+  state.busySince.set(channel, Date.now());
   sendBtn.disabled = true;
   renderChannels();
   setFieldError("chat-error", "");
   container.querySelector(".empty-stage")?.remove();
   container.querySelector(".msg-actions")?.remove();
+  if (text === APPROVE_TEXT) {
+    container.querySelectorAll(".msg-head .badge-plan").forEach((badge) => {
+      badge.className = `badge ${PLAN_STATUS.running[0]}`;
+      badge.textContent = PLAN_STATUS.running[1];
+    });
+  }
   container.insertAdjacentHTML(
     "beforeend",
     `<div class="msg-row is-user"><div class="msg-bubble"><div class="msg-body">${renderText(text)}</div></div></div>
@@ -833,14 +1036,15 @@ async function sendMessage(text, { plan = false, review = false } = {}) {
   document.getElementById("chat-live").textContent = `${who} is working`;
 
   try {
-    await post(`/api/chats/${encodeURIComponent(channel)}/send`, {
+    const sent = await post(`/api/chats/${encodeURIComponent(channel)}/send`, {
       message: text,
       simulate: shouldSimulate(),
       api_mode: state.apiEndpoint,
       mode: plan ? "plan" : "",
       review,
     });
-    document.getElementById("chat-live").textContent = `${who} replied`;
+    const stopped = sent.messages[sent.messages.length - 1]?.mode === "stopped";
+    document.getElementById("chat-live").textContent = stopped ? `${who} stopped` : `${who} replied`;
     if (plan && channel === state.activeChannel) document.getElementById("opt-plan").checked = false;
   } catch (err) {
     if (channel === state.activeChannel) setFieldError("chat-error", err.message);
@@ -848,6 +1052,8 @@ async function sendMessage(text, { plan = false, review = false } = {}) {
     document.getElementById("chat-live").textContent = `No reply: ${err.message}`;
   } finally {
     state.busy.delete(channel);
+    state.busySince.delete(channel);
+    state.stopping.delete(channel);
     sendBtn.disabled = state.busy.has(state.activeChannel);
     renderChannels();
     // The server stores the outcome either way (a failed turn leaves a "No reply" note).
@@ -1556,16 +1762,77 @@ function wireEvents() {
     }
   });
 
+  on("channel-filter", "input", renderChannels);
+
+  const attachInput = document.getElementById("attach-input");
+  on("attach-btn", "click", () => attachInput.click());
+  on("attach-input", "change", async () => {
+    await attachFiles(attachInput.files);
+    attachInput.value = "";
+  });
+  on("attach-strip", "click", (ev) => {
+    const btn = ev.target.closest("[data-detach]");
+    if (!btn) return;
+    attached().splice(Number(btn.dataset.detach), 1);
+    renderAttachments();
+  });
+  // Files dropped on or pasted into the message box are attached too.
+  const takeFiles = (ev, list) => {
+    if (!list || !list.length) return;
+    ev.preventDefault();
+    attachFiles(list);
+  };
+  on("chat-form", "dragover", (ev) => ev.dataTransfer.types.includes("Files") && ev.preventDefault());
+  on("chat-form", "drop", (ev) => takeFiles(ev, ev.dataTransfer.files));
+  on("chat-input", "paste", (ev) => takeFiles(ev, ev.clipboardData.files));
+
+  // The working row counts up once a second.
+  setInterval(() => {
+    const row = document.querySelector("[data-pending]");
+    if (row) row.querySelector("[data-pending-text]").textContent = pendingText(row.dataset.pending);
+  }, 1000);
+
+  on("chat-messages", "click", async (ev) => {
+    const stopBtn = ev.target.closest("[data-stop-turn]");
+    if (stopBtn) return stopTurn(stopBtn.closest("[data-pending]").dataset.pending, stopBtn);
+    const copyBtn = ev.target.closest("[data-copy-msg]");
+    const editBtn = ev.target.closest("[data-edit-new]");
+    const id = copyBtn?.dataset.copyMsg || editBtn?.dataset.editNew;
+    const message = state.shown.find((m) => m.id === id);
+    if (!message) return;
+    if (editBtn) {
+      chatInput.value = message.text;
+      chatInput.dispatchEvent(new Event("input"));
+      chatInput.focus();
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(message.text);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+    } catch {
+      showToast("Copying needs a secure page: localhost or HTTPS.", true);
+    }
+  });
+
   on("chat-form", "submit", (e) => {
     e.preventDefault();
     if (state.busy.has(state.activeChannel)) return;
-    const msg = chatInput.value.trim();
+    let msg = chatInput.value.trim();
     if (!msg) {
       setFieldError("chat-error", "Type a message first.", "chat-input");
       return;
     }
+    const files = attached();
+    if (files.length) {
+      msg += `\n\nAttached in the work folder: ${files.map((f) => f.path).join(", ")}`;
+      files.length = 0;
+      renderAttachments();
+    }
     chatInput.value = "";
     chatInput.style.height = "auto";
+    // "Plan a goal" changes the placeholder; put the usual one back.
+    updateChannelHeader();
     sendMessage(msg, {
       plan: document.getElementById("opt-plan").checked,
       review: document.getElementById("opt-review").checked,

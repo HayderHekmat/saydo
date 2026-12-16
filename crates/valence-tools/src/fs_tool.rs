@@ -84,8 +84,13 @@ impl Tool for FsTool {
                     if let Some(parent) = safe_path.parent() {
                         fs::create_dir_all(parent)?;
                     }
-                    // Hash of the file as it was (none for a new file) and as it is now.
-                    let before = fs::read(&safe_path).ok().map(|old| sha256_hex(&old));
+                    // Hash of the file as it was (none for a new file) and as it is now, and
+                    // the lines that changed. A file that was not text gets no diff.
+                    let old = fs::read(&safe_path).ok();
+                    let before = old.as_deref().map(sha256_hex);
+                    let diff = std::str::from_utf8(old.as_deref().unwrap_or_default())
+                        .ok()
+                        .map(|old_text| change_diff(old_text, body));
                     fs::write(&safe_path, body)?;
                     let receipt = json!({
                         "kind": "file",
@@ -93,6 +98,7 @@ impl Tool for FsTool {
                         "before_sha256": before,
                         "after_sha256": sha256_hex(body.as_bytes()),
                         "bytes": body.len(),
+                        "diff": diff,
                     });
                     Ok(
                         ToolOutput::ok(format!("wrote {} bytes to {}", body.len(), raw_path))
@@ -131,6 +137,55 @@ impl Tool for FsTool {
             }
         })
     }
+}
+
+/// The change from `old` to `new` as one block in unified-diff style: removed lines start
+/// with `-`, added lines with `+`, and up to three unchanged lines on each side with a space.
+/// Empty when no line changed.
+/// ponytail: one block from the first changed line to the last. Two edits far apart show the
+/// lines between them as removed and added again; use an LCS line diff if that reads badly.
+fn change_diff(old: &str, new: &str) -> String {
+    const CONTEXT: usize = 3;
+    const MAX_LINES: usize = 200;
+    const MAX_LINE_CHARS: usize = 300;
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (gone, added) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+    if gone.is_empty() && added.is_empty() {
+        return String::new();
+    }
+    let before = &a[head.saturating_sub(CONTEXT)..head];
+    let after = &b[b.len() - tail..(b.len() - tail + CONTEXT).min(b.len())];
+    let start = head - before.len() + 1;
+    let mut lines = vec![format!(
+        "@@ -{start},{} +{start},{} @@",
+        before.len() + gone.len() + after.len(),
+        before.len() + added.len() + after.len()
+    )];
+    let marked = |mark: char, part: &[&str]| -> Vec<String> {
+        part.iter()
+            .map(|line| {
+                let short: String = line.chars().take(MAX_LINE_CHARS).collect();
+                format!("{mark}{short}")
+            })
+            .collect()
+    };
+    lines.extend(marked(' ', before));
+    lines.extend(marked('-', gone));
+    lines.extend(marked('+', added));
+    lines.extend(marked(' ', after));
+    if lines.len() > MAX_LINES {
+        let more = lines.len() - MAX_LINES;
+        lines.truncate(MAX_LINES);
+        lines.push(format!("… {more} more lines"));
+    }
+    lines.join("\n")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -192,6 +247,28 @@ fn search_dir(dir: &Path, root: &Path, query: &str, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diff_shows_the_changed_block_with_three_lines_around_it() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
+        let new = "a\nb\nc\nd\nE\nE2\nf\ng\nh\ni\n";
+        assert_eq!(
+            super::change_diff(old, new),
+            "@@ -2,7 +2,8 @@\n b\n c\n d\n-e\n+E\n+E2\n f\n g\n h"
+        );
+        // A new file is all additions; an unchanged file has no diff.
+        assert_eq!(super::change_diff("", "x\ny\n"), "@@ -1,0 +1,2 @@\n+x\n+y");
+        assert_eq!(super::change_diff("same\n", "same\n"), "");
+        // A line removed at the very end, and a long change, stay within the limits.
+        assert_eq!(
+            super::change_diff("a\nb\n", "a\n"),
+            "@@ -1,2 +1,1 @@\n a\n-b"
+        );
+        let long = "x\n".repeat(500);
+        let cut = super::change_diff("", &long);
+        assert_eq!(cut.lines().count(), 201);
+        assert!(cut.ends_with("… 301 more lines"));
+    }
+
     use super::*;
     use tempfile::tempdir;
 
