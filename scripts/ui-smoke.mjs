@@ -183,6 +183,35 @@ try {
   check("clear chat empties the chat", await evaluate(`Boolean(document.querySelector(".empty-stage"))`));
   await click("#theme-toggle-btn");
 
+  // Team room: plan with two agents, then approve with a second opinion.
+  await evaluate(`selectChannel("crew")`);
+  await sleep(500);
+  await evaluate(`document.getElementById("opt-plan").checked = true`);
+  await evaluate(`document.getElementById("chat-input").value = "@verifier @researcher check the build"`);
+  await evaluate(`document.getElementById("chat-form").requestSubmit()`);
+  await sleep(2500);
+  check("team room plans are marked", await evaluate(`document.querySelectorAll("#chat-messages .badge-plan").length === 2`));
+  await evaluate(`document.getElementById("opt-review").checked = true`);
+  await click("[data-approve-plan]");
+  await sleep(3000);
+  check(
+    "team room approval reaches both planners and gets one review",
+    await evaluate(`document.querySelectorAll("#chat-messages .msg-row").length === 7
+      && document.querySelectorAll("#chat-messages .is-review").length === 1
+      && !document.querySelector("[data-approve-plan]")`)
+  );
+  await evaluate(`document.getElementById("opt-review").checked = false`);
+  await shot("5b_team_plan");
+
+  // A chat that waits for its reply does not block another chat.
+  check(
+    "another chat stays usable while one waits",
+    await evaluate(`(selectChannel("verifier"), sendMessage("one"), selectChannel("researcher"),
+      state.busy.has("verifier") && !document.getElementById("chat-send-btn").disabled && Boolean(document.querySelector(".busy-dot")))`)
+  );
+  await sleep(2000);
+  check("the waiting chat finished", await evaluate(`state.busy.size === 0 && !document.querySelector(".busy-dot")`));
+
   // Narrow layout, with the side panel closed so the chat itself is measured.
   await evaluate(`setWorkspaceDrawer(false)`);
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 2, mobile: true });
