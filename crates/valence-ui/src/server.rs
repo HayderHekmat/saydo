@@ -40,13 +40,27 @@ const CODE_GRAPH_SERVER: &str = "codegraph";
 /// Newest ledger entries returned by `GET /api/ledger`.
 const LEDGER_PAGE: usize = 500;
 
-/// Builds the `axum::Router` for the Valence UI and JSON API, reachable from this machine only.
-pub fn build_router(state: AppState) -> Router {
-    build_router_with(state, false)
+/// Who may talk to the UI server. The default is this machine only, without a login.
+#[derive(Debug, Clone, Default)]
+pub struct Access {
+    /// Host names or addresses, besides loopback, that requests may be addressed to.
+    pub hosts: Vec<String>,
+    /// Login token every request must carry. `None`: no login (loopback only).
+    pub token: Option<String>,
 }
 
-/// As `build_router`; `allow_remote` also accepts requests addressed to a non-loopback host.
-pub fn build_router_with(state: AppState, allow_remote: bool) -> Router {
+/// Name of the login cookie set after a valid `?token=` request.
+const TOKEN_COOKIE: &str = "valence_token";
+/// Shortest login token accepted from `VALENCE_UI_TOKEN`.
+const MIN_TOKEN_CHARS: usize = 16;
+
+/// Builds the `axum::Router` for the Valence UI and JSON API, reachable from this machine only.
+pub fn build_router(state: AppState) -> Router {
+    build_router_with(state, Access::default())
+}
+
+/// As `build_router`, with the remote hosts and the login token in `access`.
+pub fn build_router_with(state: AppState, access: Access) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/assets/app.css", get(serve_css))
@@ -76,47 +90,138 @@ pub fn build_router_with(state: AppState, allow_remote: bool) -> Router {
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
         .route("/api/heartbeat/sidecar", post(post_sidecar))
         .route("/api/heartbeat/tick", post(post_heartbeat_tick))
-        .layer(middleware::from_fn_with_state(allow_remote, local_only))
+        .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
 
 /// Starts the embedded Valence Web UI server on `host:port`.
 ///
-/// The API has no login, so it only binds to a loopback address unless the operator sets
-/// `VALENCE_UI_ALLOW_REMOTE=1` (put an authenticating proxy in front in that case).
+/// On a loopback address there is no login. Any other address needs
+/// `VALENCE_UI_ALLOW_REMOTE=1`; the server then asks every request for a login token
+/// (`VALENCE_UI_TOKEN`, or a random one printed at start) and answers only to the bind address
+/// and the names in `VALENCE_UI_HOSTS` (comma-separated). It speaks plain HTTP: put a TLS
+/// proxy in front on a network you do not control.
 pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), UiError> {
-    let loopback = is_loopback_host(host);
-    let allow_remote = std::env::var("VALENCE_UI_ALLOW_REMOTE").is_ok_and(|v| v == "1");
-    if !loopback && !allow_remote {
-        return Err(UiError::Forbidden(format!(
-            "refusing to serve an unauthenticated API on `{host}`; use 127.0.0.1, or set VALENCE_UI_ALLOW_REMOTE=1 behind an authenticating proxy"
-        )));
-    }
+    let access = if is_loopback_host(host) {
+        Access::default()
+    } else {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let access = remote_access(
+            host,
+            env("VALENCE_UI_ALLOW_REMOTE").as_deref(),
+            env("VALENCE_UI_HOSTS").as_deref(),
+            env("VALENCE_UI_TOKEN"),
+        )?;
+        let shown = if env("VALENCE_UI_TOKEN").is_some() {
+            "<the value of VALENCE_UI_TOKEN>"
+        } else {
+            access.token.as_deref().unwrap_or_default()
+        };
+        eprintln!(
+            "Remote access is on for: {}\nLog in once with http://{}:{port}/?token={shown}",
+            access.hosts.join(", "),
+            access.hosts[0]
+        );
+        access
+    };
     let state = AppState::initialize(&initial_cell)?;
-    let router = build_router_with(state, !loopback);
+    let router = build_router_with(state, access);
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).await?;
     axum::serve(listener, router).await?;
     Ok(())
 }
 
-/// `host` or `host:port` naming this machine only.
-fn is_loopback_host(host: &str) -> bool {
-    let name = match host.strip_prefix('[') {
+/// The `Access` for a non-loopback bind address: refused without the opt-in, a usable token
+/// and at least one host name a browser can address.
+fn remote_access(
+    bind_host: &str,
+    allow_remote: Option<&str>,
+    extra_hosts: Option<&str>,
+    token: Option<String>,
+) -> Result<Access, UiError> {
+    if allow_remote != Some("1") {
+        return Err(UiError::Forbidden(format!(
+            "refusing to serve on `{bind_host}`; use 127.0.0.1, or set VALENCE_UI_ALLOW_REMOTE=1"
+        )));
+    }
+    let wildcard = bind_host
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_unspecified());
+    let hosts: Vec<String> = (!wildcard)
+        .then_some(bind_host)
+        .into_iter()
+        .chain(extra_hosts.unwrap_or_default().split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if hosts.is_empty() {
+        return Err(UiError::Forbidden(format!(
+            "`{bind_host}` is not an address a browser can open; set VALENCE_UI_HOSTS to the names or addresses people will use"
+        )));
+    }
+    let token = match token {
+        Some(token) if token.chars().count() < MIN_TOKEN_CHARS => {
+            return Err(UiError::Forbidden(format!(
+                "VALENCE_UI_TOKEN must have at least {MIN_TOKEN_CHARS} characters"
+            )));
+        }
+        Some(token) => token,
+        // Two random UUIDs: 244 random bits.
+        None => format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+    };
+    Ok(Access {
+        hosts,
+        token: Some(token),
+    })
+}
+
+/// The name part of `host` or `host:port` (`[::1]:80` gives `::1`).
+fn host_name(host: &str) -> &str {
+    match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or_default(),
         None => host.split(':').next().unwrap_or_default(),
-    };
+    }
+}
+
+/// `host` or `host:port` naming this machine only.
+fn is_loopback_host(host: &str) -> bool {
+    let name = host_name(host);
     name.eq_ignore_ascii_case("localhost")
         || name
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Rejects requests a hostile web page could send to the local API: a `Host` that is not this
-/// machine (DNS rebinding) and state-changing requests from another origin (CSRF).
-async fn local_only(State(allow_remote): State<bool>, request: Request, next: Next) -> Response {
+/// Compares two tokens in time that depends on their length only.
+fn same_token(given: &str, expected: &str) -> bool {
+    let (given, expected) = (given.as_bytes(), expected.as_bytes());
+    given.len() == expected.len()
+        && given
+            .iter()
+            .zip(expected)
+            .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
+}
+
+/// What `guard_access` decided about a request.
+enum Gate {
+    Pass,
+    /// Wrong `Host` or a cross-origin write.
+    Forbidden,
+    /// No valid login token.
+    Login,
+    /// Valid `?token=`: store it in a cookie and reload without the query.
+    SetCookie(String),
+}
+
+/// Rejects requests a hostile web page could send to the API: a `Host` that is not this
+/// machine or a listed name (DNS rebinding) and state-changing requests from another origin
+/// (CSRF). When a login token is set, every request must also carry it: as a bearer token, as
+/// the login cookie, or once as `?token=` in the address.
+async fn guard_access(State(access): State<Access>, request: Request, next: Next) -> Response {
     // Decided in its own block: a borrow of the request must not live across the await below.
-    let forbidden = {
+    let gate = {
         let headers = request.headers();
         let header_text = |name| headers.get(name).and_then(|value| value.to_str().ok());
         let host = header_text(header::HOST).unwrap_or_default();
@@ -125,17 +230,85 @@ async fn local_only(State(allow_remote): State<bool>, request: Request, next: Ne
                 let origin_host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
                 !origin_host.eq_ignore_ascii_case(host)
             });
-        cross_origin || !(allow_remote || is_loopback_host(host))
+        let known_host = is_loopback_host(host)
+            || access
+                .hosts
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(host_name(host)));
+
+        if cross_origin || !known_host {
+            Gate::Forbidden
+        } else if let Some(expected) = &access.token {
+            let bearer = header_text(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer "));
+            let cookie = header_text(header::COOKIE).and_then(|cookies| {
+                cookies
+                    .split(';')
+                    .filter_map(|pair| pair.trim().split_once('='))
+                    .find_map(|(name, value)| (name == TOKEN_COOKIE).then_some(value))
+            });
+            let query = request.uri().query().and_then(|query| {
+                query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(name, value)| (name == "token").then_some(value))
+            });
+            let valid = |given: Option<&str>| given.is_some_and(|t| same_token(t, expected));
+            if valid(bearer) || valid(cookie) {
+                Gate::Pass
+            } else if request.method() == Method::GET && valid(query) {
+                Gate::SetCookie(request.uri().path().to_owned())
+            } else {
+                Gate::Login
+            }
+        } else {
+            Gate::Pass
+        }
     };
-    if forbidden {
-        return (
+    match gate {
+        Gate::Pass => next.run(request).await,
+        Gate::Forbidden => (
             StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "forbidden: request did not come from the local Valence UI" })),
+            Json(serde_json::json!({ "error": "forbidden: request did not come from the Valence UI" })),
         )
-            .into_response();
+            .into_response(),
+        Gate::Login if request.uri().path() == "/" => {
+            (StatusCode::UNAUTHORIZED, Html(LOGIN_HTML)).into_response()
+        }
+        Gate::Login => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "login needed: open the UI address with its token" })),
+        )
+            .into_response(),
+        Gate::SetCookie(path) => {
+            let token = access.token.unwrap_or_default();
+            // The cookie carries the token from now on, so it leaves the address bar.
+            let cookie = format!("{TOKEN_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
+            (
+                StatusCode::SEE_OTHER,
+                [(header::LOCATION, path), (header::SET_COOKIE, cookie)],
+            )
+                .into_response()
+        }
     }
-    next.run(request).await
 }
+
+/// Shown instead of the UI when a remote request has no valid login token.
+const LOGIN_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Valence login</title>
+<body style="font: 16px system-ui, sans-serif; max-width: 26rem; margin: 15vh auto; padding: 0 1rem">
+<h1 style="font-size: 1.25rem">Valence</h1>
+<p>This server asks for its login token. It was printed where the server was started.</p>
+<form method="get" action="/">
+<label for="token">Login token</label><br>
+<input id="token" name="token" type="password" autocomplete="current-password" required
+  style="width: 100%; padding: .5rem; margin: .5rem 0; box-sizing: border-box">
+<button type="submit" style="padding: .5rem 1rem">Log in</button>
+</form>
+</body>
+</html>"#;
 
 async fn serve_index() -> Html<&'static str> {
     Html(INDEX_HTML)
@@ -1673,10 +1846,100 @@ mod tests {
             .unwrap();
         assert!(same_origin.status().is_success());
 
+        // The same server stays token-free on loopback.
+        let local = client
+            .get(format!("{base}/api/state"))
+            .send()
+            .await
+            .unwrap();
+        assert!(local.status().is_success());
+
         assert!(is_loopback_host("localhost:7878"));
         assert!(is_loopback_host("[::1]:7878"));
         assert!(!is_loopback_host("0.0.0.0"));
         assert!(!is_loopback_host("127.0.0.1.evil.example"));
+    }
+
+    #[tokio::test]
+    async fn remote_access_needs_a_listed_host_and_the_login_token() {
+        let token = "correct-horse-battery-staple";
+        let access = remote_access(
+            "0.0.0.0",
+            Some("1"),
+            Some("Box.Example"),
+            Some(token.into()),
+        )
+        .unwrap();
+        assert_eq!(access.hosts, ["box.example"]);
+
+        let dir = tempdir().unwrap();
+        let router = build_router_with(AppState::initialize(dir.path()).unwrap(), access);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let get = |path: &str, host: &str| {
+            client
+                .get(format!("{base}{path}"))
+                .header("Host", host.to_owned())
+        };
+        let status = |response: reqwest::Response| response.status().as_u16();
+
+        // A listed host without the token: the page offers the login, the API refuses.
+        assert_eq!(
+            status(get("/", "box.example:80").send().await.unwrap()),
+            401
+        );
+        assert_eq!(
+            status(get("/api/state", "box.example").send().await.unwrap()),
+            401
+        );
+        // Loopback is not exempt once a token is set, and a wrong token is refused.
+        assert_eq!(
+            status(get("/api/state", "127.0.0.1").send().await.unwrap()),
+            401
+        );
+        let wrong = get("/api/state", "box.example").bearer_auth("correct-horse-battery-stapl3");
+        assert_eq!(status(wrong.send().await.unwrap()), 401);
+        // The right token on an unlisted host is still a rebinding attempt.
+        let rebind = get("/api/state", "evil.example").bearer_auth(token);
+        assert_eq!(status(rebind.send().await.unwrap()), 403);
+
+        let bearer = get("/api/state", "box.example").bearer_auth(token);
+        assert_eq!(status(bearer.send().await.unwrap()), 200);
+        // `?token=` logs in: the cookie takes over and the token leaves the address.
+        let login = get(&format!("/?token={token}"), "box.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status().as_u16(), 303);
+        assert_eq!(login.headers()["location"], "/");
+        let cookie = login.headers()["set-cookie"].to_str().unwrap().to_owned();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        let session = cookie.split(';').next().unwrap();
+        let with_cookie = get("/api/state", "box.example").header("Cookie", session);
+        assert_eq!(status(with_cookie.send().await.unwrap()), 200);
+        // A cross-origin write is refused even with the cookie.
+        let csrf = client
+            .post(format!("{base}/api/config"))
+            .header("Host", "box.example")
+            .header("Origin", "http://evil.example")
+            .header("Cookie", session)
+            .json(&json!({ "default_budget_usd": 1.0, "exec_allowlist": [] }));
+        assert_eq!(status(csrf.send().await.unwrap()), 403);
+
+        // Starting remotely needs the opt-in, a host a browser can open and a real token.
+        assert!(remote_access("0.0.0.0", None, Some("box.example"), None).is_err());
+        assert!(remote_access("0.0.0.0", Some("1"), None, None).is_err());
+        assert!(remote_access("10.0.0.5", Some("1"), None, Some("short".into())).is_err());
+        let generated = remote_access("10.0.0.5", Some("1"), None, None).unwrap();
+        assert_eq!(generated.hosts, ["10.0.0.5"]);
+        assert_eq!(generated.token.unwrap().len(), 64);
     }
 
     #[tokio::test]
