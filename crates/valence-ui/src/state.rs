@@ -513,6 +513,10 @@ impl AppState {
             sentinel.grant(CapabilityGrant::McpServer {
                 name: server.name.clone(),
             });
+            // An HTTP server also needs its host allowed.
+            if let Some(domain) = server.http_host() {
+                sentinel.grant(CapabilityGrant::HttpDomain { domain });
+            }
         }
         if read_only {
             sentinel = sentinel.read_only();

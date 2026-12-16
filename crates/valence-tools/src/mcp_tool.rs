@@ -3,7 +3,7 @@ use crate::registry::{Tool, ToolFuture, ToolOutput};
 use crate::shell_tool::remove_model_keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
@@ -25,20 +25,39 @@ const MAX_OUTPUT_CHARS: usize = 100_000;
 /// Maximum characters of a tool description shown by `tools`.
 const MAX_SUMMARY_CHARS: usize = 120;
 
-/// Operator-configured MCP server reachable over the stdio transport.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Operator-configured MCP server: a local program (stdio transport) or, when `url` is set, a
+/// Streamable HTTP endpoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Name the agent uses for the server; also the `McpServer` capability grant name.
     pub name: String,
-    /// Program to start.
+    /// Program to start. Not used when `url` is set.
+    #[serde(default)]
     pub command: String,
     /// Arguments passed to the program.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Endpoint of a Streamable HTTP server, for example `http://127.0.0.1:3001/mcp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Extra HTTP request headers. A value may hold `{{SECRET:handle}}`; that secret must
+    /// allow the tool `http` and the server's host.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     /// Server tools that only read. In read-only mode (plan mode, advisors) an agent may call
     /// these and nothing else on this server.
     #[serde(default)]
     pub read_only_tools: Vec<String>,
+}
+
+impl McpServerConfig {
+    /// Host of the `url`, for the `HttpDomain` grant an HTTP server needs. `None` for a
+    /// stdio server or a `url` that does not parse.
+    #[must_use]
+    pub fn http_host(&self) -> Option<String> {
+        let url = reqwest::Url::parse(self.url.as_deref()?).ok()?;
+        url.host_str().map(str::to_owned)
+    }
 }
 
 /// Name of the code-graph server preset in `valence.json`.
@@ -109,8 +128,8 @@ pub fn codebase_memory_preset() -> Option<McpServerConfig> {
         .map(|path| McpServerConfig {
             name: CODE_GRAPH_SERVER.to_owned(),
             command: path.to_string_lossy().into_owned(),
-            args: Vec::new(),
             read_only_tools: CODE_GRAPH_QUERIES.iter().map(|t| (*t).to_owned()).collect(),
+            ..McpServerConfig::default()
         })
 }
 
@@ -217,16 +236,33 @@ impl Tool for McpTool {
                     ))
                 })?;
 
-            if let Some(part) = file_inside_workspace(config, sentinel.workspace_root()) {
-                return Ok(ToolOutput::err(format!(
-                    "mcp server `{server}` was not started: `{part}` is a file inside the agent's folder. Keep server programs outside it."
-                )));
-            }
+            let target = if let Some(url) = &config.url {
+                let Some(host) = config.http_host() else {
+                    return Ok(ToolOutput::err(format!(
+                        "mcp server `{server}`: its `url` is not a valid address"
+                    )));
+                };
+                // The host needs an `HttpDomain` grant; header values may name vault secrets.
+                sentinel.authorize_http_with_payload(&host, "")?;
+                let mut headers = Vec::with_capacity(config.headers.len());
+                for (name, value) in &config.headers {
+                    let value = sentinel.authorize_http_with_payload(&host, value)?;
+                    headers.push((name.clone(), value));
+                }
+                Target::Http { url, headers }
+            } else {
+                let cwd = sentinel.workspace_root();
+                if let Some(part) = file_inside_workspace(config, cwd) {
+                    return Ok(ToolOutput::err(format!(
+                        "mcp server `{server}` was not started: `{part}` is a file inside the agent's folder. Keep server programs outside it."
+                    )));
+                }
+                Target::Stdio { config, cwd }
+            };
 
             let limit = Duration::from_secs(EXCHANGE_TIMEOUT_SECS);
-            let cwd = sentinel.workspace_root();
             let answer = if action == "tools" {
-                list_tools(config, cwd, limit).await
+                list_tools(&target, limit).await
             } else {
                 let tool = required("tool")?;
                 if queries_only && !config.read_only_tools.iter().any(|t| t == tool) {
@@ -240,7 +276,7 @@ impl Tool for McpTool {
                     return Err(invalid("`arguments` must be an object".to_owned()));
                 }
                 let params = json!({ "name": tool, "arguments": arguments });
-                request(config, cwd, "tools/call", params, limit).await
+                request(&target, "tools/call", params, limit).await
             };
             let result = match answer {
                 Ok(result) => result,
@@ -304,7 +340,11 @@ pub async fn index_code_graph(config: &McpServerConfig, cell_dir: &Path) -> Resu
         "arguments": { "repo_path": ".", "mode": "fast", "name": project }
     });
     let limit = Duration::from_secs(INDEX_TIMEOUT_SECS);
-    let (ok, text) = call_text(&request(config, cell_dir, "tools/call", params, limit).await?);
+    let target = Target::Stdio {
+        config,
+        cwd: cell_dir,
+    };
+    let (ok, text) = call_text(&request(&target, "tools/call", params, limit).await?);
     // The server reports some failures as an `error` field in an otherwise normal result, and
     // it may store the folder under a name it rewrote.
     let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
@@ -322,36 +362,51 @@ pub async fn index_code_graph(config: &McpServerConfig, cell_dir: &Path) -> Resu
 
 /// Why a request failed.
 enum Failure {
-    /// The server process or its pipes failed: the session is unusable.
+    /// The server process, its pipes or the connection failed: the session is unusable.
     Broken(String),
     /// The server answered with a JSON-RPC error: the session is fine.
     Refused(String),
 }
 
-/// A running stdio server after the MCP handshake. Dropping it ends the process.
-struct Session {
-    _child: Child,
-    stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
-    last_id: u64,
+/// How a server is reached, with everything the Sentinel had to approve already resolved.
+enum Target<'a> {
+    /// A local program, started in `cwd`.
+    Stdio {
+        config: &'a McpServerConfig,
+        cwd: &'a Path,
+    },
+    /// A Streamable HTTP endpoint and the request headers to send.
+    Http {
+        url: &'a str,
+        headers: Vec<(String, String)>,
+    },
+}
+
+/// A server after the MCP handshake.
+enum Session {
+    Stdio(Box<StdioSession>),
+    Http(Box<HttpSession>),
 }
 
 type SessionSlot = Arc<tokio::sync::Mutex<Option<Session>>>;
 
-/// Live sessions, one per server command line and working folder, so a call does not pay the
-/// server's start and handshake again.
+/// Live sessions, one per server command line and working folder (or per URL), so a call does
+/// not pay the server's start and handshake again.
 // ponytail: no idle timeout. A session ends when its server exits, a call times out,
-// `close_mcp_sessions` runs or this process ends (the server sees its input close).
+// `close_mcp_sessions` runs or this process ends (a local server sees its input close).
 static SESSIONS: LazyLock<std::sync::Mutex<HashMap<String, SessionSlot>>> =
     LazyLock::new(Default::default);
 
-fn session_slot(config: &McpServerConfig, cwd: &Path) -> SessionSlot {
-    let key = format!(
-        "{}\0{}\0{}",
-        cwd.display(),
-        config.command,
-        config.args.join("\0")
-    );
+fn session_slot(target: &Target<'_>) -> SessionSlot {
+    let key = match target {
+        Target::Stdio { config, cwd } => format!(
+            "{}\0{}\0{}",
+            cwd.display(),
+            config.command,
+            config.args.join("\0")
+        ),
+        Target::Http { url, .. } => (*url).to_owned(),
+    };
     let mut sessions = SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -366,7 +421,58 @@ pub fn close_mcp_sessions() {
         .clear();
 }
 
+/// Client name and version sent in the handshake.
+fn client_info() -> Value {
+    json!({ "name": "valence", "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// `Some` when `message` is the response to request `id`. Log lines, notifications,
+/// server-initiated requests and answers to abandoned requests are not.
+fn response_for(message: &Value, id: u64) -> Option<Result<Value, Failure>> {
+    if message.get("id").and_then(Value::as_u64) != Some(id) || message.get("method").is_some() {
+        return None;
+    }
+    Some(match message.get("error") {
+        Some(error) => {
+            let detail = error.get("message").and_then(Value::as_str);
+            Err(Failure::Refused(
+                detail.unwrap_or("request failed").to_owned(),
+            ))
+        }
+        None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+    })
+}
+
 impl Session {
+    async fn start(target: &Target<'_>) -> Result<Self, Failure> {
+        Ok(match target {
+            Target::Stdio { config, cwd } => {
+                Self::Stdio(Box::new(StdioSession::start(config, cwd).await?))
+            }
+            Target::Http { url, headers } => {
+                Self::Http(Box::new(HttpSession::start(url, headers).await?))
+            }
+        })
+    }
+
+    /// Sends one request and waits for its `result`.
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        match self {
+            Self::Stdio(session) => session.call(method, params).await,
+            Self::Http(session) => session.call(method, params).await,
+        }
+    }
+}
+
+/// A running local server. Dropping it ends the process.
+struct StdioSession {
+    _child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    last_id: u64,
+}
+
+impl StdioSession {
     /// Starts the server and performs the MCP handshake.
     async fn start(config: &McpServerConfig, cwd: &Path) -> Result<Self, Failure> {
         let mut cmd = Command::new(&config.command);
@@ -392,7 +498,7 @@ impl Session {
         let hello = json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "valence", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": client_info()
         });
         session.call("initialize", hello).await?;
         session
@@ -401,13 +507,27 @@ impl Session {
         Ok(session)
     }
 
-    /// Sends one request and waits for its `result`.
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
         self.last_id += 1;
         let id = self.last_id;
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
             .await?;
-        self.read_response(id).await
+        loop {
+            let line = self
+                .lines
+                .next_line()
+                .await
+                .map_err(|e| Failure::Broken(format!("read failed: {e}")))?
+                .ok_or_else(|| {
+                    Failure::Broken("server closed its output before responding".to_owned())
+                })?;
+            let answer = serde_json::from_str::<Value>(&line)
+                .ok()
+                .and_then(|message| response_for(&message, id));
+            if let Some(answer) = answer {
+                return answer;
+            }
+        }
     }
 
     /// Writes one newline-delimited JSON-RPC message.
@@ -421,56 +541,125 @@ impl Session {
             .await
             .map_err(|e| Failure::Broken(format!("write failed: {e}")))
     }
+}
 
-    /// Reads stdout lines until the response with `id` arrives; log lines, notifications,
-    /// server-initiated requests and answers to abandoned requests are skipped.
-    async fn read_response(&mut self, id: u64) -> Result<Value, Failure> {
-        loop {
-            let line = self
-                .lines
-                .next_line()
-                .await
-                .map_err(|e| Failure::Broken(format!("read failed: {e}")))?
-                .ok_or_else(|| {
-                    Failure::Broken("server closed its output before responding".to_owned())
-                })?;
-            let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if message.get("id").and_then(Value::as_u64) != Some(id)
-                || message.get("method").is_some()
-            {
-                continue;
-            }
-            if let Some(error) = message.get("error") {
-                let detail = error.get("message").and_then(Value::as_str);
-                return Err(Failure::Refused(
-                    detail.unwrap_or("request failed").to_owned(),
-                ));
-            }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+/// A Streamable HTTP server after the handshake: every message is one POST to `url`.
+struct HttpSession {
+    client: reqwest::Client,
+    url: String,
+    headers: Vec<(String, String)>,
+    /// `Mcp-Session-Id` the server handed out, sent back on every later request.
+    session_id: Option<String>,
+    /// Protocol version agreed in the handshake, sent as `MCP-Protocol-Version` afterwards.
+    protocol: Option<String>,
+    last_id: u64,
+}
+
+impl HttpSession {
+    async fn start(url: &str, headers: &[(String, String)]) -> Result<Self, Failure> {
+        // Redirects are not followed: the configured headers must not travel to another host.
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| Failure::Broken(format!("http client: {e}")))?;
+        let mut session = Self {
+            client,
+            url: url.to_owned(),
+            headers: headers.to_vec(),
+            session_id: None,
+            protocol: None,
+            last_id: 0,
+        };
+        let hello = json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": client_info()
+        });
+        let welcome = session.call("initialize", hello).await?;
+        session.protocol = welcome
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        session
+            .post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+            .await?;
+        Ok(session)
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        self.last_id += 1;
+        let id = self.last_id;
+        let body = self
+            .post(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await?;
+        // The reply is one JSON message, or an event stream with messages in `data:` lines.
+        body.lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .chain(std::iter::once(body.as_str()))
+            .filter_map(|text| serde_json::from_str::<Value>(text.trim()).ok())
+            .find_map(|message| response_for(&message, id))
+            .unwrap_or_else(|| {
+                Err(Failure::Broken(
+                    "the server's reply holds no response".to_owned(),
+                ))
+            })
+    }
+
+    /// Posts one JSON-RPC message and returns the reply body.
+    // ponytail: the whole reply is read before it is parsed, so a server that keeps its event
+    // stream open runs into the request time limit. Read the stream event by event if a
+    // server needs that.
+    async fn post(&mut self, message: &Value) -> Result<String, Failure> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .json(message);
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
         }
+        if let Some(id) = &self.session_id {
+            request = request.header("Mcp-Session-Id", id);
+        }
+        if let Some(version) = &self.protocol {
+            request = request.header("MCP-Protocol-Version", version);
+        }
+        let broken = |e: reqwest::Error| Failure::Broken(format!("request failed: {e}"));
+        let response = request.send().await.map_err(broken)?;
+        if let Some(id) = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+        {
+            self.session_id = Some(id.to_owned());
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(Failure::Broken(format!(
+                "the server answered HTTP {status}"
+            )));
+        }
+        response.text().await.map_err(broken)
     }
 }
 
-/// Sends one request on the server's live session, starting the server when there is none.
-/// A session that breaks or runs out of time is dropped. When the broken session was left
-/// over from an earlier call, the request is tried once more on a fresh one.
+/// Sends one request on the server's live session, starting it when there is none. A session
+/// that breaks or runs out of time is dropped. When the broken session was left over from an
+/// earlier call, the request is tried once more on a fresh one.
 async fn request(
-    config: &McpServerConfig,
-    cwd: &Path,
+    target: &Target<'_>,
     method: &str,
     params: Value,
     limit: Duration,
 ) -> Result<Value, String> {
-    let slot = session_slot(config, cwd);
+    let slot = session_slot(target);
     let mut session = slot.lock().await;
     let mut retried = false;
     loop {
         let reused = session.is_some();
         let exchange = async {
             if session.is_none() {
-                *session = Some(Session::start(config, cwd).await?);
+                *session = Some(Session::start(target).await?);
             }
             let Some(live) = session.as_mut() else {
                 return Err(Failure::Broken("no session".to_owned()));
@@ -498,18 +687,14 @@ async fn request(
 }
 
 /// Reads every page of `tools/list` (the server's `nextCursor`), up to `MAX_TOOL_PAGES`.
-async fn list_tools(
-    config: &McpServerConfig,
-    cwd: &Path,
-    limit: Duration,
-) -> Result<Value, String> {
+async fn list_tools(target: &Target<'_>, limit: Duration) -> Result<Value, String> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_TOOL_PAGES {
         let params = cursor
             .as_ref()
             .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
-        let page = request(config, cwd, "tools/list", params, limit).await?;
+        let page = request(target, "tools/list", params, limit).await?;
         if let Some(items) = page.get("tools").and_then(Value::as_array) {
             tools.extend(items.iter().cloned());
         }
@@ -710,6 +895,7 @@ mod tests {
                 .into_owned(),
             args: helper.iter().map(|arg| (*arg).to_owned()).collect(),
             read_only_tools: Vec::new(),
+            ..McpServerConfig::default()
         }]);
         let run = async |args: Value| tool.execute(args, &sentinel).await.unwrap();
         let call = |name: &str| json!({"action": "call", "server": "fake", "tool": name});
@@ -743,6 +929,133 @@ mod tests {
         );
 
         close_mcp_sessions();
+    }
+
+    /// A Streamable HTTP MCP server reduced to what the transport test needs: one request per
+    /// connection; the request heads (lower-cased) are collected in `seen`.
+    async fn fake_http_server(
+        listener: tokio::net::TcpListener,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use tokio::io::AsyncReadExt;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut received = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            // Read until the head and the announced body are complete.
+            let (head, body) = loop {
+                let read = socket.read(&mut chunk).await.unwrap_or(0);
+                if read == 0 {
+                    break (String::new(), String::new());
+                }
+                received.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&received).into_owned();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let head = head.to_ascii_lowercase();
+                let announced = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .map_or(0, |value| value.trim().parse::<usize>().unwrap_or(0));
+                if body.len() >= announced {
+                    break (head, body.to_owned());
+                }
+            };
+            seen.lock().unwrap().push(head);
+            let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let answer = |result: Value| {
+                json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string()
+            };
+            let (status, extra, content) = match message["method"].as_str() {
+                Some("initialize") => (
+                    "200 OK",
+                    "content-type: application/json\r\nmcp-session-id: s-1\r\n",
+                    answer(json!({"protocolVersion": "2025-03-26"})),
+                ),
+                Some("tools/list") => (
+                    "200 OK",
+                    "content-type: application/json\r\n",
+                    answer(json!({"tools": [{"name": "echo"}]})),
+                ),
+                Some("tools/call") => (
+                    "200 OK",
+                    "content-type: text/event-stream\r\n",
+                    format!(
+                        "event: message\ndata: {}\n\n",
+                        answer(json!({"content": [{"type": "text", "text": "over http"}]}))
+                    ),
+                ),
+                _ => ("202 Accepted", "", String::new()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{content}",
+                content.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_http_server_is_reached_with_its_session_id_and_a_vault_secret() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        tokio::spawn(fake_http_server(listener, Arc::clone(&seen)));
+
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::McpServer {
+            name: "remote".to_owned(),
+        });
+        let config = McpServerConfig {
+            name: "remote".to_owned(),
+            url: Some(url),
+            headers: BTreeMap::from([(
+                "Authorization".to_owned(),
+                "Bearer {{SECRET:mcp_key}}".to_owned(),
+            )]),
+            ..McpServerConfig::default()
+        };
+        assert_eq!(config.http_host().as_deref(), Some("127.0.0.1"));
+        let tool = McpTool::new(vec![config]);
+        let call = json!({"action": "call", "server": "remote", "tool": "echo"});
+
+        // Without a grant for the host nothing is sent.
+        let denied = tool.execute(call.clone(), &sentinel).await.unwrap_err();
+        assert!(matches!(denied, ToolError::Sentinel(_)));
+        assert!(seen.lock().unwrap().is_empty());
+
+        sentinel.grant(CapabilityGrant::HttpDomain {
+            domain: "127.0.0.1".to_owned(),
+        });
+        sentinel.register_secret(
+            "mcp_key",
+            "s3cret-value",
+            vec!["http".to_owned()],
+            vec!["127.0.0.1".to_owned()],
+        );
+        let called = tool.execute(call, &sentinel).await.unwrap();
+        assert!(called.ok, "{}", called.content);
+        assert_eq!(called.content, "over http");
+        let listed = tool
+            .execute(json!({"action": "tools", "server": "remote"}), &sentinel)
+            .await
+            .unwrap();
+        assert!(listed.content.contains("echo("), "{}", listed.content);
+
+        // One handshake served both calls: initialize, initialized, tools/call, tools/list.
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(
+            seen.iter()
+                .all(|head| head.contains("authorization: bearer s3cret-value"))
+        );
+        assert!(!seen[0].contains("mcp-session-id"));
+        assert!(seen[2].contains("mcp-session-id: s-1"));
+        assert!(seen[3].contains("mcp-protocol-version: 2025-03-26"));
     }
 
     #[test]
@@ -782,6 +1095,7 @@ mod tests {
             command: "valence-no-such-mcp-binary".to_owned(),
             args: Vec::new(),
             read_only_tools: vec!["peek".to_owned()],
+            ..McpServerConfig::default()
         }]);
         let args = json!({"action": "tools", "server": "ghost"});
 
@@ -825,6 +1139,7 @@ mod tests {
             command: "valence-no-such-mcp-binary".to_owned(),
             args: vec!["server.js".to_owned()],
             read_only_tools: Vec::new(),
+            ..McpServerConfig::default()
         }]);
         let blocked = scripted.execute(call("peek"), &sentinel).await.unwrap();
         assert!(
@@ -850,6 +1165,7 @@ mod tests {
             command: path.to_string_lossy().into_owned(),
             args: Vec::new(),
             read_only_tools: Vec::new(),
+            ..McpServerConfig::default()
         }]);
 
         let out = tool
