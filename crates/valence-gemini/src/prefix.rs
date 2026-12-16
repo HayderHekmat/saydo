@@ -230,6 +230,7 @@ impl PrefixCompiler {
                 prefix_fingerprint: self.frame.fingerprint.clone(),
                 messages,
                 hydrated_tools,
+                tools_disabled: false,
             },
         }
     }

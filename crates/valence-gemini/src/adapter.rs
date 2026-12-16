@@ -349,6 +349,9 @@ fn interactions_payload(request: &ModelRequest, replay: &ReplayStore) -> Value {
             })
             .collect();
         payload["tools"] = Value::Array(tools);
+        if request.tools_disabled {
+            payload["generation_config"]["tool_choice"] = json!("none");
+        }
     }
     payload
 }
@@ -383,6 +386,9 @@ fn generate_content_payload(request: &ModelRequest, replay: &ReplayStore) -> Val
 
     if !request.hydrated_tools.is_empty() {
         payload["tools"] = json!([{ "functionDeclarations": tool_declarations(request) }]);
+        if request.tools_disabled {
+            payload["toolConfig"] = json!({ "functionCallingConfig": { "mode": "NONE" } });
+        }
     }
     payload
 }
@@ -546,9 +552,26 @@ mod tests {
                 description: "Jailed fs".to_owned(),
                 parameters: json!({"type": "object"}),
             }],
+            tools_disabled: false,
         };
 
+        // The answer turn keeps the tool list and switches calling off.
+        let answer_turn = ModelRequest {
+            tools_disabled: true,
+            ..req.clone()
+        };
+        let inter_off = Gemini4Adapter::build_interactions_payload(&answer_turn);
+        assert_eq!(inter_off["tools"][0]["name"], "fs");
+        assert_eq!(inter_off["generation_config"]["tool_choice"], "none");
+        let gc_off = Gemini4Adapter::build_generate_content_payload(&answer_turn);
+        assert_eq!(gc_off["tools"][0]["functionDeclarations"][0]["name"], "fs");
+        assert_eq!(
+            gc_off["toolConfig"]["functionCallingConfig"]["mode"],
+            "NONE"
+        );
+
         let inter = Gemini4Adapter::build_interactions_payload(&req);
+        assert!(inter["generation_config"].get("tool_choice").is_none());
         assert_eq!(inter["model"], "gemini-4-carbon");
         assert_eq!(inter["system_instruction"], "Constitution");
         assert_eq!(inter["store"], false);
@@ -558,6 +581,7 @@ mod tests {
         assert_eq!(inter["tools"][0]["name"], "fs");
 
         let gc = Gemini4Adapter::build_generate_content_payload(&req);
+        assert!(gc.get("toolConfig").is_none());
         assert_eq!(
             gc["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             16384
@@ -636,6 +660,7 @@ mod tests {
                 Message::text(Role::User, "tail"),
             ],
             hydrated_tools: Vec::new(),
+            tools_disabled: false,
         };
         let store = adapter.replay.lock().unwrap();
         let input = &interactions_payload(&req, &store)["input"];

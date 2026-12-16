@@ -131,6 +131,10 @@ pub struct ModelRequest {
     pub messages: Vec<Message>,
     /// Stage-2 hydrated tool schemas exposed on this turn.
     pub hydrated_tools: Vec<ToolSchema>,
+    /// The model must answer in text on this turn. The schemas are still sent, so the request
+    /// starts with the same bytes as every other turn of the task.
+    #[serde(default)]
+    pub tools_disabled: bool,
 }
 
 /// Normalized response returned from a `ModelAdapter`.

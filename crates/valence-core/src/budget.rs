@@ -30,6 +30,8 @@ pub struct BudgetSnapshot {
     pub remaining_usd: f64,
     /// Total tokens consumed so far.
     pub total_tokens: u64,
+    /// Remaining tokens before tripping.
+    pub remaining_tokens: u64,
     /// Per-actor USD breakdown.
     pub per_actor_usd: BTreeMap<String, f64>,
 }
@@ -161,6 +163,10 @@ impl BudgetBreaker {
             total_usd: self.total_usd,
             remaining_usd: (self.global_limit.max_usd - self.total_usd).max(0.0),
             total_tokens: self.total_tokens,
+            remaining_tokens: self
+                .global_limit
+                .max_total_tokens
+                .saturating_sub(self.total_tokens),
             per_actor_usd: self.per_actor_usd.clone(),
         }
     }
