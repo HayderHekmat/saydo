@@ -6,6 +6,11 @@ use std::path::Path;
 use valence_gemini::{ToolDescriptor, ToolSchema};
 use valence_sentinel::Sentinel;
 
+/// Largest file `read` returns and `search` scans.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Maximum number of `search` matches returned.
+const MAX_MATCHES: usize = 100;
+
 /// Unified jailed filesystem tool (`read`, `write`, `list`, `search`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FsTool;
@@ -63,6 +68,12 @@ impl Tool for FsTool {
                 "read" => {
                     let raw_path = required_str(&args, "fs", "path")?;
                     let safe_path = sentinel.authorize_path_read(raw_path)?;
+                    let size = fs::metadata(&safe_path)?.len();
+                    if size > MAX_FILE_BYTES {
+                        return Ok(ToolOutput::err(format!(
+                            "{raw_path} is {size} bytes, over the {MAX_FILE_BYTES} byte read limit; use `search` or a narrower request"
+                        )));
+                    }
                     let content = fs::read_to_string(&safe_path)?;
                     Ok(ToolOutput::ok(content))
                 }
@@ -98,7 +109,7 @@ impl Tool for FsTool {
                     let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
                     let safe_path = sentinel.authorize_path_read(raw_path)?;
                     let mut matches = Vec::new();
-                    search_dir(&safe_path, sentinel.workspace_root(), query, &mut matches)?;
+                    search_dir(&safe_path, sentinel.workspace_root(), query, &mut matches);
                     Ok(ToolOutput::ok(if matches.is_empty() {
                         "no matches".to_owned()
                     } else {
@@ -123,36 +134,47 @@ fn required_str<'a>(args: &'a Value, tool: &str, key: &str) -> Result<&'a str, T
         })
 }
 
-fn search_dir(
-    dir: &Path,
-    root: &Path,
-    query: &str,
-    out: &mut Vec<String>,
-) -> Result<(), ToolError> {
-    if out.len() >= 100 || !dir.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+/// Best-effort recursive substring search: unreadable entries, symlinks, files over
+/// `MAX_FILE_BYTES`, and `target/` / `.git/` directories are skipped.
+fn search_dir(dir: &Path, root: &Path, query: &str, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        if out.len() >= MAX_MATCHES {
+            return;
+        }
+        let Ok(entry) = entry else { continue };
+        // `DirEntry::file_type` does not follow symlinks.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
+        if kind.is_symlink() {
             continue;
         }
-        if path.is_dir() {
-            search_dir(&path, root, query, out)?;
-        } else if let Ok(text) = fs::read_to_string(&path) {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            for (idx, line) in text.lines().enumerate() {
-                if line.contains(query) {
-                    out.push(format!("{}:{}: {}", rel.display(), idx + 1, line.trim()));
-                    if out.len() >= 100 {
-                        return Ok(());
-                    }
+        if kind.is_dir() {
+            if !matches!(entry.file_name().to_str(), Some(".git" | "target")) {
+                search_dir(&path, root, query, out);
+            }
+            continue;
+        }
+        if entry.metadata().map_or(true, |m| m.len() > MAX_FILE_BYTES) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        for (idx, line) in text.lines().enumerate() {
+            if line.contains(query) {
+                out.push(format!("{}:{}: {}", rel.display(), idx + 1, line.trim()));
+                if out.len() >= MAX_MATCHES {
+                    return;
                 }
             }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -188,5 +210,31 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::Sentinel(_)));
+    }
+
+    #[tokio::test]
+    async fn search_skips_build_dirs_and_large_files_and_read_refuses_large_files() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let fs_tool = FsTool::new();
+        let big = format!("needle\n{}", "x".repeat(1024 * 1024));
+        fs::create_dir_all(dir.path().join("target")).unwrap();
+        fs::write(dir.path().join("target").join("built.txt"), "needle").unwrap();
+        fs::write(dir.path().join("big.txt"), big).unwrap();
+        fs::write(dir.path().join("many.txt"), "needle\n".repeat(150)).unwrap();
+
+        let found = fs_tool
+            .execute(json!({"action": "search", "query": "needle"}), &sentinel)
+            .await
+            .unwrap();
+        assert_eq!(found.content.lines().count(), 100);
+        assert!(found.content.lines().all(|l| l.starts_with("many.txt:")));
+
+        let read = fs_tool
+            .execute(json!({"action": "read", "path": "big.txt"}), &sentinel)
+            .await
+            .unwrap();
+        assert!(!read.ok);
+        assert!(read.content.contains("use `search`"));
     }
 }

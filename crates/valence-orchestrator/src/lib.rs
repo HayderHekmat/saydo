@@ -9,7 +9,10 @@ pub mod error;
 pub mod heartbeat;
 pub mod router;
 
-pub use engine::{ForkReport, Orchestrator, OrchestratorConfig, TaskOutcome};
+pub use engine::{
+    ADVISOR_TOOL, AdvisorMode, ForkReport, Orchestrator, OrchestratorConfig, ReviewOutcome,
+    TaskOutcome, TaskStatus,
+};
 pub use error::OrchestratorError;
 pub use heartbeat::{
     AgentPermissionsBlueprint, AntigravitySidecarBlueprint, CronExpr, HeartbeatReport,

@@ -1,20 +1,85 @@
 "use strict";
 
+const TEAM = "crew";
+const APPROVE_TEXT = "Approved. Carry out the plan.";
+
 const state = {
   app: null,
-  activeChannel: "crew",
+  activeChannel: TEAM,
   workspaceOpen: false,
   activePanel: "canvas",
   activeSettingsTab: "connection",
-  replyMode: "auto",
-  apiEndpoint: "interactions",
+  replyMode: localStorage.getItem("valence_reply_mode") || "auto",
+  apiEndpoint: localStorage.getItem("valence_api_endpoint") || "interactions",
   viz: null,
   theme: "light",
   dirtyForms: new Set(),
   pendingConfirm: null,
   cmdkItems: [],
   cmdkIndex: 0,
+  sending: false,
+  editingAgentId: null,
+  toastTimer: null,
 };
+
+// Inline icon set (24x24, stroke). No icon font, no network.
+const ICONS = {
+  compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  lightbulb:
+    '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  bot: '<rect x="4" y="8" width="16" height="11" rx="2"/><path d="M12 4v4M9 13v1M15 13v1M2 13v2M22 13v2"/>',
+  code: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/>',
+  pen: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
+  flask:
+    '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/>',
+  wrench:
+    '<path d="M15 4a5 5 0 0 0-4.6 6.9L4 17.3V20h2.7l6.4-6.4A5 5 0 0 0 20 9l-3 3-3-3 3-3a5 5 0 0 0-2-2z"/>',
+  book: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>',
+  users:
+    '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.8.3 5 2.7 5 5.8"/>',
+};
+// Icons a person can pick for an agent ("users" is reserved for the team room).
+const AGENT_ICONS = Object.keys(ICONS).filter((k) => k !== "users");
+const TONES = 6;
+
+function hashOf(text) {
+  let h = 0;
+  for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return h;
+}
+
+function iconSvg(key) {
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[key] || ICONS.bot}</svg>`;
+}
+
+function agentIconKey(agent) {
+  if (agent.icon && ICONS[agent.icon]) return agent.icon;
+  return AGENT_ICONS[hashOf(agent.id) % AGENT_ICONS.length];
+}
+
+function avatarHtml(agent, extraClass = "") {
+  if (!agent) {
+    return `<span class="avatar tone-team ${extraClass}">${iconSvg("users")}</span>`;
+  }
+  const kind = agent.kind === "advisor" ? "is-advisor" : "";
+  return `<span class="avatar tone-${hashOf(agent.id) % TONES} ${kind} ${extraClass}">${iconSvg(agentIconKey(agent))}</span>`;
+}
+
+function agents() {
+  return (state.app && state.app.agents) || [];
+}
+
+function agentById(id) {
+  return agents().find((a) => a.id === id) || null;
+}
+
+function agentByName(name) {
+  return agents().find((a) => a.name === name) || null;
+}
 
 const localeList = navigator.languages && navigator.languages.length ? navigator.languages : ["en-US"];
 const fmtUsd = new Intl.NumberFormat(localeList, {
@@ -26,14 +91,10 @@ const fmtUsd = new Intl.NumberFormat(localeList, {
 const fmtInt = new Intl.NumberFormat(localeList);
 const fmtPct = new Intl.NumberFormat(localeList, {
   style: "percent",
-  minimumFractionDigits: 1,
+  minimumFractionDigits: 0,
   maximumFractionDigits: 1,
 });
-const fmtTime = new Intl.DateTimeFormat(localeList, {
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-});
+const fmtTime = new Intl.DateTimeFormat(localeList, { hour: "2-digit", minute: "2-digit" });
 
 function formatUsd(val) {
   return fmtUsd.format(Number.isFinite(val) ? val : 0);
@@ -43,16 +104,16 @@ function getThemePalette() {
   const styles = getComputedStyle(document.documentElement);
   const pick = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
   return {
-    ink: pick("--ink", "#11161f"),
-    muted: pick("--muted", "#525e70"),
-    border: pick("--border", "#e1e5ec"),
+    ink: pick("--ink", "#141a26"),
+    muted: pick("--muted", "#556070"),
+    border: pick("--border", "#dfe3ec"),
     surface: pick("--surface", "#ffffff"),
-    bg: pick("--bg", "#f7f8fa"),
-    accent: pick("--accent", "#1456d1"),
+    bg: pick("--bg", "#f6f7fb"),
+    accent: pick("--accent", "#2f5bd8"),
     ok: pick("--ok", "#0e7a4d"),
-    warn: pick("--warn", "#b25e09"),
+    warn: pick("--warn", "#a85a08"),
     danger: pick("--danger", "#b92b37"),
-    neon: pick("--neon", "#4f3cc9"),
+    neon: pick("--neon", "#6a45d6"),
   };
 }
 
@@ -60,18 +121,12 @@ function applyTheme(theme) {
   state.theme = theme === "dark" ? "dark" : "light";
   document.documentElement.dataset.theme = state.theme;
   localStorage.setItem("valence_theme", state.theme);
-  const meta = document.getElementById("theme-color-meta");
-  if (meta) {
-    meta.setAttribute("content", state.theme === "dark" ? "#0d1117" : "#f7f8fa");
-  }
+  document
+    .getElementById("theme-color-meta")
+    .setAttribute("content", state.theme === "dark" ? "#0f131b" : "#f6f7fb");
   const btn = document.getElementById("theme-toggle-btn");
-  if (btn) {
-    btn.textContent = state.theme === "dark" ? "Light" : "Dark";
-    btn.setAttribute(
-      "aria-label",
-      state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
-    );
-  }
+  btn.textContent = state.theme === "dark" ? "Light" : "Dark";
+  btn.setAttribute("aria-label", state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode");
   if (state.viz && state.workspaceOpen && state.activePanel === "map") {
     renderTopologySvg(state.viz);
     renderCacheChartSvg(state.viz);
@@ -80,7 +135,8 @@ function applyTheme(theme) {
 
 function initTheme() {
   const saved = localStorage.getItem("valence_theme");
-  applyTheme(saved === "dark" ? "dark" : "light");
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(saved || (prefersDark ? "dark" : "light"));
 }
 
 async function api(url, opts = {}) {
@@ -96,33 +152,35 @@ async function api(url, opts = {}) {
     data = text;
   }
   if (!res.ok) {
-    const rawMsg = data && data.error ? data.error : `HTTP ${res.status}`;
+    const rawMsg = data && data.error ? String(data.error) : `HTTP ${res.status}`;
     if (rawMsg.includes("GEMINI_API_KEY")) {
-      throw new Error("Connect a Gemini 4 API key in Settings, or switch Reply mode to Demo.");
+      throw new Error("No API key yet. Add one in Settings, or set Replies to demo.");
     }
     throw new Error(rawMsg);
   }
   return data;
 }
 
+function post(url, body) {
+  return api(url, { method: "POST", body: JSON.stringify(body) });
+}
+
 function showToast(msg, isError = false) {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.classList.toggle("is-error", isError);
+  el.classList.add("is-visible");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => el.classList.remove("is-visible"), isError ? 8000 : 4000);
 }
 
 function setFieldError(id, msg, focusTargetId = null) {
   const el = document.getElementById(id);
   if (!el) return;
-  if (msg) {
-    el.textContent = msg;
-    el.hidden = false;
-    if (focusTargetId) {
-      document.getElementById(focusTargetId)?.focus();
-    }
-  } else {
-    el.textContent = "";
-    el.hidden = true;
+  el.textContent = msg || "";
+  el.hidden = !msg;
+  if (msg && focusTargetId) {
+    document.getElementById(focusTargetId)?.focus();
   }
 }
 
@@ -148,6 +206,21 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
+// Minimal, safe Markdown: text is escaped first, then fenced code, `code` and **bold** are
+// turned into tags. Everything else stays plain text (the bubble keeps line breaks).
+function renderText(text) {
+  return String(text)
+    .split(/```\w*\n?([\s\S]*?)```/g)
+    .map((part, i) =>
+      i % 2
+        ? `<pre class="code-block"><code>${escapeHtml(part)}</code></pre>`
+        : escapeHtml(part)
+            .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    )
+    .join("");
+}
+
 function shouldSimulate() {
   if (state.replyMode === "simulate") return true;
   if (state.replyMode === "live") return false;
@@ -155,14 +228,10 @@ function shouldSimulate() {
 }
 
 function updateModeIndicators() {
-  const sim = shouldSimulate();
-  const label = sim ? "Demo mode (offline)" : `Gemini 4 Live (${state.apiEndpoint})`;
-  document.getElementById("composer-mode-label").textContent = label;
-  document.getElementById("stat-api-key").textContent =
-    state.app && state.app.api_key_configured ? "Connected" : "Demo mode";
-  const banner = document.getElementById("setup-banner");
-  const showBanner = !(state.app && state.app.api_key_configured);
-  banner.classList.toggle("is-hidden", !showBanner);
+  const hasKey = Boolean(state.app && state.app.api_key_configured);
+  document.getElementById("composer-mode-label").textContent = shouldSimulate() ? "Demo mode" : "Live";
+  document.getElementById("stat-api-key").textContent = hasKey ? "Connected" : "Demo mode";
+  document.getElementById("setup-banner").classList.toggle("is-hidden", hasKey);
 }
 
 function syncUrl(push = false) {
@@ -187,12 +256,9 @@ function syncUrl(push = false) {
 }
 
 function setMobileSidebar(open) {
-  const sidebar = document.getElementById("sidebar");
-  const backdrop = document.getElementById("drawer-backdrop");
-  const menuBtn = document.getElementById("mobile-menu-btn");
-  sidebar.classList.toggle("is-open", open);
-  backdrop.classList.toggle("is-open", open);
-  menuBtn.setAttribute("aria-expanded", String(open));
+  document.getElementById("sidebar").classList.toggle("is-open", open);
+  document.getElementById("drawer-backdrop").classList.toggle("is-open", open);
+  document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", String(open));
   if (open) {
     document.getElementById("sidebar-close-btn").focus();
   }
@@ -202,17 +268,15 @@ function setWorkspaceDrawer(open, panel = state.activePanel, { pushHistory = tru
   state.workspaceOpen = open;
   if (panel) state.activePanel = panel;
 
-  const shell = document.getElementById("app-shell");
-  const drawer = document.getElementById("workspace-drawer");
-  const toggleBtn = document.getElementById("workspace-toggle-btn");
-  shell.classList.toggle("has-workspace", open);
-  drawer.hidden = !open;
-  toggleBtn.setAttribute("aria-expanded", String(open));
+  document.getElementById("app-shell").classList.toggle("has-workspace", open);
+  document.getElementById("workspace-drawer").hidden = !open;
+  document.getElementById("workspace-toggle-btn").setAttribute("aria-expanded", String(open));
 
   document.querySelectorAll("[data-panel]").forEach((btn) => {
     const active = btn.dataset.panel === state.activePanel;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
   });
   document.querySelectorAll(".drawer-panel").forEach((sec) => {
     sec.classList.toggle("is-active", sec.id === `panel-${state.activePanel}`);
@@ -241,6 +305,7 @@ function openSettings(tab = "connection") {
     const active = btn.dataset.stab === tab;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
   });
   document.querySelectorAll(".stab").forEach((sec) => {
     sec.classList.toggle("is-active", sec.id === `stab-${tab}`);
@@ -267,12 +332,14 @@ function shortenCellPath(fullPath) {
 }
 
 async function refreshState() {
-  const data = await api("/api/state");
-  state.app = data;
-  renderAppState(data);
+  renderAppState(await api("/api/state"));
 }
 
+// Single entry point for a fresh `/api/state` payload: every caller goes through here, so
+// `state.app` can never lag behind what is on screen.
 function renderAppState(data) {
+  state.app = data;
+
   const cellSel = document.getElementById("cell-select");
   cellSel.title = data.active_cell;
   cellSel.innerHTML = data.known_cells
@@ -288,182 +355,299 @@ function renderAppState(data) {
 
   if (!state.dirtyForms.has("config")) {
     document.getElementById("cfg-budget").value = data.config.default_budget_usd;
+    document.getElementById("cfg-advisor").value = data.config.advisor || "auto";
+    document.getElementById("cfg-codegraph").checked = Boolean(data.code_graph_enabled);
   }
+  const graphBox = document.getElementById("cfg-codegraph");
+  graphBox.disabled = !data.code_graph_available;
+  document.getElementById("cfg-codegraph-hint").textContent = data.code_graph_available
+    ? "Uses codebase-memory-mcp installed on this computer. Agents index the folder before the first lookup."
+    : "Install codebase-memory-mcp on this computer to switch this on.";
   if (!state.dirtyForms.has("allowlist")) {
     document.getElementById("cfg-allowlist").value = (data.config.exec_allowlist || []).join("\n");
   }
 
+  const savedChars = data.saved_prompt_chars || 0;
+  // About four characters per token: a rough guide, not a bill.
+  document.getElementById("viz-saved-chars").textContent =
+    `about ${fmtInt.format(Math.round(savedChars / 4))} tokens`;
+  document.getElementById("viz-advisor").textContent = fmtInt.format(data.advisor_consults || 0);
+
   renderSecretsTable(data.secrets || []);
-  renderChannels(data.agents || []);
+  if (state.activeChannel !== TEAM && !agentById(state.activeChannel)) {
+    state.activeChannel = TEAM;
+  }
+  renderChannels();
+  updateChannelHeader();
 }
 
-function capsuleClassForTier(tier, isCrew = false) {
-  if (isCrew) return "is-crew";
-  if (tier === "carbon") return "is-carbon";
-  if (tier === "neon") return "is-neon";
-  return "is-hydrogen";
+function kindLabel(agent) {
+  return agent.kind === "advisor" ? "Advisor" : "Co-worker";
 }
 
-function renderChannels(agents) {
+function renderChannels() {
   const list = document.getElementById("channel-list");
-  const items = [
-    {
-      id: "crew",
-      name: "# Crew",
-      role: "Team room (@mention bots)",
-      capsule: "is-crew",
-    },
-    ...agents.map((a) => ({
-      id: a.id,
-      name: a.name,
-      role: a.role,
-      capsule: capsuleClassForTier(a.default_tier, false),
-    })),
-  ];
+  const row = (id, avatar, name, sub, badge) => `
+    <button type="button" class="channel-btn ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
+      ${avatar}
+      <span class="channel-copy">
+        <span class="channel-name" translate="no">${escapeHtml(name)}</span>
+        <span class="channel-role">${escapeHtml(sub)}</span>
+      </span>
+      ${badge}
+    </button>`;
 
-  list.innerHTML = items
-    .map(
-      (item) => `
-      <button type="button" class="channel-btn ${item.id === state.activeChannel ? "is-active" : ""}" data-channel="${escapeHtml(item.id)}">
-        <span class="agent-capsule ${item.capsule}" aria-hidden="true"></span>
-        <span class="channel-copy">
-          <span class="channel-name" translate="no">${escapeHtml(item.name)}</span>
-          <span class="channel-role">${escapeHtml(item.role)}</span>
-        </span>
-      </button>`
-    )
-    .join("");
+  list.innerHTML =
+    row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", "") +
+    agents()
+      .map((a) =>
+        row(
+          a.id,
+          avatarHtml(a),
+          a.name,
+          a.role,
+          a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : ""
+        )
+      )
+      .join("");
 
-  list.querySelectorAll(".channel-btn").forEach((btn) => {
+  list.querySelectorAll("[data-channel]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      selectChannel(btn.dataset.channel);
       setMobileSidebar(false);
+      selectChannel(btn.dataset.channel);
     });
   });
-
-  updateChannelHeader(agents);
 }
 
 function selectChannel(channelId, pushHistory = true) {
-  state.activeChannel = channelId;
-  const agents = (state.app && state.app.agents) || [];
-  renderChannels(agents);
-  updateChannelHeader(agents);
+  state.activeChannel = channelId === TEAM || agentById(channelId) ? channelId : TEAM;
+  renderChannels();
+  updateChannelHeader();
   syncUrl(pushHistory);
-  loadChat(channelId).catch((e) => showToast(e.message, true));
+  setFieldError("chat-error", "");
+  loadChat(state.activeChannel).catch((e) => showToast(e.message, true));
 }
 
-function updateChannelHeader(agents) {
-  const titleEl = document.getElementById("active-channel-title");
-  const subEl = document.getElementById("active-channel-subtitle");
-  const capEl = document.getElementById("bot-pill-capsule");
-  const mentionBar = document.getElementById("crew-mentions");
-  const input = document.getElementById("chat-input");
+function updateChannelHeader() {
+  const agent = agentById(state.activeChannel);
+  const pill = document.getElementById("bot-pill-btn");
+  document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent);
+  document.getElementById("active-channel-title").textContent = agent ? agent.name : "Team room";
+  document.getElementById("active-channel-subtitle").textContent = agent
+    ? `${kindLabel(agent)} · ${agent.role}`
+    : "Ask several agents at once";
+  pill.disabled = !agent;
+  pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : "Team room");
 
-  if (state.activeChannel === "crew") {
-    titleEl.textContent = "# Crew";
-    subEl.textContent = "Shared room · @mention bots to collaborate";
-    capEl.className = "agent-capsule is-crew";
-    mentionBar.classList.remove("is-hidden");
-    input.placeholder = "Message #crew or mention @Researcher…";
-    return;
+  // The team room runs agents side by side: plan and review apply to one-to-one chats only.
+  document.getElementById("composer-options").classList.toggle("is-hidden", !agent);
+  document.getElementById("chat-input").placeholder = agent
+    ? `Message ${agent.name}…`
+    : "Message the team. Use @name to pick who answers…";
+
+  const strip = document.getElementById("crew-mentions");
+  strip.classList.toggle("is-hidden", Boolean(agent));
+  if (!agent) {
+    strip.innerHTML =
+      `<button type="button" class="mention-chip" data-mention="@all">@all</button>` +
+      agents()
+        .map(
+          (a) =>
+            `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" translate="no">@${escapeHtml(a.name)}</button>`
+        )
+        .join("");
+  }
+}
+
+function emptyStateHtml(agent) {
+  const starters = agent
+    ? agent.kind === "advisor"
+      ? ["Review my plan before I start: ", "What are the risks of this approach: "]
+      : ["Look around this folder and summarise what is here.", "What do you remember about this project?"]
+    : ["@all introduce yourselves in one line each.", "@researcher @verifier check this folder together."];
+  const title = agent ? `Chat with ${agent.name}` : "Team room";
+  const blurb = agent
+    ? agent.kind === "advisor"
+      ? `${agent.name} is an advisor: it reads and gives a second opinion, and never changes files.`
+      : `${agent.name} is a co-worker: it reads, writes and runs the commands you allow. Tick "Plan first" to approve its plan before anything changes.`
+    : "Mention agents with @name and they answer side by side. Without a mention, the first agent answers.";
+  return `
+    <div class="empty-stage">
+      ${avatarHtml(agent, "avatar-lg")}
+      <h2 translate="no">${escapeHtml(title)}</h2>
+      <p class="muted-line">${escapeHtml(blurb)}</p>
+      <div class="starter-grid">
+        ${starters
+          .map(
+            (s) =>
+              `<button type="button" class="starter-btn" data-starter="${escapeHtml(s)}">${escapeHtml(s)}</button>`
+          )
+          .join("")}
+      </div>
+    </div>`;
+}
+
+function receiptHtml(m) {
+  const summary = [];
+  if (m.tier_trajectory && m.tier_trajectory.length) {
+    summary.push([...new Set(m.tier_trajectory)].join(" → "));
+  }
+  if (typeof m.cost_usd === "number") {
+    summary.push(formatUsd(m.cost_usd));
+  }
+  if (m.tool_events && m.tool_events.length) {
+    summary.push(`${m.tool_events.length} ${m.tool_events.length === 1 ? "step" : "steps"}`);
+  }
+  if (m.advisor_calls) {
+    summary.push("asked the advisor");
+  }
+  if (!summary.length) return "";
+
+  const details = (m.tool_events || []).map((ev) => `<li>${escapeHtml(ev)}</li>`);
+  if (typeof m.cache_hit_ratio === "number") {
+    details.push(`<li>${fmtPct.format(m.cache_hit_ratio)} of the prompt came from cache</li>`);
+  }
+  if (m.saved_prompt_chars) {
+    details.push(`<li>${fmtInt.format(m.saved_prompt_chars)} characters kept out of the prompt</li>`);
+  }
+  if (m.advisor_calls) {
+    details.push(`<li>Advisor consulted ${fmtInt.format(m.advisor_calls)} time(s)</li>`);
+  }
+  return `
+    <details class="receipt">
+      <summary translate="no">${escapeHtml(summary.join(" · "))}</summary>
+      <ul class="receipt-detail" translate="no">${details.join("") || "<li>No tools used</li>"}</ul>
+    </details>`;
+}
+
+function messageHtml(m, isLastAgentMessage) {
+  const time = escapeHtml(fmtTime.format(new Date(m.timestamp)));
+  if (m.sender_kind === "system") {
+    return `<div class="msg-system" role="note">${escapeHtml(m.text)}</div>`;
+  }
+  if (m.sender_kind === "user") {
+    return `
+      <div class="msg-row is-user">
+        <div class="msg-bubble">
+          <div class="msg-body">${renderText(m.text)}</div>
+        </div>
+        <div class="msg-head"><span>You</span><span>${time}</span></div>
+      </div>`;
   }
 
-  mentionBar.classList.add("is-hidden");
-  const agent = agents.find((a) => a.id === state.activeChannel);
-  if (agent) {
-    titleEl.textContent = agent.name;
-    subEl.textContent = agent.role;
-    capEl.className = `agent-capsule ${capsuleClassForTier(agent.default_tier, false)}`;
-    input.placeholder = `Message ${agent.name}…`;
+  let badge = "";
+  let actions = "";
+  if (m.mode === "plan") {
+    badge = `<span class="badge badge-plan">Plan · nothing changed yet</span>`;
+    if (isLastAgentMessage) {
+      actions = `
+        <div class="msg-actions">
+          <button type="button" class="btn btn-primary" data-approve-plan>Approve and run</button>
+          <span class="muted-line">or reply to change the plan</span>
+        </div>`;
+    }
+  } else if (m.mode === "review") {
+    const approved = /^\s*APPROVE/i.test(m.text);
+    badge = `<span class="badge ${approved ? "badge-ok" : "badge-warn"}">Second opinion · ${approved ? "approved" : "changes asked"}</span>`;
   }
+
+  return `
+    <div class="msg-row is-agent ${m.mode ? `is-${escapeHtml(m.mode)}` : ""}">
+      ${avatarHtml(agentByName(m.sender_name))}
+      <div class="msg-main">
+        <div class="msg-head">
+          <span class="msg-sender" translate="no">${escapeHtml(m.sender_name)}</span>
+          <span>${time}</span>
+          ${badge}
+        </div>
+        <div class="msg-bubble">
+          <div class="msg-body">${renderText(m.text)}</div>
+        </div>
+        ${receiptHtml(m)}
+        ${actions}
+      </div>
+    </div>`;
+}
+
+function scrollChatToEnd() {
+  const scrollEl = document.getElementById("main-content");
+  scrollEl.scrollTop = scrollEl.scrollHeight;
 }
 
 async function loadChat(channelId) {
   const messages = await api(`/api/chats/${encodeURIComponent(channelId)}`);
+  if (channelId !== state.activeChannel) return;
   const container = document.getElementById("chat-messages");
+  document.getElementById("clear-chat-btn").hidden = !messages.length;
+
   if (!messages.length) {
-    const starters =
-      channelId === "crew"
-        ? [
-            "@Researcher @Verifier inspect workspace",
-            "@Architect @Verifier review project safety",
-          ]
-        : [
-            "Inspect workspace files and summarize setup",
-            "Recall what you remember from episodic memory",
-          ];
-    container.innerHTML = `
-      <div class="empty-stage">
-        <h2>${channelId === "crew" ? "Collaborate with your Valence crew" : "Start a conversation"}</h2>
-        <p class="muted-line">${
-          channelId === "crew"
-            ? "Mention bots with @Researcher, @Verifier, or @Architect to run parallel workers sharing one Gemini 4 prefix cache."
-            : "Send a task below or pick a starter prompt."
-        }</p>
-        <div class="starter-grid">
-          ${starters
-            .map(
-              (s) =>
-                `<button type="button" class="starter-btn" data-starter="${escapeHtml(s)}">${escapeHtml(s)}</button>`
-            )
-            .join("")}
-        </div>
-      </div>`;
+    container.innerHTML = emptyStateHtml(agentById(channelId));
     container.querySelectorAll(".starter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const input = document.getElementById("chat-input");
         input.value = btn.dataset.starter;
-        document.getElementById("chat-form").requestSubmit();
+        input.dispatchEvent(new Event("input"));
+        input.focus();
       });
     });
     return;
   }
 
-  container.innerHTML = messages
-    .map((m) => {
-      const cls = m.sender_kind === "user" ? "is-user" : "is-agent";
-      const summaryParts = [];
-      if (m.tier_trajectory && m.tier_trajectory.length) {
-        summaryParts.push(m.tier_trajectory.join(" -> "));
-      }
-      if (typeof m.cache_hit_ratio === "number") {
-        summaryParts.push(`${fmtPct.format(m.cache_hit_ratio)} cached`);
-      }
-      if (typeof m.cost_usd === "number") {
-        summaryParts.push(formatUsd(m.cost_usd));
-      }
+  const last = messages[messages.length - 1];
+  container.innerHTML = messages.map((m) => messageHtml(m, m === last && m.sender_kind === "agent")).join("");
+  container.querySelector("[data-approve-plan]")?.addEventListener("click", () => {
+    sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
+  });
+  scrollChatToEnd();
+}
 
-      const detailParts = [];
-      if (m.prefix_fingerprint) {
-        detailParts.push(`Prefix: ${m.prefix_fingerprint.slice(0, 14)}`);
-      }
-      if (m.tool_events && m.tool_events.length) {
-        detailParts.push(m.tool_events.join(" · "));
-      }
+// Shows the person's message and a "working" row at once, then swaps in the stored chat.
+async function sendMessage(text, { plan = false, review = false } = {}) {
+  if (state.sending) return;
+  const channel = state.activeChannel;
+  const agent = agentById(channel);
+  const container = document.getElementById("chat-messages");
+  const sendBtn = document.getElementById("chat-send-btn");
+  const who = agent ? agent.name : "The team";
 
-      const receiptHtml =
-        summaryParts.length > 0
-          ? `<details class="receipt">
-               <summary translate="no">${escapeHtml(summaryParts.join(" · "))}</summary>
-               <div class="receipt-detail" translate="no">${escapeHtml(detailParts.join(" · ") || "Completed")}</div>
-             </details>`
-          : "";
+  state.sending = true;
+  sendBtn.disabled = true;
+  setFieldError("chat-error", "");
+  container.querySelector(".empty-stage")?.remove();
+  container.querySelector(".msg-actions")?.remove();
+  container.insertAdjacentHTML(
+    "beforeend",
+    `<div class="msg-row is-user"><div class="msg-bubble"><div class="msg-body">${renderText(text)}</div></div></div>
+     <div class="msg-row is-agent is-pending">
+       ${avatarHtml(agent)}
+       <div class="msg-main"><div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
+       <span class="muted-line">${escapeHtml(who)} is ${plan ? "planning" : "working"}…</span></div></div>
+     </div>`
+  );
+  scrollChatToEnd();
+  document.getElementById("chat-live").textContent = `${who} is working`;
 
-      return `
-        <div class="msg-row ${cls}">
-          <div class="msg-head">
-            <span class="msg-sender" translate="no">${escapeHtml(m.sender_name)}</span>
-            <span>${escapeHtml(fmtTime.format(new Date(m.timestamp)))}</span>
-          </div>
-          <div class="msg-body">${escapeHtml(m.text)}</div>
-          ${receiptHtml}
-        </div>`;
-    })
-    .join("");
-  const scrollEl = document.getElementById("chat-scroll");
-  if (scrollEl) {
-    scrollEl.scrollTop = scrollEl.scrollHeight;
+  try {
+    await post(`/api/chats/${encodeURIComponent(channel)}/send`, {
+      message: text,
+      simulate: shouldSimulate(),
+      api_mode: state.apiEndpoint,
+      mode: plan ? "plan" : "",
+      review,
+    });
+    document.getElementById("chat-live").textContent = `${who} replied`;
+    if (plan) document.getElementById("opt-plan").checked = false;
+  } catch (err) {
+    setFieldError("chat-error", err.message);
+    document.getElementById("chat-live").textContent = `No reply: ${err.message}`;
+  } finally {
+    state.sending = false;
+    sendBtn.disabled = false;
+    // The server stores the outcome either way (a failed turn leaves a "No reply" note).
+    await loadChat(channel).catch((e) => showToast(e.message, true));
+    refreshState()
+      .then(refreshActiveWorkspacePanel)
+      .catch((e) => showToast(e.message, true));
   }
 }
 
@@ -473,9 +657,8 @@ async function loadCanvas() {
     document.getElementById("mem-md").value = mem.memory_md || "";
     document.getElementById("user-md").value = mem.user_md || "";
   }
-  const epEl = document.getElementById("episodes-list");
   const episodes = mem.episodes || [];
-  epEl.innerHTML = episodes.length
+  document.getElementById("episodes-list").innerHTML = episodes.length
     ? episodes
         .slice(-10)
         .reverse()
@@ -484,7 +667,7 @@ async function loadCanvas() {
             `<div class="episode-item"><strong translate="no">${escapeHtml(e.topic)}:</strong> ${escapeHtml(e.fact)}</div>`
         )
         .join("")
-    : `<p class="muted-line">No episodic notes recorded yet.</p>`;
+    : `<p class="muted-line">Nothing yet. Agents add notes here as they work.</p>`;
 }
 
 async function loadViz() {
@@ -564,7 +747,7 @@ function renderTopologySvg(viz) {
     })
     .join("");
 
-  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Orchestration topology graph">${edgesSvg}${nodesSvg}</svg>`;
+  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="group" aria-label="Who called what">${edgesSvg}${nodesSvg}</svg>`;
 
   const inspectNode = (nodeId) => {
     const found = viz.nodes.find((n) => n.id === nodeId);
@@ -589,7 +772,7 @@ function renderCacheChartSvg(viz) {
   const pal = getThemePalette();
   const series = (viz.cache_series || []).slice(-12);
   if (!series.length) {
-    container.innerHTML = `<p class="muted-line">Send a message to inspect Gemini 4 prefix cache token series.</p>`;
+    container.innerHTML = `<p class="muted-line">Send a message to see token use here.</p>`;
     return;
   }
 
@@ -625,16 +808,16 @@ function renderCacheChartSvg(viz) {
     .join("");
 
   container.innerHTML = `
-    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Gemini 4 cache token stacked chart">
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Tokens per model call: cached, not cached, output">
       <line x1="${padLeft}" y1="16" x2="${padLeft}" y2="${height - padBottom}" stroke="${pal.border}" />
       <line x1="${padLeft}" y1="${height - padBottom}" x2="${width - 10}" y2="${height - padBottom}" stroke="${pal.border}" />
       <text x="4" y="24" font-size="10.5" fill="${pal.muted}">${fmtInt.format(maxTokens)}</text>
       <text x="4" y="${height - padBottom}" font-size="10.5" fill="${pal.muted}">0</text>
       ${bars}
       <rect x="${padLeft}" y="4" width="10" height="10" fill="${pal.ok}" />
-      <text x="${padLeft + 14}" y="13" font-size="11" fill="${pal.ink}">Cached (95% off)</text>
+      <text x="${padLeft + 14}" y="13" font-size="11" fill="${pal.ink}">Cached</text>
       <rect x="${padLeft + 124}" y="4" width="10" height="10" fill="${pal.accent}" />
-      <text x="${padLeft + 138}" y="13" font-size="11" fill="${pal.ink}">Uncached</text>
+      <text x="${padLeft + 138}" y="13" font-size="11" fill="${pal.ink}">Not cached</text>
       <rect x="${padLeft + 214}" y="4" width="10" height="10" fill="${pal.warn}" />
       <text x="${padLeft + 228}" y="13" font-size="11" fill="${pal.ink}">Output</text>
     </svg>`;
@@ -658,11 +841,15 @@ function renderTierTable(rows) {
 async function loadActivity() {
   const [viz, ledger] = await Promise.all([api("/api/viz"), api("/api/ledger")]);
   state.viz = viz;
-  document.getElementById("ledger-status-line").textContent = ledger.message;
+  const shown = (ledger.entries || []).length;
+  const statusEl = document.getElementById("ledger-status-line");
+  statusEl.textContent = ledger.verified
+    ? `Log intact: ${fmtInt.format(ledger.total)} events, none altered.`
+    : `Log check failed: ${ledger.message}`;
+  statusEl.classList.toggle("danger-text", !ledger.verified);
 
-  const container = document.getElementById("viz-swimlanes");
   const lanes = viz.swimlanes || [];
-  container.innerHTML = lanes.length
+  document.getElementById("viz-swimlanes").innerHTML = lanes.length
     ? lanes
         .map(
           (lane) => `
@@ -679,54 +866,88 @@ async function loadActivity() {
           </div>`
         )
         .join("")
-    : `<p class="muted-line">No ledger events recorded yet.</p>`;
+    : `<p class="muted-line">Nothing has happened yet. Send a message to see it here.</p>`;
 
-  const lgBody = document.getElementById("ledger-tbody");
-  lgBody.innerHTML = (ledger.entries || [])
-    .slice()
-    .reverse()
-    .map(
-      (e) => `
+  document.getElementById("ledger-tbody").innerHTML =
+    (ledger.entries || [])
+      .slice()
+      .reverse()
+      .map(
+        (e) => `
       <tr>
         <td>#${e.seq}</td>
         <td><code translate="no">${escapeHtml(e.actor)}</code></td>
         <td><code translate="no">${escapeHtml(e.kind)}</code></td>
         <td><code translate="no">${escapeHtml(e.hash.slice(0, 10))}</code></td>
       </tr>`
-    )
-    .join("");
+      )
+      .join("") +
+    (shown < ledger.total
+      ? `<tr><td colspan="4" class="muted-line">Showing the newest ${fmtInt.format(shown)} of ${fmtInt.format(ledger.total)}.</td></tr>`
+      : "");
 }
 
 async function loadSkillsTable() {
-  const skills = await api("/api/skills");
+  const [skills, templates] = await Promise.all([api("/api/skills"), api("/api/skills/templates")]);
   const skBody = document.getElementById("skills-tbody");
-  skBody.innerHTML = (skills || [])
-    .map(
-      (s) => `
+  skBody.innerHTML = (skills || []).length
+    ? skills
+        .map(
+          (s) => `
       <tr>
         <td><code translate="no">${escapeHtml(s.name)}</code></td>
-        <td class="${s.quarantined ? "warn-text" : "ok-text"}">${s.quarantined ? "Quarantined" : "Active"}</td>
+        <td class="${s.quarantined ? "warn-text" : "ok-text"}">${s.quarantined ? "Draft" : "In use"}</td>
         <td>${escapeHtml(s.description)}</td>
         <td>${
           s.quarantined
-            ? `<button type="button" class="btn btn-secondary" data-promote="${escapeHtml(s.name)}">Promote</button>`
-            : "Active"
+            ? `<button type="button" class="btn btn-secondary" data-promote="${escapeHtml(s.name)}">Start using</button>`
+            : ""
         }</td>
       </tr>`
-    )
-    .join("");
+        )
+        .join("")
+    : `<tr><td colspan="4" class="muted-line">No skills yet. Add a ready-made one below.</td></tr>`;
 
   skBody.querySelectorAll("[data-promote]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       try {
-        await withBusyButton(btn, "Promoting…", async () => {
-          await api("/api/skills/promote", {
-            method: "POST",
-            body: JSON.stringify({ name: btn.dataset.promote }),
-          });
+        await withBusyButton(btn, "Adding…", async () => {
+          await post("/api/skills/promote", { name: btn.dataset.promote });
           await refreshState();
           await loadSkillsTable();
-          showToast("Skill promoted");
+          showToast("Skill is now in use");
+        });
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    });
+  });
+
+  const list = document.getElementById("templates-list");
+  list.innerHTML = (templates || [])
+    .map(
+      (t) => `
+      <div class="template-item">
+        <div>
+          <strong translate="no">${escapeHtml(t.slug)}</strong>
+          <p class="muted-line">${escapeHtml(t.description)}</p>
+        </div>
+        ${
+          t.installed
+            ? `<span class="ok-text">Added</span>`
+            : `<button type="button" class="btn btn-secondary" data-template="${escapeHtml(t.slug)}">Add</button>`
+        }
+      </div>`
+    )
+    .join("");
+  list.querySelectorAll("[data-template]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await withBusyButton(btn, "Adding…", async () => {
+          await post("/api/skills/templates", { slug: btn.dataset.template });
+          await refreshState();
+          await loadSkillsTable();
+          showToast(`Added skill ${btn.dataset.template}`);
         });
       } catch (e) {
         showToast(e.message, true);
@@ -736,19 +957,18 @@ async function loadSkillsTable() {
 }
 
 function openConfirmDialog(title, message, okLabel, onConfirm) {
-  const dlg = document.getElementById("confirm-dialog");
   document.getElementById("confirm-title").textContent = title;
   document.getElementById("confirm-message").textContent = message;
   document.getElementById("confirm-ok-btn").textContent = okLabel;
   state.pendingConfirm = onConfirm;
-  dlg.showModal();
+  document.getElementById("confirm-dialog").showModal();
   document.getElementById("confirm-cancel-btn").focus();
 }
 
 function renderSecretsTable(secrets) {
   const tbody = document.getElementById("secrets-tbody");
   if (!secrets.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="muted-line">No surrogate secrets registered.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" class="muted-line">No secrets yet.</td></tr>`;
     return;
   }
   tbody.innerHTML = secrets
@@ -767,15 +987,11 @@ function renderSecretsTable(secrets) {
     btn.addEventListener("click", () => {
       const handle = btn.dataset.delSecret;
       openConfirmDialog(
-        "Remove Surrogate Secret",
-        `Remove {{SECRET:${handle}}} from host memory? Running tasks referencing this handle will fail until re-registered.`,
-        "Remove Secret",
+        "Remove this secret?",
+        `Agents that use {{SECRET:${handle}}} will fail until you add it again.`,
+        "Remove secret",
         async () => {
-          const data = await api(`/api/secrets/${encodeURIComponent(handle)}`, {
-            method: "DELETE",
-          });
-          state.app = data;
-          renderAppState(data);
+          renderAppState(await api(`/api/secrets/${encodeURIComponent(handle)}`, { method: "DELETE" }));
           showToast(`Removed secret ${handle}`);
         }
       );
@@ -783,73 +999,108 @@ function renderSecretsTable(secrets) {
   });
 }
 
+// One dialog creates and edits agents. `agent` is null for a new one.
+function openAgentDialog(agent = null) {
+  state.editingAgentId = agent ? agent.id : null;
+  const form = document.getElementById("agent-form");
+  form.reset();
+  setFieldError("agent-error", "");
+  document.getElementById("agent-dialog-title").textContent = agent ? `Edit ${agent.name}` : "New agent";
+  document.getElementById("agent-delete-btn").hidden = !agent;
+
+  const chosenIcon = agent ? agentIconKey(agent) : "bot";
+  document.getElementById("agent-icon-picker").innerHTML = AGENT_ICONS.map(
+    (key) => `
+      <label class="icon-choice" title="${key}">
+        <input type="radio" name="agent_icon" value="${key}" ${key === chosenIcon ? "checked" : ""} />
+        <span class="avatar tone-pick">${iconSvg(key)}</span>
+        <span class="sr-only">${key}</span>
+      </label>`
+  ).join("");
+
+  if (agent) {
+    document.getElementById("agent-name-input").value = agent.name;
+    document.getElementById("agent-role-input").value = agent.role;
+    document.getElementById("agent-focus-input").value = agent.system_focus;
+    document.getElementById("agent-tier-input").value = agent.default_tier || "";
+    document.getElementById("agent-budget-input").value = agent.budget_usd;
+    form.elements.agent_kind.value = agent.kind || "coworker";
+  }
+  document.getElementById("agent-dialog").showModal();
+  document.getElementById("agent-name-input").focus();
+}
+
+async function saveAgent() {
+  const form = document.getElementById("agent-form");
+  const required = [
+    ["agent-name-input", "Give the agent a name."],
+    ["agent-role-input", "Say in a few words what it does."],
+    ["agent-focus-input", "Add a line of instructions."],
+  ];
+  for (const [id, msg] of required) {
+    if (!document.getElementById(id).value.trim()) {
+      setFieldError("agent-error", msg, id);
+      return;
+    }
+  }
+  const budget = parseFloat(document.getElementById("agent-budget-input").value);
+  if (!Number.isFinite(budget) || budget <= 0) {
+    setFieldError("agent-error", "The spending limit must be above $0.", "agent-budget-input");
+    return;
+  }
+  setFieldError("agent-error", "");
+  try {
+    await withBusyButton(document.getElementById("agent-save-btn"), "Saving…", async () => {
+      await post("/api/agents", {
+        id: state.editingAgentId,
+        name: document.getElementById("agent-name-input").value.trim(),
+        role: document.getElementById("agent-role-input").value.trim(),
+        system_focus: document.getElementById("agent-focus-input").value.trim(),
+        default_tier: document.getElementById("agent-tier-input").value || null,
+        budget_usd: budget,
+        kind: form.elements.agent_kind.value,
+        icon: form.elements.agent_icon.value,
+      });
+      document.getElementById("agent-dialog").close();
+      await refreshState();
+      showToast(state.editingAgentId ? "Agent saved" : "Agent added to the team");
+    });
+  } catch (err) {
+    setFieldError("agent-error", err.message, "agent-name-input");
+  }
+}
+
 function buildCommandItems() {
   const items = [
+    { label: "Team room", hint: "Chat", run: () => selectChannel(TEAM) },
+    ...agents().map((a) => ({
+      label: `Chat with ${a.name}`,
+      hint: kindLabel(a),
+      run: () => selectChannel(a.id),
+    })),
+    { label: "New agent", hint: "Team", run: () => openAgentDialog() },
+    { label: "Shared notes", hint: "Side panel", run: () => setWorkspaceDrawer(true, "canvas") },
+    { label: "Activity map and costs", hint: "Side panel", run: () => setWorkspaceDrawer(true, "map") },
+    { label: "Activity log", hint: "Side panel", run: () => setWorkspaceDrawer(true, "activity") },
+    { label: "Settings: API key, folder, advisor", hint: "Settings", run: () => openSettings("connection") },
+    { label: "Settings: allowed commands and secrets", hint: "Settings", run: () => openSettings("safety") },
+    { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
+    { label: "Settings: schedules", hint: "Settings", run: () => openSettings("routines") },
     {
-      label: "Switch to # Crew room",
-      hint: "Room",
-      run: () => selectChannel("crew"),
-    },
-    {
-      label: "Open Shared Canvas (MEMORY.md)",
-      hint: "Workspace",
-      run: () => setWorkspaceDrawer(true, "canvas"),
-    },
-    {
-      label: "Open Live Map (Topology & Cache Savings)",
-      hint: "Workspace",
-      run: () => setWorkspaceDrawer(true, "map"),
-    },
-    {
-      label: "Open Activity Log",
-      hint: "Workspace",
-      run: () => setWorkspaceDrawer(true, "activity"),
-    },
-    {
-      label: "Open Settings: Connection & API Key",
-      hint: "Settings",
-      run: () => openSettings("connection"),
-    },
-    {
-      label: "Open Settings: Safety & Secrets",
-      hint: "Settings",
-      run: () => openSettings("safety"),
-    },
-    {
-      label: "Open Settings: Skills",
-      hint: "Settings",
-      run: () => openSettings("skills"),
-    },
-    {
-      label: "Open Settings: Routines & Heartbeat",
-      hint: "Settings",
-      run: () => openSettings("routines"),
-    },
-    {
-      label: state.theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
+      label: state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
       hint: "Theme",
       run: () => applyTheme(state.theme === "dark" ? "light" : "dark"),
     },
   ];
-
-  const agents = (state.app && state.app.agents) || [];
-  for (const agent of agents) {
-    items.push({
-      label: `Chat with ${agent.name}`,
-      hint: agent.default_tier || "auto",
-      run: () => selectChannel(agent.id),
-    });
-  }
   return items;
 }
 
 function openCommandPalette() {
-  const dlg = document.getElementById("cmdk-dialog");
   const input = document.getElementById("cmdk-input");
   input.value = "";
   state.cmdkIndex = 0;
   renderCommandPalette("");
-  dlg.showModal();
+  document.getElementById("cmdk-dialog").showModal();
   input.focus();
 }
 
@@ -862,7 +1113,7 @@ function renderCommandPalette(query) {
   }
   const list = document.getElementById("cmdk-list");
   if (!state.cmdkItems.length) {
-    list.innerHTML = `<p class="muted-line">No matching commands.</p>`;
+    list.innerHTML = `<p class="muted-line">Nothing matches.</p>`;
     return;
   }
   list.innerHTML = state.cmdkItems
@@ -882,6 +1133,7 @@ function renderCommandPalette(query) {
       if (target) target.run();
     });
   });
+  list.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
 }
 
 function wireTablistKeyboard(tablist) {
@@ -899,7 +1151,28 @@ function wireTablistKeyboard(tablist) {
   });
 }
 
+function readAllowlist() {
+  return document
+    .getElementById("cfg-allowlist")
+    .value.split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function switchCell(path) {
+  const data = await post("/api/cell/select", { path });
+  // Another folder has its own settings and notes: unsaved edits belong to the old one.
+  state.dirtyForms.clear();
+  renderAppState(data);
+  await loadChat(state.activeChannel);
+  await refreshActiveWorkspacePanel();
+  setFieldError("cell-error", "");
+  showToast(`Now working in ${shortenFolderName(data.active_cell)}`);
+}
+
 function wireEvents() {
+  const on = (id, event, handler) => document.getElementById(id).addEventListener(event, handler);
+
   window.addEventListener("popstate", applyRouteFromUrl);
   window.addEventListener("beforeunload", (ev) => {
     if (state.dirtyForms.size > 0) {
@@ -908,14 +1181,9 @@ function wireEvents() {
     }
   });
 
-  document.getElementById("theme-toggle-btn").addEventListener("click", () => {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-  });
-
-  document.getElementById("cmdk-open-btn").addEventListener("click", openCommandPalette);
-  document.getElementById("cmdk-close-btn").addEventListener("click", () => {
-    document.getElementById("cmdk-dialog").close();
-  });
+  on("theme-toggle-btn", "click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
+  on("cmdk-open-btn", "click", openCommandPalette);
+  on("cmdk-close-btn", "click", () => document.getElementById("cmdk-dialog").close());
 
   const cmdkInput = document.getElementById("cmdk-input");
   cmdkInput.addEventListener("input", () => {
@@ -923,18 +1191,11 @@ function wireEvents() {
     renderCommandPalette(cmdkInput.value);
   });
   cmdkInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "ArrowDown") {
+    const count = state.cmdkItems.length;
+    if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && count) {
       ev.preventDefault();
-      if (state.cmdkItems.length) {
-        state.cmdkIndex = (state.cmdkIndex + 1) % state.cmdkItems.length;
-        renderCommandPalette(cmdkInput.value);
-      }
-    } else if (ev.key === "ArrowUp") {
-      ev.preventDefault();
-      if (state.cmdkItems.length) {
-        state.cmdkIndex = (state.cmdkIndex - 1 + state.cmdkItems.length) % state.cmdkItems.length;
-        renderCommandPalette(cmdkInput.value);
-      }
+      state.cmdkIndex = (state.cmdkIndex + (ev.key === "ArrowDown" ? 1 : count - 1)) % count;
+      renderCommandPalette(cmdkInput.value);
     } else if (ev.key === "Enter") {
       ev.preventDefault();
       const target = state.cmdkItems[state.cmdkIndex];
@@ -952,35 +1213,28 @@ function wireEvents() {
     }
   });
 
-  document.getElementById("mobile-menu-btn").addEventListener("click", () => setMobileSidebar(true));
-  document.getElementById("sidebar-close-btn").addEventListener("click", () => setMobileSidebar(false));
-  document.getElementById("drawer-backdrop").addEventListener("click", () => setMobileSidebar(false));
+  on("mobile-menu-btn", "click", () => setMobileSidebar(true));
+  on("sidebar-close-btn", "click", () => setMobileSidebar(false));
+  on("drawer-backdrop", "click", () => setMobileSidebar(false));
 
-  document.getElementById("workspace-toggle-btn").addEventListener("click", () => {
-    setWorkspaceDrawer(!state.workspaceOpen, state.activePanel);
-  });
-  document.getElementById("workspace-close-btn").addEventListener("click", () => {
-    setWorkspaceDrawer(false);
-  });
-  document.getElementById("open-map-btn").addEventListener("click", () => {
+  on("workspace-toggle-btn", "click", () => setWorkspaceDrawer(!state.workspaceOpen, state.activePanel));
+  on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
+  on("open-map-btn", "click", () => {
     setMobileSidebar(false);
     setWorkspaceDrawer(true, "map");
   });
-
-  document.getElementById("open-folder-settings-btn").addEventListener("click", () => {
-    setMobileSidebar(false);
+  ["open-folder-settings-btn", "open-settings-btn"].forEach((id) =>
+    on(id, "click", () => {
+      setMobileSidebar(false);
+      openSettings("connection");
+    })
+  );
+  on("setup-connect-btn", "click", () => {
     openSettings("connection");
+    document.getElementById("cfg-api-key").focus();
   });
-  document.getElementById("open-settings-btn").addEventListener("click", () => {
-    setMobileSidebar(false);
-    openSettings("connection");
-  });
-  document.getElementById("setup-connect-btn").addEventListener("click", () => openSettings("connection"));
-  document.getElementById("composer-mode-btn").addEventListener("click", () => openSettings("connection"));
-  document.getElementById("bot-pill-btn").addEventListener("click", () => openSettings("connection"));
-  document.getElementById("settings-close-btn").addEventListener("click", () => {
-    document.getElementById("settings-dialog").close();
-  });
+  on("composer-mode-btn", "click", () => openSettings("connection"));
+  on("settings-close-btn", "click", () => document.getElementById("settings-dialog").close());
 
   document.querySelectorAll('[role="tablist"]').forEach(wireTablistKeyboard);
   document.querySelectorAll("[data-panel]").forEach((btn) => {
@@ -990,11 +1244,11 @@ function wireEvents() {
     btn.addEventListener("click", () => openSettings(btn.dataset.stab));
   });
 
-  document.getElementById("confirm-cancel-btn").addEventListener("click", () => {
+  on("confirm-cancel-btn", "click", () => {
     state.pendingConfirm = null;
     document.getElementById("confirm-dialog").close();
   });
-  document.getElementById("confirm-ok-btn").addEventListener("click", async () => {
+  on("confirm-ok-btn", "click", async () => {
     const fn = state.pendingConfirm;
     state.pendingConfirm = null;
     document.getElementById("confirm-dialog").close();
@@ -1007,67 +1261,60 @@ function wireEvents() {
     }
   });
 
-  const newAgentForm = document.getElementById("new-agent-form");
-  const toggleAgentBtn = document.getElementById("toggle-new-agent-btn");
-  toggleAgentBtn.addEventListener("click", () => {
-    const hidden = newAgentForm.classList.toggle("is-hidden");
-    toggleAgentBtn.setAttribute("aria-expanded", String(!hidden));
-    if (!hidden) document.getElementById("agent-name-input").focus();
+  // Agents: create, edit, remove.
+  on("new-agent-btn", "click", () => {
+    setMobileSidebar(false);
+    openAgentDialog();
   });
-
-  newAgentForm.addEventListener("submit", async (e) => {
+  on("bot-pill-btn", "click", () => {
+    const agent = agentById(state.activeChannel);
+    if (agent) openAgentDialog(agent);
+  });
+  on("agent-cancel-btn", "click", () => document.getElementById("agent-dialog").close());
+  on("agent-form", "submit", (e) => {
     e.preventDefault();
-    const nameEl = document.getElementById("agent-name-input");
-    const roleEl = document.getElementById("agent-role-input");
-    const focusEl = document.getElementById("agent-focus-input");
-    if (!nameEl.value.trim()) {
-      setFieldError("agent-error", "Enter a bot name.", "agent-name-input");
-      return;
-    }
-    if (!roleEl.value.trim()) {
-      setFieldError("agent-error", "Enter a short role.", "agent-role-input");
-      return;
-    }
-    if (!focusEl.value.trim()) {
-      setFieldError("agent-error", "Enter instructions.", "agent-focus-input");
-      return;
-    }
-    setFieldError("agent-error", "");
-    const btn = document.getElementById("create-agent-btn");
-    try {
-      await withBusyButton(btn, "Creating…", async () => {
-        const tierVal = document.getElementById("agent-tier-input").value;
-        await api("/api/agents", {
-          method: "POST",
-          body: JSON.stringify({
-            name: nameEl.value,
-            role: roleEl.value,
-            default_tier: tierVal || null,
-            system_focus: focusEl.value,
-          }),
-        });
-        e.target.reset();
-        e.target.classList.add("is-hidden");
-        toggleAgentBtn.setAttribute("aria-expanded", "false");
+    saveAgent();
+  });
+  on("agent-delete-btn", "click", () => {
+    const agent = agentById(state.editingAgentId);
+    if (!agent) return;
+    document.getElementById("agent-dialog").close();
+    openConfirmDialog(
+      `Remove ${agent.name}?`,
+      "The agent leaves the team. Its chat history stays on disk.",
+      "Remove agent",
+      async () => {
+        await api(`/api/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
         await refreshState();
-        showToast("Bot added to team");
-      });
-    } catch (err) {
-      setFieldError("agent-error", err.message, "agent-name-input");
-    }
+        selectChannel(state.activeChannel, false);
+        showToast(`Removed ${agent.name}`);
+      }
+    );
   });
 
-  document.querySelectorAll(".mention-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const input = document.getElementById("chat-input");
-      const token = btn.dataset.mention;
-      if (!input.value.includes(token)) {
-        const cur = input.value;
-        const spacer = cur.length > 0 && !/\s$/.test(cur) ? " " : "";
-        input.value = `${cur}${spacer}${token} `;
+  on("clear-chat-btn", "click", () => {
+    openConfirmDialog(
+      "Clear this chat?",
+      "The messages are deleted and the agent forgets this conversation. The activity log keeps its record.",
+      "Clear chat",
+      async () => {
+        await api(`/api/chats/${encodeURIComponent(state.activeChannel)}`, { method: "DELETE" });
+        await loadChat(state.activeChannel);
       }
-      input.focus();
-    });
+    );
+  });
+
+  // Mention chips are re-rendered with the team, so listen on the strip.
+  on("crew-mentions", "click", (ev) => {
+    const chip = ev.target.closest("[data-mention]");
+    if (!chip) return;
+    const input = document.getElementById("chat-input");
+    const token = chip.dataset.mention;
+    if (!input.value.split(/\s+/).includes(token)) {
+      const spacer = input.value.length > 0 && !/\s$/.test(input.value) ? " " : "";
+      input.value = `${input.value}${spacer}${token} `;
+    }
+    input.focus();
   });
 
   const chatInput = document.getElementById("chat-input");
@@ -1076,224 +1323,173 @@ function wireEvents() {
     chatInput.style.height = `${Math.min(chatInput.scrollHeight, 160)}px`;
   });
   chatInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       document.getElementById("chat-form").requestSubmit();
     }
   });
 
-  document.getElementById("chat-form").addEventListener("submit", async (e) => {
+  on("chat-form", "submit", (e) => {
     e.preventDefault();
+    if (state.sending) return;
     const msg = chatInput.value.trim();
     if (!msg) {
       setFieldError("chat-error", "Type a message first.", "chat-input");
       return;
     }
-    setFieldError("chat-error", "");
-    const btn = document.getElementById("chat-send-btn");
-    const budget = (state.app && state.app.config && state.app.config.default_budget_usd) || 1.0;
-    try {
-      await withBusyButton(btn, "Sending…", async () => {
-        await api(`/api/chats/${encodeURIComponent(state.activeChannel)}/send`, {
-          method: "POST",
-          body: JSON.stringify({
-            message: msg,
-            simulate: shouldSimulate(),
-            api_mode: state.apiEndpoint,
-            budget_usd: budget,
-          }),
-        });
-        chatInput.value = "";
-        chatInput.style.height = "auto";
-        await loadChat(state.activeChannel);
-        await refreshState();
-        await refreshActiveWorkspacePanel();
-      });
-    } catch (err) {
-      setFieldError("chat-error", err.message, "chat-input");
-      showToast(err.message, true);
-    }
+    const oneToOne = Boolean(agentById(state.activeChannel));
+    chatInput.value = "";
+    chatInput.style.height = "auto";
+    sendMessage(msg, {
+      plan: oneToOne && document.getElementById("opt-plan").checked,
+      review: oneToOne && document.getElementById("opt-review").checked,
+    });
   });
 
-  document.getElementById("viz-refresh-btn").addEventListener("click", () => {
-    const btn = document.getElementById("viz-refresh-btn");
-    withBusyButton(btn, "Refreshing…", loadViz).catch((err) => showToast(err.message, true));
+  on("viz-refresh-btn", "click", (e) => {
+    withBusyButton(e.currentTarget, "Refreshing…", loadViz).catch((err) => showToast(err.message, true));
+  });
+  on("ledger-refresh-btn", "click", (e) => {
+    withBusyButton(e.currentTarget, "Checking…", loadActivity).catch((err) => showToast(err.message, true));
   });
 
-  document.getElementById("ledger-refresh-btn").addEventListener("click", () => {
-    const btn = document.getElementById("ledger-refresh-btn");
-    withBusyButton(btn, "Verifying…", loadActivity).catch((err) => showToast(err.message, true));
-  });
+  ["mem-md", "user-md"].forEach((id) => on(id, "input", () => state.dirtyForms.add("memory")));
 
-  ["mem-md", "user-md"].forEach((id) => {
-    document.getElementById(id).addEventListener("input", () => state.dirtyForms.add("memory"));
-  });
-
-  document.getElementById("memory-form").addEventListener("submit", async (e) => {
+  on("memory-form", "submit", async (e) => {
     e.preventDefault();
-    const btn = document.getElementById("memory-save-btn");
     try {
-      await withBusyButton(btn, "Saving…", async () => {
-        await api("/api/memory", {
-          method: "POST",
-          body: JSON.stringify({
-            memory_md: document.getElementById("mem-md").value,
-            user_md: document.getElementById("user-md").value,
-          }),
+      await withBusyButton(document.getElementById("memory-save-btn"), "Saving…", async () => {
+        await post("/api/memory", {
+          memory_md: document.getElementById("mem-md").value,
+          user_md: document.getElementById("user-md").value,
         });
         state.dirtyForms.delete("memory");
-        showToast("Canvas saved");
+        showToast("Notes saved");
       });
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
-  document.getElementById("dream-btn").addEventListener("click", async () => {
-    const btn = document.getElementById("dream-btn");
+  on("dream-btn", "click", async (e) => {
     try {
-      await withBusyButton(btn, "Consolidating…", async () => {
+      await withBusyButton(e.currentTarget, "Tidying…", async () => {
         const report = await api("/api/dream", { method: "POST" });
+        const drafts = (report.drafted_skill_paths || []).length;
         const out = document.getElementById("dream-output");
-        out.textContent = JSON.stringify(report, null, 2);
+        out.textContent = [
+          `Read ${report.scanned_episodes} notes, kept ${report.unique_episodes} after removing repeats.`,
+          `Moved ${(report.promoted_facts || []).length} facts into the team's memory.`,
+          drafts ? `Drafted ${drafts} skill(s). Review them in Settings, Skills.` : "No new skill drafts.",
+        ].join("\n");
         out.classList.remove("is-hidden");
         await refreshState();
         await loadCanvas();
-        showToast("Consolidated episodic memory");
+        showToast("Notes tidied");
       });
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
-  document.getElementById("cell-select").addEventListener("change", async (e) => {
-    setFieldError("cell-error", "");
-    try {
-      const data = await api("/api/cell/select", {
-        method: "POST",
-        body: JSON.stringify({ path: e.target.value }),
-      });
-      renderAppState(data);
-      await loadChat(state.activeChannel);
-      await refreshActiveWorkspacePanel();
-      showToast("Switched workspace folder");
-    } catch (err) {
-      setFieldError("cell-error", err.message, "cell-select");
-    }
+  on("cell-select", "change", (e) => {
+    switchCell(e.target.value).catch((err) => setFieldError("cell-error", err.message, "cell-select"));
   });
-
-  document.getElementById("cell-open-btn").addEventListener("click", async () => {
+  on("cell-open-btn", "click", async (e) => {
     const input = document.getElementById("cell-path-input");
     const val = input.value.trim();
     if (!val) {
-      setFieldError("cell-error", "Enter a folder path to open or create.", "cell-path-input");
+      setFieldError("cell-error", "Type the path of a folder to open or create.", "cell-path-input");
       return;
     }
-    setFieldError("cell-error", "");
-    const btn = document.getElementById("cell-open-btn");
     try {
-      await withBusyButton(btn, "Opening…", async () => {
-        const data = await api("/api/cell/select", {
-          method: "POST",
-          body: JSON.stringify({ path: val }),
-        });
+      await withBusyButton(e.currentTarget, "Opening…", async () => {
+        await switchCell(val);
         input.value = "";
-        renderAppState(data);
-        await loadChat(state.activeChannel);
-        await refreshActiveWorkspacePanel();
-        showToast("Opened workspace folder");
       });
     } catch (err) {
       setFieldError("cell-error", err.message, "cell-path-input");
     }
   });
 
-  document.getElementById("cfg-mode").addEventListener("change", (e) => {
-    state.replyMode = e.target.value;
+  const modeSel = document.getElementById("cfg-mode");
+  const endpointSel = document.getElementById("cfg-api-endpoint");
+  modeSel.value = state.replyMode;
+  endpointSel.value = state.apiEndpoint;
+  modeSel.addEventListener("change", () => {
+    state.replyMode = modeSel.value;
+    localStorage.setItem("valence_reply_mode", state.replyMode);
     updateModeIndicators();
   });
-  document.getElementById("cfg-api-endpoint").addEventListener("change", (e) => {
-    state.apiEndpoint = e.target.value;
-    updateModeIndicators();
+  endpointSel.addEventListener("change", () => {
+    state.apiEndpoint = endpointSel.value;
+    localStorage.setItem("valence_api_endpoint", state.apiEndpoint);
   });
 
-  ["cfg-budget", "cfg-api-key"].forEach((id) => {
-    document.getElementById(id).addEventListener("input", () => state.dirtyForms.add("config"));
-  });
-  document.getElementById("cfg-allowlist").addEventListener("input", () => {
-    state.dirtyForms.add("allowlist");
-  });
+  ["cfg-budget", "cfg-api-key"].forEach((id) => on(id, "input", () => state.dirtyForms.add("config")));
+  ["cfg-advisor", "cfg-codegraph"].forEach((id) => on(id, "change", () => state.dirtyForms.add("config")));
+  on("cfg-allowlist", "input", () => state.dirtyForms.add("allowlist"));
 
-  document.getElementById("config-form").addEventListener("submit", async (e) => {
+  on("config-form", "submit", async (e) => {
     e.preventDefault();
     const budgetVal = parseFloat(document.getElementById("cfg-budget").value);
     if (!Number.isFinite(budgetVal) || budgetVal <= 0) {
-      setFieldError("config-error", "Budget must be greater than $0.00.", "cfg-budget");
+      setFieldError("config-error", "The spending limit must be above $0.", "cfg-budget");
       return;
     }
     setFieldError("config-error", "");
     const rawKey = document.getElementById("cfg-api-key").value;
-    const allowlist = document
-      .getElementById("cfg-allowlist")
-      .value.split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const btn = document.getElementById("config-save-btn");
+    const graphBox = document.getElementById("cfg-codegraph");
     try {
-      await withBusyButton(btn, "Saving…", async () => {
-        const data = await api("/api/config", {
-          method: "POST",
-          body: JSON.stringify({
-            default_budget_usd: budgetVal,
-            exec_allowlist: allowlist,
-            api_key: rawKey ? rawKey : null,
-          }),
+      await withBusyButton(document.getElementById("config-save-btn"), "Saving…", async () => {
+        const data = await post("/api/config", {
+          default_budget_usd: budgetVal,
+          // The command list has its own form (Safety): send the saved one, not a draft.
+          exec_allowlist: state.app.config.exec_allowlist || [],
+          api_key: rawKey ? rawKey : null,
+          advisor: document.getElementById("cfg-advisor").value,
+          code_graph: graphBox.disabled ? null : graphBox.checked,
         });
         document.getElementById("cfg-api-key").value = "";
         state.dirtyForms.delete("config");
         renderAppState(data);
-        showToast("Connection settings saved");
+        showToast("Settings saved");
       });
     } catch (err) {
       setFieldError("config-error", err.message, "cfg-budget");
     }
   });
 
-  document.getElementById("allowlist-form").addEventListener("submit", async (e) => {
+  on("allowlist-form", "submit", async (e) => {
     e.preventDefault();
-    const allowlist = document
-      .getElementById("cfg-allowlist")
-      .value.split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const budgetVal = parseFloat(document.getElementById("cfg-budget").value) || 1.0;
-    const btn = document.getElementById("allowlist-save-btn");
     try {
-      await withBusyButton(btn, "Saving…", async () => {
-        const data = await api("/api/config", {
-          method: "POST",
-          body: JSON.stringify({
-            default_budget_usd: budgetVal,
-            exec_allowlist: allowlist,
-            api_key: null,
-          }),
+      await withBusyButton(document.getElementById("allowlist-save-btn"), "Saving…", async () => {
+        const data = await post("/api/config", {
+          default_budget_usd: state.app.config.default_budget_usd,
+          exec_allowlist: readAllowlist(),
+          api_key: null,
         });
         state.dirtyForms.delete("allowlist");
         renderAppState(data);
-        showToast("Allowlist saved");
+        showToast("Allowed commands saved");
       });
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
-  document.getElementById("secret-form").addEventListener("submit", async (e) => {
+  on("secret-form", "submit", async (e) => {
     e.preventDefault();
     const handleEl = document.getElementById("sec-handle");
     const valueEl = document.getElementById("sec-value");
     const targetsEl = document.getElementById("sec-targets");
+    const splitList = (text) =>
+      text
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
     if (!handleEl.value.trim()) {
-      setFieldError("secret-error", "Enter a surrogate handle.", "sec-handle");
+      setFieldError("secret-error", "Give the secret a name.", "sec-handle");
       return;
     }
     if (!valueEl.value) {
@@ -1301,118 +1497,95 @@ function wireEvents() {
       return;
     }
     if (!targetsEl.value.trim()) {
-      setFieldError("secret-error", "Specify at least one allowed target.", "sec-targets");
+      setFieldError("secret-error", "Name at least one command that may receive it.", "sec-targets");
       return;
     }
     setFieldError("secret-error", "");
-    const btn = document.getElementById("secret-save-btn");
     try {
-      await withBusyButton(btn, "Registering…", async () => {
-        const data = await api("/api/secrets", {
-          method: "POST",
-          body: JSON.stringify({
-            handle: handleEl.value,
-            value: valueEl.value,
-            allowed_tools: document
-              .getElementById("sec-tools")
-              .value.split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
-            allowed_targets: targetsEl.value
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
-          }),
+      await withBusyButton(document.getElementById("secret-save-btn"), "Adding…", async () => {
+        const data = await post("/api/secrets", {
+          handle: handleEl.value,
+          value: valueEl.value,
+          allowed_tools: splitList(document.getElementById("sec-tools").value),
+          allowed_targets: splitList(targetsEl.value),
         });
         e.target.reset();
         document.getElementById("sec-tools").value = "shell";
         renderAppState(data);
-        showToast("Surrogate secret registered");
+        showToast("Secret added");
       });
     } catch (err) {
       setFieldError("secret-error", err.message, "sec-handle");
     }
   });
 
-  document.getElementById("skill-draft-form").addEventListener("submit", async (e) => {
+  on("skill-draft-form", "submit", async (e) => {
     e.preventDefault();
     const nameEl = document.getElementById("skill-name");
     const descEl = document.getElementById("skill-desc");
     const bodyEl = document.getElementById("skill-body");
     if (!nameEl.value.trim()) {
-      setFieldError("skill-error", "Enter a slug name.", "skill-name");
+      setFieldError("skill-error", "Give the skill a short name.", "skill-name");
       return;
     }
     if (!bodyEl.value.trim()) {
-      setFieldError("skill-error", "Enter Markdown instructions.", "skill-body");
+      setFieldError("skill-error", "Write the steps.", "skill-body");
       return;
     }
     setFieldError("skill-error", "");
-    const btn = document.getElementById("skill-save-btn");
     try {
-      await withBusyButton(btn, "Saving…", async () => {
-        await api("/api/skills/draft", {
-          method: "POST",
-          body: JSON.stringify({
-            name: nameEl.value,
-            description: descEl.value,
-            instructions: bodyEl.value,
-          }),
+      await withBusyButton(document.getElementById("skill-save-btn"), "Saving…", async () => {
+        await post("/api/skills/draft", {
+          name: nameEl.value,
+          description: descEl.value,
+          instructions: bodyEl.value,
         });
         e.target.reset();
         await refreshState();
         await loadSkillsTable();
-        showToast("Draft skill saved");
+        showToast("Draft saved. Press Start using when it is ready.");
       });
     } catch (err) {
       setFieldError("skill-error", err.message, "skill-name");
     }
   });
 
-  document.getElementById("sidecar-form").addEventListener("submit", async (e) => {
+  on("sidecar-form", "submit", async (e) => {
     e.preventDefault();
     const cronEl = document.getElementById("sc-cron");
     if (!cronEl.value.trim()) {
-      setFieldError("sidecar-error", "Enter a 5-field cron schedule.", "sc-cron");
+      setFieldError("sidecar-error", "Enter a schedule with five fields.", "sc-cron");
       return;
     }
     setFieldError("sidecar-error", "");
-    const btn = document.getElementById("sidecar-gen-btn");
     try {
-      await withBusyButton(btn, "Exporting…", async () => {
-        const bp = await api("/api/heartbeat/sidecar", {
-          method: "POST",
-          body: JSON.stringify({
-            display_name: document.getElementById("sc-name").value,
-            timezone: document.getElementById("sc-tz").value,
-            cron: cronEl.value,
-            prompt: document.getElementById("sc-prompt").value,
-          }),
+      await withBusyButton(document.getElementById("sidecar-gen-btn"), "Exporting…", async () => {
+        const bp = await post("/api/heartbeat/sidecar", {
+          display_name: document.getElementById("sc-name").value,
+          timezone: document.getElementById("sc-tz").value,
+          cron: cronEl.value,
+          prompt: document.getElementById("sc-prompt").value,
         });
         document.getElementById("sidecar-output").textContent = JSON.stringify(bp, null, 2);
-        showToast("Generated sidecar blueprint");
+        showToast("Schedule file ready below");
       });
     } catch (err) {
       setFieldError("sidecar-error", err.message, "sc-cron");
     }
   });
 
-  document.getElementById("heartbeat-tick-btn").addEventListener("click", async () => {
-    const btn = document.getElementById("heartbeat-tick-btn");
+  on("heartbeat-tick-btn", "click", async (e) => {
     setFieldError("sidecar-error", "");
     try {
-      await withBusyButton(btn, "Evaluating…", async () => {
-        const rep = await api("/api/heartbeat/tick", {
-          method: "POST",
-          body: JSON.stringify({
-            cron: document.getElementById("sc-cron").value,
-            prompt: document.getElementById("sc-prompt").value,
-            simulate: true,
-          }),
+      await withBusyButton(e.currentTarget, "Running…", async () => {
+        const rep = await post("/api/heartbeat/tick", {
+          cron: document.getElementById("sc-cron").value,
+          prompt: document.getElementById("sc-prompt").value,
+          simulate: true,
         });
         document.getElementById("sidecar-output").textContent = JSON.stringify(rep, null, 2);
         await refreshState();
-        showToast("Evaluated heartbeat tick");
+        showToast("Ran the task once in demo mode");
       });
     } catch (err) {
       setFieldError("sidecar-error", err.message, "sc-cron");
@@ -1422,9 +1595,8 @@ function wireEvents() {
 
 function applyRouteFromUrl() {
   const params = new URLSearchParams(window.location.search);
-  const channel = params.get("channel") || "crew";
   const panel = params.get("panel");
-  selectChannel(channel, false);
+  selectChannel(params.get("channel") || TEAM, false);
   if (panel && ["canvas", "map", "activity"].includes(panel)) {
     setWorkspaceDrawer(true, panel, { pushHistory: false });
   } else {

@@ -75,12 +75,7 @@ impl Tool for ShellTool {
                 }
             })?;
 
-            let resolved_cmd = sentinel.authorize_and_resolve_exec(raw_cmd)?;
-            let argv =
-                split_command_args(&resolved_cmd).map_err(|reason| ToolError::InvalidArgs {
-                    tool: "shell".to_owned(),
-                    reason,
-                })?;
+            let argv = build_argv(raw_cmd, sentinel)?;
             let Some((program, rest)) = argv.split_first() else {
                 return Err(ToolError::InvalidArgs {
                     tool: "shell".to_owned(),
@@ -91,8 +86,11 @@ impl Tool for ShellTool {
             let mut cmd = Command::new(program);
             cmd.args(rest)
                 .current_dir(sentinel.workspace_root())
+                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            remove_model_keys(&mut cmd);
 
             let output = timeout(Duration::from_secs(self.timeout_secs), cmd.output())
                 .await
@@ -118,25 +116,67 @@ impl Tool for ShellTool {
     }
 }
 
+/// Removes the model provider API keys from a child process environment.
+pub(crate) fn remove_model_keys(cmd: &mut Command) {
+    cmd.env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY");
+}
+
+/// Authorizes the surrogate form of `raw_cmd`, splits it, then resolves `{{SECRET:...}}`
+/// per argument, so a secret value containing spaces or quotes cannot change the argument list.
+fn build_argv(raw_cmd: &str, sentinel: &Sentinel) -> Result<Vec<String>, ToolError> {
+    let invalid = |reason: String| ToolError::InvalidArgs {
+        tool: "shell".to_owned(),
+        reason,
+    };
+    let resolved_whole = sentinel.authorize_and_resolve_exec(raw_cmd)?;
+    let mut argv = split_command_args(raw_cmd).map_err(invalid)?;
+    for arg in &mut argv {
+        if !arg.contains("{{SECRET:") {
+            continue;
+        }
+        // ponytail: `Sentinel` has no per-argument resolve, so the argument is appended to the
+        // authorized command and the known resolved prefix is stripped again. Replace with a
+        // `Sentinel` per-argument resolve method when one exists.
+        let resolved = sentinel.authorize_and_resolve_exec(&format!("{raw_cmd} {arg}"))?;
+        *arg = resolved
+            .strip_prefix(resolved_whole.as_str())
+            .and_then(|rest| rest.strip_prefix(' '))
+            .ok_or_else(|| invalid("secret resolution mismatch".to_owned()))?
+            .to_owned();
+    }
+    Ok(argv)
+}
+
 fn split_command_args(input: &str) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
     let mut current = String::new();
+    // A quoted token is kept even when empty (`""`).
+    let mut quoted = false;
     let mut in_single = false;
     let mut in_double = false;
     let mut chars = input.chars().peekable();
 
     while let Some(ch) = chars.next() {
         match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '\\' if in_double => {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                quoted = true;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                quoted = true;
+            }
+            // Only `\"` and `\\` are escapes; any other backslash is literal (Windows paths).
+            '\\' if in_double && matches!(chars.peek(), Some('"' | '\\')) => {
                 if let Some(next) = chars.next() {
                     current.push(next);
                 }
             }
             c if c.is_whitespace() && !in_single && !in_double => {
-                if !current.is_empty() {
+                if quoted || !current.is_empty() {
                     args.push(std::mem::take(&mut current));
+                    quoted = false;
                 }
             }
             c => current.push(c),
@@ -145,7 +185,7 @@ fn split_command_args(input: &str) -> Result<Vec<String>, String> {
     if in_single || in_double {
         return Err("unclosed quote in command".to_owned());
     }
-    if !current.is_empty() {
+    if quoted || !current.is_empty() {
         args.push(current);
     }
     Ok(args)
@@ -184,5 +224,45 @@ mod tests {
             .unwrap();
         assert!(out.ok);
         assert!(out.content.contains("cargo"));
+    }
+
+    #[test]
+    fn child_environment_drops_model_keys() {
+        let mut cmd = Command::new("cargo");
+        remove_model_keys(&mut cmd);
+        let removed: Vec<_> = cmd.as_std().get_envs().collect();
+        for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+            assert!(removed.contains(&(std::ffi::OsStr::new(key), None)));
+        }
+    }
+
+    #[test]
+    fn split_keeps_windows_paths_and_empty_arguments() {
+        let argv = split_command_args(r#"type "C:\dir\my file.txt" "" 'x' "a\"b\\""#).unwrap();
+        assert_eq!(
+            argv,
+            vec!["type", r"C:\dir\my file.txt", "", "x", r#"a"b\"#]
+        );
+    }
+
+    #[test]
+    fn secrets_resolve_per_argument_after_authorizing_the_surrogate_form() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.register_secret(
+            "tok",
+            "two words \"q",
+            vec!["shell".to_owned()],
+            vec!["echo".to_owned()],
+        );
+
+        let denied = build_argv("echo {{SECRET:tok}}", &sentinel).unwrap_err();
+        assert!(matches!(denied, ToolError::Sentinel(_)));
+
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "echo".to_owned(),
+        });
+        let argv = build_argv("echo --k={{SECRET:tok}} {{SECRET:tok}}", &sentinel).unwrap();
+        assert_eq!(argv, vec!["echo", "--k=two words \"q", "two words \"q"]);
     }
 }
