@@ -47,7 +47,7 @@ The hierarchical chain connecting an individual task back through its parent tas
 A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle.
 
 ### `MCP Bridge`
-The `mcp` tool. It starts a configured Model Context Protocol server over stdio and lets an agent list and call that server's tools. Each server needs its own Capability Grant.
+The `mcp` tool. It reaches a configured Model Context Protocol server, a local program over stdio or an endpoint over Streamable HTTP, and lets an agent list and call that server's tools. A local server stays running between calls. Each server needs its own Capability Grant; an HTTP server also needs a grant for its host.
 
 ### `Peer Review`
 One review of a finished answer by a second agent, which replies APPROVE or REVISE with notes. A REVISE verdict gives the first agent exactly one revision.
@@ -62,7 +62,7 @@ A deterministic cryptographic digest uniquely identifying a compiled static prom
 The immutable, canonically ordered leading region of every prompt—composed of constitutional instructions, loaded skill summaries, and the compact tool index—explicitly separated from conversation turns, steering directives, and volatile runtime telemetry.
 
 ### `Reserved Final Answer`
-A share of a task's budget held back for its last, tool-less turn. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
+A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
 
 ### `Sentinel Policy`
 The deny-by-default host authority governing a Cell. It mediates every filesystem, process, network, and credential boundary before execution and scrubs sensitive material from every returning observation.

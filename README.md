@@ -16,7 +16,18 @@ cargo run -p valence-cli -- ui --port 8787 --dir ./my-cell --no-open
 
 Without an API key the UI runs in demo mode with scripted replies, so you can try every screen offline. Add a Gemini key under Settings to go live. The key stays in memory and is never written to disk.
 
-The server listens on the local machine only. Requests from another host or another website are refused. To bind a non-loopback address on purpose, set `VALENCE_UI_ALLOW_REMOTE=1`. There is no login and the host check is off in that mode, so only do that on a network you trust, behind a proxy that adds authentication.
+The server listens on the local machine only, without a login. Requests from another host or another website are refused.
+
+To reach it from another machine, bind another address and set three things:
+
+```powershell
+$env:VALENCE_UI_ALLOW_REMOTE = "1"
+$env:VALENCE_UI_HOSTS = "box.example"          # names or addresses people will type; not needed when --host is one
+$env:VALENCE_UI_TOKEN = "at-least-16-characters" # leave unset to get a random token printed at start
+cargo run -p valence-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
+```
+
+Open `http://box.example:8787/?token=...` once; the browser keeps the login in a cookie. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
 
 ## What you can do
 
@@ -25,9 +36,10 @@ The server listens on the local machine only. Requests from another host or anot
 | Give one agent a task | Pick it in the sidebar and type |
 | See the plan before anything changes | Tick **Plan first**. The agent looks around read-only and proposes steps. Press **Approve and run**, or reply to change the plan |
 | Get a second opinion on an answer | Tick **Second opinion**. An advisor reviews the answer; if it asks for changes, the co-worker revises once |
-| Ask several agents at once | Open the **Team room** and mention them with `@name`, or `@all` |
+| Ask several agents at once | Open the **Team room** and mention them with `@name`, or `@all`. They see the earlier room messages. **Plan first** works there too, and **Second opinion** gives one review of the whole round |
+| Work in two chats at once | Just switch chats: each chat waits for its own reply, and a dot marks the ones still working |
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, model, spending limit and icon |
-| Let agents look up code structure | Settings, General, **Code graph** (needs `codebase-memory-mcp` installed on the machine) |
+| Let agents look up code structure | Settings, General, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
 | See what happened and what it cost | **Side panel**: Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 
@@ -35,16 +47,17 @@ The server listens on the local machine only. Requests from another host or anot
 
 - **Cheap model first.** A task starts on Hydrogen, moves to Carbon when it gets stuck or the work is complex, and drops back when things go well again.
 - **Advisor instead of escalation.** With the advisor set to automatic (the default for new folders), a stuck agent asks the strongest model one short question and keeps working on the cheap one. Consults are capped per task.
-- **Stable prompt prefix.** Rules, skill summaries and tool definitions are identical on every tool turn, so the provider's prefix cache can hit. Only the final answer turn leaves the tools out. Parallel workers share the same prefix.
+- **Stable prompt prefix.** Rules, skill summaries and tool definitions are identical on every turn, so the provider's prefix cache can hit. The final answer turn keeps the tool definitions and switches tool calling off. Parallel workers, and the agents in the team room, share the same prefix.
 - **Less tool output in the prompt.** Long tool results are clipped to head and tail, and old tool output is dropped from the conversation once it grows large. The side panel shows roughly how many tokens that kept out.
 - **Skills load on demand.** Only a one-line summary per skill is always in the prompt.
-- **A final answer is reserved.** Part of each budget is held back, so an agent that runs low stops using tools and answers with what it has instead of failing.
+- **A final answer is reserved.** Part of each budget, in dollars and in tokens, is held back, so an agent that runs low stops using tools and answers with what it has instead of failing. The reserve grows when single turns are expensive.
 - **Hard limits.** Every agent and every task has a spending limit that is checked before each model call.
 
 ## Safety
 
 - Agents work inside one folder. Paths that leave it are refused, including through symlinks.
 - Shell commands must start with a prefix on your allow list. Everything else is refused.
+- Plan mode and advisors are read-only: no file writes, no commands, no changes to the shared memory, and on an MCP server only the tools marked read-only.
 - Agents cannot edit their own rules: `valence.json`, `.valence/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
 - Secrets never reach the model. Agents write `{{SECRET:name}}`; the real value is filled in only for the tool and command you allowed, and is scrubbed from the output.
 - Every model call, tool call and refusal goes into a hash-chained log (`.valence/ledger.jsonl`) that you can verify and export.
@@ -87,10 +100,24 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 To use an MCP server other than the built-in code graph, add it to `valence.json` by hand:
 
 ```json
-{ "mcp_servers": [{ "name": "docs", "command": "my-mcp-server", "args": ["--stdio"] }] }
+{
+  "mcp_servers": [
+    { "name": "docs", "command": "my-mcp-server", "args": ["--stdio"] },
+    {
+      "name": "tracker",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer {{SECRET:tracker_token}}" },
+      "read_only_tools": ["search_issues"]
+    }
+  ]
+}
 ```
 
-Agents reach it through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission. Keep the server program outside the folder the agents work in: a server file inside it is not started. Add `"read_only_tools": ["..."]` to name the tools that plan mode and advisors may call.
+Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission.
+
+- A local server (`command`) is started once and kept running between calls. Keep the program outside the folder the agents work in: a server file inside it is not started.
+- A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret under Settings, Safety with the tool `http` and the server's host as its target.
+- `read_only_tools` names the tools that plan mode and advisors may call.
 
 ## Crates
 
@@ -125,10 +152,12 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 
 ## Known limits
 
-- The live Gemini path follows the published Interactions and generateContent request shapes, but it has not been run against the real API in this repository's tests. Demo mode and the scripted adapter are what the tests cover.
-- Plan mode and advisors cannot write files or run commands. They can still add a note to the shared memory, and on an MCP server they can call only the tools marked read-only (for the code graph: the query tools, not indexing).
-- In the team room, agents answer in parallel without chat memory. Plan first and Second opinion apply to one-to-one chats only.
-- The code graph starts one server process per call and has no result paging yet. A folder has to be indexed once before lookups return anything; agents are told to do that through the server's `index_repository` tool, and the index lives in the code-graph server's own store, outside the folder.
+- The live Gemini path follows the published Interactions and generateContent request shapes, but the normal test run does not call the real API. Demo mode and the scripted adapter are what it covers. One opt-in test sends the answer-turn request to the real API (see Checks).
+- The HTTP transport for MCP servers is tested against a small server inside the test suite, not against a third-party server. It reads a whole reply before parsing it, so a server that keeps its event stream open runs into the 30-second limit.
+- Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; the UI and the command line should not write the same folder at the same time.
+- In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
+- The code-graph index lives in the code-graph server's own store, outside the folder. It is refreshed when you press **Index this folder again** or when an agent calls `index_repository`.
+- Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
 
 ## Checks
 
@@ -136,6 +165,17 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+Three checks are opt-in because they need something outside the repository:
+
+```powershell
+# Real code-graph round trip (needs codebase-memory-mcp; writes one project to its store and deletes it)
+$env:VALENCE_MCP_E2E = "1"; cargo test -p valence-tools real_code_graph -- --nocapture
+
+# Real Gemini call with the answer-turn request (needs a key, spends a few tokens)
+$env:GEMINI_API_KEY = "..."; $env:VALENCE_GEMINI_E2E = "1"
+cargo test -p valence-orchestrator live_gemini -- --nocapture
 ```
 
 The web UI has a browser smoke test that needs Node 22+ and Chrome or Edge, and no npm packages. Start the UI on a fresh folder without an API key, then run it:
