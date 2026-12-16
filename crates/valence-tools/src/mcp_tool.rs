@@ -301,6 +301,7 @@ impl Tool for McpTool {
                 ToolOutput {
                     ok,
                     content: cap_output(content),
+                    receipt: None,
                 }
             })
         })

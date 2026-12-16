@@ -34,14 +34,17 @@ Open `http://box.example:8787/?token=...` once, or type the token into the login
 | You want to | Do this |
 | :--- | :--- |
 | Give one agent a task | Pick it in the sidebar and type |
-| See the plan before anything changes | Tick **Plan first**. The agent looks around read-only and proposes steps. Press **Approve and run**, or reply to change the plan |
+| See the plan before anything changes | Tick **Plan first**. The agent looks around read-only and proposes steps. The plan card shows its revision, its owner and whether it still waits. Press **Approve and run**, **Edit plan** (you say what to change and get a new revision) or **Decline** |
+| See who is working and what waits for you | **Room activity**, the line under the top bar. A chat with a plan waiting is marked **Needs you** in the sidebar |
 | Get a second opinion on an answer | Tick **Second opinion**. An advisor reviews the answer; if it asks for changes, the co-worker revises once |
 | Ask several agents at once | Open the **Team room** and mention them with `@name`, or `@all`. They see the earlier room messages. **Plan first** works there too, and **Second opinion** gives one review of the whole round |
 | Work in two chats at once | Just switch chats: each chat waits for its own reply, and a dot marks the ones still working |
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, model, spending limit and icon |
 | Let agents look up code structure | Settings, General, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
-| See what happened and what it cost | **Side panel**: Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
+| See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
+| Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
+| Remove something an agent noted | Side panel, Notes, **Forget** next to the note |
 
 ## How it keeps the bill down
 
@@ -90,7 +93,7 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 
 | Path | What it holds |
 | :--- | :--- |
-| `valence.json` | Allowed commands, default spending limit, advisor mode, MCP servers |
+| `valence.json` | Allowed commands, default spending limit, advisor mode, MCP servers, the code-graph project name |
 | `.valence/agents.json` | The team: name, role, type, model, limit, icon |
 | `.valence/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
 | `.valence/ledger.jsonl` | The hash-chained activity log |
@@ -149,6 +152,7 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 | zerostack, agoragentic-rust-framework, GitButler | READMEs and file layout read as references for loop, permission and Rust workspace design; no code taken |
 | mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
 | codebase-memory-mcp | The code graph behind the **Code graph** switch |
+| Agoragentic Desktop | Ideas read from its README: room activity, a plan card with owner, status and decline, a receipt with file hashes for every change, saving a run as a skill. No code, artwork or colours taken |
 
 ## Known limits
 

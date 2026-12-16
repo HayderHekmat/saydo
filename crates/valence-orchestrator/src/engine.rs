@@ -139,6 +139,11 @@ pub struct TaskOutcome {
     /// One short line per tool call, e.g. `fs.read src/lib.rs ok`.
     #[serde(default)]
     pub tool_events: Vec<String>,
+    /// What the tool calls changed: file hashes before and after a write, exit codes of
+    /// commands, each with the `ledger_seq` of its ledger entry. At most as many as
+    /// `tool_events`.
+    #[serde(default)]
+    pub receipts: Vec<Value>,
 }
 
 /// Verdict of a one-call peer review.
@@ -488,7 +493,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     }
                 } else {
                     distinct_tools.insert(call.name.clone());
-                    let result = self.dispatch_logged(&actor, parent, call).await?;
+                    let result = self
+                        .dispatch_logged(&actor, parent, call, &mut outcome.receipts)
+                        .await?;
                     had_errors |= !result.ok;
                     result
                 };
@@ -612,9 +619,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         actor: &str,
         parent: Option<u64>,
         call: &ToolCall,
+        receipts: &mut Vec<Value>,
     ) -> Result<ToolResult, OrchestratorError> {
-        let (kind, ok, output) = match self.tools.dispatch(call, &self.sentinel).await {
-            Ok(result) => {
+        let dispatched = self.tools.dispatch_with_receipt(call, &self.sentinel).await;
+        let mut receipt = None;
+        let (kind, ok, output) = match dispatched {
+            Ok((result, made)) => {
+                receipt = made;
                 self.ledger.append(
                     actor,
                     parent,
@@ -645,15 +656,25 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let payload = if matches!(kind, EventKind::ToolDenied) {
             json!({ "tool": call.name, "call_id": call.id, "reason": logged })
         } else {
-            json!({
+            let mut payload = json!({
                 "tool": call.name,
                 "call_id": call.id,
                 "ok": ok,
                 "output": logged,
                 "output_chars": output.chars().count(),
-            })
+            });
+            if let Some(receipt) = &receipt {
+                payload["receipt"] = receipt.clone();
+            }
+            payload
         };
-        self.ledger.append(actor, parent, kind, payload)?;
+        let logged_at = self.ledger.append(actor, parent, kind, payload)?.seq;
+        if let Some(mut receipt) = receipt
+            && receipts.len() < MAX_TOOL_EVENTS
+        {
+            receipt["ledger_seq"] = json!(logged_at);
+            receipts.push(receipt);
+        }
 
         Ok(ToolResult {
             call_id: call.id.clone(),
@@ -1252,8 +1273,33 @@ mod tests {
             orch.ledger().entries().len()
         );
 
+        // The write left a receipt: a new file (no hash before), the hash of what was written,
+        // and the ledger entry that holds the same receipt. The model saw none of it.
+        let written = outcome
+            .receipts
+            .iter()
+            .find(|r| r["kind"] == "file")
+            .expect("a receipt for the file write");
+        assert_eq!(written["path"], "ok.txt");
+        assert!(written["before_sha256"].is_null());
+        assert_eq!(
+            written["after_sha256"],
+            "f6e09cc89f85dcd21d987a4c4af142fe5bbb741de93d375af548f1d4f1d2063b"
+        );
+        let logged = orch
+            .ledger()
+            .entries()
+            .iter()
+            .find(|e| Some(e.seq) == written["ledger_seq"].as_u64())
+            .expect("the ledger entry the receipt points to");
+        assert_eq!(
+            logged.payload["receipt"]["after_sha256"],
+            written["after_sha256"]
+        );
+
         // Verify PrefixFrame stayed invariant across all 6 model requests!
         let reqs = adapter.recorded_requests();
+        assert!(!format!("{reqs:?}").contains("after_sha256"));
         assert_eq!(reqs.len(), 6);
         assert!(
             reqs.iter()

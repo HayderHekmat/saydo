@@ -109,11 +109,55 @@ try {
   check("plan reply is marked as a plan", Boolean(await text(".badge-plan")));
   check("plan box unticks after a plan", await evaluate(`!document.getElementById("opt-plan").checked`));
   await shot("1_plan");
+  check(
+    "plan card names revision and owner, and the room shows a plan waiting",
+    await evaluate(`document.querySelector(".plan-head").textContent.includes("Revision 1")
+      && document.querySelector(".plan-head").textContent.includes("Owner: Verifier")
+      && document.getElementById("activity-summary").textContent.includes("1 plan needs you")
+      && Boolean(document.querySelector("#channel-list .badge-plan"))`)
+  );
+  await click("[data-edit-plan]");
+  check("Edit plan asks for a new revision", await evaluate(`document.getElementById("chat-input").value.startsWith("Change the plan") && document.getElementById("opt-plan").checked`));
+  await evaluate(`document.getElementById("chat-input").value = ""; document.getElementById("opt-plan").checked = false`);
   await evaluate(`document.getElementById("opt-review").checked = true`);
   await click("[data-approve-plan]");
   await sleep(3000);
   check("approve with second opinion adds answer and review", await evaluate(`document.querySelectorAll(".msg-row").length === 5 && Boolean(document.querySelector(".is-review"))`));
   check("approve button gone after approval", await evaluate(`!document.querySelector("[data-approve-plan]")`));
+  check(
+    "approved plan is marked carried out and nothing waits",
+    await evaluate(`document.querySelector(".is-plan .badge").textContent.includes("carried out")
+      && document.getElementById("activity-summary").textContent === "Idle"
+      && document.querySelector(".is-plan .receipt-detail").textContent.includes("Approved")`)
+  );
+  check(
+    "receipt lists file hashes and exit codes",
+    await evaluate(`(() => {
+      const html = receiptHtml({ tool_events: ["fs.write a.txt ok"], receipts: [
+        { kind: "file", path: "a.txt", before_sha256: null, after_sha256: "abc123", ledger_seq: 7 },
+        { kind: "command", command: "cargo test", exit_code: 0, ledger_seq: 9 }] });
+      return html.includes("Created a.txt") && html.includes("After SHA-256 abc123") && html.includes("exit 0") && html.includes("1 file changed");
+    })()`)
+  );
+  // The receipt of a file change on screen (the demo agent itself writes no file).
+  const sampleReceipt = `receiptHtml({ tier_trajectory: ["carbon"], cost_usd: 0.0021, tool_events: ["fs.write notes/todo.md ok", "shell.exec cargo test ok"], receipts: [
+    { kind: "file", path: "notes/todo.md", before_sha256: "6e66e366f0aefb84ad8110afcd9b2245702c643c831edf8316ff048fec739d2e", after_sha256: "3da84e03a46649da87a592588cd70e204eee956ff4c1d1b75ddd108b3fe630e4", ledger_seq: 12 },
+    { kind: "command", command: "cargo test", exit_code: 0, ledger_seq: 14 }] })`;
+  const showSample = `(() => { const box = document.createElement("div"); box.id = "sample-receipt"; box.className = "msg-main"; box.innerHTML = ${sampleReceipt}; document.getElementById("chat-messages").append(box); box.querySelector("details").open = true; scrollChatToEnd(); })()`;
+  await evaluate(showSample);
+  await shot("1b_receipt");
+  await evaluate(`document.getElementById("sample-receipt").remove()`);
+  await click("[data-save-skill]");
+  await sleep(500);
+  check(
+    "an answer opens the skill form filled in",
+    await evaluate(`document.getElementById("settings-dialog").open
+      && document.getElementById("stab-skills").classList.contains("is-active")
+      && document.getElementById("skill-body").value.startsWith("When asked: Check the README for broken links")
+      && document.getElementById("skill-name").value === "check-the-readme-for"`)
+  );
+  await evaluate(`document.getElementById("skill-draft-form").reset()`);
+  await click("#settings-close-btn");
 
   // Chat text is untrusted: markup must show as text, Markdown bold must still render.
   await evaluate(`document.getElementById("opt-review").checked = false`);
@@ -151,9 +195,17 @@ try {
   await sleep(1200);
   check("agent removed, back in team room", await evaluate(`!state.app.agents.some((a) => a.name === "Risk Owl") && state.activeChannel === "crew"`));
 
+  // Folder and Settings are two different dialogs.
+  await click("#open-folder-settings-btn");
+  await sleep(300);
+  check("Folder opens the folder picker, not Settings", await evaluate(`document.getElementById("folder-dialog").open && !document.getElementById("settings-dialog").open && !!document.querySelector("#folder-dialog #cell-select")`));
+  await shot("3a_folder");
+  await click("#folder-close-btn");
+
   // Settings: general tab and skills tab.
   await click("#open-settings-btn");
   await sleep(400);
+  check("Settings has no folder picker", await evaluate(`document.getElementById("settings-dialog").open && !document.querySelector("#settings-dialog #cell-select")`));
   await shot("3_settings");
   await click("#stabbtn-skills");
   await sleep(900);
@@ -172,6 +224,10 @@ try {
   await click("#dream-btn");
   await sleep(1200);
   console.log("tidy output:", (await text("#dream-output") || "").split("\n")[0]);
+  const notesBefore = await evaluate(`document.querySelectorAll("[data-forget-note]").length`);
+  await click("[data-forget-note]");
+  await sleep(900);
+  check("Forget removes one note", notesBefore > 0 && (await evaluate(`document.querySelectorAll("[data-forget-note]").length`)) === notesBefore - 1);
   await shot("5_dark_team");
 
   // Clear chat.
@@ -182,6 +238,26 @@ try {
   await sleep(900);
   check("clear chat empties the chat", await evaluate(`Boolean(document.querySelector(".empty-stage"))`));
   await click("#theme-toggle-btn");
+
+  // A declined plan is closed and nothing waits for approval.
+  await evaluate(`selectChannel("architect")`);
+  await sleep(500);
+  await evaluate(`document.getElementById("opt-plan").checked = true`);
+  await evaluate(`document.getElementById("chat-input").value = "Rework the cache"`);
+  await evaluate(`document.getElementById("chat-form").requestSubmit()`);
+  await sleep(2500);
+  await click("[data-decline-plan]");
+  await sleep(1200);
+  check(
+    "a declined plan is closed",
+    await evaluate(`Boolean(document.querySelector(".msg-system.is-note"))
+      && !document.querySelector("[data-approve-plan]")
+      && document.querySelector(".is-plan .badge").textContent === "Declined"
+      && state.app.plans_waiting.length === 0`)
+  );
+  await evaluate(`document.getElementById("room-activity").open = true`);
+  await shot("5a_declined");
+  await evaluate(`document.getElementById("room-activity").open = false`);
 
   // Team room: plan with two agents, then approve with a second opinion.
   await evaluate(`selectChannel("crew")`);
@@ -227,6 +303,7 @@ try {
       .map((sel) => document.querySelector(sel))
       .every((el) => { const r = el.getBoundingClientRect(); return el.offsetParent !== null && r.width > 0 && r.left >= 0 && r.right <= window.innerWidth; })`)
   );
+  check("room activity fits in 390 px", await evaluate(`(() => { const el = document.getElementById("room-activity"); el.open = true; const ok = el.scrollWidth <= window.innerWidth && document.documentElement.scrollWidth <= window.innerWidth; el.open = false; return ok; })()`));
   check(
     "top bar controls do not overlap at 390 px",
     await evaluate(`(() => {
@@ -236,6 +313,14 @@ try {
     })()`)
   );
   await shot("6_mobile");
+  // The same receipt in the dark theme at 390 px.
+  await click("#theme-toggle-btn");
+  await evaluate(showSample);
+  await sleep(300);
+  check("a receipt with hashes fits in 390 px", await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`));
+  await shot("6b_mobile_receipt_dark");
+  await evaluate(`document.getElementById("sample-receipt").remove()`);
+  await click("#theme-toggle-btn");
   await click("#mobile-menu-btn");
   await sleep(300);
   await shot("7_mobile_menu");

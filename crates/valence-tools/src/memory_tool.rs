@@ -119,6 +119,26 @@ impl MemoryTool {
         Ok(removed)
     }
 
+    /// Removes the notes with exactly this topic and fact (the operator's "Forget" on one
+    /// note), returning how many were removed.
+    pub fn forget_note(&self, topic: &str, fact: &str) -> Result<usize, ToolError> {
+        let _writing = memory_writes();
+        if !self.episodes_path().exists() {
+            return Ok(0);
+        }
+        let episodes = self.read_episodes()?;
+        let before = episodes.len();
+        let kept: Vec<EpisodeRecord> = episodes
+            .into_iter()
+            .filter(|e| e.topic != topic || e.fact != fact)
+            .collect();
+        let removed = before - kept.len();
+        if removed > 0 {
+            self.write_episodes(&kept)?;
+        }
+        Ok(removed)
+    }
+
     /// Runs an offline deterministic `DreamCycle`:
     /// 1. Deduplicates `episodes.jsonl`.
     /// 2. Promotes facts seen `>= 2` times into `.valence/MEMORY.md`.
@@ -402,6 +422,11 @@ mod tests {
                 }
             });
         });
+        assert_eq!(mem.recall("fact").unwrap().len(), 100);
+
+        // Forgetting one note leaves a longer note that contains its text.
+        mem.remember_fact("keep", "fact 0-1 and more").unwrap();
+        assert_eq!(mem.forget_note("keep", "fact 0-1").unwrap(), 1);
         assert_eq!(mem.recall("fact").unwrap().len(), 100);
     }
 
