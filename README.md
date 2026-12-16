@@ -27,7 +27,7 @@ $env:VALENCE_UI_TOKEN = "at-least-16-characters" # leave unset to get a random t
 cargo run -p valence-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
 ```
 
-Open `http://box.example:8787/?token=...` once; the browser keeps the login in a cookie. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
+Open `http://box.example:8787/?token=...` once, or type the token into the login page; the browser keeps the login in a cookie. In the address, characters such as `+` and `&` have to be percent-encoded; the login page does that itself. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
 
 ## What you can do
 
