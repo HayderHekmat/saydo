@@ -2,12 +2,13 @@ use crate::error::UiError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use uuid::Uuid;
 use valence_core::{BudgetLimit, ElementTier, EventLedger, PriorTurn, TokenUsage};
 use valence_gemini::{
@@ -245,10 +246,19 @@ pub(crate) struct RuntimeState {
 #[derive(Debug, Clone)]
 pub struct AppState {
     inner: Arc<RwLock<RuntimeState>>,
-    /// Held by every handler that appends to the Cell ledger. Two orchestrators writing the
-    /// same `ledger.jsonl` at once would reuse sequence numbers and break the hash chain.
-    // ponytail: one lock for all Cells. Use a lock per Cell if several Cells must run at once.
-    run_lock: Arc<Mutex<()>>,
+    // ponytail: one entry per Cell and chat ever used; never pruned.
+    locks: Arc<std::sync::Mutex<HashMap<PathBuf, CellLocks>>>,
+}
+
+/// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
+/// appends, so runs that overlap still extend one hash chain.
+#[derive(Debug, Default)]
+struct CellLocks {
+    /// Runs hold the read side and overlap. Work that rewrites shared Cell files (tidying
+    /// the memory) holds the write side and runs alone.
+    cell: Arc<RwLock<()>>,
+    /// One lock per chat, so the messages of a chat are answered in the order they came.
+    chats: HashMap<String, Arc<Mutex<()>>>,
 }
 
 /// Live Gemini adapter or one of the simulation adapters, so handlers have a single code path.
@@ -291,7 +301,7 @@ impl AppState {
                 vault_secrets: Vec::new(),
                 recent_runs: Vec::new(),
             })),
-            run_lock: Arc::default(),
+            locks: Arc::default(),
         })
     }
 
@@ -300,9 +310,33 @@ impl AppState {
         self.inner.read().await.active_cell.clone()
     }
 
-    /// Waits for exclusive use of the Cell ledger. Hold the guard for the whole run.
-    pub async fn run_guard(&self) -> OwnedMutexGuard<()> {
-        Arc::clone(&self.run_lock).lock_owned().await
+    fn cell_locks<T>(&self, cell: &Path, pick: impl FnOnce(&mut CellLocks) -> T) -> T {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pick(locks.entry(cell.to_path_buf()).or_default())
+    }
+
+    /// Joins the runs of `cell`. Runs in one Cell, and in different Cells, overlap. Hold the
+    /// guard for the whole run.
+    pub async fn run_shared(&self, cell: &Path) -> OwnedRwLockReadGuard<()> {
+        let lock = self.cell_locks(cell, |locks| Arc::clone(&locks.cell));
+        lock.read_owned().await
+    }
+
+    /// Waits until no run uses `cell` and keeps new ones out while the guard is held.
+    pub async fn run_alone(&self, cell: &Path) -> OwnedRwLockWriteGuard<()> {
+        let lock = self.cell_locks(cell, |locks| Arc::clone(&locks.cell));
+        lock.write_owned().await
+    }
+
+    /// Waits for the turn of one chat. Take it after `run_shared`, never before.
+    pub async fn chat_guard(&self, cell: &Path, channel: &str) -> OwnedMutexGuard<()> {
+        let lock = self.cell_locks(cell, |locks| {
+            Arc::clone(locks.chats.entry(channel.to_owned()).or_default())
+        });
+        lock.lock_owned().await
     }
 
     /// Returns the simulation adapter when one is given, else a live adapter.
@@ -422,24 +456,23 @@ impl AppState {
         guard.recent_runs.truncate(30);
     }
 
-    /// Constructs a ready-to-run `Orchestrator` bound to the active Cell's Sentinel, tools,
-    /// skills, and ledger. `read_only` drops every write and exec grant (plan mode, advisors).
+    /// Constructs a ready-to-run `Orchestrator` bound to the Sentinel, tools, skills and ledger
+    /// of `cell_dir`: the Cell the caller resolved and locked, which may no longer be the
+    /// active one. `read_only` drops every write and exec grant (plan mode, advisors).
     pub async fn build_orchestrator<A: ModelAdapter + 'static>(
         &self,
+        cell_dir: &Path,
         actor_name: impl Into<String>,
         adapter: Arc<A>,
         budget_usd: Option<f64>,
         read_only: bool,
-    ) -> Result<(PathBuf, Orchestrator<A>), UiError> {
-        let (cell_dir, secrets) = {
-            let guard = self.inner.read().await;
-            (guard.active_cell.clone(), guard.vault_secrets.clone())
-        };
-        ensure_cell_initialized(&cell_dir)?;
-        let cell_cfg = load_cell_config(&cell_dir)?;
+    ) -> Result<Orchestrator<A>, UiError> {
+        let secrets = self.inner.read().await.vault_secrets.clone();
+        ensure_cell_initialized(cell_dir)?;
+        let cell_cfg = load_cell_config(cell_dir)?;
         let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
 
-        let mut sentinel = Sentinel::for_workspace(&cell_dir)?;
+        let mut sentinel = Sentinel::for_workspace(cell_dir)?;
         for prefix in &cell_cfg.exec_allowlist {
             sentinel.grant(CapabilityGrant::ExecPrefix {
                 prefix: prefix.clone(),
@@ -462,8 +495,8 @@ impl AppState {
             sentinel = sentinel.read_only();
         }
 
-        let tools = cell_tools(&cell_dir, &cell_cfg);
-        let frame = compute_prefix_frame(&cell_dir, &tools)?;
+        let tools = cell_tools(cell_dir, &cell_cfg);
+        let frame = compute_prefix_frame(cell_dir, &tools)?;
         let ledger = EventLedger::open(cell_dir.join(".valence").join("ledger.jsonl"))?;
         let config = OrchestratorConfig {
             advisor: cell_cfg.advisor,
@@ -479,9 +512,8 @@ impl AppState {
             ..Default::default()
         };
 
-        Ok((
-            cell_dir,
-            Orchestrator::new(adapter, sentinel, tools, frame, ledger, config),
+        Ok(Orchestrator::new(
+            adapter, sentinel, tools, frame, ledger, config,
         ))
     }
 }

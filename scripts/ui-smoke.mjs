@@ -187,12 +187,24 @@ try {
   await evaluate(`setWorkspaceDrawer(false)`);
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 2, mobile: true });
   await sleep(500);
+  // A chat with messages, so Clear chat is offered.
+  await evaluate(`selectChannel("researcher")`);
+  await sleep(400);
+  await evaluate(`sendMessage("hello")`);
+  await sleep(1500);
   check(
     "controls fit in 390 px",
-    await evaluate(`["#mobile-menu-btn", "#bot-pill-btn", "#workspace-toggle-btn", "#theme-toggle-btn", "#chat-input", "#chat-send-btn"]
+    await evaluate(`["#mobile-menu-btn", "#bot-pill-btn", "#clear-chat-btn", "#workspace-toggle-btn", "#theme-toggle-btn", "#chat-input", "#chat-send-btn"]
       .map((sel) => document.querySelector(sel))
-      .filter((el) => el.offsetParent !== null)
-      .every((el) => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth; })`)
+      .every((el) => { const r = el.getBoundingClientRect(); return el.offsetParent !== null && r.width > 0 && r.left >= 0 && r.right <= window.innerWidth; })`)
+  );
+  check(
+    "top bar controls do not overlap at 390 px",
+    await evaluate(`(() => {
+      const rects = ["#mobile-menu-btn", "#active-channel-title", "#clear-chat-btn", "#workspace-toggle-btn", "#theme-toggle-btn"]
+        .map((sel) => document.querySelector(sel).getBoundingClientRect());
+      return rects.every((r, i) => i === 0 || rects[i - 1].right <= r.left + 0.5);
+    })()`)
   );
   await shot("6_mobile");
   await click("#mobile-menu-btn");
