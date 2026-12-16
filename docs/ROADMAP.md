@@ -13,8 +13,10 @@
 - Agent kinds: co-worker (acts) and advisor (reads and reviews); agent icons; create, edit and remove agents in the UI
 - Advisor consults through the `advisor` pseudo-tool, with modes off, on demand and automatic
 - Plan mode (read-only plan, then approve) and peer review with at most one revision
-- Token savings: tool output clipping, prune-first context compaction, a tool-less final turn, a reserved final answer, chat memory with a cache-stable window
-- `mcp` tool (stdio) with a built-in preset for `codebase-memory-mcp` as the code graph
+- Token savings: tool output clipping, prune-first context compaction, a final turn with tool calling switched off, a final answer reserved in USD and tokens, chat memory with a cache-stable window
+- `mcp` tool (stdio and Streamable HTTP, sessions kept between calls, paged tool lists) with a built-in preset for `codebase-memory-mcp` as the code graph; the UI indexes the folder
+- Team room with shared memory, Plan first and one Second opinion per round; chats run side by side
+- Remote UI access with a login token and a host list
 - Six ready-made skill templates adapted from mattpocock/skills
 - Hardening: loopback-only UI with origin checks, protected control files, path-jail and vault fixes, torn-ledger recovery
 - Gemini adapter aligned with the documented stateless Interactions request shape; thought signatures replayed
@@ -30,7 +32,7 @@ Candidates from the ideation run in `docs/ideation/runs/2026-12-15-harness-featu
 Also open:
 - Run and verify the live Gemini path end to end; persist thought signatures across restarts
 - Streaming replies in the UI (server-sent events) and a stop button
-- MCP: keep servers running between calls, result paging, Streamable HTTP transport
-- Keep tool schemas on the answer turn and switch tool calling off through the provider's tool configuration, so that prompt stays cached
+- MCP: idle timeout for kept sessions, streamed HTTP replies, a check against a third-party HTTP server
+- A ledger lock across processes, so the UI and the command line can share a Cell
 - OS-level sandbox around `shell` (Windows Job Objects, Linux namespaces and seccomp)
 - Ed25519-signed ledger entries for multi-host use

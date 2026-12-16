@@ -182,11 +182,11 @@ One turn of `Orchestrator::run_task`, in order:
 1. **Budget check.** `BudgetBreaker::check_can_proceed` refuses the turn when the limit is already reached.
 2. **Compaction.** If the conversation is longer than `compact_after_chars`, old tool output is replaced by stubs (`ContextCompacted`). No model call.
 3. **Tools on or off.** Tools are withheld on the last allowed turn, and as soon as only the reserved share of the budget is left (`final_answer_reserve`). The agent is then told to answer with what it has.
-4. **Compile.** `PrefixCompiler` puts the pinned prefix first, then the conversation, then steering, then the volatile suffix. All tool schemas are declared on every tool turn so the prefix stays cacheable; the answer turn (last turn, or budget down to the reserve) sends none.
+4. **Compile.** `PrefixCompiler` puts the pinned prefix first, then the conversation, then steering, then the volatile suffix. All tool schemas are declared on every turn so the prefix stays cacheable; the answer turn (last turn, or budget down to the reserve) keeps them and switches tool calling off.
 5. **Model call.** Cost is recorded even when the call trips the breaker: a paid answer is kept.
 6. **Tool calls.** Each call passes the Sentinel, runs, and has its output scrubbed and clipped (`max_tool_output_chars`). The pseudo-tool `advisor` is answered by one compact request to the advisor tier instead of a tool.
 7. **Routing.** `TriElementRouter` observes errors, repeated calls and tool variety. In advisor mode `auto`, a pending move to Neon becomes one advisor consult and the loop is held at Carbon.
 
-Around the loop, the UI server adds chat memory (earlier turns replayed in a block-stable window), plan mode (the same loop under `SentinelPolicy::read_only()`, which also narrows MCP servers to their read-only tools), and peer review (one extra call, at most one revision). Decisions: ADR 0005 to 0008.
+Around the loop, the UI server adds chat memory (earlier turns replayed in a block-stable window; in the team room with each reply marked by its author), plan mode (the same loop under `SentinelPolicy::read_only()`, which also narrows MCP servers to their read-only tools), and peer review (one extra call, at most one revision). Decisions: ADR 0005 to 0008.
 
 The earlier sections describe the v0.1 design and its first ideation pass. The second ideation run, with its catalogue, scores and critique, is in `docs/ideation/`.

@@ -13,6 +13,8 @@ ADR 0004 moves a stuck task up to Neon and keeps it there until tools succeed ag
 4. **Peer review.** On request, a second agent (the first advisor on the team, otherwise any other agent) reviews the answer with one Carbon call and replies APPROVE or REVISE. REVISE triggers exactly one revision.
 5. **Plan mode.** A turn can run under `SentinelPolicy::read_only()`. The reply is stored with `mode: "plan"`, and nothing changes until the operator approves.
 
+6. **Team room.** Room agents get the earlier room messages as prior turns, each reply marked with its author, and identical for every agent so they share the cache. Plan first runs every addressed agent read-only; an approval that names nobody goes to the agents that planned. Second opinion is one review of the whole round by the first advisor: one call whatever the number of agents. A REVISE verdict is shown and nobody revises automatically, because the room has no single owner of the answer.
+
 ## Consequences
 - **Positive:** Hard steps get strong-model judgment for the price of one small request. Review and planning are opt-in per message, so simple tasks cost what they did before.
 - **Trade-off:** A consult sees a summary, not the full history, so it can miss context. The cap keeps a confused agent from consulting in a loop.
