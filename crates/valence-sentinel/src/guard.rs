@@ -46,6 +46,12 @@ impl Sentinel {
         }
     }
 
+    /// True for a `Sentinel` derived with `read_only()` (plan mode, advisors).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.policy.is_read_only()
+    }
+
     /// Authorizes a call to an operator-configured MCP server.
     pub fn authorize_mcp(&self, server: &str) -> Result<(), SentinelError> {
         self.policy.authorize_mcp(server)

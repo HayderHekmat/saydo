@@ -296,6 +296,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             ..TaskOutcome::default()
         };
         let mut distinct_tools: BTreeSet<String> = BTreeSet::new();
+        // Cost of the most expensive model turn so far, for sizing the reserve.
+        let mut largest_turn_usd = 0.0_f64;
+        let mut largest_turn_tokens = 0_u64;
 
         for turn_idx in 0..task.max_turns {
             if let Err(err) = self.budget.check_can_proceed(&actor) {
@@ -323,11 +326,22 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             }
 
             let last_turn = turn_idx + 1 == task.max_turns;
-            // ponytail: the reserve is a share of the limit, not a measured turn cost. One turn
-            // that costs more than the reserve still trips the breaker; size it from the last
-            // turn's cost if that shows up in ledgers.
-            let reserve_usd = self.config.budget_limit.max_usd * self.config.final_answer_reserve;
-            let budget_low = turn_idx > 0 && self.budget.snapshot().remaining_usd <= reserve_usd;
+            // The reserve covers USD and tokens. It is a share of the limit or, when turns are
+            // expensive, one and a half times the largest turn so far, whichever is more.
+            // ponytail: a turn more than 1.5 times larger than any before it can still trip the
+            // breaker; estimate the next prompt's size if that shows up in ledgers.
+            let limit = self.config.budget_limit;
+            let share = self.config.final_answer_reserve;
+            let reserve_usd = (limit.max_usd * share).max(1.5 * largest_turn_usd);
+            let reserve_tokens = ((limit.max_total_tokens as f64 * share) as u64)
+                .max(largest_turn_tokens.saturating_add(largest_turn_tokens / 2));
+            // Left after `factor` reserves are set aside? (1: tool turn, 2: advisor consult.)
+            let affordable = |budget: &BudgetBreaker, factor: u64| {
+                let left = budget.snapshot();
+                left.remaining_usd > factor as f64 * reserve_usd
+                    && left.remaining_tokens > factor.saturating_mul(reserve_tokens)
+            };
+            let budget_low = turn_idx > 0 && !affordable(&self.budget, 1);
             let tools_off = budget_low || (last_turn && turn_idx > 0);
             if tools_off {
                 steering.push(SystemSteering {
@@ -345,16 +359,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
 
             let tier = router.current_tier();
             let snapshot = self.budget.snapshot();
-            let compiled = self.compiler.compile(
+            let mut compiled = self.compiler.compile(
                 tier,
                 router.thinking_level(),
                 &turns,
                 &steering,
-                if tools_off {
-                    Vec::new()
-                } else {
-                    schemas.clone()
-                },
+                schemas.clone(),
                 &VolatileSuffix {
                     timestamp: Utc::now(),
                     budget_remaining_usd: snapshot.remaining_usd,
@@ -362,11 +372,18 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 },
             );
 
+            // The answer turn keeps the schemas, so the request prefix stays the same, and
+            // switches tool calling off. A call that comes back anyway is not run (see below).
+            compiled.request.tools_disabled = tools_off;
+
             let response = self.adapter.generate(&compiled.request).await?;
             outcome.turns_executed += 1;
             outcome.tier_trajectory.push(tier);
             outcome.total_usage.add_assign(&response.usage);
-            outcome.total_cost_usd += response.usage.cost_usd(tier.default_rates());
+            let turn_usd = response.usage.cost_usd(tier.default_rates());
+            outcome.total_cost_usd += turn_usd;
+            largest_turn_usd = largest_turn_usd.max(turn_usd);
+            largest_turn_tokens = largest_turn_tokens.max(response.usage.total_tokens());
             // The call is already paid for: keep its result even when it trips the breaker.
             let budget_trip = self
                 .budget
@@ -441,7 +458,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                             "ADVISOR_LIMIT: no consults left for this task; decide yourself."
                                 .to_owned(),
                         )
-                    } else if self.budget.snapshot().remaining_usd <= 2.0 * reserve_usd {
+                    } else if !affordable(&self.budget, 2) {
                         // The consult would eat the budget reserved for the final answer.
                         Err("ADVISOR_LIMIT: budget is low; decide yourself.".to_owned())
                     } else {
@@ -514,7 +531,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 && stuck
                 && outcome.advisor_calls < self.config.max_advisor_calls
                 && turn_idx + 2 < task.max_turns
-                && self.budget.snapshot().remaining_usd > 2.0 * reserve_usd
+                && affordable(&self.budget, 2)
             {
                 outcome.advisor_calls += 1;
                 self.consult_advisor(&actor, parent, task, &turns, "", &transition.reason)
@@ -661,6 +678,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             prefix_fingerprint: frame.fingerprint,
             messages: vec![Message::text(Role::User, user_text)],
             hydrated_tools: Vec::new(),
+            tools_disabled: false,
         };
         let response = self.adapter.generate(&request).await?;
         let cost_usd = response.usage.cost_usd(tier.default_rates());
@@ -1556,7 +1574,7 @@ mod tests {
         assert_eq!(reqs[0].messages[1].role, Role::Model);
         // No lineage header on a standalone task: the prompt is sent as written.
         assert_eq!(reqs[0].messages[2].text, "And now?");
-        assert!(reqs[1].hydrated_tools.is_empty());
+        assert!(reqs[1].tools_disabled && !reqs[0].tools_disabled);
         assert!(
             reqs[1]
                 .messages
@@ -1735,13 +1753,91 @@ mod tests {
         assert!(outcome.total_cost_usd <= turn_cost * 3.0);
         assert!(!has_event(&orch, &EventKind::BudgetHalted));
         let reqs = adapter.recorded_requests();
-        assert!(reqs[1].hydrated_tools.is_empty());
+        assert!(reqs[1].tools_disabled && !reqs[0].tools_disabled);
         assert!(
             reqs[1]
                 .messages
                 .iter()
                 .any(|m| m.text.contains("budget_low"))
         );
+    }
+
+    #[tokio::test]
+    async fn expensive_turns_and_the_token_limit_also_bring_the_answer_turn_forward() {
+        // Three different folders: a repeated call would look like a loop and escalate.
+        let list = |path: &str| vec![call("1", "fs", json!({"action": "list", "path": path}))];
+        let usage = reply("", Vec::new()).usage;
+        let turn_usd = usage.cost_usd(ElementTier::Hydrogen.default_rates());
+        // Room for four turns and a little. The default share (15 %) is less than one turn,
+        // so only the reserve sized from the largest turn stops the fourth turn being a tool
+        // turn that leaves nothing for the answer.
+        let tight_usd = BudgetLimit {
+            max_usd: turn_usd * 4.2,
+            max_total_tokens: 1_000_000,
+        };
+        let tight_tokens = BudgetLimit {
+            max_usd: 100.0,
+            max_total_tokens: usage.total_tokens() * 42 / 10,
+        };
+        for budget_limit in [tight_usd, tight_tokens] {
+            let dir = tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+            let config = OrchestratorConfig {
+                budget_limit,
+                ..OrchestratorConfig::default()
+            };
+            let script = vec![
+                reply("", list(".")),
+                reply("", list("a")),
+                reply("", list("a/b")),
+                reply("Stopped in time.", Vec::new()),
+            ];
+            let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+            let outcome = orch
+                .run_task(&TaskSpec::new("t-reserve-sized", "List things"))
+                .await
+                .unwrap();
+            assert_eq!(outcome.answer, "Stopped in time.");
+            assert_eq!(outcome.turns_executed, 4);
+            assert!(!has_event(&orch, &EventKind::BudgetHalted));
+            // The fourth turn was the forced answer turn, not a tool turn that got lucky.
+            let steered = |idx: usize| {
+                let reqs = adapter.recorded_requests();
+                reqs[idx]
+                    .messages
+                    .iter()
+                    .any(|m| m.text.contains("budget_low"))
+            };
+            assert!(!steered(2) && steered(3));
+        }
+    }
+
+    /// Opt-in: needs `GEMINI_API_KEY` and `VALENCE_GEMINI_E2E=1`, and spends a few tokens. It
+    /// is the only check that the real API accepts the answer-turn request shape.
+    #[tokio::test]
+    async fn live_gemini_accepts_an_answer_turn_with_tools_switched_off() {
+        use valence_gemini::{Gemini4Adapter, GeminiApiMode};
+        let key = std::env::var("GEMINI_API_KEY").unwrap_or_default();
+        if key.is_empty() || std::env::var("VALENCE_GEMINI_E2E").is_err() {
+            eprintln!("skipped: set GEMINI_API_KEY and VALENCE_GEMINI_E2E=1 for the live call");
+            return;
+        }
+        let request = ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "Answer in one short sentence.".to_owned(),
+            prefix_fingerprint: String::new(),
+            messages: vec![Message::text(Role::User, "Say hello.")],
+            hydrated_tools: vec![advisor_schema()],
+            tools_disabled: true,
+        };
+        for mode in [GeminiApiMode::Interactions, GeminiApiMode::GenerateContent] {
+            let adapter = Gemini4Adapter::new(key.clone(), mode).unwrap();
+            let response = adapter.generate(&request).await.unwrap();
+            assert!(response.tool_calls.is_empty(), "{mode:?}");
+            assert!(!response.text.is_empty(), "{mode:?}");
+            eprintln!("ran: live answer turn accepted in {mode:?} mode");
+        }
     }
 
     #[tokio::test]

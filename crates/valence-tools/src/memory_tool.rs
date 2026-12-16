@@ -257,7 +257,7 @@ impl Tool for MemoryTool {
         }
     }
 
-    fn execute<'a>(&'a self, args: Value, _sentinel: &'a Sentinel) -> ToolFuture<'a> {
+    fn execute<'a>(&'a self, args: Value, sentinel: &'a Sentinel) -> ToolFuture<'a> {
         Box::pin(async move {
             let action = args.get("action").and_then(Value::as_str).ok_or_else(|| {
                 ToolError::InvalidArgs {
@@ -265,6 +265,14 @@ impl Tool for MemoryTool {
                     reason: "missing string `action`".to_owned(),
                 }
             })?;
+
+            // The memory files sit under `.valence/`, outside the path grants, so read-only
+            // mode is checked here.
+            if sentinel.is_read_only() && matches!(action, "remember" | "forget" | "dream") {
+                return Ok(ToolOutput::err(format!(
+                    "read-only mode: memory `{action}` is not allowed; `recall` is"
+                )));
+            }
 
             match action {
                 "remember" => {
@@ -359,6 +367,47 @@ mod tests {
         let draft = &report.drafted_skill_paths[0];
         assert!(draft.to_string_lossy().contains("drafts"));
         assert!(draft.exists());
+    }
+
+    #[tokio::test]
+    async fn read_only_mode_can_recall_but_not_change_memory() {
+        let dir = tempdir().unwrap();
+        let mem = MemoryTool::new(dir.path());
+        mem.remember_fact("cache", "Keep PrefixFrame sorted")
+            .unwrap();
+        let before = fs::read_to_string(mem.memory_md()).unwrap_or_default();
+        let read_only = Sentinel::for_workspace(dir.path()).unwrap().read_only();
+
+        for args in [
+            json!({"action": "remember", "topic": "x", "fact": "planted"}),
+            json!({"action": "forget", "query": "PrefixFrame"}),
+            json!({"action": "dream"}),
+        ] {
+            let out = mem.execute(args, &read_only).await.unwrap();
+            assert!(
+                !out.ok && out.content.contains("read-only"),
+                "{}",
+                out.content
+            );
+        }
+        let recall = mem
+            .execute(
+                json!({"action": "recall", "query": "PrefixFrame"}),
+                &read_only,
+            )
+            .await
+            .unwrap();
+        assert!(recall.ok && recall.content.contains("PrefixFrame"));
+        assert!(
+            !mem.recall("planted")
+                .unwrap()
+                .iter()
+                .any(|h| h.contains("planted"))
+        );
+        assert_eq!(
+            fs::read_to_string(mem.memory_md()).unwrap_or_default(),
+            before
+        );
     }
 
     #[test]

@@ -42,6 +42,9 @@ pub enum ActionRequest {
 pub struct SentinelPolicy {
     workspace_root: PathBuf,
     grants: Vec<CapabilityGrant>,
+    /// Set by `read_only()`. Tools that write outside the grant checks (shared memory) ask it.
+    #[serde(default)]
+    read_only: bool,
 }
 
 impl SentinelPolicy {
@@ -58,6 +61,7 @@ impl SentinelPolicy {
                 },
             ],
             workspace_root: canonical_root,
+            read_only: false,
         })
     }
 
@@ -70,6 +74,7 @@ impl SentinelPolicy {
         Ok(Self {
             workspace_root: canonical_root,
             grants,
+            read_only: false,
         })
     }
 
@@ -112,7 +117,14 @@ impl SentinelPolicy {
         Self {
             workspace_root: self.workspace_root.clone(),
             grants,
+            read_only: true,
         }
+    }
+
+    /// True for a policy derived with `read_only()` (plan mode, advisors).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Checks whether the named MCP server may be used for its read-only tools: true with a
