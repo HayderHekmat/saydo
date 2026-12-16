@@ -338,7 +338,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // Left after `factor` reserves are set aside? (1: tool turn, 2: advisor consult.)
             let affordable = |budget: &BudgetBreaker, factor: u64| {
                 let left = budget.snapshot();
-                left.remaining_usd > factor as f64 * reserve_usd
+                // An unlimited USD budget has an unlimited reserve as well, hence the first test.
+                (left.remaining_usd.is_infinite()
+                    || left.remaining_usd > factor as f64 * reserve_usd)
                     && left.remaining_tokens > factor.saturating_mul(reserve_tokens)
             };
             let budget_low = turn_idx > 0 && !affordable(&self.budget, 1);
@@ -1779,7 +1781,13 @@ mod tests {
             max_usd: 100.0,
             max_total_tokens: usage.total_tokens() * 42 / 10,
         };
-        for budget_limit in [tight_usd, tight_tokens] {
+        // No limit in USD: the reserve must not turn every second turn into the answer turn.
+        let no_usd_limit = BudgetLimit {
+            max_usd: f64::INFINITY,
+            max_total_tokens: 1_000_000,
+        };
+        for budget_limit in [tight_usd, tight_tokens, no_usd_limit] {
+            let unlimited = budget_limit.max_usd.is_infinite();
             let dir = tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
             let config = OrchestratorConfig {
@@ -1808,7 +1816,7 @@ mod tests {
                     .iter()
                     .any(|m| m.text.contains("budget_low"))
             };
-            assert!(!steered(2) && steered(3));
+            assert!(!steered(1) && !steered(2) && steered(3) != unlimited);
         }
     }
 

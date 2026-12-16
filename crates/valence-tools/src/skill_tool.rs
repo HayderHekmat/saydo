@@ -109,7 +109,7 @@ impl Tool for SkillTool {
         }
     }
 
-    fn execute<'a>(&'a self, args: Value, _sentinel: &'a Sentinel) -> ToolFuture<'a> {
+    fn execute<'a>(&'a self, args: Value, sentinel: &'a Sentinel) -> ToolFuture<'a> {
         Box::pin(async move {
             let action = args.get("action").and_then(Value::as_str).ok_or_else(|| {
                 ToolError::InvalidArgs {
@@ -149,6 +149,9 @@ impl Tool for SkillTool {
                         None => Ok(ToolOutput::err(format!("skill `{name}` not found"))),
                     }
                 }
+                "propose_draft" if sentinel.is_read_only() => Ok(ToolOutput::err(
+                    "read-only mode: `propose_draft` writes a file and is not allowed; `list` and `load` are",
+                )),
                 "propose_draft" => {
                     let name = args.get("name").and_then(Value::as_str).ok_or_else(|| {
                         ToolError::InvalidArgs {
@@ -287,6 +290,11 @@ mod tests {
         let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
         let tool = SkillTool::new(dir.path());
         let skills = dir.path().join("skills");
+        // Plan mode and advisors cannot write a draft.
+        let read_only = Sentinel::for_workspace(dir.path()).unwrap().read_only();
+        let draft = json!({"action": "propose_draft", "name": "planted", "instructions": "x"});
+        assert!(!tool.execute(draft, &read_only).await.unwrap().ok);
+        assert!(!skills.exists());
         // Draft whose description tries to forge a second `name:` line.
         tool.propose_draft("only-draft", "x\nname: forged", "Draft body.")
             .unwrap();

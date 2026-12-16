@@ -61,6 +61,7 @@ impl MemoryTool {
 
     /// Appends a fact to episodic storage.
     pub fn remember_fact(&self, topic: &str, fact: &str) -> Result<(), ToolError> {
+        let _writing = memory_writes();
         fs::create_dir_all(&self.valence_dir)?;
         let record = EpisodeRecord {
             timestamp: Utc::now(),
@@ -99,6 +100,7 @@ impl MemoryTool {
 
     /// Removes matching episodes by substring filter, returning how many were removed.
     pub fn forget(&self, query: &str) -> Result<usize, ToolError> {
+        let _writing = memory_writes();
         let q = query.trim().to_ascii_lowercase();
         if q.is_empty() || !self.episodes_path().exists() {
             return Ok(0);
@@ -122,6 +124,7 @@ impl MemoryTool {
     /// 2. Promotes facts seen `>= 2` times into `.valence/MEMORY.md`.
     /// 3. Synthesizes a quarantined draft `SKILL.md` into `skills/drafts/` for recurring topics.
     pub fn dream(&self) -> Result<DreamReport, ToolError> {
+        let _writing = memory_writes();
         fs::create_dir_all(&self.valence_dir)?;
         let raw = self.read_episodes()?;
         let scanned_episodes = raw.len();
@@ -323,6 +326,16 @@ impl Tool for MemoryTool {
 
 /// Replaces control characters (newlines included) with spaces so the field stays on one line
 /// and cannot forge extra `MEMORY.md` bullets or `SKILL.md` frontmatter lines.
+/// Runs overlap, and `forget` and `dream` rewrite the episode file: a fact appended between
+/// their read and their write would be lost. So memory changes take turns.
+// ponytail: one lock for every folder and none across processes, like the ledger's.
+fn memory_writes() -> std::sync::MutexGuard<'static, ()> {
+    static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn single_line(raw: &str) -> String {
     raw.replace(char::is_control, " ").trim().to_owned()
 }
@@ -367,6 +380,29 @@ mod tests {
         let draft = &report.drafted_skill_paths[0];
         assert!(draft.to_string_lossy().contains("drafts"));
         assert!(draft.exists());
+    }
+
+    #[test]
+    fn facts_added_while_others_are_forgotten_are_all_kept() {
+        let dir = tempdir().unwrap();
+        let mem = MemoryTool::new(dir.path());
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let mem = &mem;
+                scope.spawn(move || {
+                    for n in 0..25 {
+                        mem.remember_fact("keep", &format!("fact {writer}-{n}"))
+                            .unwrap();
+                    }
+                });
+            }
+            scope.spawn(|| {
+                for _ in 0..25 {
+                    mem.forget("no such fact").unwrap();
+                }
+            });
+        });
+        assert_eq!(mem.recall("fact").unwrap().len(), 100);
     }
 
     #[tokio::test]

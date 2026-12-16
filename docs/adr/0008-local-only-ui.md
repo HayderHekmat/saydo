@@ -15,4 +15,4 @@ The UI server can run shell commands on the allow list, write files in the Cell 
 
 ## Consequences
 - **Positive:** A hostile page cannot drive the harness, and the default start is safe without configuration.
-- **Trade-off:** Remote use is one shared token over plain HTTP, with no accounts; a TLS proxy belongs in front of it on a network that is not trusted. Overlapping runs can edit the same file at the same moment: the harness orders the log and the chats, not the agents' work. The ledger lock is per process, so the UI and the command line must not write one Cell at the same time.
+- **Trade-off:** Remote use is one shared token over plain HTTP, with no accounts; a TLS proxy belongs in front of it on a network that is not trusted. Overlapping runs can edit the same file at the same moment: the harness orders the log and the chats, not the agents' work. The ledger lock is per process, so the UI and the command line must not use one Cell at the same time: even a command that only reads the ledger cuts a record it finds half-written.

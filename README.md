@@ -154,9 +154,9 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 
 - The live Gemini path follows the published Interactions and generateContent request shapes, but the normal test run does not call the real API. Demo mode and the scripted adapter are what it covers. One opt-in test sends the answer-turn request to the real API (see Checks).
 - The HTTP transport for MCP servers is tested against a small server inside the test suite, not against a third-party server. It reads a whole reply before parsing it, so a server that keeps its event stream open runs into the 30-second limit.
-- Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; the UI and the command line should not write the same folder at the same time.
+- Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; do not use the UI and the command line on the same folder at the same time.
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
-- The code-graph index lives in the code-graph server's own store, outside the folder. It is refreshed when you press **Index this folder again** or when an agent calls `index_repository`.
+- The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `valence.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
 - Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
 
 ## Checks

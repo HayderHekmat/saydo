@@ -17,9 +17,7 @@ use valence_gemini::{
 };
 use valence_orchestrator::{AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome};
 use valence_sentinel::{CapabilityGrant, Sentinel};
-use valence_tools::{
-    CODE_GRAPH_SERVER, McpServerConfig, McpTool, SkillTool, ToolRegistry, code_graph_project,
-};
+use valence_tools::{CODE_GRAPH_SERVER, McpServerConfig, McpTool, SkillTool, ToolRegistry};
 
 pub const DEFAULT_CONSTITUTION: &str = "\
 You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
@@ -40,6 +38,9 @@ pub struct CellConfig {
     /// MCP servers (stdio) the agents may use through the `mcp` tool. Edited by the operator
     /// only: this file is write-protected from agents.
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Name the code graph server gave this folder. Written after indexing; agents are told it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_graph_project: Option<String>,
 }
 
 impl Default for CellConfig {
@@ -49,6 +50,7 @@ impl Default for CellConfig {
             default_budget_usd: 1.0,
             advisor: AdvisorMode::Auto,
             mcp_servers: Vec::new(),
+            code_graph_project: None,
         }
     }
 }
@@ -709,12 +711,12 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
     if !config.mcp_servers.is_empty() {
         let mut mcp = McpTool::new(config.mcp_servers.clone());
-        if config
+        let code_graph_on = config
             .mcp_servers
             .iter()
-            .any(|s| s.name == CODE_GRAPH_SERVER)
-        {
-            mcp = mcp.with_code_graph_project(code_graph_project(cell_dir));
+            .any(|s| s.name == CODE_GRAPH_SERVER);
+        if let Some(project) = config.code_graph_project.as_ref().filter(|_| code_graph_on) {
+            mcp = mcp.with_code_graph_project(project);
         }
         tools.register(mcp);
     }
