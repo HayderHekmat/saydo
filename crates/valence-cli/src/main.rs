@@ -526,6 +526,10 @@ fn build_orchestrator<A: ModelAdapter + 'static>(
         sentinel.grant(CapabilityGrant::McpServer {
             name: server.name.clone(),
         });
+        // An HTTP server also needs its host allowed.
+        if let Some(domain) = server.http_host() {
+            sentinel.grant(CapabilityGrant::HttpDomain { domain });
+        }
     }
 
     let tools = valence_ui::cell_tools(dir, &cell_cfg);
