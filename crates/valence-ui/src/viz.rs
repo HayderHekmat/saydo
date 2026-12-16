@@ -344,6 +344,32 @@ pub fn build_visualization_snapshot(
             EventKind::SteeringInjected => {
                 summary = "Append-only SystemSteering injected".to_owned();
             }
+            EventKind::AdvisorConsulted | EventKind::PeerReviewed => {
+                // One-call consults are not `ModelCalled` events; count their cost here.
+                let cost = entry.payload["cost_usd"].as_f64().unwrap_or(0.0);
+                total_cost_usd += cost;
+                actor_entry.2 += cost;
+                summary = if matches!(entry.kind, EventKind::AdvisorConsulted) {
+                    let trigger = entry.payload["trigger"].as_str().unwrap_or("requested");
+                    *edge_counts
+                        .entry((
+                            format!("actor:{}", entry.actor),
+                            tier_node_id(ElementTier::Neon),
+                            "route".to_owned(),
+                        ))
+                        .or_insert(0) += 1;
+                    format!("Advisor consulted ({trigger})")
+                } else if entry.payload["approved"].as_bool().unwrap_or(false) {
+                    "Peer review: approved".to_owned()
+                } else {
+                    status = "warn".to_owned();
+                    "Peer review: revision requested".to_owned()
+                };
+            }
+            EventKind::ContextCompacted => {
+                let saved = entry.payload["saved_chars"].as_u64().unwrap_or(0);
+                summary = format!("Dropped {saved} chars of old tool output from the prompt");
+            }
         }
 
         lane.push(SwimlaneEvent {

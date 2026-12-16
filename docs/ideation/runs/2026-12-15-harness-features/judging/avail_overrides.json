@@ -1,0 +1,7 @@
+{
+	"V45": {"accounting": 3, "why": "prefill counted the ledger as near double entry, but model tiers are far from the accounting repertoire"},
+	"V55": {"accounting": 3, "why": "chained prompt modes are near audit sampling only by group; a tool-less final turn is far from the accounting repertoire"},
+	"V16": {"aviation": 3, "why": "bounded memory files are near the checklist only by group"},
+	"V11": {"aviation": 3, "why": "a team definition file is near the checklist only by group"},
+	"V52": {"aviation": 3, "why": "skill capsules are near the checklist only by group; a tool-less final turn is far"}
+}

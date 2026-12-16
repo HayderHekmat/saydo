@@ -182,6 +182,18 @@ pub struct TaskSpec {
     pub requires_verification: bool,
     /// Maximum model turns permitted for this task before halting cleanly.
     pub max_turns: usize,
+    /// Earlier conversation turns replayed before `prompt` (chat memory), oldest first.
+    #[serde(default)]
+    pub prior_turns: Vec<PriorTurn>,
+}
+
+/// One earlier conversation turn carried into a new task as chat memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorTurn {
+    /// `true` for a human message, `false` for an agent reply.
+    pub from_user: bool,
+    /// Message text.
+    pub text: String,
 }
 
 impl TaskSpec {
@@ -197,6 +209,7 @@ impl TaskSpec {
             initial_tier: None,
             requires_verification: false,
             max_turns: 12,
+            prior_turns: Vec::new(),
         }
     }
 }

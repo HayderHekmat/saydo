@@ -154,6 +154,9 @@ pub struct HeartbeatReport {
     pub skipped_idle: usize,
     /// Identifiers of tasks executed during this tick.
     pub executed_ids: Vec<String>,
+    /// One `"<task id>: <error>"` line per due task that failed during this tick.
+    #[serde(default)]
+    pub failures: Vec<String>,
 }
 
 /// Zero-idle scheduler waking the orchestrator strictly when a cron task is due.
@@ -175,6 +178,8 @@ impl HeartbeatScheduler {
     }
 
     /// Evaluates due tasks at `now`. Idle tasks consume zero model calls or tokens.
+    /// A failing task is reported in `failures` and does not stop the remaining due tasks;
+    /// it counts as run for this minute, so it is not retried until its next cron match.
     pub async fn tick<A: ModelAdapter + 'static>(
         &mut self,
         now: DateTime<Utc>,
@@ -183,6 +188,7 @@ impl HeartbeatScheduler {
         let minute_epoch = now.timestamp().div_euclid(60);
         let mut skipped_idle = 0;
         let mut executed_ids = Vec::new();
+        let mut failures = Vec::new();
 
         for task in &mut self.tasks {
             let already_ran = task.last_run_minute == Some(minute_epoch);
@@ -191,14 +197,17 @@ impl HeartbeatScheduler {
                 continue;
             }
             let spec = TaskSpec::new(format!("hb-{}", task.id), task.prompt.clone());
-            orchestrator.run_task(&spec).await?;
             task.last_run_minute = Some(minute_epoch);
-            executed_ids.push(task.id.clone());
+            match orchestrator.run_task(&spec).await {
+                Ok(_) => executed_ids.push(task.id.clone()),
+                Err(e) => failures.push(format!("{}: {e}", task.id)),
+            }
         }
 
         Ok(HeartbeatReport {
             skipped_idle,
             executed_ids,
+            failures,
         })
     }
 }
@@ -305,6 +314,47 @@ mod tests {
         let r2 = scheduler.tick(due_time, &mut orch).await.unwrap();
         assert_eq!(r2.executed_ids, vec!["audit"]);
         assert_eq!(adapter.recorded_requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_reports_failed_task_and_continues_with_the_rest() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("Valence", Vec::new(), tools.compact_catalog());
+        // Empty script: every model call fails.
+        let adapter = Arc::new(MockScriptedAdapter::new(Vec::new()));
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            Default::default(),
+        );
+
+        let mut scheduler = HeartbeatScheduler::new();
+        for id in ["first", "second"] {
+            scheduler.add_task(HeartbeatTask {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                cron: CronExpr::parse("* * * * *").unwrap(),
+                prompt: "Run audit".to_owned(),
+                last_run_minute: None,
+            });
+        }
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap();
+        let report = scheduler.tick(now, &mut orch).await.unwrap();
+        assert!(report.executed_ids.is_empty());
+        assert_eq!(report.failures.len(), 2, "{:?}", report.failures);
+        assert!(report.failures[1].starts_with("second: "));
+
+        // Same minute again: the failed tasks are not retried.
+        let calls = adapter.recorded_requests().len();
+        let again = scheduler.tick(now, &mut orch).await.unwrap();
+        assert_eq!(again.skipped_idle, 2);
+        assert_eq!(adapter.recorded_requests().len(), calls);
     }
 
     #[test]

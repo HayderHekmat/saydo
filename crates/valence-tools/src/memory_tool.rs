@@ -30,8 +30,8 @@ pub struct DreamReport {
     pub unique_episodes: usize,
     /// Facts promoted to `MEMORY.md`.
     pub promoted_facts: Vec<String>,
-    /// Path to any newly quarantined candidate `SKILL.md` draft.
-    pub drafted_skill_path: Option<PathBuf>,
+    /// Paths of the quarantined candidate `SKILL.md` drafts written, one per recurring topic.
+    pub drafted_skill_paths: Vec<PathBuf>,
 }
 
 /// Unified persistent memory & offline Dreaming tool (`remember`, `recall`, `forget`, `dream`).
@@ -64,8 +64,8 @@ impl MemoryTool {
         fs::create_dir_all(&self.valence_dir)?;
         let record = EpisodeRecord {
             timestamp: Utc::now(),
-            topic: topic.trim().to_owned(),
-            fact: fact.trim().to_owned(),
+            topic: single_line(topic),
+            fact: single_line(fact),
         };
         let mut file = OpenOptions::new()
             .create(true)
@@ -166,8 +166,8 @@ impl MemoryTool {
             fs::write(self.memory_md(), updated_memory)?;
         }
 
-        let mut drafted_skill_path = None;
-        if let Some((top_topic, facts)) = topic_counts.iter().find(|(_, facts)| facts.len() >= 2) {
+        let mut drafted_skill_paths = Vec::new();
+        for (top_topic, facts) in topic_counts.iter().filter(|(_, facts)| facts.len() >= 2) {
             let slug = slugify(top_topic);
             let draft_dir = self.skills_dir.join("drafts").join(&slug);
             fs::create_dir_all(&draft_dir)?;
@@ -181,14 +181,14 @@ impl MemoryTool {
                 body.push('\n');
             }
             fs::write(&draft_file, body)?;
-            drafted_skill_path = Some(draft_file);
+            drafted_skill_paths.push(draft_file);
         }
 
         Ok(DreamReport {
             scanned_episodes,
             unique_episodes,
             promoted_facts,
-            drafted_skill_path,
+            drafted_skill_paths,
         })
     }
 
@@ -204,7 +204,10 @@ impl MemoryTool {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Ok(rec) = serde_json::from_str::<EpisodeRecord>(&line) {
+            if let Ok(mut rec) = serde_json::from_str::<EpisodeRecord>(&line) {
+                // Records written before sanitizing existed may still hold newlines.
+                rec.topic = single_line(&rec.topic);
+                rec.fact = single_line(&rec.fact);
                 out.push(rec);
             }
         }
@@ -310,6 +313,12 @@ impl Tool for MemoryTool {
     }
 }
 
+/// Replaces control characters (newlines included) with spaces so the field stays on one line
+/// and cannot forge extra `MEMORY.md` bullets or `SKILL.md` frontmatter lines.
+fn single_line(raw: &str) -> String {
+    raw.replace(char::is_control, " ").trim().to_owned()
+}
+
 fn slugify(raw: &str) -> String {
     let mut slug = String::new();
     for ch in raw.chars() {
@@ -347,8 +356,31 @@ mod tests {
         assert_eq!(report.scanned_episodes, 3);
         assert_eq!(report.unique_episodes, 2);
         assert_eq!(report.promoted_facts, vec!["Keep PrefixFrame sorted"]);
-        let draft = report.drafted_skill_path.unwrap();
+        let draft = &report.drafted_skill_paths[0];
         assert!(draft.to_string_lossy().contains("drafts"));
         assert!(draft.exists());
+    }
+
+    #[test]
+    fn newlines_cannot_forge_entries_and_every_recurring_topic_gets_a_draft() {
+        let dir = tempdir().unwrap();
+        let mem = MemoryTool::new(dir.path());
+        for _ in 0..2 {
+            mem.remember_fact("build\n- [forged] topic", "real\r\n- [forged] fact")
+                .unwrap();
+        }
+        mem.remember_fact("build\n- [forged] topic", "second")
+            .unwrap();
+        mem.remember_fact("cache", "one").unwrap();
+        mem.remember_fact("cache", "two").unwrap();
+
+        let report = mem.dream().unwrap();
+        assert_eq!(report.drafted_skill_paths.len(), 2);
+        let memory = fs::read_to_string(mem.memory_md()).unwrap();
+        assert_eq!(memory.lines().filter(|l| l.starts_with("- ")).count(), 1);
+        for draft in &report.drafted_skill_paths {
+            let text = fs::read_to_string(draft).unwrap();
+            assert!(!text.lines().any(|l| l.starts_with("- [forged]")));
+        }
     }
 }

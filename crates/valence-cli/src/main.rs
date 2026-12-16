@@ -4,7 +4,6 @@
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,20 +11,14 @@ use std::sync::Arc;
 use uuid::Uuid;
 use valence_core::{BudgetLimit, ElementTier, EventKind, EventLedger, TaskSpec, TokenUsage};
 use valence_gemini::{
-    Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelResponse, PrefixFrame,
-    ToolCall,
+    Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelResponse, ToolCall,
 };
 use valence_orchestrator::{
     CronExpr, HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorConfig,
     build_antigravity_sidecar,
 };
 use valence_sentinel::{CapabilityGrant, Sentinel};
-use valence_tools::{MemoryTool, SkillTool, ToolRegistry};
-
-const DEFAULT_CONSTITUTION: &str = "\
-You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
-Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
-Prefer unified action-dispatch tools (`fs`, `shell`, `memory`, `skill`) and concise verified results.";
+use valence_tools::{MemoryTool, SkillTool};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -71,9 +64,9 @@ enum Commands {
         /// Starting Element Tier override.
         #[arg(long, value_enum, default_value_t = TierArg::Auto)]
         tier: TierArg,
-        /// Hard USD budget limit.
-        #[arg(long, default_value_t = 1.0)]
-        budget_usd: f64,
+        /// Hard USD budget limit (default: `default_budget_usd` from the Cell's valence.json).
+        #[arg(long)]
+        budget_usd: Option<f64>,
         /// Use deterministic offline simulation instead of live Gemini 4 API calls.
         #[arg(long)]
         simulate: bool,
@@ -89,9 +82,9 @@ enum Commands {
         /// Cell directory.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
-        /// Hard USD budget limit.
-        #[arg(long, default_value_t = 1.0)]
-        budget_usd: f64,
+        /// Hard USD budget limit (default: `default_budget_usd` from the Cell's valence.json).
+        #[arg(long)]
+        budget_usd: Option<f64>,
         /// Use deterministic offline simulation instead of live Gemini 4 API calls.
         #[arg(long)]
         simulate: bool,
@@ -136,6 +129,14 @@ enum Commands {
             default_value = "Verify Valence ledger integrity and consolidate episodic memory."
         )]
         prompt: String,
+    },
+    /// List the built-in skill templates, or install one into the Cell as an active skill.
+    Template {
+        /// Template to install (omit to list them).
+        slug: Option<String>,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
     },
     /// Show Cell health, ledger status, skills count, and memory summary.
     Status {
@@ -200,21 +201,6 @@ impl From<ApiArg> for GeminiApiMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CellConfig {
-    exec_allowlist: Vec<String>,
-    default_budget_usd: f64,
-}
-
-impl Default for CellConfig {
-    fn default() -> Self {
-        Self {
-            exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
-            default_budget_usd: 1.0,
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -260,6 +246,7 @@ async fn main() -> Result<()> {
             cron,
             prompt,
         }) => cmd_heartbeat(&dir, once, simulate, export_sidecar, &tz, &cron, &prompt).await,
+        Some(Commands::Template { slug, dir }) => cmd_template(slug.as_deref(), &dir),
         Some(Commands::Status { dir }) => cmd_status(&dir),
     }
 }
@@ -297,46 +284,30 @@ fn open_browser(url: &str) {
 }
 
 fn cmd_init(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    let valence_dir = dir.join(".valence");
-    let skills_dir = dir.join("skills").join("gemini-4-cache");
-    fs::create_dir_all(&valence_dir)?;
-    fs::create_dir_all(&skills_dir)?;
-
-    let memory_path = valence_dir.join("MEMORY.md");
-    if !memory_path.exists() {
-        fs::write(
-            &memory_path,
-            "# Valence Cell Memory\n- Pin PrefixFrame deterministically before spawning workers.\n",
-        )?;
-    }
-
-    let user_path = valence_dir.join("USER.md");
-    if !user_path.exists() {
-        fs::write(
-            &user_path,
-            "# User Preferences\n- Language: Rust 2024 (#![forbid(unsafe_code)])\n- Prefer concise verified summaries.\n",
-        )?;
-    }
-
-    let starter_skill = skills_dir.join("SKILL.md");
-    if !starter_skill.exists() {
-        fs::write(
-            &starter_skill,
-            "---\nname: gemini-4-cache\ndescription: Keep PrefixFrame sorted and append SystemSteering in the tail to retain Gemini 4 95% prefix caching.\n---\n\n# Gemini 4 Cache Hygiene\n\n1. Never inject timestamps into PrefixFrame.\n2. Place volatile telemetry in VolatileSuffix.\n",
-        )?;
-    }
-
-    let cfg_path = dir.join("valence.json");
-    if !cfg_path.exists() {
-        fs::write(
-            &cfg_path,
-            serde_json::to_string_pretty(&CellConfig::default())?,
-        )?;
-    }
-
-    let _ledger = EventLedger::open(valence_dir.join("ledger.jsonl"))?;
+    valence_ui::ensure_cell_initialized(dir)
+        .with_context(|| format!("failed to initialize {}", dir.display()))?;
     println!("Initialized Valence Cell at {}", dir.display());
+    Ok(())
+}
+
+fn cmd_template(slug: Option<&str>, dir: &Path) -> Result<()> {
+    let Some(slug) = slug else {
+        for (name, text) in valence_tools::SKILL_TEMPLATES {
+            let description = text
+                .lines()
+                .find_map(|line| line.strip_prefix("description:"))
+                .unwrap_or_default();
+            println!("{name:<18}{}", description.trim());
+        }
+        return Ok(());
+    };
+    let Some(text) = valence_tools::skill_template(slug) else {
+        bail!("no skill template named `{slug}`; run `valence template` to list them");
+    };
+    let skill_dir = dir.join("skills").join(slug);
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(skill_dir.join("SKILL.md"), text)?;
+    println!("Installed skill `{slug}` into {}", skill_dir.display());
     Ok(())
 }
 
@@ -344,7 +315,7 @@ async fn cmd_run(
     dir: &Path,
     prompt: &str,
     tier: TierArg,
-    budget_usd: f64,
+    budget_usd: Option<f64>,
     simulate: bool,
     api_mode: GeminiApiMode,
 ) -> Result<()> {
@@ -369,7 +340,7 @@ async fn cmd_run(
 async fn cmd_fork(
     dir: &Path,
     prompts: Vec<String>,
-    budget_usd: f64,
+    budget_usd: Option<f64>,
     simulate: bool,
     api_mode: GeminiApiMode,
 ) -> Result<()> {
@@ -380,22 +351,20 @@ async fn cmd_fork(
         .collect();
 
     if simulate {
-        let responses: Vec<ModelResponse> = prompts
+        // Workers run at the same time: match each scripted reply to its prompt, not to the
+        // order the requests happen to arrive in.
+        let items: Vec<(String, ElementTier, String)> = prompts
             .iter()
             .enumerate()
-            .map(|(i, p)| ModelResponse {
-                text: format!("[simulated worker-{}] Completed slice: {p}", i + 1),
-                tool_calls: Vec::new(),
-                usage: TokenUsage {
-                    input_tokens: 4_500,
-                    cached_input_tokens: 4_250,
-                    output_tokens: 90,
-                    thinking_tokens: 0,
-                },
-                model_id: ElementTier::Hydrogen.model_id().to_owned(),
+            .map(|(i, p)| {
+                (
+                    format!("worker-{}", i + 1),
+                    ElementTier::Hydrogen,
+                    p.clone(),
+                )
             })
             .collect();
-        let adapter = Arc::new(MockScriptedAdapter::new(responses));
+        let adapter = Arc::new(valence_ui::state::build_simulated_fork_adapter(&items));
         let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
         let report = orch.fork_workers("fork-root", subtasks).await?;
         print_fork_report(&report, true);
@@ -508,14 +477,14 @@ async fn cmd_heartbeat(
             },
             model_id: ElementTier::Hydrogen.model_id().to_owned(),
         }]));
-        let mut orch = build_orchestrator(dir, adapter, 0.25)?;
+        let mut orch = build_orchestrator(dir, adapter, Some(0.25))?;
         let report = scheduler.tick(now, &mut orch).await?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
 
     let adapter = Arc::new(Gemini4Adapter::from_env(GeminiApiMode::Interactions)?);
-    let mut orch = build_orchestrator(dir, adapter, 0.25)?;
+    let mut orch = build_orchestrator(dir, adapter, Some(0.25))?;
     let report = scheduler.tick(now, &mut orch).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
@@ -539,38 +508,33 @@ fn cmd_status(dir: &Path) -> Result<()> {
 fn build_orchestrator<A: ModelAdapter + 'static>(
     dir: &Path,
     adapter: Arc<A>,
-    budget_usd: f64,
+    budget_usd: Option<f64>,
 ) -> Result<Orchestrator<A>> {
     if !dir.join(".valence").exists() {
         cmd_init(dir)?;
     }
-
-    let cfg_path = dir.join("valence.json");
-    let cell_cfg: CellConfig = if cfg_path.exists() {
-        let raw = fs::read_to_string(&cfg_path)?;
-        serde_json::from_str(&raw).unwrap_or_default()
-    } else {
-        CellConfig::default()
-    };
+    let cell_cfg = valence_ui::load_cell_config(dir)
+        .with_context(|| format!("invalid {}", dir.join("valence.json").display()))?;
 
     let mut sentinel = Sentinel::for_workspace(dir)?;
-    for prefix in cell_cfg.exec_allowlist {
-        sentinel.grant(CapabilityGrant::ExecPrefix { prefix });
+    for prefix in &cell_cfg.exec_allowlist {
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: prefix.clone(),
+        });
+    }
+    for server in &cell_cfg.mcp_servers {
+        sentinel.grant(CapabilityGrant::McpServer {
+            name: server.name.clone(),
+        });
     }
 
-    let tools = ToolRegistry::with_standard_tools(dir);
-    let skills = SkillTool::new(dir).discover()?;
-    let skills_digest: Vec<(String, String)> = skills
-        .into_iter()
-        .filter(|s| !s.quarantined)
-        .map(|s| (s.name, s.description))
-        .collect();
-
-    let frame = PrefixFrame::new(DEFAULT_CONSTITUTION, skills_digest, tools.compact_catalog());
+    let tools = valence_ui::cell_tools(dir, &cell_cfg);
+    let frame = valence_ui::compute_prefix_frame(dir, &tools)?;
     let ledger = EventLedger::open(dir.join(".valence").join("ledger.jsonl"))?;
     let config = OrchestratorConfig {
+        advisor: cell_cfg.advisor,
         budget_limit: BudgetLimit {
-            max_usd: budget_usd,
+            max_usd: budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01),
             max_total_tokens: 2_000_000,
         },
         ..Default::default()
@@ -642,7 +606,11 @@ fn print_outcome(outcome: &valence_orchestrator::TaskOutcome, simulated: bool) {
         .collect();
     println!("=== Valence Run ({mode}) ===");
     println!("Task ID           : {}", outcome.task_id);
-    println!("Prefix Fingerprint: {}", &outcome.prefix_fingerprint[..16]);
+    println!(
+        "Prefix Fingerprint: {}",
+        outcome.prefix_fingerprint.get(..16).unwrap_or_default()
+    );
+    println!("Status            : {:?}", outcome.status);
     println!("Tier Trajectory   : {}", tiers.join(" -> "));
     println!(
         "Cache Hit Ratio   : {:.1}% ({}/{})",
@@ -651,6 +619,11 @@ fn print_outcome(outcome: &valence_orchestrator::TaskOutcome, simulated: bool) {
         outcome.total_usage.input_tokens
     );
     println!("Estimated Cost    : ${:.6}", outcome.total_cost_usd);
+    println!("Advisor Consults  : {}", outcome.advisor_calls);
+    println!(
+        "Prompt Chars Saved: {} (tool output clipped or dropped)",
+        outcome.saved_prompt_chars
+    );
     if let Some(seq) = outcome.last_ledger_seq {
         println!("Ledger Seq        : #{seq}");
     }
@@ -663,7 +636,10 @@ fn print_fork_report(report: &valence_orchestrator::ForkReport, simulated: bool)
     println!("Parent Task       : {}", report.parent_task_id);
     println!(
         "Parent Fingerprint: {}",
-        &report.parent_prefix_fingerprint[..16]
+        report
+            .parent_prefix_fingerprint
+            .get(..16)
+            .unwrap_or_default()
     );
     println!("Shared KV Verified: {}", report.shared_prefix_verified);
     println!("Workers           : {}", report.worker_outcomes.len());
@@ -672,7 +648,7 @@ fn print_fork_report(report: &valence_orchestrator::ForkReport, simulated: bool)
         println!(
             "  - [{}] fp={}.. | {}",
             w.task_id,
-            &w.prefix_fingerprint[..12],
+            w.prefix_fingerprint.get(..12).unwrap_or_default(),
             w.answer
         );
     }

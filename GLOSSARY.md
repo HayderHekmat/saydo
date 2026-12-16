@@ -7,6 +7,9 @@ Canonical domain language for Valence. Terms defined here carry one strict meani
 ### `Adapter Seam`
 The boundary separating agent orchestration from external model providers. Any model backend that fulfills the seam's request-and-response contract is interchangeable without altering orchestration, security, or ledger logic.
 
+### `Advisor`
+Two related things with one purpose, a second opinion from a stronger model without moving the whole task to it. As a **consult**, a working agent asks one short question through the `advisor` pseudo-tool and gets one compact answer; consults are capped per task and charged to their own budget line. As an **agent kind**, an advisor is a team member that only reads and reviews, and never changes files.
+
 ### `Budget Breaker`
 A hard expenditure circuit breaker enforcing maximum dollar and total-token ceilings both per individual worker and across an entire task tree. It trips before a model invocation can exceed its ceiling.
 
@@ -15,6 +18,15 @@ An explicit, least-privilege authorization allowing a specific action within bou
 
 ### `Cell`
 An isolated execution workspace governed by one policy boundary, one persistent memory store, one skill library, and one append-only event ledger.
+
+### `Code Graph`
+A structural index of the code in a Cell (symbols, callers, dependencies) served by an external MCP server. Agents query it instead of reading whole files. It is off until the operator switches it on.
+
+### `Context Compaction`
+Dropping old tool output from the conversation once it grows past a threshold, while keeping the most recent messages and every decision the model made. No model call is spent on it.
+
+### `Co-worker`
+The default agent kind: it reads, writes and runs allowed commands to carry out a task.
 
 ### `Dream Cycle`
 An offline consolidation pass over recorded episodic observations that deduplicates entries, promotes recurring patterns into durable long-term memory, and synthesizes candidate skill drafts into quarantine without burning model-turn tokens during active execution.
@@ -34,17 +46,32 @@ The hierarchical chain connecting an individual task back through its parent tas
 ### `Heartbeat`
 A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle.
 
+### `MCP Bridge`
+The `mcp` tool. It starts a configured Model Context Protocol server over stdio and lets an agent list and call that server's tools. Each server needs its own Capability Grant.
+
+### `Peer Review`
+One review of a finished answer by a second agent, which replies APPROVE or REVISE with notes. A REVISE verdict gives the first agent exactly one revision.
+
+### `Plan Mode`
+A turn run under a read-only Sentinel Policy: the agent may inspect the Cell but cannot write files or run commands. Its reply is a plan that waits for the operator's approval.
+
 ### `Prefix Fingerprint`
 A deterministic cryptographic digest uniquely identifying a compiled static prompt prefix. Two requests or workers sharing the same fingerprint are guaranteed to share an identical leading token prefix.
 
 ### `Prefix Frame`
 The immutable, canonically ordered leading region of every prompt—composed of constitutional instructions, loaded skill summaries, and the compact tool index—explicitly separated from conversation turns, steering directives, and volatile runtime telemetry.
 
+### `Reserved Final Answer`
+A share of a task's budget held back for its last, tool-less turn. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
+
 ### `Sentinel Policy`
 The deny-by-default host authority governing a Cell. It mediates every filesystem, process, network, and credential boundary before execution and scrubs sensitive material from every returning observation.
 
 ### `Skill Capsule`
 A self-contained, portable capability specification carrying metadata and procedural instructions. Newly auto-drafted capsules enter quarantine until explicitly reviewed and promoted.
+
+### `Skill Template`
+A ready-made Skill Capsule shipped inside the binary. The operator installs it by name, so it skips quarantine.
 
 ### `Surrogate Handle`
 An opaque placeholder token exposed to the model in place of a real credential. The host resolves it solely at an authorized execution boundary and never permits the underlying secret value to enter prompt context or observations.

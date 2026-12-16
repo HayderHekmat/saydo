@@ -2,21 +2,52 @@ use crate::error::OrchestratorError;
 use crate::router::TriElementRouter;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use valence_core::{
     BudgetBreaker, BudgetLimit, ElementTier, EventKind, EventLedger, TaskSpec, TokenUsage,
 };
 use valence_gemini::{
-    Message, ModelAdapter, PrefixCompiler, PrefixFrame, Role, SystemSteering, ToolResult,
-    VolatileSuffix,
+    Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixFrame, Role, SystemSteering,
+    ThinkingLevel, ToolCall, ToolResult, ToolSchema, VolatileSuffix,
 };
 use valence_sentinel::Sentinel;
 use valence_tools::{ToolError, ToolRegistry};
 
+/// Name of the engine-intercepted Advisor pseudo-tool.
+pub const ADVISOR_TOOL: &str = "advisor";
+
+const ADVISOR_SYSTEM: &str = "You are the Advisor: a senior reviewer consulted by a working agent. \
+You cannot run tools. Read the brief, then reply in at most 120 words: the most likely mistake or \
+risk, then the next concrete step. If the agent should stop and ask the human, start with ASK_HUMAN.";
+
+const REVIEWER_SYSTEM: &str = "You are a peer reviewer. The first line must be exactly APPROVE or \
+REVISE. Then at most five short bullets: errors, missing steps, unsupported claims. Do not rewrite \
+the answer.";
+
+/// Ledger copies of tool output are clipped to this many characters.
+const LEDGER_OUTPUT_CHARS: usize = 16_000;
+/// `TaskOutcome::tool_events` keeps at most this many lines.
+const MAX_TOOL_EVENTS: usize = 50;
+
+/// When a working agent may consult the stronger Advisor model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvisorMode {
+    /// No Advisor: the `advisor` tool is not declared.
+    #[default]
+    Off,
+    /// The agent decides: it may call the `advisor` tool.
+    OnDemand,
+    /// As `OnDemand`, and a stuck agent gets one consult instead of moving the whole loop to Neon.
+    Auto,
+}
+
 /// Configuration knobs governing an `Orchestrator`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OrchestratorConfig {
     /// Actor name for the primary coordinator.
     pub actor_name: String,
@@ -24,8 +55,23 @@ pub struct OrchestratorConfig {
     pub budget_limit: BudgetLimit,
     /// Per-worker USD limit when spawning parallel subagents via `fork_workers`.
     pub per_worker_budget: BudgetLimit,
-    /// Schema hydration threshold triggering Carbon escalation when exceeded.
+    /// Number of distinct tools a task must use before a Hydrogen run moves to Carbon.
     pub complex_schema_threshold: usize,
+    /// Advisor consult policy.
+    pub advisor: AdvisorMode,
+    /// Tier that answers Advisor consults.
+    pub advisor_tier: ElementTier,
+    /// Maximum Advisor consults per task.
+    pub max_advisor_calls: usize,
+    /// Tool output longer than this is clipped (head and tail kept) before it enters the prompt.
+    pub max_tool_output_chars: usize,
+    /// History size (characters) above which old tool output is dropped from the prompt.
+    pub compact_after_chars: usize,
+    /// Number of most recent messages compaction never touches.
+    pub keep_recent_messages: usize,
+    /// Share of the USD budget held back for the answer. Once only this much is left, the next
+    /// turn runs without tools, so a task that runs low still answers instead of failing.
+    pub final_answer_reserve: f64,
 }
 
 impl Default for OrchestratorConfig {
@@ -38,12 +84,32 @@ impl Default for OrchestratorConfig {
                 max_total_tokens: 500_000,
             },
             complex_schema_threshold: 4,
+            advisor: AdvisorMode::Off,
+            advisor_tier: ElementTier::Neon,
+            max_advisor_calls: 2,
+            max_tool_output_chars: 6_000,
+            compact_after_chars: 48_000,
+            keep_recent_messages: 6,
+            final_answer_reserve: 0.15,
         }
     }
 }
 
+/// How a task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    /// The model gave a final answer.
+    #[default]
+    Completed,
+    /// The turn limit was reached without a final answer.
+    MaxTurns,
+    /// The task stopped on an error (forked workers only; `run_task` returns `Err` instead).
+    Failed,
+}
+
 /// Complete telemetry & answer returned from executing one `TaskSpec`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TaskOutcome {
     /// Task identifier.
     pub task_id: String,
@@ -53,14 +119,37 @@ pub struct TaskOutcome {
     pub tier_trajectory: Vec<ElementTier>,
     /// Immutable `PrefixFrame` SHA-256 fingerprint used across all turns.
     pub prefix_fingerprint: String,
-    /// Aggregated token usage across turns.
+    /// Aggregated token usage across turns, Advisor consults included.
     pub total_usage: TokenUsage,
-    /// Total USD cost for this task.
+    /// Total USD cost for this task, Advisor consults included.
     pub total_cost_usd: f64,
     /// Number of model turns executed.
     pub turns_executed: usize,
     /// Final ledger sequence number written.
     pub last_ledger_seq: Option<u64>,
+    /// How the task ended.
+    #[serde(default)]
+    pub status: TaskStatus,
+    /// Advisor consults made during the task.
+    #[serde(default)]
+    pub advisor_calls: usize,
+    /// Characters of tool output kept out of the prompt by clipping and compaction.
+    #[serde(default)]
+    pub saved_prompt_chars: u64,
+    /// One short line per tool call, e.g. `fs.read src/lib.rs ok`.
+    #[serde(default)]
+    pub tool_events: Vec<String>,
+}
+
+/// Verdict of a one-call peer review.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewOutcome {
+    /// `true` when the reviewer answered APPROVE.
+    pub approved: bool,
+    /// Reviewer text (verdict line included).
+    pub notes: String,
+    /// USD cost of the review call.
+    pub cost_usd: f64,
 }
 
 /// Aggregated report returned from parallel shared-prefix subagent execution.
@@ -72,10 +161,17 @@ pub struct ForkReport {
     pub parent_prefix_fingerprint: String,
     /// True when every worker executed with the exact same `prefix_fingerprint`.
     pub shared_prefix_verified: bool,
-    /// Individual worker outcomes in completion/submission order.
+    /// Individual worker outcomes in submission order. A failed worker has `status = Failed`.
     pub worker_outcomes: Vec<TaskOutcome>,
     /// Total combined cost across all workers.
     pub combined_cost_usd: f64,
+}
+
+/// Text and cost of a single tool-less model call (Advisor consult, peer review).
+struct OneShot {
+    text: String,
+    usage: TokenUsage,
+    cost_usd: f64,
 }
 
 /// Core Valence runtime uniting `TriElementRouter`, `BudgetBreaker`, `PrefixCompiler`,
@@ -151,6 +247,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
 
     /// Executes a `TaskSpec` with automatic Tri-Element escalation, cache-preserving steering,
     /// Sentinel enforcement, BudgetBreaker checks, and hash-chained ledger logging.
+    ///
+    /// Every tool schema is declared on every turn so the declared set never changes mid-task.
+    /// Tool output is clipped before it enters the prompt, and old tool output is dropped once
+    /// the history passes `compact_after_chars`. The last permitted turn runs without tools so
+    /// the model has to answer.
     pub async fn run_task(&mut self, task: &TaskSpec) -> Result<TaskOutcome, OrchestratorError> {
         let actor = self.config.actor_name.clone();
         let start_entry = self.ledger.append(
@@ -164,53 +265,96 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 "prefix_fingerprint": self.compiler.frame().fingerprint,
             }),
         )?;
+        let parent = Some(start_entry.seq);
 
         let mut router = TriElementRouter::for_task(task);
-        let mut turns = vec![Message::text(
-            Role::User,
-            format!(
-                "[GOAL_LINEAGE mission=\"{}\" goal=\"{}\" task=\"{}\"]\n{}",
-                task.lineage.mission_title,
-                task.lineage.goal_title,
-                task.lineage.task_title,
-                task.prompt
-            ),
-        )];
-        let mut steering: Vec<SystemSteering> = Vec::new();
-        let mut active_tool_names: Vec<String> = self
-            .tools
-            .compact_catalog()
-            .into_iter()
-            .map(|d| d.name)
+        let mut turns: Vec<Message> = task
+            .prior_turns
+            .iter()
+            .map(|turn| {
+                let role = if turn.from_user {
+                    Role::User
+                } else {
+                    Role::Model
+                };
+                Message::text(role, turn.text.clone())
+            })
             .collect();
+        turns.push(Message::text(Role::User, opening_message(task)));
 
-        let mut tier_trajectory = Vec::new();
-        let mut total_usage = TokenUsage::default();
-        let mut total_cost_usd = 0.0;
-        let mut final_answer = String::new();
-        let mut turns_executed = 0;
+        let mut steering: Vec<SystemSteering> = Vec::new();
+        let advisor_on = self.config.advisor != AdvisorMode::Off;
+        let mut schemas = self.tools.all_schemas();
+        if advisor_on {
+            schemas.push(advisor_schema());
+        }
 
-        for _turn_idx in 0..task.max_turns {
+        let mut outcome = TaskOutcome {
+            task_id: task.id.clone(),
+            prefix_fingerprint: self.compiler.frame().fingerprint.clone(),
+            status: TaskStatus::MaxTurns,
+            ..TaskOutcome::default()
+        };
+        let mut distinct_tools: BTreeSet<String> = BTreeSet::new();
+
+        for turn_idx in 0..task.max_turns {
             if let Err(err) = self.budget.check_can_proceed(&actor) {
                 self.ledger.append(
                     &actor,
-                    Some(start_entry.seq),
+                    parent,
                     EventKind::BudgetHalted,
                     json!({ "reason": err.to_string() }),
                 )?;
                 return Err(OrchestratorError::Core(err));
             }
 
+            let before_chars = history_chars(&turns);
+            if before_chars > self.config.compact_after_chars {
+                let saved = compact_history(&mut turns, self.config.keep_recent_messages);
+                if saved > 0 {
+                    outcome.saved_prompt_chars += saved;
+                    self.ledger.append(
+                        &actor,
+                        parent,
+                        EventKind::ContextCompacted,
+                        json!({ "history_chars": before_chars, "saved_chars": saved }),
+                    )?;
+                }
+            }
+
+            let last_turn = turn_idx + 1 == task.max_turns;
+            // ponytail: the reserve is a share of the limit, not a measured turn cost. One turn
+            // that costs more than the reserve still trips the breaker; size it from the last
+            // turn's cost if that shows up in ledgers.
+            let reserve_usd = self.config.budget_limit.max_usd * self.config.final_answer_reserve;
+            let budget_low = turn_idx > 0 && self.budget.snapshot().remaining_usd <= reserve_usd;
+            let tools_off = budget_low || (last_turn && turn_idx > 0);
+            if tools_off {
+                steering.push(SystemSteering {
+                    reason: if budget_low {
+                        "budget_low"
+                    } else {
+                        "final_turn"
+                    }
+                    .to_owned(),
+                    directive: "Last turn: tools are off. Answer now with what you have and say \
+                                what is unfinished."
+                        .to_owned(),
+                });
+            }
+
             let tier = router.current_tier();
-            let thinking = router.thinking_level();
-            let hydrated = self.tools.hydrate_schemas(&active_tool_names);
             let snapshot = self.budget.snapshot();
             let compiled = self.compiler.compile(
                 tier,
-                thinking,
+                router.thinking_level(),
                 &turns,
                 &steering,
-                hydrated,
+                if tools_off {
+                    Vec::new()
+                } else {
+                    schemas.clone()
+                },
                 &VolatileSuffix {
                     timestamp: Utc::now(),
                     budget_remaining_usd: snapshot.remaining_usd,
@@ -219,24 +363,19 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             );
 
             let response = self.adapter.generate(&compiled.request).await?;
-            turns_executed += 1;
-            tier_trajectory.push(tier);
-            total_usage.add_assign(&response.usage);
-            total_cost_usd += response.usage.cost_usd(tier.default_rates());
-
-            if let Err(err) = self.budget.record_usage(&actor, tier, &response.usage) {
-                self.ledger.append(
-                    &actor,
-                    Some(start_entry.seq),
-                    EventKind::BudgetHalted,
-                    json!({ "reason": err.to_string(), "tier": tier }),
-                )?;
-                return Err(OrchestratorError::Core(err));
-            }
+            outcome.turns_executed += 1;
+            outcome.tier_trajectory.push(tier);
+            outcome.total_usage.add_assign(&response.usage);
+            outcome.total_cost_usd += response.usage.cost_usd(tier.default_rates());
+            // The call is already paid for: keep its result even when it trips the breaker.
+            let budget_trip = self
+                .budget
+                .record_usage(&actor, tier, &response.usage)
+                .err();
 
             self.ledger.append(
                 &actor,
-                Some(start_entry.seq),
+                parent,
                 EventKind::ModelCalled,
                 json!({
                     "tier": tier,
@@ -257,91 +396,94 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             });
 
             if response.tool_calls.is_empty() {
-                final_answer = response.text;
+                outcome.answer = response.text;
+                outcome.status = TaskStatus::Completed;
+                if let Some(err) = budget_trip {
+                    self.ledger.append(
+                        &actor,
+                        parent,
+                        EventKind::BudgetHalted,
+                        json!({ "reason": err.to_string(), "answer_kept": true }),
+                    )?;
+                }
+                break;
+            }
+            if let Some(err) = budget_trip {
+                self.ledger.append(
+                    &actor,
+                    parent,
+                    EventKind::BudgetHalted,
+                    json!({ "reason": err.to_string(), "tier": tier }),
+                )?;
+                return Err(OrchestratorError::Core(err));
+            }
+            if last_turn || budget_low {
+                outcome.answer = response.text;
                 break;
             }
 
             let mut results = Vec::with_capacity(response.tool_calls.len());
             let mut had_errors = false;
             let mut signature_parts = Vec::new();
-            let mut next_hydrated = Vec::new();
+            let distinct_before = distinct_tools.len();
 
             for call in &response.tool_calls {
-                if !next_hydrated.contains(&call.name) {
-                    next_hydrated.push(call.name.clone());
-                }
                 signature_parts.push(format!("{}:{}", call.name, call.arguments));
 
-                match self.tools.dispatch(call, &self.sentinel).await {
-                    Ok(res) => {
-                        self.ledger.append(
-                            &actor,
-                            Some(start_entry.seq),
-                            EventKind::ToolAuthorized,
-                            json!({ "tool": call.name, "call_id": call.id }),
-                        )?;
-                        self.ledger.append(
-                            &actor,
-                            Some(start_entry.seq),
-                            EventKind::ToolExecuted,
-                            json!({
-                                "tool": res.name,
-                                "call_id": res.call_id,
-                                "ok": res.ok,
-                                "output": res.output,
-                            }),
-                        )?;
-                        if !res.ok {
-                            had_errors = true;
+                let mut result = if advisor_on && call.name == ADVISOR_TOOL {
+                    let question = call
+                        .arguments
+                        .get("question")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let reply = if outcome.advisor_calls >= self.config.max_advisor_calls {
+                        Err(
+                            "ADVISOR_LIMIT: no consults left for this task; decide yourself."
+                                .to_owned(),
+                        )
+                    } else if self.budget.snapshot().remaining_usd <= 2.0 * reserve_usd {
+                        // The consult would eat the budget reserved for the final answer.
+                        Err("ADVISOR_LIMIT: budget is low; decide yourself.".to_owned())
+                    } else {
+                        outcome.advisor_calls += 1;
+                        match self
+                            .consult_advisor(&actor, parent, task, &turns, question, "requested")
+                            .await
+                        {
+                            Ok(shot) => {
+                                outcome.total_usage.add_assign(&shot.usage);
+                                outcome.total_cost_usd += shot.cost_usd;
+                                Ok(shot.text)
+                            }
+                            Err(err) => Err(format!("ADVISOR_UNAVAILABLE: {err}")),
                         }
-                        results.push(res);
+                    };
+                    // A refused consult is not a tool failure and must not feed escalation.
+                    let ok = reply.is_ok();
+                    let (Ok(output) | Err(output)) = reply;
+                    ToolResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        ok,
+                        output,
                     }
-                    Err(ToolError::Sentinel(sec_err)) => {
-                        had_errors = true;
-                        let scrubbed = self.sentinel.scrub_observation(&sec_err.to_string());
-                        self.ledger.append(
-                            &actor,
-                            Some(start_entry.seq),
-                            EventKind::ToolDenied,
-                            json!({
-                                "tool": call.name,
-                                "call_id": call.id,
-                                "reason": scrubbed,
-                            }),
-                        )?;
-                        results.push(ToolResult {
-                            call_id: call.id.clone(),
-                            name: call.name.clone(),
-                            ok: false,
-                            output: format!("SENTINEL_DENIED: {scrubbed}"),
-                        });
-                    }
-                    Err(other_err) => {
-                        had_errors = true;
-                        let scrubbed = self.sentinel.scrub_observation(&other_err.to_string());
-                        self.ledger.append(
-                            &actor,
-                            Some(start_entry.seq),
-                            EventKind::ToolExecuted,
-                            json!({
-                                "tool": call.name,
-                                "call_id": call.id,
-                                "ok": false,
-                                "output": scrubbed,
-                            }),
-                        )?;
-                        results.push(ToolResult {
-                            call_id: call.id.clone(),
-                            name: call.name.clone(),
-                            ok: false,
-                            output: format!("TOOL_ERROR: {scrubbed}"),
-                        });
-                    }
-                }
-            }
+                } else {
+                    distinct_tools.insert(call.name.clone());
+                    let result = self.dispatch_logged(&actor, parent, call).await?;
+                    had_errors |= !result.ok;
+                    result
+                };
 
-            if !next_hydrated.is_empty() {
-                active_tool_names = next_hydrated;
+                let (clipped, cut) = clip_middle(&result.output, self.config.max_tool_output_chars);
+                outcome.saved_prompt_chars += cut;
+                result.output = clipped;
+                if outcome.tool_events.len() < MAX_TOOL_EVENTS {
+                    outcome.tool_events.push(
+                        self.sentinel
+                            .scrub_observation(&describe_call(call, result.ok)),
+                    );
+                }
+                results.push(result);
             }
 
             turns.push(Message {
@@ -351,15 +493,56 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 tool_results: results,
             });
 
-            let sig = signature_parts.join("|");
-            let high_schema_complexity =
-                active_tool_names.len() >= self.config.complex_schema_threshold;
-            if let Some(transition) =
-                router.observe_turn(had_errors, Some(sig), high_schema_complexity)
+            // A turn that only asked the advisor is neither a clean tool turn nor an error:
+            // it must not de-escalate the router or reset its error streak.
+            if advisor_on && response.tool_calls.iter().all(|c| c.name == ADVISOR_TOOL) {
+                continue;
+            }
+
+            // Signal complexity once, on the turn the threshold is crossed, so a task that
+            // legitimately uses many tools does not bounce back to Carbon after every recovery.
+            let threshold = self.config.complex_schema_threshold;
+            let crossed = distinct_before < threshold && distinct_tools.len() >= threshold;
+            let Some(transition) =
+                router.observe_turn(had_errors, Some(signature_parts.join("|")), crossed)
+            else {
+                continue;
+            };
+
+            let stuck = transition.to == ElementTier::Neon && transition.from != ElementTier::Neon;
+            let advice = if self.config.advisor == AdvisorMode::Auto
+                && stuck
+                && outcome.advisor_calls < self.config.max_advisor_calls
+                && turn_idx + 2 < task.max_turns
+                && self.budget.snapshot().remaining_usd > 2.0 * reserve_usd
             {
+                outcome.advisor_calls += 1;
+                self.consult_advisor(&actor, parent, task, &turns, "", &transition.reason)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+
+            let steer = if let Some(shot) = advice {
+                // One Neon consult instead of running every remaining turn on Neon.
+                // A loop caught on Hydrogen still moves up one step, to Carbon.
+                router.hold_at(transition.from.max(ElementTier::Carbon));
+                outcome.total_usage.add_assign(&shot.usage);
+                outcome.total_cost_usd += shot.cost_usd;
+                SystemSteering {
+                    reason: "advisor_consulted".to_owned(),
+                    // Steering is resent on every later turn: keep the advice short.
+                    directive: format!(
+                        "Advisor ({}) says: {}",
+                        self.config.advisor_tier,
+                        clip_middle(&shot.text, 1_500).0
+                    ),
+                }
+            } else {
                 self.ledger.append(
                     &actor,
-                    Some(start_entry.seq),
+                    parent,
                     EventKind::TierEscalated,
                     json!({
                         "from": transition.from,
@@ -367,55 +550,245 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         "reason": transition.reason,
                     }),
                 )?;
-                let steer = SystemSteering {
+                SystemSteering {
                     reason: transition.reason,
                     directive: transition.steering_directive,
-                };
-                self.ledger.append(
-                    &actor,
-                    Some(start_entry.seq),
-                    EventKind::SteeringInjected,
-                    json!(steer),
-                )?;
-                steering.push(steer);
-            }
+                }
+            };
+            self.ledger
+                .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+            steering.push(steer);
         }
 
-        if final_answer.is_empty() {
-            final_answer = "Task reached max_turns limit without a final text response.".to_owned();
+        if outcome.answer.is_empty() {
+            outcome.answer = if outcome.status == TaskStatus::Completed {
+                "The model returned an empty answer.".to_owned()
+            } else {
+                "Task reached max_turns limit without a final text response.".to_owned()
+            };
         }
 
         let completed = self.ledger.append(
             &actor,
-            Some(start_entry.seq),
+            parent,
             EventKind::TaskCompleted,
             json!({
                 "task_id": task.id,
-                "answer": final_answer,
-                "turns_executed": turns_executed,
-                "total_cost_usd": total_cost_usd,
+                "answer": outcome.answer,
+                "status": outcome.status,
+                "turns_executed": outcome.turns_executed,
+                "total_cost_usd": outcome.total_cost_usd,
+                "advisor_calls": outcome.advisor_calls,
+                "saved_prompt_chars": outcome.saved_prompt_chars,
             }),
         )?;
+        outcome.last_ledger_seq = Some(completed.seq);
+        Ok(outcome)
+    }
 
-        Ok(TaskOutcome {
-            task_id: task.id.clone(),
-            answer: final_answer,
-            tier_trajectory,
-            prefix_fingerprint: self.compiler.frame().fingerprint.clone(),
-            total_usage,
-            total_cost_usd,
-            turns_executed,
-            last_ledger_seq: Some(completed.seq),
+    /// Dispatches one tool call and writes the matching ledger events. A denied or failed call
+    /// comes back as a `ToolResult` with `ok = false` so the model can read why.
+    async fn dispatch_logged(
+        &mut self,
+        actor: &str,
+        parent: Option<u64>,
+        call: &ToolCall,
+    ) -> Result<ToolResult, OrchestratorError> {
+        let (kind, ok, output) = match self.tools.dispatch(call, &self.sentinel).await {
+            Ok(result) => {
+                self.ledger.append(
+                    actor,
+                    parent,
+                    EventKind::ToolAuthorized,
+                    json!({ "tool": call.name, "call_id": call.id }),
+                )?;
+                (EventKind::ToolExecuted, result.ok, result.output)
+            }
+            Err(ToolError::Sentinel(err)) => (
+                EventKind::ToolDenied,
+                false,
+                format!(
+                    "SENTINEL_DENIED: {}",
+                    self.sentinel.scrub_observation(&err.to_string())
+                ),
+            ),
+            Err(err) => (
+                EventKind::ToolExecuted,
+                false,
+                format!(
+                    "TOOL_ERROR: {}",
+                    self.sentinel.scrub_observation(&err.to_string())
+                ),
+            ),
+        };
+
+        let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
+        let payload = if matches!(kind, EventKind::ToolDenied) {
+            json!({ "tool": call.name, "call_id": call.id, "reason": logged })
+        } else {
+            json!({
+                "tool": call.name,
+                "call_id": call.id,
+                "ok": ok,
+                "output": logged,
+                "output_chars": output.chars().count(),
+            })
+        };
+        self.ledger.append(actor, parent, kind, payload)?;
+
+        Ok(ToolResult {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            ok,
+            output,
         })
     }
 
-    /// Forks multiple subagent tasks concurrently across `tokio::task::JoinSet`,
-    /// cloning the parent `PrefixFrame` verbatim so every worker hits Gemini 4's shared KV cache.
+    /// One tool-less model call with its own small system prompt, charged to `budget_actor`.
+    async fn one_shot(
+        &mut self,
+        budget_actor: &str,
+        tier: ElementTier,
+        system: &str,
+        user_text: String,
+    ) -> Result<OneShot, OrchestratorError> {
+        self.budget.check_can_proceed(&self.config.actor_name)?;
+        let frame = PrefixFrame::new(system, Vec::new(), Vec::new());
+        let request = ModelRequest {
+            tier,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: frame.render_system_prefix(),
+            prefix_fingerprint: frame.fingerprint,
+            messages: vec![Message::text(Role::User, user_text)],
+            hydrated_tools: Vec::new(),
+        };
+        let response = self.adapter.generate(&request).await?;
+        let cost_usd = response.usage.cost_usd(tier.default_rates());
+        // A trip here is reported by the caller's next `check_can_proceed`; the paid text is kept.
+        self.budget
+            .record_usage(budget_actor, tier, &response.usage)
+            .ok();
+        Ok(OneShot {
+            text: response.text,
+            usage: response.usage,
+            cost_usd,
+        })
+    }
+
+    /// Asks the Advisor tier one question about a compact brief (task, last eight messages,
+    /// question) instead of replaying the whole history on the expensive tier.
+    async fn consult_advisor(
+        &mut self,
+        actor: &str,
+        parent: Option<u64>,
+        task: &TaskSpec,
+        turns: &[Message],
+        question: &str,
+        trigger: &str,
+    ) -> Result<OneShot, OrchestratorError> {
+        let tier = self.config.advisor_tier;
+        let question = if question.trim().is_empty() {
+            format!("The agent is stuck ({trigger}). What should it do next?")
+        } else {
+            clip_middle(question, 1_000).0
+        };
+        let brief = format!(
+            "TASK:\n{}\n\nRECENT WORK (oldest first):\n{}\n\nQUESTION:\n{question}",
+            clip_middle(&task.prompt, 2_000).0,
+            render_recent(turns, 8, 600),
+        );
+        let brief_chars = brief.chars().count();
+        let shot = self
+            .one_shot(&format!("{actor}/advisor"), tier, ADVISOR_SYSTEM, brief)
+            .await?;
+        self.ledger.append(
+            actor,
+            parent,
+            EventKind::AdvisorConsulted,
+            json!({
+                "tier": tier,
+                "trigger": trigger,
+                "question": question,
+                "advice": shot.text,
+                "brief_chars": brief_chars,
+                "usage": shot.usage,
+                "cost_usd": shot.cost_usd,
+            }),
+        )?;
+        Ok(shot)
+    }
+
+    /// Peer review: one Carbon call that reads a finished answer and replies APPROVE or REVISE
+    /// with short notes. The reviewer sees the task and the answer only, never the work history.
+    pub async fn review_answer(
+        &mut self,
+        reviewer: &str,
+        reviewer_focus: &str,
+        task_prompt: &str,
+        answer: &str,
+    ) -> Result<ReviewOutcome, OrchestratorError> {
+        let user_text = format!(
+            "REVIEWER FOCUS: {}\n\nTASK:\n{}\n\nANSWER UNDER REVIEW:\n{}",
+            clip_middle(reviewer_focus, 500).0,
+            clip_middle(task_prompt, 4_000).0,
+            clip_middle(answer, 8_000).0,
+        );
+        let shot = self
+            .one_shot(reviewer, ElementTier::Carbon, REVIEWER_SYSTEM, user_text)
+            .await?;
+        let verdict = shot
+            .text
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .to_uppercase();
+        // An empty review asks for nothing, so it must not trigger a paid revision.
+        let approved =
+            verdict.is_empty() || (verdict.contains("APPROVE") && !verdict.contains("REVISE"));
+        self.ledger.append(
+            reviewer,
+            None,
+            EventKind::PeerReviewed,
+            json!({
+                "approved": approved,
+                "notes": shot.text,
+                "usage": shot.usage,
+                "cost_usd": shot.cost_usd,
+            }),
+        )?;
+        Ok(ReviewOutcome {
+            approved,
+            notes: shot.text,
+            cost_usd: shot.cost_usd,
+        })
+    }
+
+    /// Forks subagent tasks as `worker-1..n`. See `fork_named_workers`.
     pub async fn fork_workers(
         &mut self,
         parent_task_id: &str,
         subtasks: Vec<TaskSpec>,
     ) -> Result<ForkReport, OrchestratorError> {
+        self.fork_named_workers(parent_task_id, subtasks, &[], &[])
+            .await
+    }
+
+    /// Forks multiple subagent tasks concurrently across `tokio::task::JoinSet`,
+    /// cloning the parent `PrefixFrame` verbatim so every worker hits Gemini 4's shared KV cache.
+    ///
+    /// `names[i]` is the ledger and budget actor of worker `i` (`worker-{i+1}` when absent).
+    /// Each worker may spend at most `per_worker_budget`, and never more than an equal share of
+    /// what the parent has left. A worker that fails is reported with `TaskStatus::Failed`; the
+    /// other workers' results and every worker's spend are kept. Workers named in `read_only`
+    /// run under a read-only Sentinel (advisors: no file writes, no commands).
+    pub async fn fork_named_workers(
+        &mut self,
+        parent_task_id: &str,
+        subtasks: Vec<TaskSpec>,
+        names: &[String],
+        read_only: &[String],
+    ) -> Result<ForkReport, OrchestratorError> {
+        self.budget.check_can_proceed(&self.config.actor_name)?;
         let parent_fp = self.compiler.frame().fingerprint.clone();
         let fork_event = self.ledger.append(
             &self.config.actor_name,
@@ -428,23 +801,31 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             }),
         )?;
 
+        let mut worker_limit = self.config.per_worker_budget;
+        let share = self.budget.snapshot().remaining_usd / subtasks.len().max(1) as f64;
+        worker_limit.max_usd = worker_limit.max_usd.min(share);
+
         let mut join_set = JoinSet::new();
         for (idx, mut subtask) in subtasks.into_iter().enumerate() {
             subtask.lineage.parent_task_id = Some(parent_task_id.to_owned());
-            if subtask.initial_tier.is_none() {
-                subtask.initial_tier = Some(ElementTier::Hydrogen);
-            }
-            let worker_actor = format!("worker-{}", idx + 1);
+            let worker_actor = names
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| format!("worker-{}", idx + 1));
             let adapter = Arc::clone(&self.adapter);
-            let sentinel = self.sentinel.clone();
+            let sentinel = if read_only.contains(&worker_actor) {
+                self.sentinel.read_only()
+            } else {
+                self.sentinel.clone()
+            };
             let tools = self.tools.clone();
             let shared_frame = self.compiler.frame().clone();
             let mut worker_cfg = self.config.clone();
             worker_cfg.actor_name = worker_actor.clone();
-            worker_cfg.budget_limit = self.config.per_worker_budget;
+            worker_cfg.budget_limit = worker_limit;
 
             join_set.spawn(async move {
-                let mut worker_orch = Orchestrator::new(
+                let mut worker = Orchestrator::new(
                     adapter,
                     sentinel,
                     tools,
@@ -452,40 +833,40 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     EventLedger::in_memory(),
                     worker_cfg,
                 );
-                let outcome = worker_orch.run_task(&subtask).await?;
-                let entries = worker_orch.ledger().entries().to_vec();
-                Ok::<(usize, String, TaskOutcome, Vec<valence_core::LedgerEntry>), OrchestratorError>(
-                    (idx, worker_actor, outcome, entries),
+                let result = worker.run_task(&subtask).await;
+                let spent = worker.budget().snapshot();
+                (
+                    idx,
+                    worker_actor,
+                    subtask.id,
+                    result,
+                    worker.ledger().entries().to_vec(),
+                    spent.total_usd,
+                    spent.total_tokens,
                 )
             });
         }
 
         let mut collected = Vec::new();
-        while let Some(res) = join_set.join_next().await {
-            let item = res.map_err(|e| OrchestratorError::WorkerJoin(e.to_string()))??;
-            collected.push(item);
+        while let Some(joined) = join_set.join_next().await {
+            collected.push(joined.map_err(|e| OrchestratorError::WorkerJoin(e.to_string()))?);
         }
-        collected.sort_by_key(|(idx, _, _, _)| *idx);
+        collected.sort_by_key(|item| item.0);
 
         let mut worker_outcomes = Vec::with_capacity(collected.len());
         let mut combined_cost_usd = 0.0;
         let mut shared_prefix_verified = true;
+        let mut budget_trip = None;
 
-        for (_, worker_actor, outcome, entries) in collected {
-            if outcome.prefix_fingerprint != parent_fp {
-                shared_prefix_verified = false;
+        for (_, worker_actor, task_id, result, entries, spent_usd, spent_tokens) in collected {
+            combined_cost_usd += spent_usd;
+            // Spend is recorded as the worker priced it (turn by turn, tier by tier).
+            if let Err(err) = self
+                .budget
+                .record_cost(&worker_actor, spent_usd, spent_tokens)
+            {
+                budget_trip.get_or_insert(err);
             }
-            combined_cost_usd += outcome.total_cost_usd;
-
-            self.budget.record_usage(
-                &worker_actor,
-                outcome
-                    .tier_trajectory
-                    .last()
-                    .copied()
-                    .unwrap_or(ElementTier::Hydrogen),
-                &outcome.total_usage,
-            )?;
 
             for entry in entries {
                 if !matches!(entry.kind, EventKind::TaskStarted) {
@@ -498,7 +879,39 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 }
             }
 
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    let reason = self.sentinel.scrub_observation(&err.to_string());
+                    self.ledger.append(
+                        &worker_actor,
+                        Some(fork_event.seq),
+                        EventKind::TaskCompleted,
+                        json!({ "task_id": task_id, "status": TaskStatus::Failed, "answer": reason }),
+                    )?;
+                    TaskOutcome {
+                        task_id,
+                        answer: format!("Worker failed: {reason}"),
+                        prefix_fingerprint: parent_fp.clone(),
+                        total_cost_usd: spent_usd,
+                        status: TaskStatus::Failed,
+                        ..TaskOutcome::default()
+                    }
+                }
+            };
+            if outcome.prefix_fingerprint != parent_fp {
+                shared_prefix_verified = false;
+            }
             worker_outcomes.push(outcome);
+        }
+
+        if let Some(err) = budget_trip {
+            self.ledger.append(
+                &self.config.actor_name,
+                Some(fork_event.seq),
+                EventKind::BudgetHalted,
+                json!({ "reason": err.to_string(), "results_kept": true }),
+            )?;
         }
 
         Ok(ForkReport {
@@ -509,6 +922,168 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             combined_cost_usd,
         })
     }
+}
+
+/// First user message of a task. The lineage header is only sent when the task belongs to a
+/// real mission; for standalone tasks it would repeat the prompt.
+fn opening_message(task: &TaskSpec) -> String {
+    let lineage = &task.lineage;
+    if lineage.mission_id == "mission-default" {
+        return task.prompt.clone();
+    }
+    format!(
+        "[GOAL mission=\"{}\" goal=\"{}\"]\n{}",
+        lineage.mission_title, lineage.goal_title, task.prompt
+    )
+}
+
+fn advisor_schema() -> ToolSchema {
+    ToolSchema {
+        name: ADVISOR_TOOL.to_owned(),
+        description: "Ask a stronger model for a second opinion: when stuck, before a risky or \
+                      irreversible step, or before calling a hard task done. It sees the task \
+                      and your recent work. Costs more than a normal turn; use it sparingly."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "What you need decided, in one or two sentences."
+                }
+            },
+            "required": ["question"]
+        }),
+    }
+}
+
+/// One short line describing a tool call, e.g. `fs.read src/lib.rs ok`.
+fn describe_call(call: &ToolCall, ok: bool) -> String {
+    let text = |key: &str| call.arguments.get(key).and_then(Value::as_str);
+    let mut line = call.name.clone();
+    if let Some(action) = text("action") {
+        line.push('.');
+        line.push_str(action);
+    }
+    let target = [
+        "path", "command", "query", "name", "topic", "tool", "server", "question",
+    ]
+    .iter()
+    .find_map(|key| text(key));
+    if let Some(target) = target {
+        line.push(' ');
+        line.extend(target.chars().take(80));
+    }
+    line.push_str(if ok { " ok" } else { " failed" });
+    line
+}
+
+/// Keeps the first two thirds and the last third of `max` characters and reports how many
+/// characters were cut. `max = 0` disables clipping.
+fn clip_middle(text: &str, max: usize) -> (String, u64) {
+    let total = text.chars().count();
+    if max == 0 || total <= max {
+        return (text.to_owned(), 0);
+    }
+    let head = max * 2 / 3;
+    let tail = max - head;
+    let cut = total - max;
+    let mut out: String = text.chars().take(head).collect();
+    out.push_str(&format!(
+        "\n[... {cut} chars elided; narrow the request to see them ...]\n"
+    ));
+    out.extend(text.chars().skip(total - tail));
+    (out, cut as u64)
+}
+
+fn message_chars(message: &Message) -> usize {
+    message.text.len()
+        + message
+            .tool_calls
+            .iter()
+            .map(|call| call.arguments.to_string().len())
+            .sum::<usize>()
+        + message
+            .tool_results
+            .iter()
+            .map(|result| result.output.len())
+            .sum::<usize>()
+}
+
+fn history_chars(turns: &[Message]) -> usize {
+    turns.iter().map(message_chars).sum()
+}
+
+/// Replaces tool output and large string arguments outside the `keep_recent` newest messages
+/// with a one-line stub. Returns the characters removed. Call/result pairing is untouched.
+// ponytail: prune only, no model-written summary. Add a rolling summary if agents start
+// re-reading files they already read.
+fn compact_history(turns: &mut [Message], keep_recent: usize) -> u64 {
+    const KEEP_BELOW: usize = 200;
+    let cutoff = turns.len().saturating_sub(keep_recent);
+    let mut saved = 0usize;
+    for message in &mut turns[..cutoff] {
+        for result in &mut message.tool_results {
+            // Advice was paid for and cannot be fetched again for free: keep it.
+            if result.name != ADVISOR_TOOL && result.output.len() > KEEP_BELOW {
+                let stub = format!(
+                    "[{} chars of {} output dropped to save context; run the tool again if needed]",
+                    result.output.len(),
+                    result.name
+                );
+                saved += result.output.len().saturating_sub(stub.len());
+                result.output = stub;
+            }
+        }
+        for call in &mut message.tool_calls {
+            let Some(arguments) = call.arguments.as_object_mut() else {
+                continue;
+            };
+            for value in arguments.values_mut() {
+                let len = value.as_str().map_or(0, str::len);
+                if len > KEEP_BELOW {
+                    // Not counted as saved: an adapter that replays the raw model turn (for
+                    // thought signatures) sends the original arguments again.
+                    *value = Value::String(format!("[{len} chars dropped to save context]"));
+                }
+            }
+        }
+    }
+    saved as u64
+}
+
+/// Renders the newest `count` messages as plain text, each part clipped to `per_message` chars.
+fn render_recent(turns: &[Message], count: usize, per_message: usize) -> String {
+    let mut out = String::new();
+    for message in &turns[turns.len().saturating_sub(count)..] {
+        if !message.text.is_empty() {
+            let who = match message.role {
+                Role::Model => "agent",
+                Role::Tool => "tool",
+                Role::User | Role::System => "user",
+            };
+            out.push_str(&format!(
+                "{who}: {}\n",
+                clip_middle(&message.text, per_message).0
+            ));
+        }
+        for call in &message.tool_calls {
+            out.push_str(&format!(
+                "agent called {} {}\n",
+                call.name,
+                clip_middle(&call.arguments.to_string(), per_message).0
+            ));
+        }
+        for result in &message.tool_results {
+            out.push_str(&format!(
+                "{} {}: {}\n",
+                result.name,
+                if result.ok { "ok" } else { "failed" },
+                clip_middle(&result.output, per_message).0
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -715,6 +1290,7 @@ mod tests {
                 initial_tier: None,
                 requires_verification: false,
                 max_turns: 4,
+                prior_turns: Vec::new(),
             },
             TaskSpec {
                 id: "sub-2".to_owned(),
@@ -723,11 +1299,512 @@ mod tests {
                 initial_tier: None,
                 requires_verification: false,
                 max_turns: 4,
+                prior_turns: Vec::new(),
             },
         ];
 
         let report = orch.fork_workers("parent-1", subtasks).await.unwrap();
         assert!(report.shared_prefix_verified);
         assert_eq!(report.worker_outcomes.len(), 2);
+    }
+
+    fn reply(text: &str, calls: Vec<ToolCall>) -> ModelResponse {
+        ModelResponse {
+            text: text.to_owned(),
+            tool_calls: calls,
+            usage: TokenUsage {
+                input_tokens: 1000,
+                cached_input_tokens: 0,
+                output_tokens: 50,
+                thinking_tokens: 0,
+            },
+            model_id: "mock".to_owned(),
+        }
+    }
+
+    fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments,
+        }
+    }
+
+    fn mk_orch(
+        dir: &std::path::Path,
+        script: Vec<ModelResponse>,
+        config: OrchestratorConfig,
+    ) -> (Arc<MockScriptedAdapter>, Orchestrator<MockScriptedAdapter>) {
+        let sentinel = Sentinel::for_workspace(dir).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir);
+        let frame = mk_frame(&tools);
+        let adapter = Arc::new(MockScriptedAdapter::new(script));
+        let orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            config,
+        );
+        (adapter, orch)
+    }
+
+    fn has_event(orch: &Orchestrator<MockScriptedAdapter>, wanted: &EventKind) -> bool {
+        orch.ledger().entries().iter().any(|e| &e.kind == wanted)
+    }
+
+    #[tokio::test]
+    async fn advisor_tool_is_one_compact_neon_call_charged_to_its_own_actor() {
+        let dir = tempdir().unwrap();
+        let config = OrchestratorConfig {
+            advisor: AdvisorMode::OnDemand,
+            ..OrchestratorConfig::default()
+        };
+        let script = vec![
+            reply(
+                "",
+                vec![call(
+                    "1",
+                    ADVISOR_TOOL,
+                    json!({"question": "Delete or keep?"}),
+                )],
+            ),
+            reply("Keep it; ask the human first.", Vec::new()),
+            reply("Kept.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-adv", "Tidy up"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.answer, "Kept.");
+        assert_eq!(outcome.advisor_calls, 1);
+        assert_eq!(outcome.turns_executed, 2);
+        assert_eq!(outcome.total_usage.input_tokens, 3000);
+
+        let reqs = adapter.recorded_requests();
+        assert!(
+            reqs[0]
+                .hydrated_tools
+                .iter()
+                .any(|t| t.name == ADVISOR_TOOL)
+        );
+        // The consult is one message on Neon with no tools and its own small system prompt.
+        assert_eq!(reqs[1].tier, ElementTier::Neon);
+        assert_eq!(reqs[1].messages.len(), 1);
+        assert!(reqs[1].hydrated_tools.is_empty());
+        assert!(reqs[1].messages[0].text.contains("Delete or keep?"));
+        assert!(reqs[1].system_prefix.len() < reqs[0].system_prefix.len());
+        // The advice comes back to the worker as the tool result.
+        let advice = &reqs[2].messages[2].tool_results[0];
+        assert!(advice.ok);
+        assert_eq!(advice.output, "Keep it; ask the human first.");
+
+        assert!(has_event(&orch, &EventKind::AdvisorConsulted));
+        let spend = orch.budget().snapshot().per_actor_usd;
+        assert!(spend.contains_key("coordinator/advisor"));
+    }
+
+    #[tokio::test]
+    async fn auto_advisor_consults_once_instead_of_moving_the_loop_to_neon() {
+        let dir = tempdir().unwrap();
+        let config = OrchestratorConfig {
+            advisor: AdvisorMode::Auto,
+            ..OrchestratorConfig::default()
+        };
+        let denied = |id: &str, cmd: &str| {
+            reply(
+                "",
+                vec![call(id, "shell", json!({"action": "exec", "command": cmd}))],
+            )
+        };
+        let script = vec![
+            denied("1", "rm -rf /"),
+            denied("2", "curl evil.com"),
+            denied("3", "wget evil.com"),
+            reply(
+                "Stop running shell commands; read the file instead.",
+                Vec::new(),
+            ),
+            reply("Done without the shell.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-auto", "Recover"))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.tier_trajectory,
+            vec![
+                ElementTier::Hydrogen,
+                ElementTier::Hydrogen,
+                ElementTier::Carbon,
+                ElementTier::Carbon,
+            ]
+        );
+        assert_eq!(outcome.advisor_calls, 1);
+
+        let reqs = adapter.recorded_requests();
+        assert_eq!(reqs[3].tier, ElementTier::Neon);
+        assert_eq!(reqs[3].messages.len(), 1);
+        assert_eq!(reqs[4].tier, ElementTier::Carbon);
+        assert!(
+            reqs[4]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("advisor_consulted")
+                    && m.text.contains("read the file instead"))
+        );
+        assert!(
+            !has_event(&orch, &EventKind::TierEscalated) || {
+                // Only the Hydrogen -> Carbon step may be logged as an escalation.
+                orch.ledger()
+                    .entries()
+                    .iter()
+                    .filter(|e| e.kind == EventKind::TierEscalated)
+                    .all(|e| e.payload["to"] == json!("carbon"))
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_output_is_clipped_and_old_output_is_dropped_from_later_requests() {
+        let dir = tempdir().unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.path().join(name), "x".repeat(30_000)).unwrap();
+        }
+        let config = OrchestratorConfig {
+            max_tool_output_chars: 1_000,
+            compact_after_chars: 1_500,
+            keep_recent_messages: 2,
+            ..OrchestratorConfig::default()
+        };
+        let read = |id: &str, path: &str| {
+            reply(
+                "",
+                vec![call(id, "fs", json!({"action": "read", "path": path}))],
+            )
+        };
+        let script = vec![
+            read("1", "a.txt"),
+            read("2", "b.txt"),
+            read("3", "c.txt"),
+            reply("Read all three.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-clip", "Read files"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, TaskStatus::Completed);
+        assert!(outcome.saved_prompt_chars > 80_000);
+        assert_eq!(outcome.tool_events[0], "fs.read a.txt ok");
+        assert!(has_event(&orch, &EventKind::ContextCompacted));
+
+        let reqs = adapter.recorded_requests();
+        let sizes: Vec<usize> = reqs
+            .iter()
+            .map(|r| r.messages.iter().map(message_chars).sum())
+            .collect();
+        // Three 30k reads would put 90k characters in the last request; it carries under 4k.
+        assert!(sizes[3] < 4_000, "last request carried {} chars", sizes[3]);
+        let last = &reqs[3].messages;
+        assert!(
+            last[2].tool_results[0]
+                .output
+                .contains("dropped to save context")
+        );
+        assert!(last[6].tool_results[0].output.contains("chars elided"));
+        // Every tool is declared on every turn: the declared set never shrinks.
+        assert!(reqs.iter().all(|r| r.hydrated_tools.len() == 4));
+    }
+
+    #[tokio::test]
+    async fn last_turn_has_no_tools_and_prior_turns_are_replayed() {
+        let dir = tempdir().unwrap();
+        let script = vec![
+            reply(
+                "",
+                vec![call("1", "fs", json!({"action": "list", "path": "."}))],
+            ),
+            reply("Here is what I have.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, OrchestratorConfig::default());
+
+        let mut task = TaskSpec::new("t-last", "And now?");
+        task.max_turns = 2;
+        task.prior_turns = vec![
+            valence_core::PriorTurn {
+                from_user: true,
+                text: "Earlier question".to_owned(),
+            },
+            valence_core::PriorTurn {
+                from_user: false,
+                text: "Earlier answer".to_owned(),
+            },
+        ];
+        let outcome = orch.run_task(&task).await.unwrap();
+        assert_eq!(outcome.status, TaskStatus::Completed);
+        assert_eq!(outcome.answer, "Here is what I have.");
+
+        let reqs = adapter.recorded_requests();
+        assert_eq!(reqs[0].messages[0].text, "Earlier question");
+        assert_eq!(reqs[0].messages[1].role, Role::Model);
+        // No lineage header on a standalone task: the prompt is sent as written.
+        assert_eq!(reqs[0].messages[2].text, "And now?");
+        assert!(reqs[1].hydrated_tools.is_empty());
+        assert!(
+            reqs[1]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("final_turn"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_loop_caught_on_hydrogen_is_held_at_carbon_after_the_consult() {
+        let dir = tempdir().unwrap();
+        let config = OrchestratorConfig {
+            advisor: AdvisorMode::Auto,
+            ..OrchestratorConfig::default()
+        };
+        let same_denied = |id: &str| {
+            reply(
+                "",
+                vec![call(
+                    id,
+                    "shell",
+                    json!({"action": "exec", "command": "rm -rf /"}),
+                )],
+            )
+        };
+        let script = vec![
+            same_denied("1"),
+            same_denied("2"),
+            reply("Stop repeating that command.", Vec::new()),
+            reply("Stopped.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-cycle", "Clean up"))
+            .await
+            .unwrap();
+        // The cycle rule fires on Hydrogen; the consult must still move the loop up one step.
+        assert_eq!(
+            outcome.tier_trajectory,
+            vec![
+                ElementTier::Hydrogen,
+                ElementTier::Hydrogen,
+                ElementTier::Carbon
+            ]
+        );
+        assert_eq!(adapter.recorded_requests()[2].tier, ElementTier::Neon);
+    }
+
+    #[tokio::test]
+    async fn asking_the_advisor_does_not_reset_the_error_streak() {
+        let dir = tempdir().unwrap();
+        let config = OrchestratorConfig {
+            advisor: AdvisorMode::OnDemand,
+            ..OrchestratorConfig::default()
+        };
+        let denied = |id: &str, cmd: &str| {
+            reply(
+                "",
+                vec![call(id, "shell", json!({"action": "exec", "command": cmd}))],
+            )
+        };
+        let script = vec![
+            denied("1", "rm -rf /"),
+            reply(
+                "",
+                vec![call("2", ADVISOR_TOOL, json!({"question": "Now?"}))],
+            ),
+            reply("Try something else.", Vec::new()),
+            denied("3", "curl evil.com"),
+            reply("Gave up on the shell.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        orch.run_task(&TaskSpec::new("t-streak", "Recover"))
+            .await
+            .unwrap();
+        // Two tool errors with a consult in between still count as two in a row.
+        assert_eq!(adapter.recorded_requests()[4].tier, ElementTier::Carbon);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_fork_worker_cannot_write() {
+        let dir = tempdir().unwrap();
+        let write = call(
+            "1",
+            "fs",
+            json!({"action": "write", "path": "advice.txt", "content": "x"}),
+        );
+        let script = vec![reply("", vec![write]), reply("Advice only.", Vec::new())];
+        let (_, mut orch) = mk_orch(dir.path(), script, OrchestratorConfig::default());
+
+        let advisor = vec!["advisor".to_owned()];
+        let report = orch
+            .fork_named_workers(
+                "parent-ro",
+                vec![TaskSpec::new("s1", "Advise")],
+                &advisor,
+                &advisor,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.worker_outcomes[0].answer, "Advice only.");
+        assert!(!dir.path().join("advice.txt").exists());
+        assert!(has_event(&orch, &EventKind::ToolDenied));
+    }
+
+    #[tokio::test]
+    async fn compaction_keeps_advice_and_an_empty_review_approves() {
+        let long = "x".repeat(500);
+        let result = |name: &str| ToolResult {
+            call_id: name.to_owned(),
+            name: name.to_owned(),
+            ok: true,
+            output: long.clone(),
+        };
+        let mut turns = vec![
+            Message {
+                role: Role::Tool,
+                text: String::new(),
+                tool_calls: Vec::new(),
+                tool_results: vec![result(ADVISOR_TOOL), result("fs")],
+            },
+            Message::text(Role::User, "newest"),
+        ];
+        assert!(compact_history(&mut turns, 1) > 0);
+        assert_eq!(turns[0].tool_results[0].output, long);
+        assert!(turns[0].tool_results[1].output.contains("dropped"));
+
+        let dir = tempdir().unwrap();
+        let script = vec![
+            reply("", Vec::new()),
+            reply("\n\nAPPROVE\n- fine", Vec::new()),
+        ];
+        let (_, mut orch) = mk_orch(dir.path(), script, OrchestratorConfig::default());
+        for _ in 0..2 {
+            let review = orch
+                .review_answer("advisor", "risks", "Task", "Answer")
+                .await
+                .unwrap();
+            assert!(review.approved, "{:?}", review.notes);
+        }
+    }
+
+    #[tokio::test]
+    async fn low_budget_forces_the_answer_turn_instead_of_tripping_the_breaker() {
+        let dir = tempdir().unwrap();
+        let list = || vec![call("1", "fs", json!({"action": "list", "path": "."}))];
+        let turn_cost = reply("", Vec::new())
+            .usage
+            .cost_usd(ElementTier::Hydrogen.default_rates());
+        // Room for three turns, half of it reserved: after one tool turn the reserve is all
+        // that is left, so turn two must be the answer.
+        let config = OrchestratorConfig {
+            budget_limit: BudgetLimit {
+                max_usd: turn_cost * 3.0,
+                max_total_tokens: 1_000_000,
+            },
+            final_answer_reserve: 0.7,
+            ..OrchestratorConfig::default()
+        };
+        let script = vec![
+            reply("", list()),
+            reply("Ran low. Found one file.", Vec::new()),
+            reply("", list()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-reserve", "List things"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, TaskStatus::Completed);
+        assert_eq!(outcome.answer, "Ran low. Found one file.");
+        assert_eq!(outcome.turns_executed, 2);
+        assert!(outcome.total_cost_usd <= turn_cost * 3.0);
+        assert!(!has_event(&orch, &EventKind::BudgetHalted));
+        let reqs = adapter.recorded_requests();
+        assert!(reqs[1].hydrated_tools.is_empty());
+        assert!(
+            reqs[1]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("budget_low"))
+        );
+    }
+
+    #[tokio::test]
+    async fn budget_trip_on_the_answering_turn_keeps_the_paid_answer() {
+        let dir = tempdir().unwrap();
+        let config = OrchestratorConfig {
+            budget_limit: BudgetLimit {
+                max_usd: 0.000_001,
+                max_total_tokens: 1_000_000,
+            },
+            ..OrchestratorConfig::default()
+        };
+        let (_, mut orch) = mk_orch(dir.path(), vec![reply("Paid answer.", Vec::new())], config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-budget", "Answer"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.answer, "Paid answer.");
+        assert!(has_event(&orch, &EventKind::BudgetHalted));
+        // The breaker is tripped: the next task is refused before any model call.
+        assert!(
+            orch.run_task(&TaskSpec::new("t-next", "More"))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn fork_keeps_other_results_and_spend_when_one_worker_fails() {
+        let dir = tempdir().unwrap();
+        // Two workers, one scripted reply: whichever worker runs second fails.
+        let script = vec![reply("Worker done", Vec::new())];
+        let (_, mut orch) = mk_orch(dir.path(), script, OrchestratorConfig::default());
+
+        let names = vec!["researcher".to_owned(), "verifier".to_owned()];
+        let report = orch
+            .fork_named_workers(
+                "parent-2",
+                vec![TaskSpec::new("s1", "A"), TaskSpec::new("s2", "B")],
+                &names,
+                &[],
+            )
+            .await
+            .unwrap();
+
+        let statuses: Vec<TaskStatus> = report.worker_outcomes.iter().map(|o| o.status).collect();
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses.contains(&TaskStatus::Completed));
+        assert!(statuses.contains(&TaskStatus::Failed));
+        assert!(report.combined_cost_usd > 0.0);
+        let snapshot = orch.budget().snapshot();
+        assert!((snapshot.total_usd - report.combined_cost_usd).abs() < 1e-12);
+        // Ledger actors are the agent names, not worker-N.
+        assert!(
+            orch.ledger()
+                .entries()
+                .iter()
+                .any(|e| e.actor == "researcher")
+        );
+        assert_eq!(
+            orch.ledger().verify_chain().unwrap(),
+            orch.ledger().entries().len()
+        );
     }
 }

@@ -1,39 +1,52 @@
 use crate::error::UiError;
 use crate::state::{
-    AgentProfile, AppState, CellConfig, ChatMessage, RunHistoryEntry, SecretPublicInfo,
-    append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
-    clean_display_path, compute_prefix_frame, load_agents, load_cell_config, load_chat_messages,
-    sanitize_identifier, save_agents, save_cell_config,
+    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, RunHistoryEntry,
+    SecretPublicInfo, append_chat_message, build_simulated_agent_adapter,
+    build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
+    clean_display_path, clear_chat, compute_prefix_frame, load_agents, load_cell_config,
+    load_chat_messages, sanitize_identifier, save_agents, save_cell_config,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
-use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, HeaderValue, header};
-use axum::response::{Html, IntoResponse};
+use axum::extract::{Path as AxumPath, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 use uuid::Uuid;
-use valence_core::{ElementTier, EventKind, EventLedger, LedgerEntry, TaskSpec};
-use valence_gemini::GeminiApiMode;
+use valence_core::{ElementTier, EventKind, EventLedger, LedgerEntry, PriorTurn, TaskSpec};
+use valence_gemini::{GeminiApiMode, ModelAdapter};
 use valence_orchestrator::{
-    AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport, HeartbeatScheduler,
-    HeartbeatTask, TaskOutcome, build_antigravity_sidecar,
+    AdvisorMode, AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport,
+    HeartbeatScheduler, HeartbeatTask, Orchestrator, ReviewOutcome, TaskOutcome, TaskStatus,
+    build_antigravity_sidecar,
 };
 use valence_tools::{
-    DreamReport, EpisodeRecord, MemoryTool, SkillCapsule, SkillTool, ToolRegistry,
+    DreamReport, EpisodeRecord, MemoryTool, SKILL_TEMPLATES, SkillCapsule, SkillTool,
+    codebase_memory_preset, skill_template,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 
-/// Builds the full `axum::Router` for the Valence UI and JSON API.
+/// Name of the code-graph MCP server preset in `valence.json`.
+const CODE_GRAPH_SERVER: &str = "codegraph";
+/// Newest ledger entries returned by `GET /api/ledger`.
+const LEDGER_PAGE: usize = 500;
+
+/// Builds the `axum::Router` for the Valence UI and JSON API, reachable from this machine only.
 pub fn build_router(state: AppState) -> Router {
+    build_router_with(state, false)
+}
+
+/// As `build_router`; `allow_remote` also accepts requests addressed to a non-loopback host.
+pub fn build_router_with(state: AppState, allow_remote: bool) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/assets/app.css", get(serve_css))
@@ -44,7 +57,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/secrets", post(post_secret))
         .route("/api/secrets/{handle}", delete(delete_secret))
         .route("/api/agents", get(get_agents).post(post_agent))
-        .route("/api/chats/{channel_id}", get(get_chat))
+        .route("/api/agents/{id}", delete(delete_agent))
+        .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
         .route("/api/viz", get(get_viz))
         .route("/api/run", post(post_run))
@@ -54,21 +68,73 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/skills", get(get_skills))
         .route("/api/skills/draft", post(post_skill_draft))
         .route("/api/skills/promote", post(post_skill_promote))
+        .route(
+            "/api/skills/templates",
+            get(get_skill_templates).post(post_skill_template),
+        )
         .route("/api/ledger", get(get_ledger))
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
         .route("/api/heartbeat/sidecar", post(post_sidecar))
         .route("/api/heartbeat/tick", post(post_heartbeat_tick))
+        .layer(middleware::from_fn_with_state(allow_remote, local_only))
         .with_state(state)
 }
 
 /// Starts the embedded Valence Web UI server on `host:port`.
+///
+/// The API has no login, so it only binds to a loopback address unless the operator sets
+/// `VALENCE_UI_ALLOW_REMOTE=1` (put an authenticating proxy in front in that case).
 pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), UiError> {
+    let loopback = is_loopback_host(host);
+    let allow_remote = std::env::var("VALENCE_UI_ALLOW_REMOTE").is_ok_and(|v| v == "1");
+    if !loopback && !allow_remote {
+        return Err(UiError::Forbidden(format!(
+            "refusing to serve an unauthenticated API on `{host}`; use 127.0.0.1, or set VALENCE_UI_ALLOW_REMOTE=1 behind an authenticating proxy"
+        )));
+    }
     let state = AppState::initialize(&initial_cell)?;
-    let router = build_router(state);
+    let router = build_router_with(state, !loopback);
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).await?;
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+/// `host` or `host:port` naming this machine only.
+fn is_loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Rejects requests a hostile web page could send to the local API: a `Host` that is not this
+/// machine (DNS rebinding) and state-changing requests from another origin (CSRF).
+async fn local_only(State(allow_remote): State<bool>, request: Request, next: Next) -> Response {
+    // Decided in its own block: a borrow of the request must not live across the await below.
+    let forbidden = {
+        let headers = request.headers();
+        let header_text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+        let host = header_text(header::HOST).unwrap_or_default();
+        let cross_origin = request.method() != Method::GET
+            && header_text(header::ORIGIN).is_some_and(|origin| {
+                let origin_host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+                !origin_host.eq_ignore_ascii_case(host)
+            });
+        cross_origin || !(allow_remote || is_loopback_host(host))
+    };
+    if forbidden {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "forbidden: request did not come from the local Valence UI" })),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 async fn serve_index() -> Html<&'static str> {
@@ -109,6 +175,14 @@ struct StateResponse {
     ledger_verified: bool,
     prefix_fingerprint: String,
     recent_runs: Vec<RunHistoryEntry>,
+    /// The code-graph server binary was found on this machine.
+    code_graph_available: bool,
+    /// The code-graph server is enabled for this Cell.
+    code_graph_enabled: bool,
+    /// Characters of tool output kept out of prompts, summed over the ledger.
+    saved_prompt_chars: u64,
+    /// Advisor consults recorded in the ledger.
+    advisor_consults: usize,
 }
 
 async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError> {
@@ -120,15 +194,24 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
     let active_skills = skills.iter().filter(|s| !s.quarantined).count();
     let draft_skills = skills.iter().filter(|s| s.quarantined).count();
 
-    let tools = ToolRegistry::with_standard_tools(&active_cell);
-    let frame = compute_prefix_frame(&active_cell, &tools)?;
+    let frame = compute_prefix_frame(&active_cell, &cell_tools(&active_cell, &config))?;
 
+    let mut saved_prompt_chars = 0;
+    let mut advisor_consults = 0;
     let (ledger_entries, ledger_verified) =
         match EventLedger::open(active_cell.join(".valence").join("ledger.jsonl")) {
             Ok(ledger) => {
-                let len = ledger.entries().len();
-                let ok = ledger.verify_chain().is_ok();
-                (len, ok)
+                for entry in ledger.entries() {
+                    match entry.kind {
+                        EventKind::AdvisorConsulted => advisor_consults += 1,
+                        EventKind::TaskCompleted => {
+                            saved_prompt_chars +=
+                                entry.payload["saved_prompt_chars"].as_u64().unwrap_or(0);
+                        }
+                        _ => {}
+                    }
+                }
+                (ledger.entries().len(), ledger.verify_chain().is_ok())
             }
             Err(_) => (0, false),
         };
@@ -140,6 +223,11 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
             .map(|p| clean_display_path(&p))
             .collect(),
         api_key_configured,
+        code_graph_available: codebase_memory_preset().is_some(),
+        code_graph_enabled: config
+            .mcp_servers
+            .iter()
+            .any(|s| s.name == CODE_GRAPH_SERVER),
         config,
         secrets,
         agents,
@@ -149,6 +237,8 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         ledger_verified,
         prefix_fingerprint: frame.fingerprint,
         recent_runs,
+        saved_prompt_chars,
+        advisor_consults,
     })
 }
 
@@ -178,6 +268,10 @@ struct UpdateConfigReq {
     default_budget_usd: f64,
     exec_allowlist: Vec<String>,
     api_key: Option<String>,
+    /// Advisor policy; omitted keeps the current one.
+    advisor: Option<AdvisorMode>,
+    /// Turns the code-graph MCP preset on or off; omitted keeps the current state.
+    code_graph: Option<bool>,
 }
 
 async fn post_config(
@@ -189,20 +283,34 @@ async fn post_config(
             "default_budget_usd must be positive".to_owned(),
         ));
     }
-    let clean_allowlist: Vec<String> = req
+    let cell = state.active_cell().await;
+    // Start from the stored config so fields the form does not show (other MCP servers) survive.
+    let mut config = load_cell_config(&cell)?;
+    config.default_budget_usd = req.default_budget_usd;
+    config.exec_allowlist = req
         .exec_allowlist
         .into_iter()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .collect();
-    let cell = state.active_cell().await;
-    save_cell_config(
-        &cell,
-        &CellConfig {
-            exec_allowlist: clean_allowlist,
-            default_budget_usd: req.default_budget_usd,
-        },
-    )?;
+    if let Some(advisor) = req.advisor {
+        config.advisor = advisor;
+    }
+    if let Some(enable) = req.code_graph {
+        // Only the built-in preset can be switched from the API; any other server command has
+        // to be written into `valence.json` by the operator.
+        config.mcp_servers.retain(|s| s.name != CODE_GRAPH_SERVER);
+        if enable {
+            let preset = codebase_memory_preset().ok_or_else(|| {
+                UiError::BadRequest(
+                    "codebase-memory-mcp was not found on this machine; install it first"
+                        .to_owned(),
+                )
+            })?;
+            config.mcp_servers.push(preset);
+        }
+    }
+    save_cell_config(&cell, &config)?;
     state.set_api_key(req.api_key).await;
     Ok(Json(build_state_response(&state).await?))
 }
@@ -247,28 +355,42 @@ async fn get_agents(State(state): State<AppState>) -> Result<Json<Vec<AgentProfi
 }
 
 #[derive(Debug, Deserialize)]
-struct CreateAgentReq {
+struct UpsertAgentReq {
+    /// Existing agent to edit; omitted creates one whose id is derived from `name`.
+    id: Option<String>,
     name: String,
     role: String,
     default_tier: Option<ElementTier>,
     system_focus: String,
     budget_usd: Option<f64>,
+    #[serde(default)]
+    kind: AgentKind,
+    #[serde(default)]
+    icon: String,
 }
 
 async fn post_agent(
     State(state): State<AppState>,
-    Json(req): Json<CreateAgentReq>,
+    Json(req): Json<UpsertAgentReq>,
 ) -> Result<Json<Vec<AgentProfile>>, UiError> {
     let clean_name = req.name.trim();
     if clean_name.is_empty() {
         return Err(UiError::BadRequest("agent name cannot be empty".to_owned()));
     }
-    let id = sanitize_identifier(&clean_name.replace(' ', "-"))?;
+    let id = match &req.id {
+        Some(existing) => sanitize_identifier(existing)?,
+        None => sanitize_identifier(&clean_name.replace(' ', "-"))?,
+    };
     if id == "crew" {
         return Err(UiError::BadRequest(
             "`crew` is reserved for the shared multi-agent room".to_owned(),
         ));
     }
+    let icon = if req.icon.is_empty() {
+        String::new()
+    } else {
+        sanitize_identifier(&req.icon)?
+    };
 
     let cell = state.active_cell().await;
     let mut agents = load_agents(&cell)?;
@@ -279,9 +401,34 @@ async fn post_agent(
         default_tier: req.default_tier,
         system_focus: req.system_focus.trim().to_owned(),
         budget_usd: req.budget_usd.unwrap_or(0.75).max(0.05),
+        kind: req.kind,
+        icon,
     };
+    // An edit keeps the agent's place in the list.
+    match agents.iter_mut().find(|a| a.id == id) {
+        Some(slot) => *slot = profile,
+        None => agents.push(profile),
+    }
+    save_agents(&cell, &agents)?;
+    Ok(Json(agents))
+}
+
+async fn delete_agent(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<AgentProfile>>, UiError> {
+    let cell = state.active_cell().await;
+    let mut agents = load_agents(&cell)?;
+    let before = agents.len();
     agents.retain(|a| a.id != id);
-    agents.push(profile);
+    if agents.len() == before {
+        return Err(UiError::NotFound(format!("agent `{id}` not found")));
+    }
+    if agents.is_empty() {
+        return Err(UiError::BadRequest(
+            "the last agent cannot be removed".to_owned(),
+        ));
+    }
     save_agents(&cell, &agents)?;
     Ok(Json(agents))
 }
@@ -294,6 +441,16 @@ async fn get_chat(
     Ok(Json(load_chat_messages(&cell, &channel_id)?))
 }
 
+async fn delete_chat(
+    State(state): State<AppState>,
+    AxumPath(channel_id): AxumPath<String>,
+) -> Result<Json<Vec<ChatMessage>>, UiError> {
+    let _run = state.run_guard().await;
+    let cell = state.active_cell().await;
+    clear_chat(&cell, &channel_id)?;
+    Ok(Json(Vec::new()))
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatSendReq {
     message: String,
@@ -302,6 +459,12 @@ struct ChatSendReq {
     #[serde(default)]
     api_mode: GeminiApiMode,
     budget_usd: Option<f64>,
+    /// `"plan"`: read-only run that answers with a plan. Anything else: act.
+    #[serde(default)]
+    mode: String,
+    /// Have a second agent review the answer (one call, at most one revision).
+    #[serde(default)]
+    review: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -315,215 +478,355 @@ async fn post_chat_send(
     AxumPath(channel_id): AxumPath<String>,
     Json(req): Json<ChatSendReq>,
 ) -> Result<Json<ChatSendResp>, UiError> {
-    let clean_channel = sanitize_identifier(&channel_id)?;
-    let prompt_text = req.message.trim();
-    if prompt_text.is_empty() {
+    let channel = sanitize_identifier(&channel_id)?;
+    let text = req.message.trim().to_owned();
+    if text.is_empty() {
         return Err(UiError::BadRequest("message cannot be empty".to_owned()));
     }
 
+    let _run = state.run_guard().await;
     let cell = state.active_cell().await;
     let agents = load_agents(&cell)?;
-    let user_msg = ChatMessage {
-        id: Uuid::new_v4().to_string(),
-        channel_id: clean_channel.clone(),
-        sender_kind: "user".to_owned(),
-        sender_name: "You".to_owned(),
-        text: prompt_text.to_owned(),
-        timestamp: Utc::now(),
-        tier_trajectory: Vec::new(),
-        prefix_fingerprint: None,
-        cache_hit_ratio: None,
-        cost_usd: None,
-        tool_events: Vec::new(),
-    };
-    append_chat_message(&cell, &user_msg)?;
-
-    if clean_channel == "crew" {
-        let targets = resolve_crew_mentions(prompt_text, &agents);
-        let subtasks: Vec<TaskSpec> = targets
-            .iter()
-            .map(|agent| {
-                let mut spec = TaskSpec::new(
-                    format!("crew-{}-{}", agent.id, Uuid::new_v4()),
-                    format!(
-                        "[Agent Role: {} ({})]\n{}\n\nShared room request: {}",
-                        agent.name, agent.role, agent.system_focus, prompt_text
-                    ),
-                );
-                spec.initial_tier = agent.default_tier;
-                spec
-            })
-            .collect();
-
-        let report = if req.simulate {
-            let items: Vec<(String, ElementTier, String)> = targets
-                .iter()
-                .map(|a| {
-                    (
-                        a.name.clone(),
-                        a.default_tier.unwrap_or(ElementTier::Hydrogen),
-                        prompt_text.to_owned(),
-                    )
-                })
-                .collect();
-            let adapter = Arc::new(build_simulated_fork_adapter(&items));
-            let (_, mut orch) = state
-                .build_orchestrator("coordinator", adapter, req.budget_usd)
-                .await?;
-            orch.fork_workers("crew-dispatch", subtasks).await?
-        } else {
-            let adapter = state.live_adapter(req.api_mode).await?;
-            let (_, mut orch) = state
-                .build_orchestrator("coordinator", adapter, req.budget_usd)
-                .await?;
-            orch.fork_workers("crew-dispatch", subtasks).await?
-        };
-
-        for (idx, outcome) in report.worker_outcomes.iter().enumerate() {
-            let agent = targets.get(idx).or_else(|| targets.first());
-            let sender_name =
-                agent.map_or_else(|| format!("worker-{}", idx + 1), |a| a.name.clone());
-            let reply = ChatMessage {
-                id: Uuid::new_v4().to_string(),
-                channel_id: clean_channel.clone(),
-                sender_kind: "agent".to_owned(),
-                sender_name,
-                text: outcome.answer.clone(),
-                timestamp: Utc::now(),
-                tier_trajectory: outcome.tier_trajectory.clone(),
-                prefix_fingerprint: Some(outcome.prefix_fingerprint.clone()),
-                cache_hit_ratio: Some(outcome.total_usage.cache_hit_ratio()),
-                cost_usd: Some(outcome.total_cost_usd),
-                tool_events: vec![format!(
-                    "Shared KV verified: {}",
-                    report.shared_prefix_verified
-                )],
-            };
-            append_chat_message(&cell, &reply)?;
-        }
-
-        state
-            .record_run(RunHistoryEntry {
-                id: Uuid::new_v4().to_string(),
-                kind: "chat".to_owned(),
-                label: format!("#crew ({} agents)", report.worker_outcomes.len()),
-                summary: prompt_text.to_owned(),
-                tier_trajectory: report
-                    .worker_outcomes
-                    .iter()
-                    .flat_map(|o| o.tier_trajectory.clone())
-                    .collect(),
-                prefix_fingerprint: report.parent_prefix_fingerprint.clone(),
-                shared_prefix_verified: Some(report.shared_prefix_verified),
-                cache_hit_ratio: report
-                    .worker_outcomes
-                    .first()
-                    .map_or(0.0, |o| o.total_usage.cache_hit_ratio()),
-                cost_usd: report.combined_cost_usd,
-                timestamp: Utc::now(),
-            })
-            .await;
-
-        let messages = load_chat_messages(&cell, &clean_channel)?;
-        return Ok(Json(ChatSendResp {
-            messages,
-            shared_prefix_verified: Some(report.shared_prefix_verified),
-        }));
+    // Resolve the channel before anything is written, so a bad channel leaves no file behind.
+    if channel != "crew" && !agents.iter().any(|a| a.id == channel) {
+        return Err(UiError::NotFound(format!("agent `{channel}` not found")));
     }
+    let history = load_chat_messages(&cell, &channel)?;
+    append_chat_message(&cell, &ChatMessage::new(&channel, "user", "You", &text))?;
 
-    let agent = agents
-        .into_iter()
-        .find(|a| a.id == clean_channel)
-        .ok_or_else(|| UiError::NotFound(format!("agent `{clean_channel}` not found")))?;
-
-    let mut task = TaskSpec::new(
-        format!("chat-{}-{}", agent.id, Uuid::new_v4()),
-        format!(
-            "[Agent Persona: {} | {}]\n{}\n\nUser message: {}",
-            agent.name, agent.role, agent.system_focus, prompt_text
-        ),
-    );
-    task.initial_tier = agent.default_tier;
-    let budget = req.budget_usd.or(Some(agent.budget_usd));
-
-    let outcome = if req.simulate {
-        let tier = agent.default_tier.unwrap_or(ElementTier::Hydrogen);
-        let adapter = Arc::new(build_simulated_agent_adapter(
-            &agent.name,
-            tier,
-            prompt_text,
-        ));
-        let (_, mut orch) = state
-            .build_orchestrator(agent.id.clone(), adapter, budget)
-            .await?;
-        orch.run_task(&task).await?
+    let sent = if channel == "crew" {
+        send_to_crew(&state, &cell, &agents, &text, &req).await
     } else {
-        let adapter = state.live_adapter(req.api_mode).await?;
-        let (_, mut orch) = state
-            .build_orchestrator(agent.id.clone(), adapter, budget)
-            .await?;
-        orch.run_task(&task).await?
+        send_to_agent(&state, &cell, &agents, &channel, &history, &text, &req).await
+    };
+    let shared_prefix_verified = match sent {
+        Ok(verified) => verified,
+        Err(err) => {
+            // The user's message is already stored; say why no reply follows it.
+            let note = ChatMessage::new(&channel, "system", "Valence", &format!("No reply: {err}"));
+            append_chat_message(&cell, &note)?;
+            return Err(err);
+        }
     };
 
-    let reply = ChatMessage {
-        id: Uuid::new_v4().to_string(),
-        channel_id: clean_channel.clone(),
-        sender_kind: "agent".to_owned(),
-        sender_name: agent.name.clone(),
-        text: outcome.answer.clone(),
-        timestamp: Utc::now(),
-        tier_trajectory: outcome.tier_trajectory.clone(),
-        prefix_fingerprint: Some(outcome.prefix_fingerprint.clone()),
-        cache_hit_ratio: Some(outcome.total_usage.cache_hit_ratio()),
-        cost_usd: Some(outcome.total_cost_usd),
-        tool_events: vec![format!("{} model turn(s)", outcome.turns_executed)],
-    };
-    append_chat_message(&cell, &reply)?;
-
-    state
-        .record_run(RunHistoryEntry {
-            id: outcome.task_id.clone(),
-            kind: "chat".to_owned(),
-            label: format!("@{}", agent.name),
-            summary: outcome.answer.clone(),
-            tier_trajectory: outcome.tier_trajectory.clone(),
-            prefix_fingerprint: outcome.prefix_fingerprint.clone(),
-            shared_prefix_verified: None,
-            cache_hit_ratio: outcome.total_usage.cache_hit_ratio(),
-            cost_usd: outcome.total_cost_usd,
-            timestamp: Utc::now(),
-        })
-        .await;
-
-    let messages = load_chat_messages(&cell, &clean_channel)?;
     Ok(Json(ChatSendResp {
-        messages,
-        shared_prefix_verified: None,
+        messages: load_chat_messages(&cell, &channel)?,
+        shared_prefix_verified,
     }))
 }
 
+/// One chat turn: the agent's answer, an optional peer review, and at most one revision.
+struct AgentTurn {
+    outcome: TaskOutcome,
+    review: Option<ReviewOutcome>,
+    revised: Option<TaskOutcome>,
+    /// Why a requested review or revision did not happen, for the chat.
+    note: Option<String>,
+}
+
+/// Runs `task`; when a reviewer is given and the task completed, has the reviewer read the
+/// answer in one call and, on REVISE, lets the worker revise once. A review or revision that
+/// fails (budget, provider) never discards the answer that was already paid for.
+async fn run_agent_turn<A: ModelAdapter + 'static>(
+    orch: &mut Orchestrator<A>,
+    task: &TaskSpec,
+    reviewer: Option<&AgentProfile>,
+) -> Result<AgentTurn, UiError> {
+    let outcome = orch.run_task(task).await?;
+    let mut turn = AgentTurn {
+        outcome,
+        review: None,
+        revised: None,
+        note: None,
+    };
+    let Some(reviewer) = reviewer else {
+        return Ok(turn);
+    };
+    if turn.outcome.status != TaskStatus::Completed {
+        turn.note = Some("Second opinion skipped: the answer is not complete.".to_owned());
+        return Ok(turn);
+    }
+    let review = match orch
+        .review_answer(
+            &reviewer.id,
+            &reviewer.system_focus,
+            &task.prompt,
+            &turn.outcome.answer,
+        )
+        .await
+    {
+        Ok(review) => review,
+        Err(err) => {
+            turn.note = Some(format!("Second opinion skipped: {err}"));
+            return Ok(turn);
+        }
+    };
+
+    if !review.approved {
+        let mut redo = task.clone();
+        redo.id = format!("{}-revision", task.id);
+        redo.max_turns = redo.max_turns.min(6);
+        redo.prior_turns.push(PriorTurn {
+            from_user: true,
+            text: task.prompt.clone(),
+        });
+        redo.prior_turns.push(PriorTurn {
+            from_user: false,
+            text: turn.outcome.answer.clone(),
+        });
+        redo.prompt = format!(
+            "{} reviewed your answer and asked for changes:\n{}\n\nRevise once. Keep what was right.",
+            reviewer.name, review.notes
+        );
+        match orch.run_task(&redo).await {
+            Ok(revised) => turn.revised = Some(revised),
+            Err(err) => turn.note = Some(format!("The revision did not finish: {err}")),
+        }
+    }
+    turn.review = Some(review);
+    Ok(turn)
+}
+
+/// The agent that reviews `worker`'s answers: the first advisor, else the first other agent.
+fn pick_reviewer<'a>(
+    agents: &'a [AgentProfile],
+    worker: &AgentProfile,
+) -> Option<&'a AgentProfile> {
+    let others = || agents.iter().filter(|a| a.id != worker.id);
+    others()
+        .find(|a| a.kind == AgentKind::Advisor)
+        .or_else(|| others().next())
+}
+
+/// Builds the task for a 1:1 chat message: chat memory as prior turns, the persona on the
+/// first turn of the window (a stable position, so the cached history is not rewritten), and
+/// the message itself as the prompt.
+fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bool) -> TaskSpec {
+    let mut prior = chat_memory(history);
+    let mut prompt = text.to_owned();
+    // An unanswered earlier message (failed run) folds into this prompt so turns alternate.
+    if prior.last().is_some_and(|turn| turn.from_user)
+        && let Some(unanswered) = prior.pop()
+    {
+        prompt = format!("{}\n\n{prompt}", unanswered.text);
+    }
+    if plan {
+        prompt.push_str(
+            "\n\n[Plan mode: read-only. Look at what you need, then answer with a short numbered plan. Change nothing.]",
+        );
+    }
+    let advise_only = if agent.kind == AgentKind::Advisor {
+        " You advise only: you cannot write files or run commands."
+    } else {
+        ""
+    };
+    let persona = format!(
+        "[You are {}: {}. {}{advise_only}]\n\n",
+        agent.name, agent.role, agent.system_focus
+    );
+    match prior.first_mut() {
+        Some(first) => first.text.insert_str(0, &persona),
+        None => prompt.insert_str(0, &persona),
+    }
+
+    let mut task = TaskSpec::new(format!("chat-{}-{}", agent.id, Uuid::new_v4()), prompt);
+    task.initial_tier = agent.default_tier;
+    task.prior_turns = prior;
+    task
+}
+
+async fn send_to_agent(
+    state: &AppState,
+    cell: &Path,
+    agents: &[AgentProfile],
+    channel: &str,
+    history: &[ChatMessage],
+    text: &str,
+    req: &ChatSendReq,
+) -> Result<Option<bool>, UiError> {
+    let agent = agents
+        .iter()
+        .find(|a| a.id == channel)
+        .ok_or_else(|| UiError::NotFound(format!("agent `{channel}` not found")))?;
+    let plan = req.mode == "plan";
+    let task = chat_task(agent, history, text, plan);
+    let reviewer = if req.review && !plan {
+        pick_reviewer(agents, agent)
+    } else {
+        None
+    };
+
+    let simulated = req.simulate.then(|| {
+        let tier = agent.default_tier.unwrap_or(ElementTier::Hydrogen);
+        AnyAdapter::Scripted(if plan {
+            build_simulated_plan_adapter(&agent.name, tier, text)
+        } else {
+            build_simulated_agent_adapter(&agent.name, tier, text)
+        })
+    });
+    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let read_only = plan || agent.kind == AgentKind::Advisor;
+    let budget = req.budget_usd.or(Some(agent.budget_usd));
+    let (_, mut orch) = state
+        .build_orchestrator(agent.id.clone(), adapter, budget, read_only)
+        .await?;
+    let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
+
+    let mut reply = ChatMessage::from_outcome(channel, &agent.name, &turn.outcome);
+    if plan {
+        reply.mode = "plan".to_owned();
+    }
+    append_chat_message(cell, &reply)?;
+    let mut cost_usd = turn.outcome.total_cost_usd;
+    if let (Some(review), Some(reviewer)) = (&turn.review, reviewer) {
+        let mut note = ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
+        note.mode = "review".to_owned();
+        note.cost_usd = Some(review.cost_usd);
+        append_chat_message(cell, &note)?;
+        cost_usd += review.cost_usd;
+    }
+    if let Some(revised) = &turn.revised {
+        append_chat_message(
+            cell,
+            &ChatMessage::from_outcome(channel, &agent.name, revised),
+        )?;
+        cost_usd += revised.total_cost_usd;
+    }
+    if let Some(note) = &turn.note {
+        append_chat_message(cell, &ChatMessage::new(channel, "system", "Valence", note))?;
+    }
+
+    let last = turn.revised.as_ref().unwrap_or(&turn.outcome);
+    state
+        .record_run(RunHistoryEntry {
+            id: turn.outcome.task_id.clone(),
+            kind: "chat".to_owned(),
+            label: format!("@{}", agent.name),
+            summary: last.answer.clone(),
+            tier_trajectory: turn.outcome.tier_trajectory.clone(),
+            prefix_fingerprint: turn.outcome.prefix_fingerprint.clone(),
+            shared_prefix_verified: None,
+            cache_hit_ratio: turn.outcome.total_usage.cache_hit_ratio(),
+            cost_usd,
+            timestamp: Utc::now(),
+        })
+        .await;
+    Ok(None)
+}
+
+async fn send_to_crew(
+    state: &AppState,
+    cell: &Path,
+    agents: &[AgentProfile],
+    text: &str,
+    req: &ChatSendReq,
+) -> Result<Option<bool>, UiError> {
+    let targets = resolve_crew_mentions(text, agents);
+    // ponytail: the room has no chat memory; each agent sees only this message. Replay
+    // `chat_memory` here if agents need to build on earlier room replies.
+    let subtasks: Vec<TaskSpec> = targets
+        .iter()
+        .map(|agent| {
+            let advise_only = if agent.kind == AgentKind::Advisor {
+                "\nYou advise only: do not write files or run commands."
+            } else {
+                ""
+            };
+            let mut spec = TaskSpec::new(
+                format!("crew-{}-{}", agent.id, Uuid::new_v4()),
+                format!(
+                    "[Agent Role: {} ({})]\n{}{advise_only}\n\nShared room request: {text}",
+                    agent.name, agent.role, agent.system_focus
+                ),
+            );
+            spec.initial_tier = agent.default_tier;
+            spec
+        })
+        .collect();
+    let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
+
+    let simulated = req.simulate.then(|| {
+        let items: Vec<(String, ElementTier, String)> = targets
+            .iter()
+            .map(|a| {
+                (
+                    a.name.clone(),
+                    a.default_tier.unwrap_or(ElementTier::Hydrogen),
+                    text.to_owned(),
+                )
+            })
+            .collect();
+        AnyAdapter::Routed(build_simulated_fork_adapter(&items))
+    });
+    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let (_, mut orch) = state
+        .build_orchestrator("coordinator", adapter, req.budget_usd, false)
+        .await?;
+    // Advisors stay read-only in the team room too.
+    let advisors: Vec<String> = targets
+        .iter()
+        .filter(|agent| agent.kind == AgentKind::Advisor)
+        .map(|agent| agent.id.clone())
+        .collect();
+    let report = orch
+        .fork_named_workers("crew-dispatch", subtasks, &names, &advisors)
+        .await?;
+
+    for (agent, outcome) in targets.iter().zip(&report.worker_outcomes) {
+        append_chat_message(
+            cell,
+            &ChatMessage::from_outcome("crew", &agent.name, outcome),
+        )?;
+    }
+
+    state
+        .record_run(RunHistoryEntry {
+            id: Uuid::new_v4().to_string(),
+            kind: "chat".to_owned(),
+            label: format!("Team room ({} agents)", report.worker_outcomes.len()),
+            summary: text.to_owned(),
+            tier_trajectory: report
+                .worker_outcomes
+                .iter()
+                .flat_map(|o| o.tier_trajectory.clone())
+                .collect(),
+            prefix_fingerprint: report.parent_prefix_fingerprint.clone(),
+            shared_prefix_verified: Some(report.shared_prefix_verified),
+            cache_hit_ratio: report
+                .worker_outcomes
+                .first()
+                .map_or(0.0, |o| o.total_usage.cache_hit_ratio()),
+            cost_usd: report.combined_cost_usd,
+            timestamp: Utc::now(),
+        })
+        .await;
+    Ok(Some(report.shared_prefix_verified))
+}
+
+/// Agents addressed by a room message: every `@id` or `@Name` (spaces in a name are written
+/// as `-`), `@all` for everyone, and the first agent when nobody is mentioned.
 fn resolve_crew_mentions(prompt: &str, agents: &[AgentProfile]) -> Vec<AgentProfile> {
-    let lower = prompt.to_ascii_lowercase();
-    let mut matched: Vec<AgentProfile> = agents
+    let mentions: Vec<String> = prompt
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix('@'))
+        .map(|word| {
+            word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .to_lowercase()
+        })
+        .collect();
+    if mentions.iter().any(|m| m == "all" || m == "everyone") {
+        return agents.to_vec();
+    }
+    let matched: Vec<AgentProfile> = agents
         .iter()
         .filter(|a| {
-            lower.contains(&format!("@{}", a.id))
-                || lower.contains(&format!("@{}", a.name.to_ascii_lowercase()))
+            let name = a.name.to_lowercase().replace(' ', "-");
+            mentions.iter().any(|m| *m == a.id || *m == name)
         })
         .cloned()
         .collect();
-
     if matched.is_empty() {
-        for fallback_id in ["researcher", "verifier"] {
-            if let Some(found) = agents.iter().find(|a| a.id == fallback_id) {
-                matched.push(found.clone());
-            }
-        }
-    }
-    if matched.is_empty()
-        && let Some(first) = agents.first()
-    {
-        matched.push(first.clone());
+        return agents.first().cloned().into_iter().collect();
     }
     matched
 }
@@ -531,7 +834,7 @@ fn resolve_crew_mentions(prompt: &str, agents: &[AgentProfile]) -> Vec<AgentProf
 async fn get_viz(State(state): State<AppState>) -> Result<Json<VisualizationSnapshot>, UiError> {
     let cell = state.active_cell().await;
     let agents = load_agents(&cell)?;
-    let tools = ToolRegistry::with_standard_tools(&cell);
+    let tools = cell_tools(&cell, &load_cell_config(&cell)?);
     let frame = compute_prefix_frame(&cell, &tools)?;
     Ok(Json(build_visualization_snapshot(
         &cell,
@@ -563,20 +866,16 @@ async fn post_run(
     let mut task = TaskSpec::new(format!("run-{}", Uuid::new_v4()), prompt);
     task.initial_tier = req.tier;
 
-    let outcome = if req.simulate {
+    let _run = state.run_guard().await;
+    let simulated = req.simulate.then(|| {
         let tier = req.tier.unwrap_or(ElementTier::Hydrogen);
-        let adapter = Arc::new(build_simulated_agent_adapter("Coordinator", tier, prompt));
-        let (_, mut orch) = state
-            .build_orchestrator("coordinator", adapter, req.budget_usd)
-            .await?;
-        orch.run_task(&task).await?
-    } else {
-        let adapter = state.live_adapter(req.api_mode).await?;
-        let (_, mut orch) = state
-            .build_orchestrator("coordinator", adapter, req.budget_usd)
-            .await?;
-        orch.run_task(&task).await?
-    };
+        AnyAdapter::Scripted(build_simulated_agent_adapter("Coordinator", tier, prompt))
+    });
+    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let (_, mut orch) = state
+        .build_orchestrator("coordinator", adapter, req.budget_usd, false)
+        .await?;
+    let outcome = orch.run_task(&task).await?;
 
     state
         .record_run(RunHistoryEntry {
@@ -628,7 +927,8 @@ async fn post_fork(
         .map(|(i, p)| TaskSpec::new(format!("sub-{}", i + 1), p.clone()))
         .collect();
 
-    let report = if req.simulate {
+    let _run = state.run_guard().await;
+    let simulated = req.simulate.then(|| {
         let items: Vec<(String, ElementTier, String)> = clean_prompts
             .iter()
             .enumerate()
@@ -640,18 +940,13 @@ async fn post_fork(
                 )
             })
             .collect();
-        let adapter = Arc::new(build_simulated_fork_adapter(&items));
-        let (_, mut orch) = state
-            .build_orchestrator("coordinator", adapter, req.budget_usd)
-            .await?;
-        orch.fork_workers("ui-fork", subtasks).await?
-    } else {
-        let adapter = state.live_adapter(req.api_mode).await?;
-        let (_, mut orch) = state
-            .build_orchestrator("coordinator", adapter, req.budget_usd)
-            .await?;
-        orch.fork_workers("ui-fork", subtasks).await?
-    };
+        AnyAdapter::Routed(build_simulated_fork_adapter(&items))
+    });
+    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let (_, mut orch) = state
+        .build_orchestrator("coordinator", adapter, req.budget_usd, false)
+        .await?;
+    let report = orch.fork_workers("ui-fork", subtasks).await?;
 
     state
         .record_run(RunHistoryEntry {
@@ -734,6 +1029,7 @@ async fn post_memory(
 }
 
 async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, UiError> {
+    let _run = state.run_guard().await;
     let cell = state.active_cell().await;
     let report = MemoryTool::new(&cell).dream()?;
     let mut ledger = EventLedger::open(cell.join(".valence").join("ledger.jsonl"))?;
@@ -780,27 +1076,83 @@ async fn post_skill_promote(
     State(state): State<AppState>,
     Json(req): Json<PromoteSkillReq>,
 ) -> Result<Json<Vec<SkillCapsule>>, UiError> {
-    let slug = sanitize_identifier(&req.name)?;
+    let wanted = sanitize_identifier(&req.name)?;
     let cell = state.active_cell().await;
-    let draft_path = cell
-        .join("skills")
-        .join("drafts")
-        .join(&slug)
-        .join("SKILL.md");
-    if !draft_path.exists() {
-        return Err(UiError::NotFound(format!(
-            "quarantined draft skill `{slug}` not found"
-        )));
-    }
+    let tool = SkillTool::new(&cell);
+    // A draft is found by its skill name or by its folder name: memory drafts live in
+    // `drafts/<topic>` but are named `<topic>-playbook`.
+    let folder_of = |skill: &SkillCapsule| {
+        skill
+            .path
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let draft = tool
+        .discover()?
+        .into_iter()
+        .find(|s| s.quarantined && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted)))
+        .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
+    let slug = sanitize_identifier(&folder_of(&draft).unwrap_or(wanted))?;
+
     let active_dir = cell.join("skills").join(&slug);
     fs::create_dir_all(&active_dir)?;
-    let raw = fs::read_to_string(&draft_path)?;
+    let raw = fs::read_to_string(&draft.path)?;
     let cleaned = raw.replace("status: quarantined\n", "");
     fs::write(active_dir.join("SKILL.md"), cleaned)?;
-    fs::remove_file(&draft_path)?;
-    if let Some(parent) = draft_path.parent() {
+    fs::remove_file(&draft.path)?;
+    if let Some(parent) = draft.path.parent() {
         let _ = fs::remove_dir(parent);
     }
+    Ok(Json(tool.discover()?))
+}
+
+#[derive(Debug, Serialize)]
+struct SkillTemplateInfo {
+    slug: &'static str,
+    description: String,
+    installed: bool,
+}
+
+async fn get_skill_templates(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SkillTemplateInfo>>, UiError> {
+    let cell = state.active_cell().await;
+    Ok(Json(
+        SKILL_TEMPLATES
+            .iter()
+            .map(|(slug, text)| SkillTemplateInfo {
+                slug,
+                description: text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("description:"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                installed: cell.join("skills").join(slug).join("SKILL.md").exists(),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallTemplateReq {
+    slug: String,
+}
+
+/// Installs a built-in skill template as an active skill. Templates ship with the binary and
+/// the operator asks for them one by one, so they skip the draft quarantine.
+async fn post_skill_template(
+    State(state): State<AppState>,
+    Json(req): Json<InstallTemplateReq>,
+) -> Result<Json<Vec<SkillCapsule>>, UiError> {
+    let slug = sanitize_identifier(&req.slug)?;
+    let text = skill_template(&slug)
+        .ok_or_else(|| UiError::NotFound(format!("skill template `{slug}` not found")))?;
+    let cell = state.active_cell().await;
+    let dir = cell.join("skills").join(&slug);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("SKILL.md"), text)?;
     Ok(Json(SkillTool::new(&cell).discover()?))
 }
 
@@ -808,17 +1160,27 @@ async fn post_skill_promote(
 struct LedgerResp {
     verified: bool,
     message: String,
+    /// Number of entries in the ledger; `entries` holds the newest `LEDGER_PAGE` of them.
+    total: usize,
     entries: Vec<LedgerEntry>,
 }
 
 async fn get_ledger(State(state): State<AppState>) -> Result<Json<LedgerResp>, UiError> {
     let cell = state.active_cell().await;
     let ledger = EventLedger::open(cell.join(".valence").join("ledger.jsonl"))?;
-    let count = ledger.verify_chain()?;
+    let (verified, message) = match ledger.verify_chain() {
+        Ok(count) => (
+            true,
+            format!("SHA-256 chain verified across {count} entries"),
+        ),
+        Err(err) => (false, format!("Chain check failed: {err}")),
+    };
+    let all = ledger.entries();
     Ok(Json(LedgerResp {
-        verified: true,
-        message: format!("SHA-256 chain verified across {count} entries"),
-        entries: ledger.entries().to_vec(),
+        verified,
+        message,
+        total: all.len(),
+        entries: all[all.len().saturating_sub(LEDGER_PAGE)..].to_vec(),
     }))
 }
 
@@ -890,26 +1252,21 @@ async fn post_heartbeat_tick(
         last_run_minute: None,
     });
 
-    let now = Utc::now();
-    let report = if req.simulate {
-        let adapter = Arc::new(build_simulated_agent_adapter(
+    let _run = state.run_guard().await;
+    let simulated = req.simulate.then(|| {
+        AnyAdapter::Scripted(build_simulated_agent_adapter(
             "Heartbeat",
             ElementTier::Hydrogen,
             req.prompt.trim(),
-        ));
-        let (_, mut orch) = state
-            .build_orchestrator("heartbeat", adapter, Some(0.25))
-            .await?;
-        scheduler.tick(now, &mut orch).await?
-    } else {
-        let adapter = state.live_adapter(GeminiApiMode::Interactions).await?;
-        let (_, mut orch) = state
-            .build_orchestrator("heartbeat", adapter, Some(0.25))
-            .await?;
-        scheduler.tick(now, &mut orch).await?
-    };
-
-    Ok(Json(report))
+        ))
+    });
+    let adapter = state
+        .adapter(simulated, GeminiApiMode::Interactions)
+        .await?;
+    let (_, mut orch) = state
+        .build_orchestrator("heartbeat", adapter, Some(0.25), false)
+        .await?;
+    Ok(Json(scheduler.tick(Utc::now(), &mut orch).await?))
 }
 
 #[cfg(test)]
@@ -1138,5 +1495,287 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sidecar["builtin"], "schedule");
+    }
+
+    async fn post_json(
+        client: &reqwest::Client,
+        url: String,
+        body: serde_json::Value,
+    ) -> serde_json::Value {
+        client
+            .post(url)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn plan_then_approve_with_review_and_agent_and_template_management() {
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+
+        // Plan mode answers with a plan and writes nothing (not even an episodic note).
+        let plan = post_json(
+            &client,
+            format!("{base}/api/chats/coordinator/send"),
+            json!({ "message": "Tidy the docs", "simulate": true, "mode": "plan" }),
+        )
+        .await;
+        let messages = plan["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["mode"], "plan");
+        assert!(messages[1]["text"].as_str().unwrap().contains("Plan for"));
+        assert_eq!(messages[1]["tool_events"][0], "fs.list . ok");
+        assert!(!dir.path().join(".valence").join("episodes.jsonl").exists());
+
+        // Approve with a second opinion: answer, then the Advisor's review note.
+        let run = post_json(
+            &client,
+            format!("{base}/api/chats/coordinator/send"),
+            json!({ "message": "Approved. Carry out the plan.", "simulate": true, "review": true }),
+        )
+        .await;
+        let messages = run["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[4]["mode"], "review");
+        assert_eq!(messages[4]["sender_name"], "Advisor");
+        assert!(messages[4]["text"].as_str().unwrap().starts_with("APPROVE"));
+
+        // An unknown channel is refused before anything is stored.
+        let missing = client
+            .post(format!("{base}/api/chats/nobody/send"))
+            .json(&json!({ "message": "hi", "simulate": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+        assert!(!dir.path().join(".valence/chats/nobody.jsonl").exists());
+
+        // Clear chat.
+        let cleared = client
+            .delete(format!("{base}/api/chats/coordinator"))
+            .send()
+            .await
+            .unwrap();
+        assert!(cleared.status().is_success());
+        assert!(!dir.path().join(".valence/chats/coordinator.jsonl").exists());
+
+        // Edit an agent in place (kind + icon), then delete it.
+        let agents = post_json(
+            &client,
+            format!("{base}/api/agents"),
+            json!({
+                "id": "verifier", "name": "Verifier", "role": "Checks", "default_tier": "carbon",
+                "system_focus": "Check claims", "kind": "advisor", "icon": "eye"
+            }),
+        )
+        .await;
+        let agents = agents.as_array().unwrap();
+        assert_eq!(agents.len(), 5);
+        assert_eq!(agents[2]["id"], "verifier");
+        assert_eq!(agents[2]["kind"], "advisor");
+        assert_eq!(agents[2]["icon"], "eye");
+        let after_delete: serde_json::Value = client
+            .delete(format!("{base}/api/agents/verifier"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(after_delete.as_array().unwrap().len(), 4);
+
+        // Skill templates: list, install, and the skill is active.
+        let templates: serde_json::Value = client
+            .get(format!("{base}/api/skills/templates"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            templates
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["slug"] == "tdd")
+        );
+        let skills = post_json(
+            &client,
+            format!("{base}/api/skills/templates"),
+            json!({ "slug": "tdd" }),
+        )
+        .await;
+        assert!(
+            skills
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "tdd" && s["quarantined"] == false)
+        );
+
+        // Config keeps unknown-to-the-form fields and switches the advisor policy.
+        let state = post_json(
+            &client,
+            format!("{base}/api/config"),
+            json!({ "default_budget_usd": 2.0, "exec_allowlist": [], "advisor": "off" }),
+        )
+        .await;
+        assert_eq!(state["config"]["advisor"], "off");
+        assert_eq!(state["code_graph_enabled"], false);
+        assert_eq!(state["ledger_verified"], true);
+    }
+
+    #[tokio::test]
+    async fn requests_from_other_hosts_or_origins_are_refused() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+
+        let rebind = client
+            .get(format!("{base}/api/state"))
+            .header("Host", "evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rebind.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let body = json!({ "default_budget_usd": 1.0, "exec_allowlist": [] });
+        let csrf = client
+            .post(format!("{base}/api/config"))
+            .header("Origin", "http://evil.example")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(csrf.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let same_origin = client
+            .post(format!("{base}/api/config"))
+            .header("Origin", base.clone())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(same_origin.status().is_success());
+
+        assert!(is_loopback_host("localhost:7878"));
+        assert!(is_loopback_host("[::1]:7878"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("127.0.0.1.evil.example"));
+    }
+
+    #[tokio::test]
+    async fn a_revise_verdict_gets_exactly_one_revision() {
+        use valence_core::TokenUsage;
+        use valence_gemini::{MockScriptedAdapter, ModelResponse};
+
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let say = |text: &str| ModelResponse {
+            text: text.to_owned(),
+            tool_calls: Vec::new(),
+            usage: TokenUsage {
+                input_tokens: 100,
+                cached_input_tokens: 0,
+                output_tokens: 10,
+                thinking_tokens: 0,
+            },
+            model_id: "mock".to_owned(),
+        };
+        let script = MockScriptedAdapter::new(vec![
+            say("First answer"),
+            say("REVISE\n- The second step is missing."),
+            say("Second answer"),
+        ]);
+        let adapter = std::sync::Arc::new(AnyAdapter::Scripted(script));
+        let (_, mut orch) = state
+            .build_orchestrator("coordinator", adapter, None, false)
+            .await
+            .unwrap();
+        let agents = load_agents(dir.path()).unwrap();
+        let reviewer = pick_reviewer(&agents, &agents[0]).unwrap();
+        assert_eq!(reviewer.id, "advisor");
+
+        let task = chat_task(&agents[0], &[], "Do the thing", false);
+        assert!(task.prompt.starts_with("[You are Coordinator"));
+        let turn = run_agent_turn(&mut orch, &task, Some(reviewer))
+            .await
+            .unwrap();
+        assert_eq!(turn.outcome.answer, "First answer");
+        assert!(!turn.review.unwrap().approved);
+        assert_eq!(turn.revised.unwrap().answer, "Second answer");
+        assert!(turn.note.is_none());
+        assert_eq!(
+            orch.ledger().verify_chain().unwrap(),
+            orch.ledger().entries().len()
+        );
+
+        // A revision that fails leaves the first answer and a note for the chat.
+        let script = MockScriptedAdapter::new(vec![say("First answer"), say("REVISE\n- Redo it.")]);
+        let adapter = std::sync::Arc::new(AnyAdapter::Scripted(script));
+        let (_, mut orch) = state
+            .build_orchestrator("coordinator", adapter, None, false)
+            .await
+            .unwrap();
+        let turn = run_agent_turn(&mut orch, &task, Some(reviewer))
+            .await
+            .unwrap();
+        assert_eq!(turn.outcome.answer, "First answer");
+        assert!(turn.revised.is_none());
+        assert!(
+            turn.note
+                .unwrap()
+                .starts_with("The revision did not finish")
+        );
+    }
+
+    #[test]
+    fn chat_memory_window_is_stable_and_mentions_match_whole_names() {
+        let message = |i: usize| {
+            let kind = if i.is_multiple_of(2) { "user" } else { "agent" };
+            ChatMessage::new("coordinator", kind, "x", &format!("m{i}"))
+        };
+        let history: Vec<ChatMessage> = (0..30).map(message).collect();
+        // 25 messages: the window opens at message 10 and stays there until message 30.
+        let memory = chat_memory(&history[..25]);
+        assert_eq!(memory[0].text, "m10");
+        assert!(memory[0].from_user);
+        assert_eq!(memory.len(), 15);
+        assert_eq!(chat_memory(&history[..29])[0].text, "m10");
+        assert_eq!(chat_memory(&history[..30])[0].text, "m20");
+
+        // A long message keeps its head and tail; the cut counts characters, not bytes.
+        let long = ChatMessage::new("coordinator", "user", "x", &"\u{e4}".repeat(9_000));
+        let cut = &chat_memory(&[long])[0].text;
+        assert!(cut.contains("[... 1000 characters left out ...]"));
+        assert_eq!(cut.chars().filter(|c| *c == '\u{e4}').count(), 8_000);
+
+        // The persona sits on the first turn of the window, the new message stays as written,
+        // and an unanswered user message folds into the prompt.
+        let agents = crate::state::default_agents();
+        let task = chat_task(&agents[0], &history[..25], "next", false);
+        assert!(task.prior_turns[0].text.starts_with("[You are Coordinator"));
+        assert_eq!(task.prompt, "m24\n\nnext");
+
+        let ids = |text: &str| -> Vec<String> {
+            resolve_crew_mentions(text, &agents)
+                .into_iter()
+                .map(|a| a.id)
+                .collect()
+        };
+        assert_eq!(
+            ids("@Researcher, and @verifier: look"),
+            ["researcher", "verifier"]
+        );
+        assert_eq!(ids("mail me@researcher.example"), ["coordinator"]);
+        assert_eq!(ids("nobody named"), ["coordinator"]);
+        assert_eq!(ids("@all hands").len(), 5);
     }
 }

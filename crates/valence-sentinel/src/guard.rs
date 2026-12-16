@@ -34,15 +34,26 @@ impl Sentinel {
 
     /// Adds a capability grant dynamically (e.g., during Cell initialization).
     pub fn grant(&mut self, grant: CapabilityGrant) {
-        if let CapabilityGrant::SecretAccess {
-            ref handle,
-            ref allowed_tools,
-            ref allowed_targets,
-        } = grant
-        {
-            let _ = (handle, allowed_tools, allowed_targets);
-        }
         self.policy.add_grant(grant);
+    }
+
+    /// Derives an advise-only `Sentinel` (no writes, no exec) sharing the same secret vault.
+    #[must_use]
+    pub fn read_only(&self) -> Self {
+        Self {
+            policy: self.policy.read_only(),
+            vault: self.vault.clone(),
+        }
+    }
+
+    /// Authorizes a call to an operator-configured MCP server.
+    pub fn authorize_mcp(&self, server: &str) -> Result<(), SentinelError> {
+        self.policy.authorize_mcp(server)
+    }
+
+    /// Authorizes read-only use of an operator-configured MCP server.
+    pub fn authorize_mcp_queries(&self, server: &str) -> Result<(), SentinelError> {
+        self.policy.authorize_mcp_queries(server)
     }
 
     /// Registers a secret into the host-side vault.

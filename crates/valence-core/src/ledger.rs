@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const GENESIS_HASH: &str = "GENESIS";
@@ -23,6 +23,12 @@ pub enum EventKind {
     BudgetHalted,
     MemoryConsolidated,
     TaskCompleted,
+    /// A stronger tier was consulted once with a compact brief (Advisor).
+    AdvisorConsulted,
+    /// Old tool outputs were replaced by stubs to shrink the prompt.
+    ContextCompacted,
+    /// A second co-worker reviewed a finished answer.
+    PeerReviewed,
 }
 
 /// Single tamper-evident record in the hash-chained `EventLedger`.
@@ -130,20 +136,35 @@ impl EventLedger {
         }
 
         let mut entries = Vec::new();
+        // Byte offset of a torn final record (a crash mid-append), to be cut off below.
+        let mut torn_at = None;
+        // A crash between a record and its newline: the next append would glue two records.
+        let mut unterminated = false;
         if path_buf.exists() {
-            let file = File::open(&path_buf)?;
-            let reader = BufReader::new(file);
-            for (idx, line_res) in reader.lines().enumerate() {
-                let line = line_res?;
-                if line.trim().is_empty() {
-                    continue;
+            let bytes = fs::read(&path_buf)?;
+            unterminated = bytes.last().is_some_and(|b| *b != b'\n');
+            let mut offset = 0;
+            for (idx, line) in bytes.split(|b| *b == b'\n').enumerate() {
+                let next = offset + line.len() + 1;
+                if !line.trim_ascii().is_empty() {
+                    match serde_json::from_slice::<LedgerEntry>(line) {
+                        Ok(entry) => entries.push(entry),
+                        Err(_)
+                            if bytes
+                                .get(next..)
+                                .is_none_or(|rest| rest.trim_ascii().is_empty()) =>
+                        {
+                            torn_at = Some(offset as u64);
+                        }
+                        Err(e) => {
+                            return Err(CoreError::LedgerIntegrity {
+                                seq: (idx + 1) as u64,
+                                reason: format!("corrupt JSONL record: {e}"),
+                            });
+                        }
+                    }
                 }
-                let entry: LedgerEntry =
-                    serde_json::from_str(&line).map_err(|e| CoreError::LedgerIntegrity {
-                        seq: (idx + 1) as u64,
-                        reason: format!("corrupt JSONL record: {e}"),
-                    })?;
-                entries.push(entry);
+                offset = next;
             }
         }
 
@@ -152,6 +173,18 @@ impl EventLedger {
             entries,
         };
         ledger.verify_chain()?;
+        if let Some(path) = &ledger.path {
+            match torn_at {
+                Some(len) => OpenOptions::new().write(true).open(path)?.set_len(len)?,
+                None if unterminated => {
+                    OpenOptions::new()
+                        .append(true)
+                        .open(path)?
+                        .write_all(b"\n")?;
+                }
+                None => {}
+            }
+        }
         Ok(ledger)
     }
 
@@ -283,6 +316,7 @@ impl EventLedger {
                         parts.push(text.to_owned());
                     }
                     if let Some(calls) = entry.payload.get("tool_calls")
+                        && !calls.is_null()
                         && !calls.as_array().is_some_and(Vec::is_empty)
                     {
                         parts.push(format!("<tool_call>{calls}</tool_call>"));
@@ -451,5 +485,68 @@ mod tests {
 
         let reopened = EventLedger::open(&ledger_path).unwrap();
         assert_eq!(reopened.verify_chain().unwrap(), 1);
+    }
+
+    #[test]
+    fn open_drops_torn_last_line_but_rejects_corrupt_middle_line() {
+        let dir = tempdir().unwrap();
+        let ledger_path = dir.path().join("ledger.jsonl");
+        {
+            let mut ledger = EventLedger::open(&ledger_path).unwrap();
+            for prompt in ["one", "two"] {
+                ledger
+                    .append("c", None, EventKind::TaskStarted, json!({"prompt": prompt}))
+                    .unwrap();
+            }
+        }
+        let good = fs::read(&ledger_path).unwrap();
+
+        // Crash mid-append: half a record, cut inside a multi-byte character, no newline.
+        let mut torn = good.clone();
+        torn.extend_from_slice(b"{\"seq\":3,\"actor\":\"\xc3");
+        fs::write(&ledger_path, &torn).unwrap();
+        let mut ledger = EventLedger::open(&ledger_path).unwrap();
+        assert_eq!(ledger.entries().len(), 2);
+        assert_eq!(fs::read(&ledger_path).unwrap(), good);
+        ledger
+            .append("c", None, EventKind::TaskCompleted, json!({"answer": "ok"}))
+            .unwrap();
+        assert_eq!(EventLedger::open(&ledger_path).unwrap().entries().len(), 3);
+
+        // Crash between a record and its newline: the next append must start a new line.
+        fs::write(&ledger_path, good.trim_ascii_end()).unwrap();
+        let mut ledger = EventLedger::open(&ledger_path).unwrap();
+        ledger
+            .append("c", None, EventKind::TaskCompleted, json!({"answer": "ok"}))
+            .unwrap();
+        assert_eq!(EventLedger::open(&ledger_path).unwrap().entries().len(), 3);
+
+        // The same garbage followed by a valid record is corruption, not a torn tail.
+        let mut middle = b"{\"seq\":3,\n".to_vec();
+        middle.extend_from_slice(&good);
+        fs::write(&ledger_path, &middle).unwrap();
+        let err = EventLedger::open(&ledger_path).unwrap_err();
+        assert!(matches!(err, CoreError::LedgerIntegrity { seq: 1, .. }));
+    }
+
+    #[test]
+    fn sharegpt_export_skips_null_and_empty_tool_calls() {
+        let dir = tempdir().unwrap();
+        let out_path = dir.path().join("sharegpt.jsonl");
+        let mut ledger = EventLedger::in_memory();
+        for calls in [json!(null), json!([])] {
+            ledger
+                .append(
+                    "c",
+                    None,
+                    EventKind::ModelCalled,
+                    json!({"text": "hi", "tool_calls": calls}),
+                )
+                .unwrap();
+        }
+
+        ledger.export_sharegpt(&out_path).unwrap();
+        let exported = fs::read_to_string(&out_path).unwrap();
+        assert!(!exported.contains("tool_call"), "{exported}");
     }
 }
