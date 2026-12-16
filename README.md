@@ -1,33 +1,83 @@
 # Valence
 
-A Rust agent harness for Gemini 4, with a small web UI. You talk to a team of agents that work inside one folder. Each agent is either a **co-worker**, which reads, writes and runs the commands you allow, or an **advisor**, which only reads and gives a second opinion.
+**A team of AI agents that works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did.**
 
-The whole workspace is safe Rust (`#![forbid(unsafe_code)]`). The UI is plain HTML, CSS and JavaScript embedded in the binary: no Node, no build step, no network fonts.
+![The team room in Valence: the list of agents, the room's opening question and the message box](docs/img/team-room.png)
 
-## Start
+## What Valence is
+
+Valence is an agent harness for Gemini 4, written in Rust. You start one program, it opens a page in your browser, and you talk to a small team of agents:
+
+- A **co-worker** reads and writes files and runs the commands you have allowed.
+- An **advisor** only reads, and gives a second opinion.
+- The **team room** lets several of them answer one request side by side.
+
+The agents work in one folder that you choose, for example a code repository. Everything Valence stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
+
+Valence is a local program with a browser UI. It is not a hosted service, and it is not a desktop app with an installer: you build it from source and it serves the UI on `127.0.0.1`.
+
+## Why choose Valence
+
+- **Nothing changes before you agree.** With **Plan first** the agent looks around read-only and proposes steps. You approve, edit or decline the plan. Until then it cannot write a file or run a command.
+- **You can check what happened.** Every reply has a receipt: the model used, the cost, each step, the exit code of each command, and for each file written its SHA-256 before and after with the exact diff. The same records go into a hash-chained log that you can verify.
+- **The bill stays small and bounded.** A task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
+- **Safe defaults.** Agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up remote access.
+- **You stay in control while it runs.** **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run.
+- **Small and inspectable.** One Rust binary with the UI inside it. No Node, no Docker, no database, no unsafe code (`#![forbid(unsafe_code)]`).
+- **Try it without an account.** Without an API key the UI runs in demo mode with scripted replies, so you can click through every screen offline.
+
+### When it is not the right choice
+
+- You need a model other than Gemini. Valence talks to the Gemini API only.
+- You want a desktop or mobile app with an installer. Valence runs in the browser and is built from source.
+- You want ready-made connections to mail, calendars or chat tools. Valence has files, commands and MCP servers that you list in a config file.
+- Several people need their own accounts. Remote access is one shared token.
+
+The limits are listed in full under [Known limits](#known-limits).
+
+## Install
+
+You need:
+
+- **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
+- A **Gemini API key** for real answers. Demo mode works without one.
+- Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
+
+Valence is developed and tested on Windows 11. Linux and macOS are untested.
 
 ```powershell
-# Opens the UI on http://127.0.0.1:8787 and creates ./valence-cell on first run
-cargo run -p valence-cli
-
-# Another port or folder, without opening the browser
-cargo run -p valence-cli -- ui --port 8787 --dir ./my-cell --no-open
+git clone https://github.com/HayderHekmat/valence
+cd valence
+cargo build --release -p valence-cli
 ```
 
-Without an API key the UI runs in demo mode with scripted replies, so you can try every screen offline. Add a Gemini key under Settings to go live. The key stays in memory and is never written to disk.
+The program is then at `target\release\valence-cli.exe`. There is nothing else to install.
 
-The server listens on the local machine only, without a login. Requests from another host or another website are refused.
+## First use
 
-To reach it from another machine, bind another address and set three things:
+1. **Start it** and name the folder the agents should work in. The folder is created if it does not exist.
 
-```powershell
-$env:VALENCE_UI_ALLOW_REMOTE = "1"
-$env:VALENCE_UI_HOSTS = "box.example"          # names or addresses people will type; not needed when --host is one
-$env:VALENCE_UI_TOKEN = "at-least-16-characters" # leave unset to get a random token printed at start
-cargo run -p valence-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
-```
+   ```powershell
+   .\target\release\valence-cli.exe ui --dir C:\path\to\your-project
+   ```
 
-Open `http://box.example:8787/?token=...` once, or type the token into the login page; the browser keeps the login in a cookie. In the address, characters such as `+` and `&` have to be percent-encoded; the login page does that itself. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
+   The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Valence. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p valence-cli` does the same with a `valence-cell` folder.
+
+2. **Look around in demo mode.** Pick **Verifier** in the sidebar, tick **Plan first**, type a request and press **Send**. You get a plan card.
+
+   ![A plan card that waits for approval, with Approve and run, Edit plan and Decline](docs/img/plan.png)
+
+3. **Approve the plan**, then open **Receipt** under the reply.
+
+   ![A receipt with file hashes, the exact diff and a command's exit code](docs/img/receipt.png)
+
+   *The receipt in this picture shows sample data. The demo agent writes no file.*
+
+4. **Add your Gemini API key** under **Settings**, General. The key stays in memory and is never written to disk, so you enter it again after a restart. Setting `GEMINI_API_KEY` before you start Valence does the same.
+
+5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
+
+6. **Give real work.** Type a request to one agent, or open the **Team room** and mention several with `@name`. While an agent works you can press **Stop**. **Attach** copies files into the folder for the agents to read.
 
 ## What you can do
 
@@ -42,9 +92,28 @@ Open `http://box.example:8787/?token=...` once, or type the token into the login
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, model, spending limit and icon |
 | Let agents look up code structure | Settings, General, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
-| See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
+| See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after and the exact diff, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
 | Remove something an agent noted | Side panel, Notes, **Forget** next to the note |
+| Stop an agent that is working | **Stop** in the working row. The model call in flight is cut off; a tool call that has started finishes first and stays in the log. What ran before the stop is kept and shown in the receipt |
+| Give agents a file | **Attach** under the message box, or drop or paste files there. They are copied into `uploads/` in the folder and the message names their paths. Up to 8 files of 5 MB each. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them |
+| Reuse or copy a message | Hover a message: **Copy**, and **Edit as new** on your own messages |
+| Find a chat | **Filter chats** in the sidebar. Each chat shows its last message |
+
+## Use it from another machine
+
+The server listens on the local machine only, without a login. Requests from another host or another website are refused.
+
+To reach it from another machine, bind another address and set three things:
+
+```powershell
+$env:VALENCE_UI_ALLOW_REMOTE = "1"
+$env:VALENCE_UI_HOSTS = "box.example"          # names or addresses people will type; not needed when --host is one
+$env:VALENCE_UI_TOKEN = "at-least-16-characters" # leave unset to get a random token printed at start
+cargo run -p valence-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
+```
+
+Open `http://box.example:8787/?token=...` once, or type the token into the login page; the browser keeps the login in a cookie. In the address, characters such as `+` and `&` have to be percent-encoded; the login page does that itself. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
 
 ## How it keeps the bill down
 
@@ -98,6 +167,7 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 | `.valence/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
 | `.valence/ledger.jsonl` | The hash-chained activity log |
 | `.valence/MEMORY.md`, `USER.md`, `episodes.jsonl` | Shared notes and what agents noted while working |
+| `uploads/` | Files you attached to messages |
 | `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
 
 To use an MCP server other than the built-in code graph, add it to `valence.json` by hand:
@@ -152,7 +222,7 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 | zerostack, agoragentic-rust-framework, GitButler | READMEs and file layout read as references for loop, permission and Rust workspace design; no code taken |
 | mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
 | codebase-memory-mcp | The code graph behind the **Code graph** switch |
-| Agoragentic Desktop | Ideas read from its README: room activity, a plan card with owner, status and decline, a receipt with file hashes for every change, saving a run as a skill. No code, artwork or colours taken |
+| Agoragentic Desktop | Ideas taken after reading its README and UI source (v0.19.26) and looking at the running app: room activity, a plan card with owner, status and decline, a receipt with hashes and the exact diff, saving a run as a skill, stopping a reply, attaching files, copy and edit-as-new on messages, the opening question in an empty chat. Everything is written anew for Valence; no code, artwork, name or colours taken |
 
 ## Known limits
 
@@ -162,6 +232,9 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
 - The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `valence.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
 - Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
+- Stop does not cut off a tool call that has started, an advisor consult or a second-opinion review: it takes effect when that one step ends. A model call cut off by Stop may still be billed by the provider, and its cost is not in the receipt.
+- The diff in a receipt is one block from the first changed line to the last, at most 200 lines. Two edits far apart in one write show the lines between them as removed and added again.
+- Attached files stay in `uploads/` until you delete them; removing a file from a message does not delete it. Names are reduced to ASCII letters, digits, `.`, `-` and `_`.
 
 ## Checks
 
@@ -188,3 +261,15 @@ The web UI has a browser smoke test that needs Node 22+ and Chrome or Edge, and 
 cargo run -p valence-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
 node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8791 ./tmp-smoke-out
 ```
+
+Stop needs a reply that takes time. `VALENCE_DEMO_DELAY_MS` makes every demo answer wait that long, which also lets you try Stop without an API key. Start a second UI with it on another fresh folder and pass `stop` to run only the Stop checks:
+
+```powershell
+$env:VALENCE_DEMO_DELAY_MS = "6000"
+cargo run -p valence-cli -- ui --port 8792 --dir ./tmp-stop-cell --no-open
+node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8792 ./tmp-stop-out stop
+```
+
+## License
+
+The crates declare `Apache-2.0` in `Cargo.toml`. The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
