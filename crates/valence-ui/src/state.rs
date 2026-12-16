@@ -133,6 +133,10 @@ pub struct ChatMessage {
     /// Summary of tool calls/events executed during this turn.
     #[serde(default)]
     pub tool_events: Vec<String>,
+    /// What the tool calls of this turn changed (file hashes, exit codes), see
+    /// `TaskOutcome::receipts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<serde_json::Value>,
     /// `"plan"` for a read-only plan awaiting approval, `"review"` for a peer review, else empty.
     #[serde(default)]
     pub mode: String,
@@ -160,6 +164,7 @@ impl ChatMessage {
             cache_hit_ratio: None,
             cost_usd: None,
             tool_events: Vec::new(),
+            receipts: Vec::new(),
             mode: String::new(),
             saved_prompt_chars: 0,
             advisor_calls: 0,
@@ -175,6 +180,7 @@ impl ChatMessage {
             cache_hit_ratio: Some(outcome.total_usage.cache_hit_ratio()),
             cost_usd: Some(outcome.total_cost_usd),
             tool_events: outcome.tool_events.clone(),
+            receipts: outcome.receipts.clone(),
             saved_prompt_chars: outcome.saved_prompt_chars,
             advisor_calls: outcome.advisor_calls,
             ..Self::new(channel_id, "agent", sender_name, &outcome.answer)
@@ -804,6 +810,9 @@ pub fn room_memory(history: &[ChatMessage]) -> Vec<PriorTurn> {
     memory_turns(history, true)
 }
 
+/// Note that closes a declined plan in a chat.
+pub const PLAN_DECLINED: &str = "Plan declined. Nothing was changed.";
+
 fn memory_turns(history: &[ChatMessage], named: bool) -> Vec<PriorTurn> {
     const BLOCK: usize = 10;
     // Head and tail of a long message are kept, with a marker between them. The cut is the
@@ -812,13 +821,15 @@ fn memory_turns(history: &[ChatMessage], named: bool) -> Vec<PriorTurn> {
     const TAIL_CHARS: usize = 2_000;
     let spoken: Vec<&ChatMessage> = history
         .iter()
-        .filter(|m| m.sender_kind == "user" || m.sender_kind == "agent")
+        // A declined plan is replayed as the person's word: without it the agent's memory
+        // would end with its own plan and the next message could read as a go-ahead.
+        .filter(|m| m.sender_kind == "user" || m.sender_kind == "agent" || m.text == PLAN_DECLINED)
         .collect();
     let start = spoken.len().saturating_sub(BLOCK) / BLOCK * BLOCK;
 
     let mut turns: Vec<PriorTurn> = Vec::new();
     for message in &spoken[start..] {
-        let from_user = message.sender_kind == "user";
+        let from_user = message.sender_kind != "agent";
         let total = message.text.chars().count();
         let text: String = if total <= HEAD_CHARS + TAIL_CHARS {
             message.text.clone()
@@ -832,6 +843,8 @@ fn memory_turns(history: &[ChatMessage], named: bool) -> Vec<PriorTurn> {
         };
         let text = if named && !from_user {
             format!("[{}] {text}", message.sender_name)
+        } else if message.sender_kind == "system" {
+            "[I declined the plan above. Nothing was changed; do not carry it out.]".to_owned()
         } else {
             text
         };

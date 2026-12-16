@@ -78,6 +78,15 @@
         <button type="button" class="btn btn-secondary" id="setup-connect-btn">Add API key</button>
       </div>
 
+      <details class="activity-bar" id="room-activity">
+        <summary>
+          <span class="activity-title">Room activity</span>
+          <span class="activity-summary" id="activity-summary" role="status">Idle</span>
+          <span class="member-stack" id="member-stack" aria-hidden="true"></span>
+        </summary>
+        <ul class="activity-list" id="activity-list"></ul>
+      </details>
+
       <main class="chat-scroll" id="main-content" tabindex="-1">
         <div class="chat-column" id="chat-messages"></div>
       </main>
@@ -247,6 +256,27 @@
     </aside>
   </div>
 
+  <!-- Folder -->
+  <dialog class="modal-dialog" id="folder-dialog" aria-labelledby="folder-title">
+    <div class="dialog-head">
+      <h2 id="folder-title">Folder</h2>
+      <button type="button" class="btn-ghost" id="folder-close-btn" aria-label="Close folder">Close</button>
+    </div>
+    <div class="dialog-body">
+      <p class="muted-line">Agents read and write inside one folder. Each folder has its own chats, settings and memory.</p>
+      <div class="sub-block">
+        <label class="field-label" for="cell-select">Folder the agents work in</label>
+        <select id="cell-select" name="active_cell" class="input"></select>
+        <div class="cell-new-row">
+          <label class="sr-only" for="cell-path-input">Open or create a folder</label>
+          <input id="cell-path-input" name="cell_path" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Path to open or create…" />
+          <button type="button" class="btn btn-secondary" id="cell-open-btn">Open folder</button>
+        </div>
+        <p class="field-error" id="cell-error" role="alert" hidden></p>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Settings -->
   <dialog class="modal-dialog modal-wide" id="settings-dialog" aria-labelledby="settings-title">
     <div class="dialog-head">
@@ -263,17 +293,6 @@
 
     <div class="dialog-body">
       <section class="stab is-active" id="stab-connection" role="tabpanel" aria-labelledby="stabbtn-connection">
-        <div class="sub-block">
-          <label class="field-label" for="cell-select">Folder the agents work in</label>
-          <select id="cell-select" name="active_cell" class="input"></select>
-          <div class="cell-new-row">
-            <label class="sr-only" for="cell-path-input">Open or create a folder</label>
-            <input id="cell-path-input" name="cell_path" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Path to open or create…" />
-            <button type="button" class="btn btn-secondary" id="cell-open-btn">Open folder</button>
-          </div>
-          <p class="field-error" id="cell-error" role="alert" hidden></p>
-        </div>
-
         <form id="config-form" class="stack-form" novalidate>
           <div>
             <label class="field-label" for="cfg-api-key"><span translate="no">Gemini</span> API key (kept in memory only, never written to disk)</label>

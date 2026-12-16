@@ -106,12 +106,14 @@ impl Tool for ShellTool {
                 format!("{stdout}\n[stderr]\n{stderr}")
             };
 
-            if output.status.success() {
-                Ok(ToolOutput::ok(combined))
+            let code = output.status.code().unwrap_or(-1);
+            let receipt = json!({ "kind": "command", "command": raw_cmd, "exit_code": code });
+            let out = if output.status.success() {
+                ToolOutput::ok(combined)
             } else {
-                let code = output.status.code().unwrap_or(-1);
-                Ok(ToolOutput::err(format!("exit code {code}:\n{combined}")))
-            }
+                ToolOutput::err(format!("exit code {code}:\n{combined}"))
+            };
+            Ok(out.with_receipt(receipt))
         })
     }
 }

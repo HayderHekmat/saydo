@@ -84,12 +84,20 @@ impl Tool for FsTool {
                     if let Some(parent) = safe_path.parent() {
                         fs::create_dir_all(parent)?;
                     }
+                    // Hash of the file as it was (none for a new file) and as it is now.
+                    let before = fs::read(&safe_path).ok().map(|old| sha256_hex(&old));
                     fs::write(&safe_path, body)?;
-                    Ok(ToolOutput::ok(format!(
-                        "wrote {} bytes to {}",
-                        body.len(),
-                        raw_path
-                    )))
+                    let receipt = json!({
+                        "kind": "file",
+                        "path": raw_path,
+                        "before_sha256": before,
+                        "after_sha256": sha256_hex(body.as_bytes()),
+                        "bytes": body.len(),
+                    });
+                    Ok(
+                        ToolOutput::ok(format!("wrote {} bytes to {}", body.len(), raw_path))
+                            .with_receipt(receipt),
+                    )
                 }
                 "list" => {
                     let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
@@ -123,6 +131,11 @@ impl Tool for FsTool {
             }
         })
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn required_str<'a>(args: &'a Value, tool: &str, key: &str) -> Result<&'a str, ToolError> {

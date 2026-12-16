@@ -2,6 +2,7 @@
 
 const TEAM = "crew";
 const APPROVE_TEXT = "Approved. Carry out the plan.";
+const DECLINED_PREFIX = "Plan declined";
 
 const state = {
   app: null,
@@ -321,6 +322,14 @@ function openSettings(tab = "connection") {
   }
 }
 
+function openFolderDialog() {
+  setFieldError("cell-error", "");
+  const dlg = document.getElementById("folder-dialog");
+  if (!dlg.open) {
+    dlg.showModal();
+  }
+}
+
 function shortenFolderName(fullPath) {
   const parts = String(fullPath).split(/[\\/]+/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : fullPath;
@@ -396,6 +405,9 @@ function kindLabel(agent) {
 function renderChannels() {
   const list = document.getElementById("channel-list");
   const busyDot = `<span class="busy-dot" role="img" aria-label="Working"></span>`;
+  const waiting = new Set(state.app?.plans_waiting || []);
+  const status = (id) =>
+    state.busy.has(id) ? busyDot : waiting.has(id) ? `<span class="badge badge-plan">Needs you</span>` : "";
   const row = (id, avatar, name, sub, badge) => `
     <button type="button" class="channel-btn ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
@@ -407,7 +419,7 @@ function renderChannels() {
     </button>`;
 
   list.innerHTML =
-    row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", state.busy.has(TEAM) ? busyDot : "") +
+    row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", status(TEAM)) +
     agents()
       .map((a) =>
         row(
@@ -415,8 +427,7 @@ function renderChannels() {
           avatarHtml(a),
           a.name,
           a.role,
-          (state.busy.has(a.id) ? busyDot : "") +
-            (a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : "")
+          status(a.id) || (a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : "")
         )
       )
       .join("");
@@ -427,7 +438,99 @@ function renderChannels() {
       selectChannel(btn.dataset.channel);
     });
   });
+  renderActivity();
 }
+
+// Room activity: who is working, which plans wait for the person, who is idle.
+function renderActivity() {
+  const waiting = new Set(state.app?.plans_waiting || []);
+  const rows = [{ id: TEAM, name: "Team room", agent: null }, ...agents().map((a) => ({ id: a.id, name: a.name, agent: a }))].map(
+    (row) => ({
+      ...row,
+      text: state.busy.has(row.id) ? `${state.busy.get(row.id)}…` : waiting.has(row.id) ? "A plan waits for your approval" : "Idle",
+      kind: state.busy.has(row.id) ? "busy" : waiting.has(row.id) ? "waiting" : "idle",
+    })
+  );
+  const count = (kind) => rows.filter((r) => r.kind === kind).length;
+  const parts = [];
+  if (count("busy")) parts.push(`${count("busy")} working`);
+  if (count("waiting")) parts.push(`${count("waiting")} ${count("waiting") === 1 ? "plan needs" : "plans need"} you`);
+  document.getElementById("activity-summary").textContent = parts.join(" · ") || "Idle";
+  document.getElementById("room-activity").classList.toggle("needs-you", count("waiting") > 0);
+  document.getElementById("member-stack").innerHTML = agents()
+    .slice(0, 6)
+    .map((a) => avatarHtml(a, state.busy.has(a.id) || state.busy.has(TEAM) ? "avatar-sm is-working" : "avatar-sm"))
+    .join("");
+  const list = document.getElementById("activity-list");
+  list.innerHTML = rows
+    .map(
+      (r) => `
+      <li>
+        <button type="button" class="activity-row is-${r.kind}" data-activity-channel="${escapeHtml(r.id)}">
+          ${avatarHtml(r.agent, "avatar-sm")}
+          <span class="activity-name" translate="no">${escapeHtml(r.name)}</span>
+          <span class="activity-state">${escapeHtml(r.text)}</span>
+        </button>
+      </li>`
+    )
+    .join("");
+  list.querySelectorAll("[data-activity-channel]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("room-activity").open = false;
+      selectChannel(btn.dataset.activityChannel);
+    });
+  });
+}
+
+// What became of each plan in a chat: its revision number and whether it still waits, was
+// approved, carried out, declined, or replaced by a later request.
+function planStates(messages) {
+  const states = new Map();
+  const revisions = new Map();
+  const isPlan = (m) => m && m.sender_kind === "agent" && m.mode === "plan";
+  messages.forEach((m, i) => {
+    if (m.sender_kind === "system" && m.text.startsWith(DECLINED_PREFIX)) revisions.clear();
+    if (m.sender_kind !== "agent" || m.mode === "review") return;
+    if (m.mode !== "plan") {
+      revisions.delete(m.sender_name);
+      return;
+    }
+    const revision = (revisions.get(m.sender_name) || 0) + 1;
+    revisions.set(m.sender_name, revision);
+    let j = i + 1;
+    while (isPlan(messages[j])) j++;
+    const next = messages[j];
+    const st = { revision, status: "waiting", events: [["Proposed", m.timestamp]] };
+    if (next && next.sender_kind === "system" && next.text.startsWith(DECLINED_PREFIX)) {
+      st.status = "declined";
+      st.events.push(["Declined", next.timestamp]);
+    } else if (next && next.sender_kind === "user" && next.text.trim() === APPROVE_TEXT) {
+      st.status = "approved";
+      st.events.push(["Approved", next.timestamp]);
+      for (const later of messages.slice(j + 1)) {
+        if (later.sender_kind === "user") break;
+        if (later.sender_kind === "agent" && later.sender_name === m.sender_name && !later.mode) {
+          st.status = "done";
+          st.events.push(["Completed", later.timestamp]);
+          break;
+        }
+      }
+    } else if (next) {
+      st.status = "replaced";
+      st.events.push(["Followed by another message", next.timestamp]);
+    }
+    states.set(m.id, st);
+  });
+  return states;
+}
+
+const PLAN_STATUS = {
+  waiting: ["badge-plan", "Waiting for you · nothing changed yet"],
+  approved: ["badge-ok", "Approved"],
+  done: ["badge-ok", "Approved and carried out"],
+  declined: ["badge-warn", "Declined"],
+  replaced: ["", "Followed by your reply"],
+};
 
 function selectChannel(channelId, pushHistory = true) {
   state.activeChannel = channelId === TEAM || agentById(channelId) ? channelId : TEAM;
@@ -496,7 +599,7 @@ function emptyStateHtml(agent) {
     </div>`;
 }
 
-function receiptHtml(m) {
+function receiptHtml(m, plan) {
   const summary = [];
   if (m.tier_trajectory && m.tier_trajectory.length) {
     summary.push([...new Set(m.tier_trajectory)].join(" → "));
@@ -507,12 +610,31 @@ function receiptHtml(m) {
   if (m.tool_events && m.tool_events.length) {
     summary.push(`${m.tool_events.length} ${m.tool_events.length === 1 ? "step" : "steps"}`);
   }
+  const files = (m.receipts || []).filter((r) => r.kind === "file");
+  if (files.length) {
+    summary.push(`${files.length} ${files.length === 1 ? "file changed" : "files changed"}`);
+  }
   if (m.advisor_calls) {
     summary.push("asked the advisor");
   }
   if (!summary.length) return "";
 
   const details = (m.tool_events || []).map((ev) => `<li>${escapeHtml(ev)}</li>`);
+  // What changed, with enough to check it later: hashes of the file and the ledger entry.
+  const changes = (m.receipts || []).map((r) => {
+    const entry = r.ledger_seq == null ? "" : ` · activity log entry ${fmtInt.format(r.ledger_seq)}`;
+    if (r.kind === "file") {
+      return `<li class="receipt-change">
+        <strong>${r.before_sha256 ? "Changed" : "Created"} ${escapeHtml(r.path)}</strong>${escapeHtml(entry)}
+        <span>Before SHA-256 ${escapeHtml(r.before_sha256 || "(new file)")}</span>
+        <span>After SHA-256 ${escapeHtml(r.after_sha256)}</span>
+      </li>`;
+    }
+    if (r.kind === "command") {
+      return `<li class="receipt-change"><strong>Ran ${escapeHtml(r.command)}</strong> · exit ${escapeHtml(String(r.exit_code))}${escapeHtml(entry)}</li>`;
+    }
+    return "";
+  });
   if (typeof m.cache_hit_ratio === "number") {
     details.push(`<li>${fmtPct.format(m.cache_hit_ratio)} of the prompt came from cache</li>`);
   }
@@ -522,17 +644,21 @@ function receiptHtml(m) {
   if (m.advisor_calls) {
     details.push(`<li>Advisor consulted ${fmtInt.format(m.advisor_calls)} time(s)</li>`);
   }
+  const timeline = plan
+    ? plan.events.map(([what, when]) => `<li>${escapeHtml(what)} ${escapeHtml(fmtTime.format(new Date(when)))}</li>`)
+    : [];
   return `
     <details class="receipt">
-      <summary translate="no">${escapeHtml(summary.join(" · "))}</summary>
-      <ul class="receipt-detail" translate="no">${details.join("") || "<li>No tools used</li>"}</ul>
+      <summary translate="no">Receipt · ${escapeHtml(summary.join(" · "))}</summary>
+      <ul class="receipt-detail" translate="no">${details.join("") || "<li>No tools used</li>"}${changes.join("")}${timeline.join("")}</ul>
     </details>`;
 }
 
-function messageHtml(m, isLastAgentMessage) {
+function messageHtml(m, isLastAgentMessage, plan, canSave) {
   const time = escapeHtml(fmtTime.format(new Date(m.timestamp)));
   if (m.sender_kind === "system") {
-    return `<div class="msg-system" role="note">${escapeHtml(m.text)}</div>`;
+    const note = m.text.startsWith(DECLINED_PREFIX) ? "msg-system is-note" : "msg-system";
+    return `<div class="${note}" role="note">${escapeHtml(m.text)}</div>`;
   }
   if (m.sender_kind === "user") {
     return `
@@ -546,18 +672,27 @@ function messageHtml(m, isLastAgentMessage) {
 
   let badge = "";
   let actions = "";
-  if (m.mode === "plan") {
-    badge = `<span class="badge badge-plan">Plan · nothing changed yet</span>`;
+  let planHead = "";
+  if (m.mode === "plan" && plan) {
+    const [tone, label] = PLAN_STATUS[plan.status];
+    badge = `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
+    planHead = `<div class="plan-head"><strong>Plan · Revision ${fmtInt.format(plan.revision)}</strong><span translate="no">Owner: ${escapeHtml(m.sender_name)}</span></div>`;
     if (isLastAgentMessage) {
       actions = `
         <div class="msg-actions">
           <button type="button" class="btn btn-primary" data-approve-plan>Approve and run</button>
-          <span class="muted-line">or reply to change the plan</span>
+          <button type="button" class="btn btn-secondary" data-edit-plan>Edit plan</button>
+          <button type="button" class="btn btn-secondary" data-decline-plan>Decline</button>
         </div>`;
     }
   } else if (m.mode === "review") {
     const approved = /^\s*APPROVE/i.test(m.text);
     badge = `<span class="badge ${approved ? "badge-ok" : "badge-warn"}">Second opinion · ${approved ? "approved" : "changes asked"}</span>`;
+  } else if (canSave) {
+    actions = `
+      <div class="msg-actions">
+        <button type="button" class="link-btn" data-save-skill="${escapeHtml(m.id)}" title="Keep the way this was done as a skill the agents can reuse">Save as skill</button>
+      </div>`;
   }
 
   return `
@@ -570,9 +705,10 @@ function messageHtml(m, isLastAgentMessage) {
           ${badge}
         </div>
         <div class="msg-bubble">
+          ${planHead}
           <div class="msg-body">${renderText(m.text)}</div>
         </div>
-        ${receiptHtml(m)}
+        ${receiptHtml(m, plan)}
         ${actions}
       </div>
     </div>`;
@@ -603,9 +739,44 @@ async function loadChat(channelId) {
   }
 
   const last = messages[messages.length - 1];
-  container.innerHTML = messages.map((m) => messageHtml(m, m === last && m.sender_kind === "agent")).join("");
+  const plans = planStates(messages);
+  // The answer to the latest request (a review may follow it) can be kept as a skill.
+  const answer = messages
+    .slice(messages.map((m) => m.sender_kind).lastIndexOf("user") + 1)
+    .filter((m) => m.sender_kind === "agent" && !m.mode)
+    .pop();
+  container.innerHTML = messages
+    .map((m) => messageHtml(m, m === last && m.sender_kind === "agent", plans.get(m.id), m === answer))
+    .join("");
   container.querySelector("[data-approve-plan]")?.addEventListener("click", () => {
     sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
+  });
+  // Edit: the person says what to change and gets a new revision, still as a plan.
+  container.querySelector("[data-edit-plan]")?.addEventListener("click", () => {
+    const input = document.getElementById("chat-input");
+    document.getElementById("opt-plan").checked = true;
+    input.value = "Change the plan: ";
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+  });
+  container.querySelector("[data-decline-plan]")?.addEventListener("click", async (e) => {
+    try {
+      await withBusyButton(e.currentTarget, "Declining…", () =>
+        post(`/api/chats/${encodeURIComponent(channelId)}/decline`, {})
+      );
+      await refreshState();
+      await loadChat(channelId);
+    } catch (err) {
+      setFieldError("chat-error", err.message);
+    }
+  });
+  container.querySelector("[data-save-skill]")?.addEventListener("click", () => {
+    // The request, not the approval of its plan.
+    const asked = messages
+      .slice(0, messages.indexOf(answer))
+      .reverse()
+      .find((m) => m.sender_kind === "user" && m.text.trim() !== APPROVE_TEXT);
+    saveAsSkill(asked ? asked.text : "", answer.text);
   });
   // Back in a chat that is still waiting for its reply: show the "working" row again.
   if (state.busy.has(channelId)) {
@@ -613,6 +784,20 @@ async function loadChat(channelId) {
     container.insertAdjacentHTML("beforeend", pendingRowHtml(channelId));
   }
   scrollChatToEnd();
+}
+
+// Opens the skill form filled in from a finished run. It is saved as a draft: an agent only
+// uses it after the person presses "Start using".
+function saveAsSkill(request, answer) {
+  openSettings("skills");
+  const words = request.toLowerCase().match(/[a-z0-9]+/g) || [];
+  document.getElementById("skill-name").value = words.slice(0, 4).join("-");
+  document.getElementById("skill-desc").value = request.replace(/\s+/g, " ").trim().slice(0, 120);
+  document.getElementById("skill-body").value = `When asked: ${request.trim()}\n\nDo it the way that worked:\n${answer.trim()}`;
+  setFieldError("skill-error", "");
+  const form = document.getElementById("skill-draft-form");
+  form.scrollIntoView({ block: "nearest" });
+  document.getElementById("skill-name").focus();
 }
 
 function pendingRowHtml(channelId) {
@@ -685,11 +870,26 @@ async function loadCanvas() {
         .slice(-10)
         .reverse()
         .map(
-          (e) =>
-            `<div class="episode-item"><strong translate="no">${escapeHtml(e.topic)}:</strong> ${escapeHtml(e.fact)}</div>`
+          (e, i) =>
+            `<div class="episode-item"><span><strong translate="no">${escapeHtml(e.topic)}:</strong> ${escapeHtml(e.fact)}</span>
+             <button type="button" class="link-btn" data-forget-note="${i}" aria-label="Forget this note">Forget</button></div>`
         )
         .join("")
     : `<p class="muted-line">Nothing yet. Agents add notes here as they work.</p>`;
+  const shown = episodes.slice(-10).reverse();
+  document.querySelectorAll("[data-forget-note]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const note = shown[Number(btn.dataset.forgetNote)];
+      try {
+        await withBusyButton(btn, "Forgetting…", () =>
+          post("/api/memory", { forget_topic: note.topic, forget_fact: note.fact })
+        );
+        await loadCanvas();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
 }
 
 async function loadViz() {
@@ -1104,7 +1304,8 @@ function buildCommandItems() {
     { label: "Shared notes", hint: "Side panel", run: () => setWorkspaceDrawer(true, "canvas") },
     { label: "Activity map and costs", hint: "Side panel", run: () => setWorkspaceDrawer(true, "map") },
     { label: "Activity log", hint: "Side panel", run: () => setWorkspaceDrawer(true, "activity") },
-    { label: "Settings: API key, folder, advisor", hint: "Settings", run: () => openSettings("connection") },
+    { label: "Folder: switch or create", hint: "Folder", run: () => openFolderDialog() },
+    { label: "Settings: API key, budget, advisor", hint: "Settings", run: () => openSettings("connection") },
     { label: "Settings: allowed commands and secrets", hint: "Settings", run: () => openSettings("safety") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
     { label: "Settings: schedules", hint: "Settings", run: () => openSettings("routines") },
@@ -1189,6 +1390,7 @@ async function switchCell(path) {
   await loadChat(state.activeChannel);
   await refreshActiveWorkspacePanel();
   setFieldError("cell-error", "");
+  document.getElementById("folder-dialog").close();
   showToast(`Now working in ${shortenFolderName(data.active_cell)}`);
 }
 
@@ -1245,12 +1447,15 @@ function wireEvents() {
     setMobileSidebar(false);
     setWorkspaceDrawer(true, "map");
   });
-  ["open-folder-settings-btn", "open-settings-btn"].forEach((id) =>
-    on(id, "click", () => {
-      setMobileSidebar(false);
-      openSettings("connection");
-    })
-  );
+  on("open-folder-settings-btn", "click", () => {
+    setMobileSidebar(false);
+    openFolderDialog();
+  });
+  on("folder-close-btn", "click", () => document.getElementById("folder-dialog").close());
+  on("open-settings-btn", "click", () => {
+    setMobileSidebar(false);
+    openSettings("connection");
+  });
   on("setup-connect-btn", "click", () => {
     openSettings("connection");
     document.getElementById("cfg-api-key").focus();

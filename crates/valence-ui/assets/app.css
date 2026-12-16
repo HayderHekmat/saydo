@@ -389,6 +389,15 @@ kbd {
   min-width: 0;
 }
 
+/* The buttons keep their width and their labels on one line; the agent name gives way. */
+.topbar-right {
+  flex-shrink: 0;
+}
+
+.topbar-right button {
+  white-space: nowrap;
+}
+
 .bot-pill {
   display: inline-flex;
   align-items: center;
@@ -611,6 +620,182 @@ kbd {
   margin-top: 4px;
 }
 
+/* A system note that is not an error (a declined plan). */
+.msg-system.is-note {
+  color: var(--muted);
+  background: var(--rail);
+}
+
+.plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.plan-head strong {
+  color: var(--ink);
+}
+
+.link-btn {
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link-btn:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.receipt-change {
+  list-style: none;
+  margin: 6px 0 0 -18px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--accent);
+  background: var(--rail);
+  border-radius: 0 6px 6px 0;
+}
+
+.receipt-change span {
+  display: block;
+}
+
+/* Room activity: one line under the top bar that opens into a list. */
+.activity-bar {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+
+.activity-bar summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 20px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+}
+
+.activity-bar summary::-webkit-details-marker {
+  display: none;
+}
+
+.activity-bar summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.15s var(--ease);
+}
+
+.activity-bar[open] summary::after {
+  transform: rotate(-135deg) translateY(-2px);
+}
+
+.activity-title {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.activity-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-bar.needs-you .activity-summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.member-stack {
+  display: flex;
+  gap: 4px;
+}
+
+.avatar.avatar-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+}
+
+.avatar.avatar-sm svg {
+  width: 13px;
+  height: 13px;
+}
+
+.avatar.is-working {
+  animation: typing-blink 1.2s infinite ease-in-out;
+}
+
+.activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 2px 8px;
+}
+
+.activity-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  font: inherit;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.activity-row:hover {
+  background: var(--rail);
+}
+
+.activity-name {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.activity-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-row.is-busy .activity-state,
+.activity-row.is-waiting .activity-state {
+  color: var(--accent);
+}
+
 .msg-row.is-pending .msg-bubble {
   display: flex;
   align-items: center;
@@ -819,6 +1004,12 @@ kbd {
   border-top: 1px solid var(--border);
 }
 
+#folder-dialog .sub-block {
+  margin-top: 12px;
+  padding-top: 0;
+  border-top: 0;
+}
+
 .kpi-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -856,6 +1047,10 @@ kbd {
 }
 
 .episode-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   font-size: var(--text-sm);
   padding: 8px 10px;
   border: 1px solid var(--border);
@@ -1627,5 +1822,6 @@ select.input option {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }

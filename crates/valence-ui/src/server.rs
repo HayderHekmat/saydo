@@ -1,7 +1,7 @@
 use crate::error::UiError;
 use crate::state::{
-    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, RunHistoryEntry,
-    SecretPublicInfo, append_chat_message, build_simulated_agent_adapter,
+    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, PLAN_DECLINED,
+    RunHistoryEntry, SecretPublicInfo, append_chat_message, build_simulated_agent_adapter,
     build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
     clean_display_path, clear_chat, compute_prefix_frame, load_agents, load_cell_config,
     load_chat_messages, room_memory, sanitize_identifier, save_agents, save_cell_config,
@@ -73,6 +73,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/agents/{id}", delete(delete_agent))
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
+        .route("/api/chats/{channel_id}/decline", post(post_chat_decline))
         .route("/api/viz", get(get_viz))
         .route("/api/run", post(post_run))
         .route("/api/fork", post(post_fork))
@@ -341,6 +342,8 @@ struct StateResponse {
     config: CellConfig,
     secrets: Vec<SecretPublicInfo>,
     agents: Vec<AgentProfile>,
+    /// Chats (`"crew"` or an agent id) whose last message is a plan waiting for approval.
+    plans_waiting: Vec<String>,
     active_skills: usize,
     draft_skills: usize,
     ledger_entries: usize,
@@ -390,6 +393,19 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
             Err(_) => (0, false),
         };
 
+    // ponytail: reads every chat file on each state request; keep the answer per chat if a
+    // folder ever holds chats large enough for this to show.
+    let plans_waiting = std::iter::once("crew")
+        .chain(agents.iter().map(|a| a.id.as_str()))
+        .filter(|channel| {
+            load_chat_messages(&active_cell, channel)
+                .ok()
+                .and_then(|messages| messages.last().map(|m| m.mode == "plan"))
+                .unwrap_or(false)
+        })
+        .map(str::to_owned)
+        .collect();
+
     Ok(StateResponse {
         active_cell: clean_display_path(&active_cell),
         known_cells: known_cells
@@ -406,6 +422,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         config,
         secrets,
         agents,
+        plans_waiting,
         active_skills,
         draft_skills,
         ledger_entries,
@@ -685,6 +702,30 @@ async fn delete_chat(
     let _chat = state.chat_guard(&cell, &channel).await;
     clear_chat(&cell, &channel)?;
     Ok(Json(Vec::new()))
+}
+
+/// Declines the plan (in the team room: the plans) waiting at the end of a chat. The note also
+/// ends the room's "plans are last" state, so the next message is a new request and not an
+/// approval.
+async fn post_chat_decline(
+    State(state): State<AppState>,
+    AxumPath(channel_id): AxumPath<String>,
+) -> Result<Json<Vec<ChatMessage>>, UiError> {
+    let channel = sanitize_identifier(&channel_id)?;
+    let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
+    let _chat = state.chat_guard(&cell, &channel).await;
+    let waiting = load_chat_messages(&cell, &channel)?
+        .last()
+        .is_some_and(|m| m.sender_kind == "agent" && m.mode == "plan");
+    if !waiting {
+        return Err(UiError::BadRequest(
+            "no plan is waiting in this chat".to_owned(),
+        ));
+    }
+    let note = ChatMessage::new(&channel, "system", "Valence", PLAN_DECLINED);
+    append_chat_message(&cell, &note)?;
+    Ok(Json(load_chat_messages(&cell, &channel)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1345,6 +1386,9 @@ struct UpdateMemoryReq {
     user_md: Option<String>,
     add_topic: Option<String>,
     add_fact: Option<String>,
+    /// Topic and fact of one agent note to forget (both, exactly as stored).
+    forget_topic: Option<String>,
+    forget_fact: Option<String>,
 }
 
 async fn post_memory(
@@ -1365,6 +1409,9 @@ async fn post_memory(
     {
         let topic = req.add_topic.as_deref().unwrap_or("general");
         MemoryTool::new(&cell).remember_fact(topic, &fact)?;
+    }
+    if let (Some(topic), Some(fact)) = (req.forget_topic, req.forget_fact) {
+        MemoryTool::new(&cell).forget_note(&topic, &fact)?;
     }
     get_memory(State(state)).await
 }
@@ -2030,6 +2077,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_declined_plan_is_closed_and_one_note_can_be_forgotten() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let send = format!("{base}/api/chats/crew/send");
+        let decline = format!("{base}/api/chats/crew/decline");
+
+        // Nothing to decline yet.
+        let early = client.post(&decline).send().await.unwrap();
+        assert_eq!(early.status().as_u16(), 400);
+
+        post_json(
+            &client,
+            send.clone(),
+            json!({ "message": "@verifier @researcher check the build", "simulate": true, "mode": "plan" }),
+        )
+        .await;
+        let waiting = |state: serde_json::Value| state["plans_waiting"].clone();
+        let state_url = format!("{base}/api/state");
+        let state = client
+            .get(&state_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(waiting(state), json!(["crew"]));
+        let declined = post_json(&client, decline.clone(), json!({})).await;
+        let state = client
+            .get(&state_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(waiting(state), json!([]));
+        let last = declined.as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["sender_kind"], "system");
+        assert_eq!(last["text"], PLAN_DECLINED);
+        // Declined twice is refused: the plan no longer waits.
+        let again = client.post(&decline).send().await.unwrap();
+        assert_eq!(again.status().as_u16(), 400);
+
+        // The next message without a mention is a new request for the first agent, not an
+        // approval that reaches the two planners.
+        let next = post_json(
+            &client,
+            send,
+            json!({ "message": "Approved. Carry out the plan.", "simulate": true }),
+        )
+        .await;
+        let messages = next["messages"].as_array().unwrap();
+        let after_decline: Vec<&str> = messages[4..]
+            .iter()
+            .map(|m| m["sender_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(after_decline, ["You", "Coordinator"], "{messages:?}");
+
+        // Forgetting one note leaves a longer note that contains its text.
+        let memory = format!("{base}/api/memory");
+        for fact in ["use tabs", "use tabs in Makefiles only"] {
+            post_json(
+                &client,
+                memory.clone(),
+                json!({ "add_topic": "style", "add_fact": fact }),
+            )
+            .await;
+        }
+        let left = post_json(
+            &client,
+            memory,
+            json!({ "forget_topic": "style", "forget_fact": "use tabs" }),
+        )
+        .await;
+        let facts: Vec<&str> = left["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["topic"] == "style")
+            .map(|e| e["fact"].as_str().unwrap())
+            .collect();
+        assert_eq!(facts, ["use tabs in Makefiles only"]);
+    }
+
+    #[tokio::test]
     async fn the_team_room_remembers_plans_and_gives_one_second_opinion() {
         let (base, _dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -2122,6 +2255,24 @@ mod tests {
             chat_memory(&history)[1].text,
             "Two tests are slow.\n\nOne test fails."
         );
+
+        // A declined plan reaches the agents as part of the next request, in the room and
+        // one to one; other system notes still do not.
+        let declined = [
+            said("user", "You", "plan the fix"),
+            said("agent", "Verifier", "1. Edit the test."),
+            said("system", "Valence", PLAN_DECLINED),
+        ];
+        let room = &room_tasks(&both, &declined, "go on", false)[0];
+        assert_eq!(room.prior_turns.len(), 2);
+        assert!(
+            room.prompt.contains("I declined the plan above"),
+            "{}",
+            room.prompt
+        );
+        let one = chat_task(&agents[2], &declined, "go on", false);
+        assert_eq!(one.prior_turns.len(), 2);
+        assert!(one.prompt.contains("I declined the plan above") && one.prompt.contains("go on"));
     }
 
     #[tokio::test]
