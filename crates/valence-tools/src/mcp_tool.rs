@@ -1107,6 +1107,69 @@ mod tests {
         assert!(!describe(McpTool::new(Vec::new())).contains("code graph"));
     }
 
+    #[tokio::test]
+    async fn denies_without_grant_before_starting_any_process() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tool = McpTool::new(vec![McpServerConfig {
+            name: "ghost".to_owned(),
+            command: "valence-no-such-mcp-binary".to_owned(),
+            args: Vec::new(),
+            read_only_tools: vec!["peek".to_owned()],
+            ..McpServerConfig::default()
+        }]);
+        let args = json!({"action": "tools", "server": "ghost"});
+
+        // A spawn attempt would surface as a start failure, not as a Sentinel denial.
+        let denied = tool.execute(args.clone(), &sentinel).await.unwrap_err();
+        assert!(matches!(denied, ToolError::Sentinel(_)));
+
+        sentinel.grant(CapabilityGrant::McpServer {
+            name: "ghost".to_owned(),
+        });
+        let started = tool.execute(args, &sentinel).await.unwrap();
+        assert!(!started.ok);
+        assert!(started.content.contains("failed to start"));
+
+        let listed = tool
+            .execute(json!({"action": "servers"}), &sentinel)
+            .await
+            .unwrap();
+        assert_eq!(listed.content, "ghost");
+
+        // Read-only mode: only tools marked read-only get as far as starting the server.
+        let read_only = sentinel.read_only();
+        let call = |name: &str| json!({"action": "call", "server": "ghost", "tool": name});
+        let refused = tool.execute(call("wipe"), &read_only).await.unwrap();
+        assert!(
+            refused.content.contains("read-only mode"),
+            "{}",
+            refused.content
+        );
+        let allowed = tool.execute(call("peek"), &read_only).await.unwrap();
+        assert!(
+            allowed.content.contains("failed to start"),
+            "{}",
+            allowed.content
+        );
+
+        // A server script inside the agent's folder is never started.
+        std::fs::write(dir.path().join("server.js"), "// agent-writable").unwrap();
+        let scripted = McpTool::new(vec![McpServerConfig {
+            name: "ghost".to_owned(),
+            command: "valence-no-such-mcp-binary".to_owned(),
+            args: vec!["server.js".to_owned()],
+            read_only_tools: Vec::new(),
+            ..McpServerConfig::default()
+        }]);
+        let blocked = scripted.execute(call("peek"), &sentinel).await.unwrap();
+        assert!(
+            blocked.content.contains("inside the agent's folder"),
+            "{}",
+            blocked.content
+        );
+    }
+
     /// Ends the sessions started in `dir` only (tests run side by side and share the pool) and
     /// removes the folder: a running server's working directory cannot be removed, and a
     /// stopped server takes a moment to let go of it.
