@@ -445,8 +445,9 @@ async fn delete_chat(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
 ) -> Result<Json<Vec<ChatMessage>>, UiError> {
-    let _run = state.run_guard().await;
     let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
+    let _chat = state.chat_guard(&cell, &channel_id).await;
     clear_chat(&cell, &channel_id)?;
     Ok(Json(Vec::new()))
 }
@@ -484,8 +485,11 @@ async fn post_chat_send(
         return Err(UiError::BadRequest("message cannot be empty".to_owned()));
     }
 
-    let _run = state.run_guard().await;
+    // The Cell is resolved once: a switch in the UI while this message waits must not move
+    // the run to another folder.
     let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
+    let _chat = state.chat_guard(&cell, &channel).await;
     let agents = load_agents(&cell)?;
     // Resolve the channel before anything is written, so a bad channel leaves no file behind.
     if channel != "crew" && !agents.iter().any(|a| a.id == channel) {
@@ -667,8 +671,8 @@ async fn send_to_agent(
     let adapter = state.adapter(simulated, req.api_mode).await?;
     let read_only = plan || agent.kind == AgentKind::Advisor;
     let budget = req.budget_usd.or(Some(agent.budget_usd));
-    let (_, mut orch) = state
-        .build_orchestrator(agent.id.clone(), adapter, budget, read_only)
+    let mut orch = state
+        .build_orchestrator(cell, agent.id.clone(), adapter, budget, read_only)
         .await?;
     let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
 
@@ -759,8 +763,8 @@ async fn send_to_crew(
         AnyAdapter::Routed(build_simulated_fork_adapter(&items))
     });
     let adapter = state.adapter(simulated, req.api_mode).await?;
-    let (_, mut orch) = state
-        .build_orchestrator("coordinator", adapter, req.budget_usd, false)
+    let mut orch = state
+        .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
         .await?;
     // Advisors stay read-only in the team room too.
     let advisors: Vec<String> = targets
@@ -866,14 +870,15 @@ async fn post_run(
     let mut task = TaskSpec::new(format!("run-{}", Uuid::new_v4()), prompt);
     task.initial_tier = req.tier;
 
-    let _run = state.run_guard().await;
+    let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
     let simulated = req.simulate.then(|| {
         let tier = req.tier.unwrap_or(ElementTier::Hydrogen);
         AnyAdapter::Scripted(build_simulated_agent_adapter("Coordinator", tier, prompt))
     });
     let adapter = state.adapter(simulated, req.api_mode).await?;
-    let (_, mut orch) = state
-        .build_orchestrator("coordinator", adapter, req.budget_usd, false)
+    let mut orch = state
+        .build_orchestrator(&cell, "coordinator", adapter, req.budget_usd, false)
         .await?;
     let outcome = orch.run_task(&task).await?;
 
@@ -927,7 +932,8 @@ async fn post_fork(
         .map(|(i, p)| TaskSpec::new(format!("sub-{}", i + 1), p.clone()))
         .collect();
 
-    let _run = state.run_guard().await;
+    let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
     let simulated = req.simulate.then(|| {
         let items: Vec<(String, ElementTier, String)> = clean_prompts
             .iter()
@@ -943,8 +949,8 @@ async fn post_fork(
         AnyAdapter::Routed(build_simulated_fork_adapter(&items))
     });
     let adapter = state.adapter(simulated, req.api_mode).await?;
-    let (_, mut orch) = state
-        .build_orchestrator("coordinator", adapter, req.budget_usd, false)
+    let mut orch = state
+        .build_orchestrator(&cell, "coordinator", adapter, req.budget_usd, false)
         .await?;
     let report = orch.fork_workers("ui-fork", subtasks).await?;
 
@@ -1029,8 +1035,9 @@ async fn post_memory(
 }
 
 async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, UiError> {
-    let _run = state.run_guard().await;
     let cell = state.active_cell().await;
+    // Tidying rewrites the shared notes, so it waits for the runs in this Cell to finish.
+    let _run = state.run_alone(&cell).await;
     let report = MemoryTool::new(&cell).dream()?;
     let mut ledger = EventLedger::open(cell.join(".valence").join("ledger.jsonl"))?;
     ledger.append(
@@ -1252,7 +1259,8 @@ async fn post_heartbeat_tick(
         last_run_minute: None,
     });
 
-    let _run = state.run_guard().await;
+    let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
     let simulated = req.simulate.then(|| {
         AnyAdapter::Scripted(build_simulated_agent_adapter(
             "Heartbeat",
@@ -1263,8 +1271,8 @@ async fn post_heartbeat_tick(
     let adapter = state
         .adapter(simulated, GeminiApiMode::Interactions)
         .await?;
-    let (_, mut orch) = state
-        .build_orchestrator("heartbeat", adapter, Some(0.25), false)
+    let mut orch = state
+        .build_orchestrator(&cell, "heartbeat", adapter, Some(0.25), false)
         .await?;
     Ok(Json(scheduler.tick(Utc::now(), &mut orch).await?))
 }
@@ -1672,6 +1680,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chats_in_one_folder_run_side_by_side_and_one_chat_stays_in_order() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let cell = state.active_cell().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = build_router(state.clone());
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let send = |channel: &'static str| {
+            let url = format!("{base}/api/chats/{channel}/send");
+            post_json(
+                &client,
+                url,
+                json!({ "message": "hello", "simulate": true }),
+            )
+        };
+
+        // While the verifier chat is busy, another chat in the same folder still answers,
+        // and a second message to the verifier waits its turn.
+        let busy = state.chat_guard(&cell, "verifier").await;
+        timeout(Duration::from_secs(30), send("coordinator"))
+            .await
+            .expect("a busy chat must not block another chat");
+        assert!(
+            timeout(Duration::from_millis(300), send("verifier"))
+                .await
+                .is_err()
+        );
+        drop(busy);
+
+        // Overlapping runs still leave one valid ledger chain.
+        let (a, b, c) = tokio::join!(send("verifier"), send("researcher"), send("coordinator"));
+        for reply in [a, b, c] {
+            assert!(!reply["messages"].as_array().unwrap().is_empty());
+        }
+        let ledger: serde_json::Value = client
+            .get(format!("{base}/api/ledger"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ledger["verified"], true, "{ledger}");
+    }
+
+    #[tokio::test]
     async fn a_revise_verdict_gets_exactly_one_revision() {
         use valence_core::TokenUsage;
         use valence_gemini::{MockScriptedAdapter, ModelResponse};
@@ -1695,8 +1756,8 @@ mod tests {
             say("Second answer"),
         ]);
         let adapter = std::sync::Arc::new(AnyAdapter::Scripted(script));
-        let (_, mut orch) = state
-            .build_orchestrator("coordinator", adapter, None, false)
+        let mut orch = state
+            .build_orchestrator(dir.path(), "coordinator", adapter, None, false)
             .await
             .unwrap();
         let agents = load_agents(dir.path()).unwrap();
@@ -1720,8 +1781,8 @@ mod tests {
         // A revision that fails leaves the first answer and a note for the chat.
         let script = MockScriptedAdapter::new(vec![say("First answer"), say("REVISE\n- Redo it.")]);
         let adapter = std::sync::Arc::new(AnyAdapter::Scripted(script));
-        let (_, mut orch) = state
-            .build_orchestrator("coordinator", adapter, None, false)
+        let mut orch = state
+            .build_orchestrator(dir.path(), "coordinator", adapter, None, false)
             .await
             .unwrap();
         let turn = run_agent_turn(&mut orch, &task, Some(reviewer))

@@ -421,6 +421,9 @@ kbd {
   font-weight: 700;
   color: var(--ink);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bot-pill-role {
@@ -1308,6 +1311,16 @@ select.input option {
   color: var(--neon);
 }
 
+/* A chat that is waiting for its reply. */
+.busy-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: typing-blink 1.2s infinite ease-in-out;
+}
+
 .badge-plan {
   background: var(--accent-tint);
   color: var(--accent);
@@ -1566,8 +1579,29 @@ select.input option {
   }
 
   .bot-pill-role,
-  #clear-chat-btn {
+  .wide-only {
     display: none;
+  }
+
+  /* Every top-bar control stays reachable: the agent name gives way, the buttons do not. */
+  .topbar-left {
+    flex: 1 1 0;
+  }
+
+  .topbar-left .bot-pill {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .topbar-right {
+    flex-shrink: 0;
+    gap: 2px;
+  }
+
+  .topbar-right .btn,
+  .topbar-right .btn-ghost {
+    padding-inline: 8px;
+    font-size: 13px;
   }
 
   .topbar {

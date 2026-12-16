@@ -17,7 +17,8 @@ const state = {
   pendingConfirm: null,
   cmdkItems: [],
   cmdkIndex: 0,
-  sending: false,
+  // Chats waiting for a reply: channel id -> text of the "working" row.
+  busy: new Map(),
   editingAgentId: null,
   toastTimer: null,
 };
@@ -387,6 +388,7 @@ function kindLabel(agent) {
 
 function renderChannels() {
   const list = document.getElementById("channel-list");
+  const busyDot = `<span class="busy-dot" role="img" aria-label="Working"></span>`;
   const row = (id, avatar, name, sub, badge) => `
     <button type="button" class="channel-btn ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
@@ -398,7 +400,7 @@ function renderChannels() {
     </button>`;
 
   list.innerHTML =
-    row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", "") +
+    row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", state.busy.has(TEAM) ? busyDot : "") +
     agents()
       .map((a) =>
         row(
@@ -406,7 +408,8 @@ function renderChannels() {
           avatarHtml(a),
           a.name,
           a.role,
-          a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : ""
+          (state.busy.has(a.id) ? busyDot : "") +
+            (a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : "")
         )
       )
       .join("");
@@ -425,6 +428,7 @@ function selectChannel(channelId, pushHistory = true) {
   updateChannelHeader();
   syncUrl(pushHistory);
   setFieldError("chat-error", "");
+  document.getElementById("chat-send-btn").disabled = state.busy.has(state.activeChannel);
   loadChat(state.activeChannel).catch((e) => showToast(e.message, true));
 }
 
@@ -580,7 +584,7 @@ async function loadChat(channelId) {
   const container = document.getElementById("chat-messages");
   document.getElementById("clear-chat-btn").hidden = !messages.length;
 
-  if (!messages.length) {
+  if (!messages.length && !state.busy.has(channelId)) {
     container.innerHTML = emptyStateHtml(agentById(channelId));
     container.querySelectorAll(".starter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -598,31 +602,42 @@ async function loadChat(channelId) {
   container.querySelector("[data-approve-plan]")?.addEventListener("click", () => {
     sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
   });
+  // Back in a chat that is still waiting for its reply: show the "working" row again.
+  if (state.busy.has(channelId)) {
+    container.querySelector(".msg-actions")?.remove();
+    container.insertAdjacentHTML("beforeend", pendingRowHtml(channelId));
+  }
   scrollChatToEnd();
 }
 
+function pendingRowHtml(channelId) {
+  return `<div class="msg-row is-agent is-pending">
+       ${avatarHtml(agentById(channelId))}
+       <div class="msg-main"><div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
+       <span class="muted-line">${escapeHtml(state.busy.get(channelId) || "Working")}…</span></div></div>
+     </div>`;
+}
+
 // Shows the person's message and a "working" row at once, then swaps in the stored chat.
+// Each chat waits for its own reply; other chats stay usable meanwhile.
 async function sendMessage(text, { plan = false, review = false } = {}) {
-  if (state.sending) return;
   const channel = state.activeChannel;
+  if (state.busy.has(channel)) return;
   const agent = agentById(channel);
   const container = document.getElementById("chat-messages");
   const sendBtn = document.getElementById("chat-send-btn");
   const who = agent ? agent.name : "The team";
 
-  state.sending = true;
+  state.busy.set(channel, `${who} is ${plan ? "planning" : "working"}`);
   sendBtn.disabled = true;
+  renderChannels();
   setFieldError("chat-error", "");
   container.querySelector(".empty-stage")?.remove();
   container.querySelector(".msg-actions")?.remove();
   container.insertAdjacentHTML(
     "beforeend",
     `<div class="msg-row is-user"><div class="msg-bubble"><div class="msg-body">${renderText(text)}</div></div></div>
-     <div class="msg-row is-agent is-pending">
-       ${avatarHtml(agent)}
-       <div class="msg-main"><div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
-       <span class="muted-line">${escapeHtml(who)} is ${plan ? "planning" : "working"}…</span></div></div>
-     </div>`
+     ${pendingRowHtml(channel)}`
   );
   scrollChatToEnd();
   document.getElementById("chat-live").textContent = `${who} is working`;
@@ -636,13 +651,15 @@ async function sendMessage(text, { plan = false, review = false } = {}) {
       review,
     });
     document.getElementById("chat-live").textContent = `${who} replied`;
-    if (plan) document.getElementById("opt-plan").checked = false;
+    if (plan && channel === state.activeChannel) document.getElementById("opt-plan").checked = false;
   } catch (err) {
-    setFieldError("chat-error", err.message);
+    if (channel === state.activeChannel) setFieldError("chat-error", err.message);
+    else showToast(`${who}: ${err.message}`, true);
     document.getElementById("chat-live").textContent = `No reply: ${err.message}`;
   } finally {
-    state.sending = false;
-    sendBtn.disabled = false;
+    state.busy.delete(channel);
+    sendBtn.disabled = state.busy.has(state.activeChannel);
+    renderChannels();
     // The server stores the outcome either way (a failed turn leaves a "No reply" note).
     await loadChat(channel).catch((e) => showToast(e.message, true));
     refreshState()
@@ -1331,7 +1348,7 @@ function wireEvents() {
 
   on("chat-form", "submit", (e) => {
     e.preventDefault();
-    if (state.sending) return;
+    if (state.busy.has(state.activeChannel)) return;
     const msg = chatInput.value.trim();
     if (!msg) {
       setFieldError("chat-error", "Type a message first.", "chat-input");

@@ -3,10 +3,23 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 const GENESIS_HASH: &str = "GENESIS";
+
+/// Held for every file-backed open and append in this process, so several ledger handles on
+/// one file (parallel runs in one Cell) extend a single chain.
+// ponytail: one lock for all ledger files, and none across processes. Use a file lock if the
+// CLI and the UI must write the same Cell at the same time.
+static FILE_WRITES: Mutex<()> = Mutex::new(());
+
+fn lock_file_writes() -> MutexGuard<'static, ()> {
+    FILE_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Canonical event types recorded in the Valence `EventLedger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +127,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 pub struct EventLedger {
     path: Option<PathBuf>,
     entries: Vec<LedgerEntry>,
+    /// Bytes of the file already read into `entries`.
+    synced_len: u64,
 }
 
 impl EventLedger {
@@ -123,12 +138,14 @@ impl EventLedger {
         Self {
             path: None,
             entries: Vec::new(),
+            synced_len: 0,
         }
     }
 
     /// Opens or initializes a JSONL-backed ledger at `path`, verifying existing entries if present.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let path_buf = path.as_ref().to_path_buf();
+        let _files = lock_file_writes();
         if let Some(parent) = path_buf.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -168,9 +185,10 @@ impl EventLedger {
             }
         }
 
-        let ledger = Self {
+        let mut ledger = Self {
             path: Some(path_buf),
             entries,
+            synced_len: 0,
         };
         ledger.verify_chain()?;
         if let Some(path) = &ledger.path {
@@ -184,8 +202,52 @@ impl EventLedger {
                 }
                 None => {}
             }
+            ledger.synced_len = fs::metadata(path).map_or(0, |meta| meta.len());
         }
         Ok(ledger)
+    }
+
+    /// Reads the records another handle appended to the same file since this one last looked,
+    /// so the next append continues the shared chain. The caller holds the file lock.
+    fn catch_up(&mut self) -> Result<(), CoreError> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let len = fs::metadata(path).map_or(0, |meta| meta.len());
+        if len == self.synced_len {
+            return Ok(());
+        }
+        if len < self.synced_len {
+            return Err(CoreError::LedgerIntegrity {
+                seq: self.entries.len() as u64,
+                reason: "the ledger file became shorter while it was open".to_owned(),
+            });
+        }
+        let mut bytes = Vec::new();
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(self.synced_len))?;
+        file.read_to_end(&mut bytes)?;
+        for line in bytes.split(|b| *b == b'\n') {
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let seq = self.entries.len() as u64 + 1;
+            let entry: LedgerEntry =
+                serde_json::from_slice(line).map_err(|e| CoreError::LedgerIntegrity {
+                    seq,
+                    reason: format!("corrupt JSONL record: {e}"),
+                })?;
+            let prev_hash = self.entries.last().map_or(GENESIS_HASH, |e| &e.hash);
+            if entry.seq != seq || entry.prev_hash != prev_hash {
+                return Err(CoreError::LedgerIntegrity {
+                    seq: entry.seq,
+                    reason: "a record from another writer does not continue the chain".to_owned(),
+                });
+            }
+            self.entries.push(entry);
+        }
+        self.synced_len += bytes.len() as u64;
+        Ok(())
     }
 
     /// Appends a new event to the chain and flushes to disk when file-backed.
@@ -197,6 +259,8 @@ impl EventLedger {
         payload: serde_json::Value,
     ) -> Result<LedgerEntry, CoreError> {
         let payload = canonicalize_json_value(payload)?;
+        let _files = self.path.is_some().then(lock_file_writes);
+        self.catch_up()?;
         let seq = (self.entries.len() as u64).saturating_add(1);
         let prev_hash = self
             .entries
@@ -223,6 +287,7 @@ impl EventLedger {
             let mut file = OpenOptions::new().create(true).append(true).open(path)?;
             let line = serde_json::to_string(&entry)?;
             writeln!(file, "{line}")?;
+            self.synced_len += line.len() as u64 + 1;
         }
 
         self.entries.push(entry.clone());
@@ -421,6 +486,54 @@ mod tests {
 
         let err = EventLedger::open(&ledger_path).unwrap_err();
         assert!(matches!(err, CoreError::LedgerIntegrity { seq: 1, .. }));
+    }
+
+    #[test]
+    fn several_handles_on_one_file_extend_one_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.jsonl");
+        let mut first = EventLedger::open(&path).unwrap();
+        let mut second = EventLedger::open(&path).unwrap();
+
+        // Interleaved appends from two handles: each catches up before it writes.
+        first
+            .append("a", None, EventKind::TaskStarted, json!({ "n": 1 }))
+            .unwrap();
+        second
+            .append("b", None, EventKind::TaskStarted, json!({ "n": 2 }))
+            .unwrap();
+        let third = first
+            .append("a", Some(1), EventKind::TaskCompleted, json!({ "n": 3 }))
+            .unwrap();
+        assert_eq!(third.seq, 3);
+        assert_eq!(first.verify_chain().unwrap(), 3);
+
+        // Four threads, each with its own handle.
+        let writers: Vec<_> = (0..4)
+            .map(|worker| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut ledger = EventLedger::open(&path).unwrap();
+                    for n in 0..25 {
+                        ledger
+                            .append(
+                                format!("w{worker}"),
+                                None,
+                                EventKind::ModelCalled,
+                                json!({ "n": n }),
+                            )
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert_eq!(
+            EventLedger::open(&path).unwrap().verify_chain().unwrap(),
+            103
+        );
     }
 
     #[test]
