@@ -11,7 +11,7 @@ pub mod state;
 pub mod viz;
 
 pub use error::UiError;
-pub use server::{build_router, build_router_with, serve};
+pub use server::{Access, build_router, build_router_with, serve};
 pub use state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, RunHistoryEntry,
     SecretPublicInfo, cell_tools, chat_memory, compute_prefix_frame, ensure_cell_initialized,
