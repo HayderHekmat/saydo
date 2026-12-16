@@ -17,7 +17,9 @@ use valence_gemini::{
 };
 use valence_orchestrator::{AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome};
 use valence_sentinel::{CapabilityGrant, Sentinel};
-use valence_tools::{McpServerConfig, McpTool, SkillTool, ToolRegistry};
+use valence_tools::{
+    CODE_GRAPH_SERVER, McpServerConfig, McpTool, SkillTool, ToolRegistry, code_graph_project,
+};
 
 pub const DEFAULT_CONSTITUTION: &str = "\
 You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
@@ -240,6 +242,8 @@ pub(crate) struct RuntimeState {
     pub api_key: Option<String>,
     pub vault_secrets: Vec<StoredSecret>,
     pub recent_runs: Vec<RunHistoryEntry>,
+    /// Last outcome of indexing a Cell in the code graph, for the settings page.
+    pub code_graph_status: HashMap<PathBuf, String>,
 }
 
 /// Thread-safe application state shared across `axum` handlers.
@@ -300,6 +304,7 @@ impl AppState {
                 api_key,
                 vault_secrets: Vec::new(),
                 recent_runs: Vec::new(),
+                code_graph_status: HashMap::new(),
             })),
             locks: Arc::default(),
         })
@@ -447,6 +452,24 @@ impl AppState {
         let before = guard.vault_secrets.len();
         guard.vault_secrets.retain(|s| s.handle != handle);
         guard.vault_secrets.len() != before
+    }
+
+    /// Records how indexing `cell` in the code graph is going.
+    pub async fn set_code_graph_status(&self, cell: &Path, status: impl Into<String>) {
+        let mut guard = self.inner.write().await;
+        guard
+            .code_graph_status
+            .insert(cell.to_path_buf(), status.into());
+    }
+
+    /// How indexing `cell` in the code graph went; empty when it was not started here.
+    pub async fn code_graph_status(&self, cell: &Path) -> String {
+        let guard = self.inner.read().await;
+        guard
+            .code_graph_status
+            .get(cell)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Appends a recent run entry (keeping the latest 30 entries).
@@ -681,7 +704,15 @@ pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiErr
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
     if !config.mcp_servers.is_empty() {
-        tools.register(McpTool::new(config.mcp_servers.clone()));
+        let mut mcp = McpTool::new(config.mcp_servers.clone());
+        if config
+            .mcp_servers
+            .iter()
+            .any(|s| s.name == CODE_GRAPH_SERVER)
+        {
+            mcp = mcp.with_code_graph_project(code_graph_project(cell_dir));
+        }
+        tools.register(mcp);
     }
     tools
 }
