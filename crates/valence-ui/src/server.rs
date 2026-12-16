@@ -27,16 +27,15 @@ use valence_orchestrator::{
     build_antigravity_sidecar,
 };
 use valence_tools::{
-    DreamReport, EpisodeRecord, MemoryTool, SKILL_TEMPLATES, SkillCapsule, SkillTool,
-    codebase_memory_preset, skill_template,
+    CODE_GRAPH_SERVER, DreamReport, EpisodeRecord, McpServerConfig, MemoryTool, SKILL_TEMPLATES,
+    SkillCapsule, SkillTool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
+    skill_template,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 
-/// Name of the code-graph MCP server preset in `valence.json`.
-const CODE_GRAPH_SERVER: &str = "codegraph";
 /// Newest ledger entries returned by `GET /api/ledger`.
 const LEDGER_PAGE: usize = 500;
 
@@ -90,6 +89,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
         .route("/api/heartbeat/sidecar", post(post_sidecar))
         .route("/api/heartbeat/tick", post(post_heartbeat_tick))
+        .route("/api/codegraph/index", post(post_code_graph_index))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
@@ -352,6 +352,8 @@ struct StateResponse {
     code_graph_available: bool,
     /// The code-graph server is enabled for this Cell.
     code_graph_enabled: bool,
+    /// How indexing this Cell went ("" when it was not started from this server).
+    code_graph_status: String,
     /// Characters of tool output kept out of prompts, summed over the ledger.
     saved_prompt_chars: u64,
     /// Advisor consults recorded in the ledger.
@@ -396,6 +398,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
             .map(|p| clean_display_path(&p))
             .collect(),
         api_key_configured,
+        code_graph_status: state.code_graph_status(&active_cell).await,
         code_graph_available: codebase_memory_preset().is_some(),
         code_graph_enabled: config
             .mcp_servers
@@ -459,6 +462,11 @@ async fn post_config(
     let cell = state.active_cell().await;
     // Start from the stored config so fields the form does not show (other MCP servers) survive.
     let mut config = load_cell_config(&cell)?;
+    let had_code_graph = config
+        .mcp_servers
+        .iter()
+        .any(|s| s.name == CODE_GRAPH_SERVER);
+    let mut index_with = None;
     config.default_budget_usd = req.default_budget_usd;
     config.exec_allowlist = req
         .exec_allowlist
@@ -480,11 +488,50 @@ async fn post_config(
                         .to_owned(),
                 )
             })?;
+            if !had_code_graph {
+                index_with = Some(preset.clone());
+            }
             config.mcp_servers.push(preset);
         }
     }
     save_cell_config(&cell, &config)?;
+    // The server list may have changed: sessions of removed servers must not linger.
+    close_mcp_sessions();
+    if let Some(server) = index_with {
+        start_code_graph_index(&state, &cell, server).await;
+    }
     state.set_api_key(req.api_key).await;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+/// Indexes `cell` in the code graph in the background, so agents (read-only ones too) can
+/// query it at once under the project name in the `mcp` tool description. The outcome shows on
+/// the settings page.
+async fn start_code_graph_index(state: &AppState, cell: &Path, server: McpServerConfig) {
+    state
+        .set_code_graph_status(cell, "Indexing this folder…")
+        .await;
+    let (state, cell) = (state.clone(), cell.to_path_buf());
+    tokio::spawn(async move {
+        let status = match index_code_graph(&server, &cell).await {
+            Ok(project) => format!("Indexed as {project}."),
+            Err(reason) => format!("Indexing failed: {reason}"),
+        };
+        state.set_code_graph_status(&cell, status).await;
+    });
+}
+
+/// Indexes the active Cell again (after large changes, or for a Cell switched on earlier).
+async fn post_code_graph_index(
+    State(state): State<AppState>,
+) -> Result<Json<StateResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let server = load_cell_config(&cell)?
+        .mcp_servers
+        .into_iter()
+        .find(|s| s.name == CODE_GRAPH_SERVER)
+        .ok_or_else(|| UiError::BadRequest("the code graph is switched off".to_owned()))?;
+    start_code_graph_index(&state, &cell, server).await;
     Ok(Json(build_state_response(&state).await?))
 }
 
@@ -1910,6 +1957,13 @@ mod tests {
         .await;
         assert_eq!(state["config"]["advisor"], "off");
         assert_eq!(state["code_graph_enabled"], false);
+        // Indexing is refused, and starts nothing, while the code graph is off.
+        let index = client
+            .post(format!("{base}/api/codegraph/index"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(index.status(), reqwest::StatusCode::BAD_REQUEST);
         assert_eq!(state["ledger_verified"], true);
     }
 

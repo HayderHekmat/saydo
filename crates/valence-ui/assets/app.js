@@ -361,9 +361,16 @@ function renderAppState(data) {
   }
   const graphBox = document.getElementById("cfg-codegraph");
   graphBox.disabled = !data.code_graph_available;
-  document.getElementById("cfg-codegraph-hint").textContent = data.code_graph_available
-    ? "Uses codebase-memory-mcp installed on this computer. Agents index the folder before the first lookup."
-    : "Install codebase-memory-mcp on this computer to switch this on.";
+  document.getElementById("cfg-codegraph-hint").textContent = !data.code_graph_available
+    ? "Install codebase-memory-mcp on this computer to switch this on."
+    : data.code_graph_status ||
+      "Uses codebase-memory-mcp installed on this computer. The folder is indexed when you switch this on.";
+  document.getElementById("cfg-codegraph-index").hidden = !data.code_graph_enabled;
+  // Indexing runs in the background: look again until it has finished.
+  clearTimeout(state.indexPoll);
+  if ((data.code_graph_status || "").startsWith("Indexing this")) {
+    state.indexPoll = setTimeout(() => refreshState().catch(() => {}), 3000);
+  }
   if (!state.dirtyForms.has("allowlist")) {
     document.getElementById("cfg-allowlist").value = (data.config.exec_allowlist || []).join("\n");
   }
@@ -1442,6 +1449,13 @@ function wireEvents() {
 
   ["cfg-budget", "cfg-api-key"].forEach((id) => on(id, "input", () => state.dirtyForms.add("config")));
   ["cfg-advisor", "cfg-codegraph"].forEach((id) => on(id, "change", () => state.dirtyForms.add("config")));
+  on("cfg-codegraph-index", "click", async () => {
+    try {
+      renderAppState(await post("/api/codegraph/index", {}));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
   on("cfg-allowlist", "input", () => state.dirtyForms.add("allowlist"));
 
   on("config-form", "submit", async (e) => {
