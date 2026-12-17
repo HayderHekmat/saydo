@@ -31,4 +31,22 @@ pub enum ProviderError {
     /// Scripted mock adapter ran out of queued responses.
     #[error("mock adapter exhausted scripted response queue")]
     MockQueueEmpty,
+
+    /// External BYOA CLI subprocess failed or could not be launched.
+    #[error("BYOA CLI `{binary}` failed: {reason}")]
+    CliFailed {
+        /// Binary name or path.
+        binary: String,
+        /// Failure explanation or stderr output.
+        reason: String,
+    },
+
+    /// External BYOA CLI subprocess exceeded its timeout.
+    #[error("BYOA CLI `{binary}` timed out after {timeout_secs}s")]
+    CliTimeout {
+        /// Binary name or path.
+        binary: String,
+        /// Timeout ceiling in seconds.
+        timeout_secs: u64,
+    },
 }

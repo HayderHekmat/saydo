@@ -1,7 +1,7 @@
 use crate::error::UiError;
 use crate::state::{
-    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, PLAN_DECLINED,
-    RunHistoryEntry, RunningTurn, SecretPublicInfo, append_chat_message,
+    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ExecutionBackend,
+    PLAN_DECLINED, RunHistoryEntry, RunningTurn, SecretPublicInfo, append_chat_message,
     build_simulated_agent_adapter, build_simulated_fork_adapter, build_simulated_plan_adapter,
     cell_tools, chat_memory, clean_display_path, clear_chat, compute_prefix_frame, load_agents,
     load_cell_config, load_chat_messages, room_memory, sanitize_identifier, save_agents,
@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use valence_core::{ElementTier, EventKind, EventLedger, LedgerEntry, PriorTurn, TaskSpec};
-use valence_gemini::{GeminiApiMode, ModelAdapter};
+use valence_gemini::{
+    ByoaPreset, DetectedCli, GeminiApiMode, ModelAdapter, detect_available_clis, resolve_binary,
+};
 use valence_orchestrator::{
     AdvisorMode, AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport,
     HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
@@ -370,12 +372,19 @@ struct StateResponse {
     saved_prompt_chars: u64,
     /// Advisor consults recorded in the ledger.
     advisor_consults: usize,
+    /// Local BYOA CLIs discovered on this machine.
+    detected_clis: Vec<DetectedCli>,
+    /// True when the active Cell's configured BYOA preset/binary resolves to an executable.
+    byoa_available: bool,
 }
 
 async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError> {
     let (active_cell, known_cells, api_key_configured, secrets, recent_runs) =
         state.snapshot_runtime().await;
     let config = load_cell_config(&active_cell)?;
+    let detected_clis = detect_available_clis();
+    let byoa_available =
+        resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some();
     let agents = load_agents(&active_cell)?;
     let skills = SkillTool::new(&active_cell).discover()?;
     let active_skills = skills.iter().filter(|s| !s.quarantined).count();
@@ -460,6 +469,8 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         recent_runs,
         saved_prompt_chars,
         advisor_consults,
+        detected_clis,
+        byoa_available,
     })
 }
 
@@ -491,6 +502,10 @@ struct UpdateConfigReq {
     api_key: Option<String>,
     /// Advisor policy; omitted keeps the current one.
     advisor: Option<AdvisorMode>,
+    /// BYOA preset; omitted keeps the current one.
+    byoa_preset: Option<ByoaPreset>,
+    /// Optional BYOA binary override; empty clears it, omitted keeps the current one.
+    byoa_binary: Option<String>,
     /// Turns the code-graph MCP preset on or off; omitted keeps the current state.
     code_graph: Option<bool>,
 }
@@ -521,6 +536,13 @@ async fn post_config(
         .collect();
     if let Some(advisor) = req.advisor {
         config.advisor = advisor;
+    }
+    if let Some(preset) = req.byoa_preset {
+        config.byoa_preset = preset;
+    }
+    if let Some(bin) = req.byoa_binary {
+        let trimmed = bin.trim();
+        config.byoa_binary = (!trimmed.is_empty()).then(|| trimmed.to_owned());
     }
     if let Some(enable) = req.code_graph {
         // Only the built-in preset can be switched from the API; any other server command has
@@ -646,6 +668,8 @@ struct UpsertAgentReq {
     kind: AgentKind,
     #[serde(default)]
     icon: String,
+    #[serde(default)]
+    parent_id: Option<String>,
 }
 
 async fn post_agent(
@@ -670,9 +694,30 @@ async fn post_agent(
     } else {
         sanitize_identifier(&req.icon)?
     };
+    let parent_id = match req
+        .parent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let p = sanitize_identifier(raw)?;
+            if p == id {
+                return Err(UiError::BadRequest(
+                    "an agent cannot be its own parent".to_owned(),
+                ));
+            }
+            Some(p)
+        }
+        None => None,
+    };
 
     let cell = state.active_cell().await;
     let mut agents = load_agents(&cell)?;
+    let existing_created_by = agents
+        .iter()
+        .find(|a| a.id == id)
+        .and_then(|a| a.created_by.clone());
     let profile = AgentProfile {
         id: id.clone(),
         name: clean_name.to_owned(),
@@ -682,6 +727,8 @@ async fn post_agent(
         budget_usd: req.budget_usd.unwrap_or(0.75).max(0.05),
         kind: req.kind,
         icon,
+        parent_id,
+        created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
     };
     // An edit keeps the agent's place in the list.
     match agents.iter_mut().find(|a| a.id == id) {
@@ -757,11 +804,21 @@ async fn post_chat_decline(
     Ok(Json(load_chat_messages(&cell, &channel)?))
 }
 
+fn effective_backend(backend: Option<ExecutionBackend>, simulate: bool) -> ExecutionBackend {
+    backend.unwrap_or(if simulate {
+        ExecutionBackend::Simulate
+    } else {
+        ExecutionBackend::Auto
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatSendReq {
     message: String,
     #[serde(default)]
     simulate: bool,
+    #[serde(default)]
+    backend: Option<ExecutionBackend>,
     #[serde(default)]
     api_mode: GeminiApiMode,
     budget_usd: Option<f64>,
@@ -1093,7 +1150,8 @@ async fn send_to_agent(
         None
     };
 
-    let simulated = req.simulate.then(|| {
+    let backend = effective_backend(req.backend, req.simulate);
+    let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let tier = agent.default_tier.unwrap_or(ElementTier::Hydrogen);
         AnyAdapter::Scripted(if plan {
             build_simulated_plan_adapter(&agent.name, tier, text)
@@ -1101,7 +1159,9 @@ async fn send_to_agent(
             build_simulated_agent_adapter(&agent.name, tier, text)
         })
     });
-    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let adapter = state
+        .resolve_adapter(cell, backend, simulated, req.api_mode)
+        .await?;
     let read_only = plan || agent.kind == AgentKind::Advisor;
     let budget = req.budget_usd.or(Some(agent.budget_usd));
     let mut orch = state
@@ -1234,7 +1294,8 @@ async fn send_to_crew(
     let subtasks = room_tasks(&targets, history, text, plan);
     let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
 
-    let simulated = req.simulate.then(|| {
+    let backend = effective_backend(req.backend, req.simulate);
+    let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let items: Vec<(String, ElementTier, String)> = targets
             .iter()
             .map(|a| {
@@ -1247,7 +1308,9 @@ async fn send_to_crew(
             .collect();
         AnyAdapter::Routed(build_simulated_fork_adapter(&items))
     });
-    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let adapter = state
+        .resolve_adapter(cell, backend, simulated, req.api_mode)
+        .await?;
     let mut orch = state
         .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
         .await?
@@ -1391,6 +1454,8 @@ struct RunReq {
     #[serde(default)]
     simulate: bool,
     #[serde(default)]
+    backend: Option<ExecutionBackend>,
+    #[serde(default)]
     api_mode: GeminiApiMode,
 }
 
@@ -1408,11 +1473,14 @@ async fn post_run(
 
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
-    let simulated = req.simulate.then(|| {
+    let backend = effective_backend(req.backend, req.simulate);
+    let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let tier = req.tier.unwrap_or(ElementTier::Hydrogen);
         AnyAdapter::Scripted(build_simulated_agent_adapter("Coordinator", tier, prompt))
     });
-    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let adapter = state
+        .resolve_adapter(&cell, backend, simulated, req.api_mode)
+        .await?;
     let mut orch = state
         .build_orchestrator(&cell, "coordinator", adapter, req.budget_usd, false)
         .await?;
@@ -1443,6 +1511,8 @@ struct ForkReq {
     #[serde(default)]
     simulate: bool,
     #[serde(default)]
+    backend: Option<ExecutionBackend>,
+    #[serde(default)]
     api_mode: GeminiApiMode,
 }
 
@@ -1470,7 +1540,8 @@ async fn post_fork(
 
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
-    let simulated = req.simulate.then(|| {
+    let backend = effective_backend(req.backend, req.simulate);
+    let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let items: Vec<(String, ElementTier, String)> = clean_prompts
             .iter()
             .enumerate()
@@ -1484,7 +1555,9 @@ async fn post_fork(
             .collect();
         AnyAdapter::Routed(build_simulated_fork_adapter(&items))
     });
-    let adapter = state.adapter(simulated, req.api_mode).await?;
+    let adapter = state
+        .resolve_adapter(&cell, backend, simulated, req.api_mode)
+        .await?;
     let mut orch = state
         .build_orchestrator(&cell, "coordinator", adapter, req.budget_usd, false)
         .await?;
@@ -1785,6 +1858,8 @@ struct HeartbeatTickReq {
     prompt: String,
     #[serde(default)]
     simulate: bool,
+    #[serde(default)]
+    backend: Option<ExecutionBackend>,
 }
 
 async fn post_heartbeat_tick(
@@ -1803,7 +1878,8 @@ async fn post_heartbeat_tick(
 
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
-    let simulated = req.simulate.then(|| {
+    let backend = effective_backend(req.backend, req.simulate);
+    let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         AnyAdapter::Scripted(build_simulated_agent_adapter(
             "Heartbeat",
             ElementTier::Hydrogen,
@@ -1811,7 +1887,7 @@ async fn post_heartbeat_tick(
         ))
     });
     let adapter = state
-        .adapter(simulated, GeminiApiMode::Interactions)
+        .resolve_adapter(&cell, backend, simulated, GeminiApiMode::Interactions)
         .await?;
     let mut orch = state
         .build_orchestrator(&cell, "heartbeat", adapter, Some(0.25), false)
@@ -1866,6 +1942,7 @@ mod tests {
             .unwrap();
         assert!(cell2.join(".valence").join("ledger.jsonl").exists());
         assert_eq!(sel["ledger_verified"], true);
+        assert!(sel["detected_clis"].is_array());
 
         // 3. Config & write-only secret never leak raw values in GET /api/state
         client
@@ -1873,7 +1950,9 @@ mod tests {
             .json(&json!({
                 "default_budget_usd": 1.5,
                 "exec_allowlist": ["cargo test"],
-                "api_key": "secret-gemini-key-123"
+                "api_key": "secret-gemini-key-123",
+                "byoa_preset": "gemini-cli",
+                "byoa_binary": "custom-gemini"
             }))
             .send()
             .await
@@ -1906,6 +1985,9 @@ mod tests {
         assert!(!state_text.contains("secret-gemini-key-123"));
         assert!(!state_text.contains("ghp_super_secret_token"));
         assert!(state_text.contains("gh_pat"));
+        let state_json: serde_json::Value = serde_json::from_str(&state_text).unwrap();
+        assert_eq!(state_json["config"]["byoa_preset"], "gemini-cli");
+        assert_eq!(state_json["config"]["byoa_binary"], "custom-gemini");
 
         // 4. Create custom agent + 1-on-1 chat + #crew parallel @mention chat
         let agents: serde_json::Value = client
@@ -1915,7 +1997,8 @@ mod tests {
                 "role": "Diff checks",
                 "default_tier": "carbon",
                 "system_focus": "Inspect diff safety",
-                "budget_usd": 0.4
+                "budget_usd": 0.4,
+                "parent_id": "coordinator"
             }))
             .send()
             .await
@@ -1928,7 +2011,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["id"] == "reviewer")
+                .any(|a| a["id"] == "reviewer" && a["parent_id"] == "coordinator")
         );
 
         let chat_res: serde_json::Value = client

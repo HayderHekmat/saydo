@@ -4,13 +4,24 @@ const TEAM = "crew";
 const APPROVE_TEXT = "Approved. Carry out the plan.";
 const DECLINED_PREFIX = "Plan declined";
 
+const VALID_REPLY_MODES = new Set(["auto", "byoa", "gemini_api", "simulate"]);
+
+function loadReplyMode() {
+  const saved = localStorage.getItem("valence_reply_mode");
+  if (saved === "live") {
+    localStorage.setItem("valence_reply_mode", "auto");
+    return "auto";
+  }
+  return saved && VALID_REPLY_MODES.has(saved) ? saved : "auto";
+}
+
 const state = {
   app: null,
   activeChannel: TEAM,
   workspaceOpen: false,
   activePanel: "canvas",
   activeSettingsTab: "connection",
-  replyMode: localStorage.getItem("valence_reply_mode") || "auto",
+  replyMode: loadReplyMode(),
   apiEndpoint: localStorage.getItem("valence_api_endpoint") || "interactions",
   viz: null,
   theme: "light",
@@ -225,32 +236,163 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
-// Minimal, safe Markdown: text is escaped first, then fenced code, `code` and **bold** are
-// turned into tags. Everything else stays plain text (the bubble keeps line breaks).
+// Safe, rich Markdown renderer: all text is HTML-escaped first, then fenced code blocks,
+// headings, lists, blockquotes, horizontal rules, inline code, bold, and italic are formatted.
+function formatInlineMarkdown(raw) {
+  return escapeHtml(raw)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+}
+
+function renderMarkdownBlocks(raw) {
+  const lines = String(raw).split("\n");
+  const out = [];
+  let para = [];
+  let listType = null;
+  let listItems = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    out.push(`<p class="md-p">${para.map(formatInlineMarkdown).join("<br>")}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (!listType || !listItems.length) {
+      listType = null;
+      listItems = [];
+      return;
+    }
+    const tag = listType;
+    out.push(`<${tag} class="md-list">${listItems.map((i) => `<li>${formatInlineMarkdown(i)}</li>`).join("")}</${tag}>`);
+    listType = null;
+    listItems = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+      flushPara();
+      flushList();
+      out.push('<hr class="md-hr" />');
+      continue;
+    }
+    const h = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (h) {
+      flushPara();
+      flushList();
+      const lvl = Math.min(3, h[1].length) + 1;
+      out.push(`<h${lvl} class="md-h">${formatInlineMarkdown(h[2])}</h${lvl}>`);
+      continue;
+    }
+    if (trimmed.startsWith("> ")) {
+      flushPara();
+      flushList();
+      out.push(`<blockquote class="md-quote">${formatInlineMarkdown(trimmed.slice(2))}</blockquote>`);
+      continue;
+    }
+    const ul = /^[-*]\s+(.+)$/.exec(trimmed);
+    if (ul) {
+      flushPara();
+      if (listType && listType !== "ul") flushList();
+      listType = "ul";
+      listItems.push(ul[1]);
+      continue;
+    }
+    const ol = /^\d+[.)]\s+(.+)$/.exec(trimmed);
+    if (ol) {
+      flushPara();
+      if (listType && listType !== "ol") flushList();
+      listType = "ol";
+      listItems.push(ol[1]);
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  return out.join("");
+}
+
 function renderText(text) {
-  return String(text)
-    .split(/```\w*\n?([\s\S]*?)```/g)
-    .map((part, i) =>
-      i % 2
-        ? `<pre class="code-block"><code>${escapeHtml(part)}</code></pre>`
-        : escapeHtml(part)
-            .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-    )
-    .join("");
+  const parts = [];
+  const src = String(text);
+  const fence = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match;
+  while ((match = fence.exec(src)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push(renderMarkdownBlocks(src.slice(lastIdx, match.index)));
+    }
+    const lang = match[1] ? escapeHtml(match[1]) : "code";
+    const body = match[2].replace(/\n$/, "");
+    parts.push(
+      `<div class="code-block-wrap">
+        <div class="code-block-head"><span translate="no">${lang}</span><button type="button" class="link-btn code-copy-btn" data-copy-code>Copy</button></div>
+        <pre class="code-block"><code>${escapeHtml(body)}</code></pre>
+      </div>`
+    );
+    lastIdx = fence.lastIndex;
+  }
+  if (lastIdx < src.length) {
+    parts.push(renderMarkdownBlocks(src.slice(lastIdx)));
+  }
+  return parts.join("") || `<p class="md-p"></p>`;
+}
+
+function activeByoaLabel() {
+  return (state.app && state.app.config && state.app.config.byoa_preset) || "agy";
+}
+
+function hasByoaReady() {
+  return Boolean(state.app && state.app.byoa_available);
+}
+
+function resolvedBackend() {
+  const hasKey = Boolean(state.app && state.app.api_key_configured);
+  const hasByoa = hasByoaReady();
+  if (state.replyMode === "simulate") return "simulate";
+  if (state.replyMode === "byoa") return "byoa";
+  if (state.replyMode === "gemini_api") return "gemini_api";
+  if (hasKey) return "gemini_api";
+  if (hasByoa) return "byoa";
+  return "simulate";
 }
 
 function shouldSimulate() {
-  if (state.replyMode === "simulate") return true;
-  if (state.replyMode === "live") return false;
-  return !(state.app && state.app.api_key_configured);
+  return resolvedBackend() === "simulate";
 }
 
 function updateModeIndicators() {
   const hasKey = Boolean(state.app && state.app.api_key_configured);
-  document.getElementById("composer-mode-label").textContent = shouldSimulate() ? "Demo mode" : "Live";
-  document.getElementById("stat-api-key").textContent = hasKey ? "Connected" : "Demo mode";
-  document.getElementById("setup-banner").classList.toggle("is-hidden", hasKey);
+  const hasByoa = hasByoaReady();
+  const backend = resolvedBackend();
+  let modeText = "Demo mode";
+  if (backend === "byoa") {
+    modeText = `BYOA (${activeByoaLabel()})`;
+  } else if (backend === "gemini_api") {
+    modeText = hasKey ? "Live API" : "API key needed";
+  }
+  const dot = document.getElementById("composer-mode-dot");
+  dot.className = "mode-dot";
+  if (backend === "byoa" || (backend === "gemini_api" && hasKey)) {
+    dot.classList.add("is-live");
+  } else if (backend === "gemini_api" && !hasKey) {
+    dot.classList.add("is-warn");
+  }
+  document.getElementById("composer-mode-label").textContent = modeText;
+  document.getElementById("stat-api-key").textContent = hasKey
+    ? "API Connected"
+    : hasByoa
+      ? `BYOA (${activeByoaLabel()})`
+      : "Demo mode";
+  document.getElementById("setup-banner").classList.toggle("is-hidden", hasKey || hasByoa);
 }
 
 function syncUrl(push = false) {
@@ -309,7 +451,9 @@ function setWorkspaceDrawer(open, panel = state.activePanel, { pushHistory = tru
 
 async function refreshActiveWorkspacePanel() {
   if (!state.workspaceOpen) return;
-  if (state.activePanel === "canvas") {
+  if (state.activePanel === "agents") {
+    renderAgentsHierarchy();
+  } else if (state.activePanel === "canvas") {
     await loadCanvas();
   } else if (state.activePanel === "map") {
     await loadViz();
@@ -384,8 +528,15 @@ function renderAppState(data) {
   if (!state.dirtyForms.has("config")) {
     document.getElementById("cfg-budget").value = data.config.default_budget_usd;
     document.getElementById("cfg-advisor").value = data.config.advisor || "auto";
+    document.getElementById("cfg-byoa-preset").value = data.config.byoa_preset || "agy";
+    document.getElementById("cfg-byoa-bin").value = data.config.byoa_binary || "";
     document.getElementById("cfg-codegraph").checked = Boolean(data.code_graph_enabled);
   }
+  document.getElementById("cfg-clear-api-key").hidden = !data.api_key_configured;
+  const detected = (data.detected_clis || []).filter((c) => c.available);
+  document.getElementById("byoa-detect-status").textContent = detected.length
+    ? `Detected local CLIs: ${detected.map((c) => `${c.binary} (${c.resolved_path || "PATH"})`).join(", ")}`
+    : "No local agent CLI found on PATH. Install agy, gemini, claude, or codex, or set a custom binary path.";
   const graphBox = document.getElementById("cfg-codegraph");
   graphBox.disabled = !data.code_graph_available;
   document.getElementById("cfg-codegraph-hint").textContent = !data.code_graph_available
@@ -409,11 +560,18 @@ function renderAppState(data) {
   document.getElementById("viz-advisor").textContent = fmtInt.format(data.advisor_consults || 0);
 
   renderSecretsTable(data.secrets || []);
+  const allAgents = agents();
+  const subCount = allAgents.filter((a) => Boolean(a.parent_id)).length;
+  const topCount = allAgents.length - subCount;
+  document.getElementById("stat-agents").textContent = subCount ? `${topCount} · ${subCount} sub` : String(topCount);
   if (state.activeChannel !== TEAM && !agentById(state.activeChannel)) {
     state.activeChannel = TEAM;
   }
   renderChannels();
   updateChannelHeader();
+  if (state.workspaceOpen && state.activePanel === "agents") {
+    renderAgentsHierarchy();
+  }
 }
 
 // Turns started in another tab, or before a reload, show as working here too. While one
@@ -454,11 +612,11 @@ function renderChannels() {
   // A chat with messages shows its last one; the role stays in the tooltip and the top bar.
   const previews = state.app?.previews || {};
   const filter = document.getElementById("channel-filter").value.trim().toLowerCase();
-  const row = (id, avatar, name, sub, badge) =>
+  const row = (id, avatar, name, sub, badge, isSub = false) =>
     filter && !`${name} ${sub} ${previews[id] || ""}`.toLowerCase().includes(filter)
       ? ""
       : `
-    <button type="button" class="channel-btn ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(sub)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
+    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(sub)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
       <span class="channel-copy">
         <span class="channel-name" translate="no">${escapeHtml(name)}</span>
@@ -467,19 +625,44 @@ function renderChannels() {
       ${badge}
     </button>`;
 
-  list.innerHTML =
-    row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", status(TEAM)) +
-      agents()
-        .map((a) =>
-          row(
-            a.id,
-            avatarHtml(a),
-            a.name,
-            a.role,
-            status(a.id) || (a.kind === "advisor" ? `<span class="badge badge-advisor">Advisor</span>` : "")
-          )
-        )
-        .join("") || `<p class="muted-line roster-empty">No chat matches.</p>`;
+  const allAgents = agents();
+  const topAgents = allAgents.filter((a) => !a.parent_id);
+  const topIds = new Set(topAgents.map((a) => a.id));
+  const childrenByParent = new Map();
+  const orphanSubs = [];
+  for (const a of allAgents) {
+    if (!a.parent_id) continue;
+    if (topIds.has(a.parent_id)) {
+      const bucket = childrenByParent.get(a.parent_id) || [];
+      bucket.push(a);
+      childrenByParent.set(a.parent_id, bucket);
+    } else {
+      orphanSubs.push(a);
+    }
+  }
+
+  const agentRowHtml = (a, isSub) => {
+    const roleBadges = [];
+    if (status(a.id)) {
+      roleBadges.push(status(a.id));
+    } else {
+      if (isSub) roleBadges.push(`<span class="badge badge-sub">Sub</span>`);
+      else if (a.kind === "advisor") roleBadges.push(`<span class="badge badge-advisor">Advisor</span>`);
+    }
+    return row(a.id, avatarHtml(a, isSub ? "avatar-sm" : ""), a.name, a.role, roleBadges.join(""), isSub);
+  };
+
+  let html = row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", status(TEAM));
+  for (const parent of topAgents) {
+    html += agentRowHtml(parent, false);
+    for (const child of childrenByParent.get(parent.id) || []) {
+      html += agentRowHtml(child, true);
+    }
+  }
+  if (orphanSubs.length) {
+    html += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
+  }
+  list.innerHTML = html || `<p class="muted-line roster-empty">No chat matches.</p>`;
 
   list.querySelectorAll("[data-channel]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -488,6 +671,113 @@ function renderChannels() {
     });
   });
   renderActivity();
+}
+
+function tierBadgeLabel(tier) {
+  if (tier === "hydrogen") return "Hydrogen";
+  if (tier === "carbon") return "Carbon";
+  if (tier === "neon") return "Neon";
+  return "Auto tier";
+}
+
+function renderAgentsHierarchy() {
+  const all = agents();
+  const subs = all.filter((a) => Boolean(a.parent_id));
+  const tops = all.filter((a) => !a.parent_id);
+  const advisors = all.filter((a) => a.kind === "advisor");
+
+  document.getElementById("agents-kpi-team").textContent = fmtInt.format(tops.length);
+  document.getElementById("agents-kpi-subs").textContent = fmtInt.format(subs.length);
+  document.getElementById("agents-kpi-advisors").textContent = fmtInt.format(advisors.length);
+
+  document.getElementById("agents-hint").textContent = subs.length
+    ? "Click + Sub-agent on any Team agent, or ask Coordinator in chat to create or manage agents."
+    : "No sub-agents yet. Click + Sub-agent on a card below, or ask Coordinator in chat to add one.";
+
+  const host = document.getElementById("agents-hierarchy");
+  if (!all.length) {
+    host.innerHTML = `<p class="muted-line">No agents in this folder yet.</p>`;
+    return;
+  }
+
+  const topIds = new Set(tops.map((a) => a.id));
+  const childrenMap = new Map();
+  const orphanSubs = [];
+  for (const sub of subs) {
+    if (topIds.has(sub.parent_id)) {
+      const bucket = childrenMap.get(sub.parent_id) || [];
+      bucket.push(sub);
+      childrenMap.set(sub.parent_id, bucket);
+    } else {
+      orphanSubs.push(sub);
+    }
+  }
+
+  const renderCard = (agent, isSub) => {
+    const busy = state.busy.has(agent.id);
+    const kindPill =
+      agent.kind === "advisor"
+        ? `<span class="badge badge-advisor">Advisor · read-only</span>`
+        : `<span class="badge badge-tier">${escapeHtml(kindLabel(agent))}</span>`;
+    const meta = [tierBadgeLabel(agent.default_tier), formatUsd(agent.budget_usd)];
+    if (agent.created_by && agent.created_by !== "operator") {
+      meta.push(`by ${agent.created_by}`);
+    }
+    return `
+      <div class="${isSub ? "subagent-card" : "agent-card"}">
+        <div class="agent-card-head">
+          ${avatarHtml(agent, isSub ? "avatar-sm" : "")}
+          <div class="agent-card-title">
+            <div class="agent-card-name-row">
+              <strong translate="no">${escapeHtml(agent.name)}</strong>
+              ${busy ? `<span class="busy-dot" title="Working"></span>` : ""}
+              ${isSub ? `<span class="badge badge-sub">Sub-agent</span>` : ""}
+              ${kindPill}
+            </div>
+            <p class="agent-card-role">${escapeHtml(agent.role)}</p>
+          </div>
+        </div>
+        <p class="agent-card-focus">${escapeHtml(agent.system_focus)}</p>
+        <div class="agent-card-foot">
+          <span class="agent-card-meta">${escapeHtml(meta.join(" · "))}</span>
+          <div class="agent-card-actions">
+            <button type="button" class="link-btn" data-agent-chat="${escapeHtml(agent.id)}">Chat</button>
+            ${isSub ? "" : `<button type="button" class="link-btn" data-add-subagent="${escapeHtml(agent.id)}">+ Sub-agent</button>`}
+            <button type="button" class="link-btn" data-edit-agent="${escapeHtml(agent.id)}">Edit</button>
+          </div>
+        </div>
+      </div>`;
+  };
+
+  let out = tops
+    .map((parent) => {
+      const children = childrenMap.get(parent.id) || [];
+      const branch = children.length
+        ? `<div class="subagent-branch">${children.map((c) => renderCard(c, true)).join("")}</div>`
+        : "";
+      return `<div class="agent-group">${renderCard(parent, false)}${branch}</div>`;
+    })
+    .join("");
+
+  if (orphanSubs.length) {
+    out += `<div class="agent-group"><h3>Unlinked sub-agents</h3><div class="subagent-branch">${orphanSubs
+      .map((c) => renderCard(c, true))
+      .join("")}</div></div>`;
+  }
+  host.innerHTML = out;
+
+  host.querySelectorAll("[data-agent-chat]").forEach((btn) => {
+    btn.addEventListener("click", () => selectChannel(btn.dataset.agentChat));
+  });
+  host.querySelectorAll("[data-add-subagent]").forEach((btn) => {
+    btn.addEventListener("click", () => openAgentDialog(null, btn.dataset.addSubagent));
+  });
+  host.querySelectorAll("[data-edit-agent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = agentById(btn.dataset.editAgent);
+      if (target) openAgentDialog(target);
+    });
+  });
 }
 
 // Room activity: who is working, which plans wait for the person, who is idle.
@@ -724,6 +1014,11 @@ function receiptHtml(m, plan) {
     if (r.kind === "command") {
       return `<li class="receipt-change"><strong>Ran ${escapeHtml(r.command)}</strong> · exit ${escapeHtml(String(r.exit_code))}${escapeHtml(entry)}</li>`;
     }
+    if (r.kind === "agent") {
+      const verb = r.action === "create" ? "Created" : r.action === "update" ? "Updated" : "Removed";
+      const scope = r.parent_id ? `sub-agent under ${r.parent_id}` : "Team agent";
+      return `<li class="receipt-change"><strong>${verb} ${escapeHtml(r.name || r.id)}</strong> (${escapeHtml(r.agent_kind || "agent")} · ${escapeHtml(scope)})${escapeHtml(entry)}</li>`;
+    }
     return "";
   });
   if (typeof m.cache_hit_ratio === "number") {
@@ -791,14 +1086,24 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
       </div>`;
   }
 
+  const senderProfile = agentByName(m.sender_name);
+  const roleBadges = [];
+  if (senderProfile?.parent_id) {
+    roleBadges.push(`<span class="badge badge-sub">Sub-agent</span>`);
+  }
+  if (senderProfile?.kind === "advisor") {
+    roleBadges.push(`<span class="badge badge-advisor">Advisor</span>`);
+  }
+  if (badge) roleBadges.push(badge);
+
   return `
     <div class="msg-row is-agent ${m.mode ? `is-${escapeHtml(m.mode)}` : ""}">
-      ${avatarHtml(agentByName(m.sender_name))}
+      ${avatarHtml(senderProfile)}
       <div class="msg-main">
         <div class="msg-head">
           <span class="msg-sender" translate="no">${escapeHtml(m.sender_name)}</span>
           <span>${time}</span>
-          ${badge}
+          ${roleBadges.join("")}
           <span class="msg-tools">${copy}</span>
         </div>
         <div class="msg-bubble">
@@ -1036,9 +1341,11 @@ async function sendMessage(text, { plan = false, review = false } = {}) {
   document.getElementById("chat-live").textContent = `${who} is working`;
 
   try {
+    const backend = resolvedBackend();
     const sent = await post(`/api/chats/${encodeURIComponent(channel)}/send`, {
       message: text,
-      simulate: shouldSimulate(),
+      simulate: backend === "simulate",
+      backend,
       api_mode: state.apiEndpoint,
       mode: plan ? "plan" : "",
       review,
@@ -1428,13 +1735,29 @@ function renderSecretsTable(secrets) {
 }
 
 // One dialog creates and edits agents. `agent` is null for a new one.
-function openAgentDialog(agent = null) {
+function openAgentDialog(agent = null, defaultParentId = null) {
   state.editingAgentId = agent ? agent.id : null;
   const form = document.getElementById("agent-form");
   form.reset();
   setFieldError("agent-error", "");
-  document.getElementById("agent-dialog-title").textContent = agent ? `Edit ${agent.name}` : "New agent";
+  document.getElementById("agent-dialog-title").textContent = agent
+    ? `Edit ${agent.name}`
+    : defaultParentId
+      ? "New sub-agent"
+      : "New agent";
   document.getElementById("agent-delete-btn").hidden = !agent;
+
+  const parentSel = document.getElementById("agent-parent-input");
+  const candidates = agents().filter((a) => !agent || a.id !== agent.id);
+  parentSel.innerHTML =
+    `<option value="">None (top-level Team agent)</option>` +
+    candidates
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${escapeHtml(kindLabel(a))})</option>`
+      )
+      .join("");
+  parentSel.value = agent ? agent.parent_id || "" : defaultParentId || "";
 
   const chosenIcon = agent ? agentIconKey(agent) : "bot";
   document.getElementById("agent-icon-picker").innerHTML = AGENT_ICONS.map(
@@ -1488,6 +1811,7 @@ async function saveAgent() {
         budget_usd: budget,
         kind: form.elements.agent_kind.value,
         icon: form.elements.agent_icon.value,
+        parent_id: document.getElementById("agent-parent-input").value || null,
       });
       document.getElementById("agent-dialog").close();
       await refreshState();
@@ -1507,6 +1831,7 @@ function buildCommandItems() {
       run: () => selectChannel(a.id),
     })),
     { label: "New agent", hint: "Team", run: () => openAgentDialog() },
+    { label: "Agents and sub-agents", hint: "Side panel", run: () => setWorkspaceDrawer(true, "agents") },
     { label: "Shared notes", hint: "Side panel", run: () => setWorkspaceDrawer(true, "canvas") },
     { label: "Activity map and costs", hint: "Side panel", run: () => setWorkspaceDrawer(true, "map") },
     { label: "Activity log", hint: "Side panel", run: () => setWorkspaceDrawer(true, "activity") },
@@ -1649,6 +1974,11 @@ function wireEvents() {
 
   on("workspace-toggle-btn", "click", () => setWorkspaceDrawer(!state.workspaceOpen, state.activePanel));
   on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
+  on("open-agents-btn", "click", () => {
+    setMobileSidebar(false);
+    setWorkspaceDrawer(true, "agents");
+  });
+  on("panel-new-agent-btn", "click", () => openAgentDialog());
   on("open-map-btn", "click", () => {
     setMobileSidebar(false);
     setWorkspaceDrawer(true, "map");
@@ -1793,6 +2123,18 @@ function wireEvents() {
   }, 1000);
 
   on("chat-messages", "click", async (ev) => {
+    const codeCopy = ev.target.closest("[data-copy-code]");
+    if (codeCopy) {
+      const code = codeCopy.closest(".code-block-wrap")?.querySelector("code")?.textContent || "";
+      try {
+        await navigator.clipboard.writeText(code);
+        codeCopy.textContent = "Copied";
+        setTimeout(() => (codeCopy.textContent = "Copy"), 1500);
+      } catch {
+        showToast("Copying needs a secure page: localhost or HTTPS.", true);
+      }
+      return;
+    }
     const stopBtn = ev.target.closest("[data-stop-turn]");
     if (stopBtn) return stopTurn(stopBtn.closest("[data-pending]").dataset.pending, stopBtn);
     const copyBtn = ev.target.closest("[data-copy-msg]");
@@ -1919,8 +2261,28 @@ function wireEvents() {
     localStorage.setItem("valence_api_endpoint", state.apiEndpoint);
   });
 
-  ["cfg-budget", "cfg-api-key"].forEach((id) => on(id, "input", () => state.dirtyForms.add("config")));
-  ["cfg-advisor", "cfg-codegraph"].forEach((id) => on(id, "change", () => state.dirtyForms.add("config")));
+  ["cfg-budget", "cfg-api-key", "cfg-byoa-bin"].forEach((id) =>
+    on(id, "input", () => state.dirtyForms.add("config"))
+  );
+  ["cfg-advisor", "cfg-byoa-preset", "cfg-codegraph"].forEach((id) =>
+    on(id, "change", () => state.dirtyForms.add("config"))
+  );
+  on("cfg-clear-api-key", "click", async (e) => {
+    try {
+      await withBusyButton(e.currentTarget, "Clearing…", async () => {
+        const data = await post("/api/config", {
+          default_budget_usd: state.app.config.default_budget_usd,
+          exec_allowlist: state.app.config.exec_allowlist || [],
+          api_key: "",
+        });
+        document.getElementById("cfg-api-key").value = "";
+        renderAppState(data);
+        showToast("API key cleared");
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
   on("cfg-codegraph-index", "click", async () => {
     try {
       renderAppState(await post("/api/codegraph/index", {}));
@@ -1948,6 +2310,8 @@ function wireEvents() {
           exec_allowlist: state.app.config.exec_allowlist || [],
           api_key: rawKey ? rawKey : null,
           advisor: document.getElementById("cfg-advisor").value,
+          byoa_preset: document.getElementById("cfg-byoa-preset").value,
+          byoa_binary: document.getElementById("cfg-byoa-bin").value.trim(),
           code_graph: graphBox.disabled ? null : graphBox.checked,
         });
         document.getElementById("cfg-api-key").value = "";

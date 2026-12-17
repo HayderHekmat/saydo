@@ -43,6 +43,10 @@
           <span class="foot-label">Folder</span>
           <span class="foot-meta" id="stat-folder" translate="no">…</span>
         </button>
+        <button type="button" class="foot-link" id="open-agents-btn" title="Inspect Team agents and nested sub-agents">
+          <span class="foot-label">Agents &amp; sub-agents</span>
+          <span class="foot-meta" id="stat-agents">0</span>
+        </button>
         <button type="button" class="foot-link" id="open-map-btn">
           <span class="foot-label">Activity map</span>
           <span class="foot-meta" id="stat-ledger">0 events</span>
@@ -76,8 +80,8 @@
       </header>
 
       <div class="setup-bar is-hidden" id="setup-banner">
-        <p class="setup-text">Demo mode: replies are simulated until you add a <span translate="no">Gemini</span> API key.</p>
-        <button type="button" class="btn btn-secondary" id="setup-connect-btn">Add API key</button>
+        <p class="setup-text">Demo mode: replies are simulated until you add a <span translate="no">Gemini</span> API key or connect a local BYOA CLI.</p>
+        <button type="button" class="btn btn-secondary" id="setup-connect-btn">Connect</button>
       </div>
 
       <details class="activity-bar" id="room-activity">
@@ -120,6 +124,7 @@
               <input type="file" id="attach-input" multiple hidden />
             </div>
             <button type="button" class="mode-link" id="composer-mode-btn" title="Change in Settings">
+              <span class="mode-dot" id="composer-mode-dot" aria-hidden="true"></span>
               <span id="composer-mode-label">Demo mode</span>
             </button>
             <button type="submit" class="btn btn-primary" id="chat-send-btn">Send</button>
@@ -128,10 +133,11 @@
       </footer>
     </div>
 
-    <!-- Right side panel: Notes | Map | Activity -->
+    <!-- Right side panel: Agents | Notes | Map | Activity -->
     <aside class="workspace-drawer" id="workspace-drawer" aria-label="Side panel" hidden>
       <div class="drawer-head">
         <div class="segmented" role="tablist" aria-label="Side panel sections">
+          <button type="button" class="seg-btn" role="tab" id="tab-agents" aria-selected="false" aria-controls="panel-agents" data-panel="agents">Agents</button>
           <button type="button" class="seg-btn is-active" role="tab" id="tab-canvas" aria-selected="true" aria-controls="panel-canvas" data-panel="canvas">Notes</button>
           <button type="button" class="seg-btn" role="tab" id="tab-map" aria-selected="false" aria-controls="panel-map" data-panel="map">Map</button>
           <button type="button" class="seg-btn" role="tab" id="tab-activity" aria-selected="false" aria-controls="panel-activity" data-panel="activity">Activity</button>
@@ -140,6 +146,29 @@
       </div>
 
       <div class="drawer-body">
+        <section class="drawer-panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents">
+          <div class="panel-bar">
+            <h2>Team &amp; sub-agents</h2>
+            <button type="button" class="btn btn-secondary" id="panel-new-agent-btn">+ Agent</button>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi-item">
+              <span class="kpi-label">Team</span>
+              <span class="kpi-value" id="agents-kpi-team">0</span>
+            </div>
+            <div class="kpi-item">
+              <span class="kpi-label">Sub-agents</span>
+              <span class="kpi-value ok-text" id="agents-kpi-subs">0</span>
+            </div>
+            <div class="kpi-item">
+              <span class="kpi-label">Advisors</span>
+              <span class="kpi-value" id="agents-kpi-advisors">0</span>
+            </div>
+          </div>
+          <p class="muted-line" id="agents-hint"></p>
+          <div class="agents-hierarchy" id="agents-hierarchy"></div>
+        </section>
+
         <section class="drawer-panel is-active" id="panel-canvas" role="tabpanel" aria-labelledby="tab-canvas">
           <div class="panel-bar">
             <h2>Shared notes</h2>
@@ -302,14 +331,16 @@
           <div>
             <label class="field-label" for="cfg-api-key"><span translate="no">Gemini</span> API key (kept in memory only, never written to disk)</label>
             <input class="input" id="cfg-api-key" name="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="Leave blank to keep the current key" />
+            <button type="button" class="btn-ghost" id="cfg-clear-api-key" hidden>Clear saved API key</button>
           </div>
           <div class="form-row">
             <div>
               <label class="field-label" for="cfg-mode">Replies</label>
               <select class="input" id="cfg-mode" name="reply_mode">
-                <option value="auto">Live when a key is set, else demo</option>
+                <option value="auto">Auto (API key, then BYOA CLI, else demo)</option>
+                <option value="byoa">BYOA CLI (local subscription)</option>
+                <option value="gemini_api">Always Gemini API key</option>
                 <option value="simulate">Always demo (offline)</option>
-                <option value="live">Always live</option>
               </select>
             </div>
             <div>
@@ -317,6 +348,23 @@
               <input class="input" id="cfg-budget" name="default_budget_usd" type="number" inputmode="decimal" step="0.05" min="0.05" value="1.00" autocomplete="off" />
             </div>
           </div>
+          <div class="form-row">
+            <div>
+              <label class="field-label" for="cfg-byoa-preset">BYOA local CLI</label>
+              <select class="input" id="cfg-byoa-preset" name="byoa_preset">
+                <option value="agy">Antigravity (agy) — Google AI Pro</option>
+                <option value="gemini-cli">Gemini CLI (gemini)</option>
+                <option value="claude-code">Claude Code (claude)</option>
+                <option value="codex-cli">Codex CLI (codex)</option>
+                <option value="custom">Custom CLI binary</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="cfg-byoa-bin">Custom binary path (optional)</label>
+              <input class="input" id="cfg-byoa-bin" name="byoa_binary" type="text" autocomplete="off" spellcheck="false" placeholder="Leave blank to use PATH" />
+            </div>
+          </div>
+          <p class="muted-line" id="byoa-detect-status" role="status"></p>
           <div class="form-row">
             <div>
               <label class="field-label" for="cfg-advisor">Advisor (a stronger model for second opinions)</label>
@@ -516,6 +564,12 @@
           <label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
           <input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
         </div>
+      </div>
+      <div>
+        <label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
+        <select class="input" id="agent-parent-input" name="agent_parent">
+          <option value="">None (top-level Team agent)</option>
+        </select>
       </div>
       <fieldset class="choice-set">
         <legend class="field-label">Icon</legend>

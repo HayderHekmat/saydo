@@ -24,11 +24,11 @@ Valence is a local program with a browser UI. It is not a hosted service, and it
 - **Safe defaults.** Agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up remote access.
 - **You stay in control while it runs.** **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run.
 - **Small and inspectable.** One Rust binary with the UI inside it. No Node, no Docker, no database, no unsafe code (`#![forbid(unsafe_code)]`).
-- **Try it without an account.** Without an API key the UI runs in demo mode with scripted replies, so you can click through every screen offline.
+- **Try it without an account, or use your local subscription CLI.** Without an API key or local CLI the UI runs in demo mode with scripted replies. If you have Antigravity (`agy`), `gemini`, `claude`, or `codex` installed locally (e.g., on a Google AI Pro plan), Valence auto-detects it as a Bring-Your-Own-Agent (BYOA) CLI backend.
 
 ### When it is not the right choice
 
-- You need a model other than Gemini. Valence talks to the Gemini API only.
+- You need direct cloud APIs for providers other than Gemini without going through a local BYOA CLI. Valence talks directly to Gemini 4 APIs, or invokes a local BYOA CLI (`agy`, `gemini`, `claude`, `codex`, or custom).
 - You want a desktop or mobile app with an installer. Valence runs in the browser and is built from source.
 - You want ready-made connections to mail, calendars or chat tools. Valence has files, commands and MCP servers that you list in a config file.
 - Several people need their own accounts. Remote access is one shared token.
@@ -40,7 +40,7 @@ The limits are listed in full under [Known limits](#known-limits).
 You need:
 
 - **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
-- A **Gemini API key** for real answers. Demo mode works without one.
+- A **Gemini API key** *or* a local BYOA agent CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`) for live answers. Demo mode works without either.
 - Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
 
 Valence is developed and tested on Windows 11. Linux and macOS are untested.
@@ -73,7 +73,7 @@ The program is then at `target\release\valence-cli.exe`. There is nothing else t
 
    *The receipt in this picture shows sample data. The demo agent writes no file.*
 
-4. **Add your Gemini API key** under **Settings**, General. The key stays in memory and is never written to disk, so you enter it again after a restart. Setting `GEMINI_API_KEY` before you start Valence does the same.
+4. **Connect live execution** under **Settings**, General: either paste a Gemini API key (kept in memory only, or set `GEMINI_API_KEY` before starting Valence), or pick **BYOA CLI (local subscription)** if `agy`, `gemini`, `claude`, or `codex` is installed on your machine. In **Auto** mode, Valence uses your API key if set, else your configured local BYOA CLI (such as `agy` on Google AI Pro), else Demo mode.
 
 5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
 
@@ -137,8 +137,9 @@ Open `http://box.example:8787/?token=...` once, or type the token into the login
 ## Command line
 
 ```powershell
-# One task, with automatic model choice (add --simulate to run offline)
+# One task, with automatic model choice (add --simulate to run offline, or --byoa agy for local BYOA CLI)
 cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --simulate
+cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --byoa agy --tier hydrogen
 
 # Several workers in parallel on one shared prompt prefix
 cargo run -p valence-cli -- fork "Analyse module A" "Analyse module B" --dir ./demo-cell --simulate
@@ -198,7 +199,7 @@ Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each 
 crates/
 ├── valence-core/          # tiers, budgets, the hash-chained ledger
 ├── valence-sentinel/      # permissions, path jail, secret vault, output scrubbing
-├── valence-gemini/        # stable prompt prefix, Gemini adapter, scripted mock adapter
+├── valence-gemini/        # stable prompt prefix, Gemini API & BYOA CLI adapters, scripted mock adapter
 ├── valence-tools/         # fs, shell, memory, skill, mcp tools; skill templates
 ├── valence-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
 ├── valence-ui/            # axum server and the embedded web UI

@@ -11,7 +11,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 use valence_core::{BudgetLimit, ElementTier, EventKind, EventLedger, TaskSpec, TokenUsage};
 use valence_gemini::{
-    Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelResponse, ToolCall,
+    ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter,
+    ModelAdapter, ModelResponse, ToolCall, resolve_binary,
 };
 use valence_orchestrator::{
     CronExpr, HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorConfig,
@@ -73,6 +74,12 @@ enum Commands {
         /// Gemini 4 API endpoint mode.
         #[arg(long, value_enum, default_value_t = ApiArg::Interactions)]
         api: ApiArg,
+        /// Route through a local BYOA agent CLI (e.g., `agy` for Google AI Pro) instead of API key.
+        #[arg(long, value_enum)]
+        byoa: Option<ByoaArg>,
+        /// Custom BYOA CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
+        #[arg(long)]
+        byoa_bin: Option<String>,
     },
     /// Fork parallel Hydrogen workers sharing an identical pinned prefix fingerprint.
     Fork {
@@ -91,6 +98,12 @@ enum Commands {
         /// Gemini 4 API endpoint mode.
         #[arg(long, value_enum, default_value_t = ApiArg::Interactions)]
         api: ApiArg,
+        /// Route through a local BYOA agent CLI (e.g., `agy` for Google AI Pro) instead of API key.
+        #[arg(long, value_enum)]
+        byoa: Option<ByoaArg>,
+        /// Custom BYOA CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
+        #[arg(long)]
+        byoa_bin: Option<String>,
     },
     /// Inspect, verify, or export the SHA-256 hash-chained EventLedger.
     Ledger {
@@ -201,6 +214,27 @@ impl From<ApiArg> for GeminiApiMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ByoaArg {
+    Agy,
+    GeminiCli,
+    ClaudeCode,
+    CodexCli,
+    Custom,
+}
+
+impl From<ByoaArg> for ByoaPreset {
+    fn from(value: ByoaArg) -> Self {
+        match value {
+            ByoaArg::Agy => Self::Agy,
+            ByoaArg::GeminiCli => Self::GeminiCli,
+            ByoaArg::ClaudeCode => Self::ClaudeCode,
+            ByoaArg::CodexCli => Self::CodexCli,
+            ByoaArg::Custom => Self::Custom,
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -227,14 +261,41 @@ async fn main() -> Result<()> {
             budget_usd,
             simulate,
             api,
-        }) => cmd_run(&dir, &prompt, tier, budget_usd, simulate, api.into()).await,
+            byoa,
+            byoa_bin,
+        }) => {
+            cmd_run(
+                &dir,
+                &prompt,
+                tier,
+                budget_usd,
+                simulate,
+                api.into(),
+                byoa.map(Into::into),
+                byoa_bin,
+            )
+            .await
+        }
         Some(Commands::Fork {
             prompts,
             dir,
             budget_usd,
             simulate,
             api,
-        }) => cmd_fork(&dir, prompts, budget_usd, simulate, api.into()).await,
+            byoa,
+            byoa_bin,
+        }) => {
+            cmd_fork(
+                &dir,
+                prompts,
+                budget_usd,
+                simulate,
+                api.into(),
+                byoa.map(Into::into),
+                byoa_bin,
+            )
+            .await
+        }
         Some(Commands::Ledger { action }) => cmd_ledger(action),
         Some(Commands::Dream { dir }) => cmd_dream(&dir),
         Some(Commands::Heartbeat {
@@ -311,6 +372,14 @@ fn cmd_template(slug: Option<&str>, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn build_byoa_adapter(dir: &Path, preset: ByoaPreset, byoa_bin: Option<String>) -> ByoaCliAdapter {
+    let mut cfg = ByoaConfig::new(preset);
+    cfg.binary_override = byoa_bin;
+    cfg.working_dir = Some(dir.to_path_buf());
+    ByoaCliAdapter::new(cfg)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     dir: &Path,
     prompt: &str,
@@ -318,6 +387,8 @@ async fn cmd_run(
     budget_usd: Option<f64>,
     simulate: bool,
     api_mode: GeminiApiMode,
+    byoa: Option<ByoaPreset>,
+    byoa_bin: Option<String>,
 ) -> Result<()> {
     let mut task = TaskSpec::new(format!("task-{}", Uuid::new_v4()), prompt);
     task.initial_tier = tier.to_option();
@@ -330,11 +401,35 @@ async fn cmd_run(
         return Ok(());
     }
 
-    let adapter = Arc::new(Gemini4Adapter::from_env(api_mode)?);
-    let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
-    let outcome = orch.run_task(&task).await?;
-    print_outcome(&outcome, false);
-    Ok(())
+    if let Some(preset) = byoa.or_else(|| byoa_bin.as_ref().map(|_| ByoaPreset::Custom)) {
+        let adapter = Arc::new(build_byoa_adapter(dir, preset, byoa_bin));
+        let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+        let outcome = orch.run_task(&task).await?;
+        print_outcome(&outcome, false);
+        return Ok(());
+    }
+
+    match Gemini4Adapter::from_env(api_mode) {
+        Ok(live) => {
+            let adapter = Arc::new(live);
+            let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+            let outcome = orch.run_task(&task).await?;
+            print_outcome(&outcome, false);
+            Ok(())
+        }
+        Err(api_err) => {
+            let cfg = valence_ui::load_cell_config(dir).unwrap_or_default();
+            if resolve_binary(cfg.byoa_preset, cfg.byoa_binary.as_deref()).is_some() {
+                let adapter = Arc::new(build_byoa_adapter(dir, cfg.byoa_preset, cfg.byoa_binary));
+                let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+                let outcome = orch.run_task(&task).await?;
+                print_outcome(&outcome, false);
+                Ok(())
+            } else {
+                Err(api_err.into())
+            }
+        }
+    }
 }
 
 async fn cmd_fork(
@@ -343,6 +438,8 @@ async fn cmd_fork(
     budget_usd: Option<f64>,
     simulate: bool,
     api_mode: GeminiApiMode,
+    byoa: Option<ByoaPreset>,
+    byoa_bin: Option<String>,
 ) -> Result<()> {
     let subtasks: Vec<TaskSpec> = prompts
         .iter()
@@ -371,11 +468,35 @@ async fn cmd_fork(
         return Ok(());
     }
 
-    let adapter = Arc::new(Gemini4Adapter::from_env(api_mode)?);
-    let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
-    let report = orch.fork_workers("fork-root", subtasks).await?;
-    print_fork_report(&report, false);
-    Ok(())
+    if let Some(preset) = byoa.or_else(|| byoa_bin.as_ref().map(|_| ByoaPreset::Custom)) {
+        let adapter = Arc::new(build_byoa_adapter(dir, preset, byoa_bin));
+        let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+        let report = orch.fork_workers("fork-root", subtasks).await?;
+        print_fork_report(&report, false);
+        return Ok(());
+    }
+
+    match Gemini4Adapter::from_env(api_mode) {
+        Ok(live) => {
+            let adapter = Arc::new(live);
+            let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+            let report = orch.fork_workers("fork-root", subtasks).await?;
+            print_fork_report(&report, false);
+            Ok(())
+        }
+        Err(api_err) => {
+            let cfg = valence_ui::load_cell_config(dir).unwrap_or_default();
+            if resolve_binary(cfg.byoa_preset, cfg.byoa_binary.as_deref()).is_some() {
+                let adapter = Arc::new(build_byoa_adapter(dir, cfg.byoa_preset, cfg.byoa_binary));
+                let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+                let report = orch.fork_workers("fork-root", subtasks).await?;
+                print_fork_report(&report, false);
+                Ok(())
+            } else {
+                Err(api_err.into())
+            }
+        }
+    }
 }
 
 fn cmd_ledger(action: LedgerAction) -> Result<()> {

@@ -12,8 +12,9 @@ use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWrite
 use uuid::Uuid;
 use valence_core::{BudgetLimit, ElementTier, EventLedger, PriorTurn, TokenUsage};
 use valence_gemini::{
-    Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture,
-    ModelRequest, ModelResponse, PrefixFrame, ToolCall,
+    ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter,
+    ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse, PrefixFrame, ToolCall,
+    resolve_binary,
 };
 use valence_orchestrator::{
     AdvisorMode, Orchestrator, OrchestratorConfig, StopSignal, TaskOutcome, TaskStatus,
@@ -25,7 +26,23 @@ pub const DEFAULT_CONSTITUTION: &str = "\
 You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
 Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
 Prefer unified action-dispatch tools and concise verified results.
+Use the `agents` tool to list, create, update, or remove persistent Team agents and sub-agents in the Valence UI; never say you cannot add agents to the Team.
 When an `advisor` tool is declared, ask it before a risky or irreversible step instead of guessing.";
+
+/// How a task or chat turn selects its model backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionBackend {
+    /// Use the Gemini 4 API key if configured, else the configured BYOA CLI if available.
+    #[default]
+    Auto,
+    /// Invoke the configured local BYOA CLI (`agy`, `gemini`, `claude`, `codex`, or custom).
+    Byoa,
+    /// Invoke the Gemini 4 HTTP API using the configured API key.
+    GeminiApi,
+    /// Deterministic offline simulation.
+    Simulate,
+}
 
 /// Per-Cell configuration stored in `<cell>/valence.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +54,11 @@ pub struct CellConfig {
     pub default_budget_usd: f64,
     /// When agents may consult the stronger Advisor model.
     pub advisor: AdvisorMode,
+    /// Local CLI preset used for Bring-Your-Own-Agent execution.
+    pub byoa_preset: ByoaPreset,
+    /// Optional binary path/name override for BYOA CLI execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byoa_binary: Option<String>,
     /// MCP servers (stdio) the agents may use through the `mcp` tool. Edited by the operator
     /// only: this file is write-protected from agents.
     pub mcp_servers: Vec<McpServerConfig>,
@@ -51,6 +73,8 @@ impl Default for CellConfig {
             exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
             default_budget_usd: 1.0,
             advisor: AdvisorMode::Auto,
+            byoa_preset: ByoaPreset::Agy,
+            byoa_binary: None,
             mcp_servers: Vec::new(),
             code_graph_project: None,
         }
@@ -88,6 +112,12 @@ pub struct AgentProfile {
     pub kind: AgentKind,
     /// Avatar icon key from the UI icon set (empty picks one from the agent id).
     pub icon: String,
+    /// Optional parent agent ID when this profile is a nested sub-agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Actor or operator that created this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 impl Default for AgentProfile {
@@ -101,6 +131,8 @@ impl Default for AgentProfile {
             budget_usd: 0.75,
             kind: AgentKind::Coworker,
             icon: String::new(),
+            parent_id: None,
+            created_by: None,
         }
     }
 }
@@ -319,11 +351,13 @@ struct CellLocks {
     chats: HashMap<String, Arc<Mutex<()>>>,
 }
 
-/// Live Gemini adapter or one of the simulation adapters, so handlers have a single code path.
+/// Live Gemini adapter, local BYOA CLI adapter, or one of the simulation adapters.
 #[derive(Debug)]
 pub enum AnyAdapter {
     /// Real Gemini 4 API.
     Live(Gemini4Adapter),
+    /// Local BYOA CLI adapter (`agy`, `gemini`, `claude`, `codex`, or custom).
+    Byoa(ByoaCliAdapter),
     /// Scripted single-agent simulation.
     Scripted(MockScriptedAdapter),
     /// Keyword-routed simulation for parallel workers.
@@ -336,6 +370,7 @@ impl ModelAdapter for AnyAdapter {
     fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
         match self {
             Self::Live(adapter) => adapter.generate(request),
+            Self::Byoa(adapter) => adapter.generate(request),
             Self::Scripted(adapter) => adapter.generate(request),
             Self::Routed(adapter) => adapter.generate(request),
             Self::Slow(delay, adapter) => Box::pin(async move {
@@ -458,13 +493,18 @@ impl AppState {
         lock.lock_owned().await
     }
 
-    /// Returns the simulation adapter when one is given, else a live adapter.
-    pub async fn adapter(
+    /// Resolves a model adapter according to `backend`.
+    pub async fn resolve_adapter(
         &self,
+        cell: &Path,
+        backend: ExecutionBackend,
         simulated: Option<AnyAdapter>,
         mode: GeminiApiMode,
     ) -> Result<Arc<AnyAdapter>, UiError> {
-        if let Some(adapter) = simulated {
+        if backend == ExecutionBackend::Simulate {
+            let adapter = simulated.ok_or_else(|| {
+                UiError::BadRequest("simulation requested without a simulated adapter".to_owned())
+            })?;
             let delay = self
                 .demo_delay_ms
                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -474,13 +514,59 @@ impl AppState {
                 AnyAdapter::Slow(std::time::Duration::from_millis(delay), Box::new(adapter))
             }));
         }
-        let key = self.inner.read().await.api_key.clone();
-        let api_key = key.ok_or(UiError::Provider(
-            valence_gemini::ProviderError::MissingApiKey,
-        ))?;
-        Ok(Arc::new(AnyAdapter::Live(Gemini4Adapter::new(
-            api_key, mode,
-        )?)))
+
+        let api_key = self.inner.read().await.api_key.clone();
+        match backend {
+            ExecutionBackend::GeminiApi => {
+                let key = api_key.ok_or(UiError::Provider(
+                    valence_gemini::ProviderError::MissingApiKey,
+                ))?;
+                Ok(Arc::new(AnyAdapter::Live(Gemini4Adapter::new(key, mode)?)))
+            }
+            ExecutionBackend::Byoa => {
+                let config = load_cell_config(cell)?;
+                Ok(Arc::new(AnyAdapter::Byoa(Self::build_byoa_adapter(
+                    cell, &config,
+                ))))
+            }
+            ExecutionBackend::Auto => {
+                if let Some(key) = api_key {
+                    return Ok(Arc::new(AnyAdapter::Live(Gemini4Adapter::new(key, mode)?)));
+                }
+                let config = load_cell_config(cell)?;
+                if resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some() {
+                    return Ok(Arc::new(AnyAdapter::Byoa(Self::build_byoa_adapter(
+                        cell, &config,
+                    ))));
+                }
+                Err(UiError::Provider(
+                    valence_gemini::ProviderError::MissingApiKey,
+                ))
+            }
+            ExecutionBackend::Simulate => unreachable!(),
+        }
+    }
+
+    fn build_byoa_adapter(cell: &Path, config: &CellConfig) -> ByoaCliAdapter {
+        let mut byoa = ByoaConfig::new(config.byoa_preset);
+        byoa.binary_override.clone_from(&config.byoa_binary);
+        byoa.working_dir = Some(cell.to_path_buf());
+        ByoaCliAdapter::new(byoa)
+    }
+
+    /// Returns the simulation adapter when one is given, else a live or BYOA adapter.
+    pub async fn adapter(
+        &self,
+        simulated: Option<AnyAdapter>,
+        mode: GeminiApiMode,
+    ) -> Result<Arc<AnyAdapter>, UiError> {
+        let cell = self.active_cell().await;
+        let backend = if simulated.is_some() {
+            ExecutionBackend::Simulate
+        } else {
+            ExecutionBackend::Auto
+        };
+        self.resolve_adapter(&cell, backend, simulated, mode).await
     }
 
     /// Switches to or creates+initializes a Cell directory. A Cell whose `valence.json` or
@@ -643,12 +729,17 @@ impl AppState {
             sentinel = sentinel.read_only();
         }
 
-        let tools = cell_tools(cell_dir, &cell_cfg);
+        let actor = actor_name.into();
+        let mut tools = cell_tools(cell_dir, &cell_cfg);
         let frame = compute_prefix_frame(cell_dir, &tools)?;
+        tools.register(crate::agent_tool::AgentsTool::new(
+            cell_dir,
+            Some(actor.clone()),
+        ));
         let ledger = EventLedger::open(cell_dir.join(".valence").join("ledger.jsonl"))?;
         let config = OrchestratorConfig {
             advisor: cell_cfg.advisor,
-            actor_name: actor_name.into(),
+            actor_name: actor,
             budget_limit: BudgetLimit {
                 max_usd: effective_budget,
                 max_total_tokens: 2_000_000,
@@ -736,6 +827,8 @@ pub fn default_agents() -> Vec<AgentProfile> {
             budget_usd: 1.0,
             kind: AgentKind::Coworker,
             icon: "compass".to_owned(),
+            parent_id: None,
+            created_by: None,
         },
         AgentProfile {
             id: "researcher".to_owned(),
@@ -748,6 +841,8 @@ pub fn default_agents() -> Vec<AgentProfile> {
             budget_usd: 0.50,
             kind: AgentKind::Coworker,
             icon: "search".to_owned(),
+            parent_id: None,
+            created_by: None,
         },
         AgentProfile {
             id: "verifier".to_owned(),
@@ -760,6 +855,8 @@ pub fn default_agents() -> Vec<AgentProfile> {
             budget_usd: 0.75,
             kind: AgentKind::Coworker,
             icon: "shield".to_owned(),
+            parent_id: None,
+            created_by: None,
         },
         AgentProfile {
             id: "architect".to_owned(),
@@ -772,6 +869,8 @@ pub fn default_agents() -> Vec<AgentProfile> {
             budget_usd: 1.50,
             kind: AgentKind::Coworker,
             icon: "layers".to_owned(),
+            parent_id: None,
+            created_by: None,
         },
         AgentProfile {
             id: "advisor".to_owned(),
@@ -783,6 +882,8 @@ pub fn default_agents() -> Vec<AgentProfile> {
             budget_usd: 0.75,
             kind: AgentKind::Advisor,
             icon: "lightbulb".to_owned(),
+            parent_id: None,
+            created_by: None,
         },
     ]
 }
@@ -824,10 +925,11 @@ pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiErr
     Ok(())
 }
 
-/// Tools available in a Cell: the standard set plus `mcp` when servers are configured.
+/// Tools available in a Cell: the standard set, `agents`, plus `mcp` when servers are configured.
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
+    tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
     if !config.mcp_servers.is_empty() {
         let mut mcp = McpTool::new(config.mcp_servers.clone());
         let code_graph_on = config
