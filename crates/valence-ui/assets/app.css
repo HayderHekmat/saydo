@@ -286,6 +286,23 @@ kbd {
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
+.channel-btn.is-subagent {
+  margin-left: 18px;
+  width: calc(100% - 18px);
+  padding: 6px 10px 6px 12px;
+  border-left: 2px solid var(--border);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.channel-btn.is-subagent .channel-name {
+  font-size: var(--text-sm);
+}
+
+.channel-btn.is-subagent .channel-role {
+  font-size: 0.75rem;
+}
+
 .channel-btn:hover {
   background: var(--surface);
 }
@@ -470,16 +487,16 @@ kbd {
 }
 
 .chat-column {
-  max-width: 760px;
+  max-width: 820px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
 .empty-stage {
   margin: 28px auto 12px;
-  max-width: 760px;
+  max-width: 820px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -614,10 +631,22 @@ kbd {
 }
 
 /* Chat messages: the person on the right, agents on the left with their avatar. */
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .msg-row {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   max-width: 88%;
+  animation: msg-in 160ms var(--ease);
 }
 
 .msg-row.is-user {
@@ -635,19 +664,25 @@ kbd {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .msg-bubble {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 4px 14px 14px 14px;
-  padding: 10px 14px;
+  border-radius: 4px 16px 16px 16px;
+  padding: 12px 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="dark"] .msg-bubble {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 
 .msg-row.is-user .msg-bubble {
   background: var(--accent-tint);
-  border-radius: 14px 14px 4px 14px;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: 16px 16px 4px 16px;
 }
 
 .msg-row.is-plan .msg-bubble {
@@ -657,7 +692,7 @@ kbd {
 
 .msg-row.is-review .msg-bubble {
   background: var(--neon-tint);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--neon) 28%, transparent);
 }
 
 .msg-head {
@@ -676,17 +711,97 @@ kbd {
 
 .msg-body {
   font-size: var(--text-body);
-  white-space: pre-wrap;
+  line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+.msg-body .md-p {
+  margin: 0;
+}
+
+.msg-body .md-p + .md-p,
+.msg-body .md-p + .md-list,
+.msg-body .md-list + .md-p,
+.msg-body .md-quote + .md-p,
+.msg-body .md-p + .md-quote,
+.msg-body .md-h + .md-p,
+.msg-body .md-h + .md-list {
+  margin-top: 8px;
+}
+
+.msg-body .md-h {
+  margin: 12px 0 4px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.msg-body .md-h:first-child {
+  margin-top: 0;
+}
+
+.msg-body .md-list {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+
+.msg-body .md-list li + li {
+  margin-top: 3px;
+}
+
+.msg-body .md-quote {
+  margin: 6px 0 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 0 6px 6px 0;
+}
+
+.msg-body .md-hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
 }
 
 .msg-body code {
   font-family: var(--font-mono);
-  font-size: 0.875em;
+  font-size: 0.86em;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 5px;
-  padding: 0 4px;
+  padding: 1px 5px;
+}
+
+.code-block-wrap {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.code-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--rail);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.code-copy-btn {
+  margin-left: 0;
+  font-size: 0.75rem;
+}
+
+.code-block-wrap .code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 
 .code-block {
@@ -1002,7 +1117,7 @@ button.check-chip:hover {
 
 /* What a reply cost and did, folded away by default. */
 .receipt {
-  font-size: var(--text-sm);
+  font-size: 0.78rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1010,19 +1125,24 @@ button.check-chip:hover {
 .receipt summary {
   cursor: pointer;
   width: fit-content;
-  border-radius: 5px;
-  padding: 1px 4px;
-  margin-left: -4px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 2px 10px;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
 .receipt summary:hover {
   color: var(--ink);
+  border-color: var(--muted);
 }
 
 .receipt-detail {
   margin: 6px 0 0;
-  padding: 6px 0 0 18px;
-  border-top: 1px solid var(--border);
+  padding: 8px 10px 8px 24px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
@@ -1034,16 +1154,56 @@ button.check-chip:hover {
 }
 
 .composer-box {
-  max-width: 760px;
+  max-width: 820px;
   margin: 0 auto;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border-radius: 14px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 140ms var(--ease);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+
+:root[data-theme="dark"] .composer-box {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.mode-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mode-link:hover {
+  color: var(--ink);
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.mode-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.mode-dot.is-live {
+  background: var(--ok);
+}
+
+.mode-dot.is-warn {
+  background: var(--warn);
 }
 
 .mention-strip {
@@ -1670,6 +1830,105 @@ select.input option {
 .badge-advisor {
   background: var(--neon-tint);
   color: var(--neon);
+}
+
+.badge-sub {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.badge-tier {
+  background: var(--rail);
+  color: var(--muted);
+}
+
+/* Agents & sub-agents hierarchy panel */
+.agents-hierarchy {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agent-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-card,
+.subagent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.subagent-branch {
+  margin-left: 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.subagent-card {
+  background: var(--surface);
+}
+
+.agent-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.agent-card-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-card-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-card-role {
+  margin: 2px 0 0;
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.agent-card-focus {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.agent-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.agent-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 /* A chat that is waiting for its reply. */

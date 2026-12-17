@@ -1,0 +1,524 @@
+use crate::state::{AgentKind, AgentProfile, load_agents, sanitize_identifier, save_agents};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use valence_core::ElementTier;
+use valence_gemini::{ToolDescriptor, ToolSchema};
+use valence_sentinel::Sentinel;
+use valence_tools::{Tool, ToolError, ToolFuture, ToolOutput};
+
+/// Unified action-dispatch tool allowing agents (when not read-only) to inspect, create,
+/// update, and remove persistent Team agents and nested sub-agents inside `.valence/agents.json`.
+#[derive(Debug, Clone)]
+pub struct AgentsTool {
+    cell_dir: PathBuf,
+    actor: Option<String>,
+}
+
+impl AgentsTool {
+    /// Creates an `AgentsTool` bound to `cell_dir` and optional calling actor id.
+    #[must_use]
+    pub fn new(cell_dir: impl Into<PathBuf>, actor: Option<String>) -> Self {
+        Self {
+            cell_dir: cell_dir.into(),
+            actor,
+        }
+    }
+
+    fn tool_err(reason: impl Into<String>) -> ToolError {
+        ToolError::InvalidArgs {
+            tool: "agents".to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    fn map_ui_err(err: crate::error::UiError) -> ToolError {
+        match err {
+            crate::error::UiError::BadRequest(msg) | crate::error::UiError::NotFound(msg) => {
+                Self::tool_err(msg)
+            }
+            crate::error::UiError::Io(io_err) => ToolError::Io(io_err),
+            crate::error::UiError::Json(json_err) => ToolError::Json(json_err),
+            other => ToolError::Io(std::io::Error::other(other.to_string())),
+        }
+    }
+
+    fn parse_tier(raw: &str) -> Result<ElementTier, ToolError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hydrogen" => Ok(ElementTier::Hydrogen),
+            "carbon" => Ok(ElementTier::Carbon),
+            "neon" => Ok(ElementTier::Neon),
+            other => Err(Self::tool_err(format!(
+                "invalid default_tier `{other}`; expected hydrogen, carbon, or neon"
+            ))),
+        }
+    }
+
+    fn parse_kind(raw: &str) -> Result<AgentKind, ToolError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "coworker" | "co-worker" | "worker" => Ok(AgentKind::Coworker),
+            "advisor" | "read_only" | "read-only" => Ok(AgentKind::Advisor),
+            other => Err(Self::tool_err(format!(
+                "invalid kind `{other}`; expected coworker or advisor"
+            ))),
+        }
+    }
+
+    fn slugify_id(raw: &str) -> Result<String, ToolError> {
+        let mut slug = String::new();
+        let mut last_sep = false;
+        for ch in raw.trim().chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                last_sep = false;
+            } else if matches!(ch, ' ' | '-' | '_') && !slug.is_empty() && !last_sep {
+                slug.push('-');
+                last_sep = true;
+            }
+        }
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+        sanitize_identifier(&slug).map_err(Self::map_ui_err)
+    }
+
+    fn kind_str(kind: AgentKind) -> &'static str {
+        match kind {
+            AgentKind::Coworker => "coworker",
+            AgentKind::Advisor => "advisor",
+        }
+    }
+
+    fn tier_str(tier: Option<ElementTier>) -> &'static str {
+        match tier {
+            None => "auto",
+            Some(ElementTier::Hydrogen) => "hydrogen",
+            Some(ElementTier::Carbon) => "carbon",
+            Some(ElementTier::Neon) => "neon",
+        }
+    }
+
+    fn handle_list(&self) -> Result<ToolOutput, ToolError> {
+        let agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
+        if agents.is_empty() {
+            return Ok(ToolOutput::ok("No agents configured in this Cell."));
+        }
+        let mut lines = Vec::with_capacity(agents.len() + 1);
+        lines.push(format!("{} agent(s) in Team:", agents.len()));
+        for a in &agents {
+            let scope = match &a.parent_id {
+                Some(parent) => format!("sub-agent of `{parent}`"),
+                None => "top-level".to_owned(),
+            };
+            lines.push(format!(
+                "- {} (id={}, {}, {}, tier={}, budget=${:.2}): {}",
+                a.name,
+                a.id,
+                Self::kind_str(a.kind),
+                scope,
+                Self::tier_str(a.default_tier),
+                a.budget_usd,
+                a.role
+            ));
+        }
+        Ok(ToolOutput::ok(lines.join("\n")))
+    }
+
+    fn handle_create(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot create agents",
+            ));
+        }
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Self::tool_err("`create` requires non-empty `name`"))?;
+        let role = args
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Self::tool_err("`create` requires non-empty `role`"))?;
+        let system_focus = args
+            .get("system_focus")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(role)
+            .to_owned();
+
+        let id = match args.get("id").and_then(Value::as_str) {
+            Some(explicit) => Self::slugify_id(explicit)?,
+            None => Self::slugify_id(name)?,
+        };
+        if id == "crew" {
+            return Err(Self::tool_err(
+                "`crew` is reserved for the shared multi-agent room",
+            ));
+        }
+
+        let kind = match args.get("kind").and_then(Value::as_str) {
+            Some(raw) => Self::parse_kind(raw)?,
+            None => AgentKind::Coworker,
+        };
+        let default_tier = match args.get("default_tier").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() && !raw.eq_ignore_ascii_case("auto") => {
+                Some(Self::parse_tier(raw)?)
+            }
+            _ => None,
+        };
+        let budget_usd = args
+            .get("budget_usd")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.75)
+            .clamp(0.05, 5.0);
+        let icon = match args.get("icon").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => {
+                sanitize_identifier(raw).map_err(Self::map_ui_err)?
+            }
+            _ => match kind {
+                AgentKind::Advisor => "lightbulb".to_owned(),
+                AgentKind::Coworker => "bot".to_owned(),
+            },
+        };
+
+        let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
+        if agents.iter().any(|a| a.id == id) {
+            return Ok(ToolOutput::err(format!(
+                "agent `{id}` already exists; use action=`update` to modify it"
+            )));
+        }
+
+        let as_subagent = args
+            .get("as_subagent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let explicit_parent = args
+            .get("parent_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let parent_id = match explicit_parent {
+            Some(raw) => {
+                let p = sanitize_identifier(raw).map_err(Self::map_ui_err)?;
+                if p == id {
+                    return Err(Self::tool_err("an agent cannot be its own parent"));
+                }
+                if !agents.iter().any(|a| a.id == p) {
+                    return Err(Self::tool_err(format!("parent agent `{p}` does not exist")));
+                }
+                Some(p)
+            }
+            None if as_subagent => self
+                .actor
+                .as_deref()
+                .and_then(|actor| sanitize_identifier(actor).ok())
+                .filter(|actor| actor != &id && agents.iter().any(|a| &a.id == actor)),
+            None => None,
+        };
+
+        let created_by = self
+            .actor
+            .as_deref()
+            .and_then(|a| sanitize_identifier(a).ok());
+
+        let profile = AgentProfile {
+            id: id.clone(),
+            name: name.to_owned(),
+            role: role.to_owned(),
+            default_tier,
+            system_focus,
+            budget_usd,
+            kind,
+            icon,
+            parent_id: parent_id.clone(),
+            created_by,
+        };
+        agents.push(profile.clone());
+        save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
+
+        let label = if let Some(parent) = &parent_id {
+            format!(
+                "Created sub-agent `{name}` (id={id}, kind={}, parent={parent})",
+                Self::kind_str(kind)
+            )
+        } else {
+            format!(
+                "Created Team agent `{name}` (id={id}, kind={})",
+                Self::kind_str(kind)
+            )
+        };
+        Ok(ToolOutput::ok(label).with_receipt(json!({
+            "kind": "agent",
+            "action": "create",
+            "id": profile.id,
+            "name": profile.name,
+            "agent_kind": Self::kind_str(profile.kind),
+            "parent_id": profile.parent_id,
+        })))
+    }
+
+    fn handle_update(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot update agents",
+            ));
+        }
+        let raw_id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Self::tool_err("`update` requires `id`"))?;
+        let id = sanitize_identifier(raw_id).map_err(Self::map_ui_err)?;
+        let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
+        let valid_parents: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
+        let slot = agents
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| Self::tool_err(format!("agent `{id}` not found")))?;
+
+        if let Some(name) = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            slot.name = name.to_owned();
+        }
+        if let Some(role) = args
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            slot.role = role.to_owned();
+        }
+        if let Some(focus) = args
+            .get("system_focus")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            slot.system_focus = focus.to_owned();
+        }
+        if let Some(kind_raw) = args.get("kind").and_then(Value::as_str) {
+            slot.kind = Self::parse_kind(kind_raw)?;
+        }
+        if let Some(tier_raw) = args.get("default_tier").and_then(Value::as_str) {
+            slot.default_tier =
+                if tier_raw.trim().is_empty() || tier_raw.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(Self::parse_tier(tier_raw)?)
+                };
+        }
+        if let Some(budget) = args.get("budget_usd").and_then(Value::as_f64) {
+            slot.budget_usd = budget.clamp(0.05, 5.0);
+        }
+        if let Some(icon) = args
+            .get("icon")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            slot.icon = sanitize_identifier(icon).map_err(Self::map_ui_err)?;
+        }
+        if let Some(parent_val) = args.get("parent_id") {
+            match parent_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                None => slot.parent_id = None,
+                Some(raw_parent) => {
+                    let p = sanitize_identifier(raw_parent).map_err(Self::map_ui_err)?;
+                    if p == id {
+                        return Err(Self::tool_err("an agent cannot be its own parent"));
+                    }
+                    if !valid_parents.contains(&p) {
+                        return Err(Self::tool_err(format!("parent agent `{p}` does not exist")));
+                    }
+                    slot.parent_id = Some(p);
+                }
+            }
+        }
+        let updated = slot.clone();
+        save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
+        Ok(
+            ToolOutput::ok(format!("Updated agent `{}` (id={id})", updated.name)).with_receipt(
+                json!({
+                    "kind": "agent",
+                    "action": "update",
+                    "id": updated.id,
+                    "name": updated.name,
+                    "agent_kind": Self::kind_str(updated.kind),
+                    "parent_id": updated.parent_id,
+                }),
+            ),
+        )
+    }
+
+    fn handle_remove(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot remove agents",
+            ));
+        }
+        let raw_id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Self::tool_err("`remove` requires `id`"))?;
+        let id = sanitize_identifier(raw_id).map_err(Self::map_ui_err)?;
+        let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
+        let Some(removed) = agents.iter().find(|a| a.id == id).cloned() else {
+            return Err(Self::tool_err(format!("agent `{id}` not found")));
+        };
+        if agents.len() <= 1 {
+            return Err(Self::tool_err("the last remaining agent cannot be removed"));
+        }
+        agents.retain(|a| a.id != id);
+        // Reparent direct children to top-level so orphaned sub-agents remain cleanly visible.
+        for child in &mut agents {
+            if child.parent_id.as_deref() == Some(id.as_str()) {
+                child.parent_id = None;
+            }
+        }
+        save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
+        Ok(
+            ToolOutput::ok(format!("Removed agent `{}` (id={id})", removed.name)).with_receipt(
+                json!({
+                    "kind": "agent",
+                    "action": "remove",
+                    "id": removed.id,
+                    "name": removed.name,
+                    "agent_kind": Self::kind_str(removed.kind),
+                    "parent_id": removed.parent_id,
+                }),
+            ),
+        )
+    }
+}
+
+impl Tool for AgentsTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "agents".to_owned(),
+            summary: "List, create, update, or remove persistent Team agents and nested sub-agents in the Valence UI."
+                .to_owned(),
+            actions: vec![
+                "list".to_owned(),
+                "create".to_owned(),
+                "update".to_owned(),
+                "remove".to_owned(),
+            ],
+        }
+    }
+
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "agents".to_owned(),
+            description: "Manage persistent Team agents and nested sub-agents in `.valence/agents.json` (immediately visible in the Valence UI sidebar and Agents panel)."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "update", "remove"]
+                    },
+                    "id": { "type": "string", "description": "Target agent id (update/remove or explicit create id)" },
+                    "name": { "type": "string", "description": "Display name, e.g. Security Advisor" },
+                    "role": { "type": "string", "description": "Short role description" },
+                    "system_focus": { "type": "string", "description": "Detailed agent instructions" },
+                    "kind": { "type": "string", "enum": ["coworker", "advisor"] },
+                    "default_tier": { "type": "string", "enum": ["auto", "hydrogen", "carbon", "neon"] },
+                    "budget_usd": { "type": "number", "minimum": 0.05, "maximum": 5.0 },
+                    "icon": { "type": "string" },
+                    "as_subagent": { "type": "boolean", "description": "When true, links the new agent as a sub-agent under the current agent unless parent_id is given." },
+                    "parent_id": { "type": "string", "description": "Optional parent agent id (makes this a nested sub-agent)." }
+                },
+                "required": ["action"]
+            }),
+        }
+    }
+
+    fn execute<'a>(&'a self, args: Value, sentinel: &'a Sentinel) -> ToolFuture<'a> {
+        Box::pin(async move {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Self::tool_err("missing required string field `action`"))?;
+            match action {
+                "list" => self.handle_list(),
+                "create" => self.handle_create(&args, sentinel),
+                "update" => self.handle_update(&args, sentinel),
+                "remove" => self.handle_remove(&args, sentinel),
+                other => Err(Self::tool_err(format!("unsupported action `{other}`"))),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ensure_cell_initialized;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn agents_tool_creates_subagents_lists_and_enforces_read_only() {
+        let dir = tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tool = AgentsTool::new(dir.path(), Some("coordinator".to_owned()));
+
+        let created = tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Security Advisor",
+                    "role": "Checks security and auth boundaries",
+                    "kind": "advisor",
+                    "as_subagent": true
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(created.ok, "{}", created.content);
+        assert!(created.content.contains("sub-agent"));
+        assert_eq!(
+            created.receipt.as_ref().unwrap()["parent_id"],
+            "coordinator"
+        );
+
+        let listed = tool
+            .execute(json!({ "action": "list" }), &sentinel)
+            .await
+            .unwrap();
+        assert!(listed.ok);
+        assert!(listed.content.contains("Security Advisor"));
+        assert!(listed.content.contains("sub-agent of `coordinator`"));
+
+        let ro_sentinel = sentinel.read_only();
+        let denied = tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Should Fail",
+                    "role": "Blocked"
+                }),
+                &ro_sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(!denied.ok);
+
+        let removed = tool
+            .execute(
+                json!({ "action": "remove", "id": "security-advisor" }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(removed.ok);
+    }
+}
