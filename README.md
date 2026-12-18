@@ -323,6 +323,13 @@ cargo run -p valence-cli -- ui --port 8792 --dir ./tmp-stop-cell --no-open
 node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8792 ./tmp-stop-out stop
 ```
 
+On GitHub, `.github/workflows/security.yml` runs on every push and pull request and once a week: `cargo audit` checks `Cargo.lock` against the RustSec advisory database, and gitleaks scans the whole history for committed secrets. To run the first one locally:
+
+```powershell
+cargo install cargo-audit --locked
+cargo audit
+```
+
 ## License
 
 The crates declare `Apache-2.0` in `Cargo.toml`. The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
