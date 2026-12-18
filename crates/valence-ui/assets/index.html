@@ -29,8 +29,11 @@
         </div>
 
         <div class="roster-head">
-          <span class="section-label">Team</span>
-          <button type="button" class="btn-ghost" id="new-agent-btn">+ Agent</button>
+          <span class="section-label">Teams &amp; agents</span>
+          <div class="inline-actions">
+            <button type="button" class="btn-ghost" id="new-team-btn">+ Team</button>
+            <button type="button" class="btn-ghost" id="new-agent-btn">+ Agent</button>
+          </div>
         </div>
         <label class="sr-only" for="channel-filter">Filter chats</label>
         <input class="input roster-filter" id="channel-filter" type="search" placeholder="Filter chats" autocomplete="off" />
@@ -148,8 +151,11 @@
       <div class="drawer-body">
         <section class="drawer-panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents">
           <div class="panel-bar">
-            <h2>Team &amp; sub-agents</h2>
-            <button type="button" class="btn btn-secondary" id="panel-new-agent-btn">+ Agent</button>
+            <h2>Teams &amp; agents</h2>
+            <div class="inline-actions">
+              <button type="button" class="btn btn-secondary" id="panel-new-team-btn">+ Team</button>
+              <button type="button" class="btn btn-secondary" id="panel-new-agent-btn">+ Agent</button>
+            </div>
           </div>
           <div class="kpi-row">
             <div class="kpi-item">
@@ -164,6 +170,10 @@
               <span class="kpi-label">Advisors</span>
               <span class="kpi-value" id="agents-kpi-advisors">0</span>
             </div>
+          </div>
+          <div class="sub-block teams-block">
+            <h3>Teams in this folder</h3>
+            <div class="teams-list" id="teams-list"></div>
           </div>
           <p class="muted-line" id="agents-hint"></p>
           <div class="agents-hierarchy" id="agents-hierarchy"></div>
@@ -520,6 +530,33 @@
         <pre class="output-pre" id="sidecar-output" translate="no">Export a schedule file for your scheduler, or try the task once in demo mode.</pre>
       </section>
     </div>
+  </dialog>
+
+  <!-- Create or edit a Team -->
+  <dialog class="modal-dialog" id="team-dialog" aria-labelledby="team-dialog-title">
+    <form id="team-form" class="stack-form" novalidate>
+      <div class="dialog-head">
+        <h2 id="team-dialog-title">New team</h2>
+        <button type="button" class="btn-ghost" id="team-cancel-btn" aria-label="Close">Close</button>
+      </div>
+      <div>
+        <label class="field-label" for="team-name-input">Team name</label>
+        <input class="input" id="team-name-input" name="team_name" type="text" autocomplete="off" spellcheck="false" placeholder="Security Squad" required />
+      </div>
+      <div>
+        <label class="field-label" for="team-desc-input">Focus / description</label>
+        <input class="input" id="team-desc-input" name="team_desc" type="text" autocomplete="off" placeholder="Reviews auth boundaries and tests" />
+      </div>
+      <fieldset class="choice-set">
+        <legend class="field-label">Members (leave all unchecked to include every agent)</legend>
+        <div class="team-members-grid" id="team-members-list"></div>
+      </fieldset>
+      <p class="field-error" id="team-error" role="alert" hidden></p>
+      <div class="inline-actions confirm-actions">
+        <button type="button" class="btn btn-danger" id="team-delete-btn" hidden>Remove team</button>
+        <button type="submit" class="btn btn-primary" id="team-save-btn">Save team</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Create or edit an agent -->

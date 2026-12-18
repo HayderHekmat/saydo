@@ -26,7 +26,7 @@ pub const DEFAULT_CONSTITUTION: &str = "\
 You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
 Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
 Prefer unified action-dispatch tools and concise verified results.
-Use the `agents` tool to list, create, update, or remove persistent Team agents and sub-agents in the Valence UI; never say you cannot add agents to the Team.
+Use the `agents` and `teams` tools to list, create, update, or remove persistent Team agents, sub-agents, and named Teams in the Valence UI; never say you cannot add agents or teams.
 When an `advisor` tool is declared, ask it before a risky or irreversible step instead of guessing.";
 
 /// How a task or chat turn selects its model backend.
@@ -90,6 +90,24 @@ pub enum AgentKind {
     Coworker,
     /// Gives a second opinion: reads only, never writes or runs commands.
     Advisor,
+}
+
+/// Persistent named Team (shared room with an optional subset of agents) in `<cell>/.valence/teams.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeamProfile {
+    /// Stable lowercase channel identifier (`"crew"` for the default room, or custom slug).
+    pub id: String,
+    /// Display name shown in the sidebar and top bar.
+    pub name: String,
+    /// Short summary of what this team works on.
+    pub description: String,
+    /// Specific member agent IDs (`empty` means all agents in the Cell).
+    #[serde(default)]
+    pub member_ids: Vec<String>,
+    /// Operator or agent that created this team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 /// Persistent named agent profile stored in `<cell>/.valence/agents.json`.
@@ -575,6 +593,7 @@ impl AppState {
         ensure_cell_initialized(path)?;
         load_cell_config(path)
             .and_then(|_| load_agents(path))
+            .and_then(|_| load_teams(path))
             .map_err(|err| UiError::BadRequest(format!("cannot open this workspace: {err}")))?;
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let mut guard = self.inner.write().await;
@@ -736,6 +755,10 @@ impl AppState {
             cell_dir,
             Some(actor.clone()),
         ));
+        tools.register(crate::agent_tool::TeamsTool::new(
+            cell_dir,
+            Some(actor.clone()),
+        ));
         let ledger = EventLedger::open(cell_dir.join(".valence").join("ledger.jsonl"))?;
         let config = OrchestratorConfig {
             advisor: cell_cfg.advisor,
@@ -802,6 +825,11 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
     let agents_path = valence_dir.join("agents.json");
     if !agents_path.exists() {
         save_agents(dir, &default_agents())?;
+    }
+
+    let teams_path = valence_dir.join("teams.json");
+    if !teams_path.exists() {
+        save_teams(dir, &default_teams())?;
     }
 
     let ledger_path = valence_dir.join("ledger.jsonl");
@@ -925,11 +953,66 @@ pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiErr
     Ok(())
 }
 
-/// Tools available in a Cell: the standard set, `agents`, plus `mcp` when servers are configured.
+/// Default Team seeded into each new Cell (`"crew"`).
+#[must_use]
+pub fn default_teams() -> Vec<TeamProfile> {
+    vec![TeamProfile {
+        id: "crew".to_owned(),
+        name: "Team room".to_owned(),
+        description: "Ask several agents at once".to_owned(),
+        member_ids: Vec::new(),
+        created_by: None,
+    }]
+}
+
+/// Loads `TeamProfile`s from `<cell>/.valence/teams.json`.
+pub fn load_teams(cell_dir: &Path) -> Result<Vec<TeamProfile>, UiError> {
+    let path = cell_dir.join(".valence").join("teams.json");
+    if !path.exists() {
+        return Ok(default_teams());
+    }
+    let raw = fs::read_to_string(path)?;
+    let teams: Vec<TeamProfile> = serde_json::from_str(&raw)?;
+    if teams.is_empty() {
+        return Ok(default_teams());
+    }
+    Ok(teams)
+}
+
+/// Persists `TeamProfile`s to `<cell>/.valence/teams.json`.
+pub fn save_teams(cell_dir: &Path, teams: &[TeamProfile]) -> Result<(), UiError> {
+    let path = cell_dir.join(".valence").join("teams.json");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serde_json::to_string_pretty(teams)?)?;
+    Ok(())
+}
+
+/// Resolves the ordered member agents for `team` (empty `member_ids` includes all agents).
+#[must_use]
+pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentProfile> {
+    if team.member_ids.is_empty() {
+        return agents.to_vec();
+    }
+    let selected: Vec<AgentProfile> = agents
+        .iter()
+        .filter(|a| team.member_ids.iter().any(|id| id == &a.id))
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        agents.to_vec()
+    } else {
+        selected
+    }
+}
+
+/// Tools available in a Cell: the standard set, `agents`, `teams`, plus `mcp` when servers are configured.
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
     tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
+    tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));
     if !config.mcp_servers.is_empty() {
         let mut mcp = McpTool::new(config.mcp_servers.clone());
         let code_graph_on = config

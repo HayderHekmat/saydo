@@ -42,6 +42,7 @@ const state = {
   // Files attached to the message being written, per chat.
   attachments: new Map(),
   editingAgentId: null,
+  editingTeamId: null,
   toastTimer: null,
 };
 
@@ -102,6 +103,27 @@ function agentById(id) {
 
 function agentByName(name) {
   return agents().find((a) => a.name === name) || null;
+}
+
+function teams() {
+  const list = state.app && state.app.teams;
+  return list && list.length ? list : [{ id: TEAM, name: "Team room", description: "Ask several agents at once", member_ids: [] }];
+}
+
+function teamById(id) {
+  return teams().find((t) => t.id === id) || null;
+}
+
+function defaultTeamId() {
+  return teams()[0]?.id || TEAM;
+}
+
+function teamMembers(team) {
+  const all = agents();
+  if (!team || !team.member_ids || !team.member_ids.length) return all;
+  const set = new Set(team.member_ids);
+  const selected = all.filter((a) => set.has(a.id));
+  return selected.length ? selected : all;
 }
 
 const localeList = navigator.languages && navigator.languages.length ? navigator.languages : ["en-US"];
@@ -563,9 +585,10 @@ function renderAppState(data) {
   const allAgents = agents();
   const subCount = allAgents.filter((a) => Boolean(a.parent_id)).length;
   const topCount = allAgents.length - subCount;
-  document.getElementById("stat-agents").textContent = subCount ? `${topCount} · ${subCount} sub` : String(topCount);
-  if (state.activeChannel !== TEAM && !agentById(state.activeChannel)) {
-    state.activeChannel = TEAM;
+  const teamCount = teams().length;
+  document.getElementById("stat-agents").textContent = `${teamCount}t · ${topCount}a${subCount ? ` · ${subCount}s` : ""}`;
+  if (!teamById(state.activeChannel) && !agentById(state.activeChannel)) {
+    state.activeChannel = defaultTeamId();
   }
   renderChannels();
   updateChannelHeader();
@@ -652,7 +675,15 @@ function renderChannels() {
     return row(a.id, avatarHtml(a, isSub ? "avatar-sm" : ""), a.name, a.role, roleBadges.join(""), isSub);
   };
 
-  let html = row(TEAM, avatarHtml(null), "Team room", "Ask several agents at once", status(TEAM));
+  let html = `<div class="roster-section-label">Teams</div>`;
+  for (const t of teams()) {
+    const members = teamMembers(t);
+    const countText = !t.member_ids || !t.member_ids.length ? "All" : String(members.length);
+    const teamBadge = status(t.id) || `<span class="badge">${escapeHtml(countText)}</span>`;
+    const desc = t.description || `${members.length} ${members.length === 1 ? "agent" : "agents"}`;
+    html += row(t.id, avatarHtml(null), t.name, desc, teamBadge, false);
+  }
+  html += `<div class="roster-section-label">Agents</div>`;
   for (const parent of topAgents) {
     html += agentRowHtml(parent, false);
     for (const child of childrenByParent.get(parent.id) || []) {
@@ -682,6 +713,7 @@ function tierBadgeLabel(tier) {
 
 function renderAgentsHierarchy() {
   const all = agents();
+  const teamList = teams();
   const subs = all.filter((a) => Boolean(a.parent_id));
   const tops = all.filter((a) => !a.parent_id);
   const advisors = all.filter((a) => a.kind === "advisor");
@@ -689,6 +721,46 @@ function renderAgentsHierarchy() {
   document.getElementById("agents-kpi-team").textContent = fmtInt.format(tops.length);
   document.getElementById("agents-kpi-subs").textContent = fmtInt.format(subs.length);
   document.getElementById("agents-kpi-advisors").textContent = fmtInt.format(advisors.length);
+
+  const teamsHost = document.getElementById("teams-list");
+  teamsHost.innerHTML = teamList
+    .map((t) => {
+      const roster = teamMembers(t);
+      const rosterNote = !t.member_ids || !t.member_ids.length ? "All agents" : roster.map((m) => m.name).join(", ");
+      const meta = [t.id, `${roster.length} ${roster.length === 1 ? "member" : "members"}`];
+      if (t.created_by && t.created_by !== "operator") meta.push(`by ${t.created_by}`);
+      return `
+        <div class="team-card">
+          <div class="agent-card-head">
+            ${avatarHtml(null, "avatar-sm")}
+            <div class="agent-card-title">
+              <div class="agent-card-name-row">
+                <strong translate="no">${escapeHtml(t.name)}</strong>
+                ${state.busy.has(t.id) ? `<span class="busy-dot" title="Working"></span>` : ""}
+              </div>
+              <p class="agent-card-role">${escapeHtml(t.description || "Shared multi-agent room")}</p>
+            </div>
+          </div>
+          <p class="agent-card-focus">Members: ${escapeHtml(rosterNote)}</p>
+          <div class="agent-card-foot">
+            <span class="agent-card-meta">${escapeHtml(meta.join(" · "))}</span>
+            <div class="agent-card-actions">
+              <button type="button" class="link-btn" data-open-team="${escapeHtml(t.id)}">Open</button>
+              <button type="button" class="link-btn" data-edit-team="${escapeHtml(t.id)}">Edit</button>
+            </div>
+          </div>
+        </div>`;
+    })
+    .join("");
+  teamsHost.querySelectorAll("[data-open-team]").forEach((btn) => {
+    btn.addEventListener("click", () => selectChannel(btn.dataset.openTeam));
+  });
+  teamsHost.querySelectorAll("[data-edit-team]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = teamById(btn.dataset.editTeam);
+      if (t) openTeamDialog(t);
+    });
+  });
 
   document.getElementById("agents-hint").textContent = subs.length
     ? "Click + Sub-agent on any Team agent, or ask Coordinator in chat to create or manage agents."
@@ -783,7 +855,8 @@ function renderAgentsHierarchy() {
 // Room activity: who is working, which plans wait for the person, who is idle.
 function renderActivity() {
   const waiting = new Set(state.app?.plans_waiting || []);
-  const rows = [{ id: TEAM, name: "Team room", agent: null }, ...agents().map((a) => ({ id: a.id, name: a.name, agent: a }))].map(
+  const teamRows = teams().map((t) => ({ id: t.id, name: t.name, agent: null }));
+  const rows = [...teamRows, ...agents().map((a) => ({ id: a.id, name: a.name, agent: a }))].map(
     (row) => ({
       ...row,
       text: state.busy.has(row.id) ? `${state.busy.get(row.id)}…` : waiting.has(row.id) ? "A plan waits for your approval" : "Idle",
@@ -796,9 +869,12 @@ function renderActivity() {
   if (count("waiting")) parts.push(`${count("waiting")} ${count("waiting") === 1 ? "plan needs" : "plans need"} you`);
   document.getElementById("activity-summary").textContent = parts.join(" · ") || "Idle";
   document.getElementById("room-activity").classList.toggle("needs-you", count("waiting") > 0);
-  document.getElementById("member-stack").innerHTML = agents()
+  const activeTeam = teamById(state.activeChannel);
+  const stackAgents = activeTeam ? teamMembers(activeTeam) : agents();
+  const anyTeamBusy = teams().some((t) => state.busy.has(t.id));
+  document.getElementById("member-stack").innerHTML = stackAgents
     .slice(0, 6)
-    .map((a) => avatarHtml(a, state.busy.has(a.id) || state.busy.has(TEAM) ? "avatar-sm is-working" : "avatar-sm"))
+    .map((a) => avatarHtml(a, state.busy.has(a.id) || anyTeamBusy ? "avatar-sm is-working" : "avatar-sm"))
     .join("");
   const list = document.getElementById("activity-list");
   list.innerHTML = rows
@@ -879,7 +955,7 @@ const PLAN_STATUS = {
 };
 
 function selectChannel(channelId, pushHistory = true) {
-  state.activeChannel = channelId === TEAM || agentById(channelId) ? channelId : TEAM;
+  state.activeChannel = teamById(channelId) || agentById(channelId) ? channelId : defaultTeamId();
   renderChannels();
   updateChannelHeader();
   syncUrl(pushHistory);
@@ -891,25 +967,27 @@ function selectChannel(channelId, pushHistory = true) {
 
 function updateChannelHeader() {
   const agent = agentById(state.activeChannel);
+  const team = agent ? null : teamById(state.activeChannel) || teams()[0];
   const pill = document.getElementById("bot-pill-btn");
   document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent);
-  document.getElementById("active-channel-title").textContent = agent ? agent.name : "Team room";
+  document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team room";
   document.getElementById("active-channel-subtitle").textContent = agent
     ? `${kindLabel(agent)} · ${agent.role}`
-    : "Ask several agents at once";
-  pill.disabled = !agent;
-  pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : "Team room");
+    : team?.description || "Ask several agents at once";
+  pill.disabled = !agent && !team;
+  pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : `Edit ${team?.name || "Team"}`);
 
   document.getElementById("chat-input").placeholder = agent
     ? `Message ${agent.name}…`
-    : "Message the team. Use @name to pick who answers…";
+    : `Message ${team?.name || "the team"}. Use @name to pick who answers…`;
 
   const strip = document.getElementById("crew-mentions");
   strip.classList.toggle("is-hidden", Boolean(agent));
   if (!agent) {
+    const roster = teamMembers(team);
     strip.innerHTML =
       `<button type="button" class="mention-chip" data-mention="@all">@all</button>` +
-      agents()
+      roster
         .map(
           (a) =>
             `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" translate="no">@${escapeHtml(a.name)}</button>`
@@ -918,16 +996,24 @@ function updateChannelHeader() {
   }
 }
 
-function emptyStateHtml(agent) {
+function emptyStateHtml(agent, team = null) {
+  const roster = team ? teamMembers(team) : agents();
+  const sampleTwo = roster
+    .slice(0, 2)
+    .map((a) => `@${a.id}`)
+    .join(" ");
   const starters = agent
     ? agent.kind === "advisor"
       ? ["Review my plan before I start: ", "What are the risks of this approach: "]
       : ["Look around this folder and summarise what is here.", "What do you remember about this project?"]
-    : ["@all introduce yourselves in one line each.", "@researcher @verifier check this folder together."];
-  const title = agent ? `What should ${agent.name} work on?` : "What should the team work on?";
+    : [
+        "@all introduce yourselves in one line each.",
+        sampleTwo ? `${sampleTwo} check this folder together.` : "Summarise what is in this folder.",
+      ];
+  const title = agent ? `What should ${agent.name} work on?` : `What should ${team?.name || "the team"} work on?`;
   const faces = agent
     ? avatarHtml(agent, "avatar-lg")
-    : agents()
+    : roster
         .slice(0, 5)
         .map((a) => avatarHtml(a, "avatar-lg"))
         .join("");
@@ -935,7 +1021,7 @@ function emptyStateHtml(agent) {
     ? agent.kind === "advisor"
       ? `${agent.name} is an advisor: it reads and gives a second opinion, and never changes files.`
       : `${agent.name} is a co-worker: it reads, writes and runs the commands you allow. Tick "Plan first" to approve its plan before anything changes.`
-    : "Mention agents with @name and they answer side by side. Without a mention, the first agent answers.";
+    : `${team?.description || "Shared room"}. Mention agents with @name (or @all for ${roster.map((a) => a.name).join(", ")}).`;
   return `
     <div class="empty-stage">
       <div class="hero-card">
@@ -1018,6 +1104,10 @@ function receiptHtml(m, plan) {
       const verb = r.action === "create" ? "Created" : r.action === "update" ? "Updated" : "Removed";
       const scope = r.parent_id ? `sub-agent under ${r.parent_id}` : "Team agent";
       return `<li class="receipt-change"><strong>${verb} ${escapeHtml(r.name || r.id)}</strong> (${escapeHtml(r.agent_kind || "agent")} · ${escapeHtml(scope)})${escapeHtml(entry)}</li>`;
+    }
+    if (r.kind === "team") {
+      const verb = r.action === "create" ? "Created" : r.action === "update" ? "Updated" : "Removed";
+      return `<li class="receipt-change"><strong>${verb} team ${escapeHtml(r.name || r.id)}</strong> (${escapeHtml(String(r.member_count || 0))} members)${escapeHtml(entry)}</li>`;
     }
     return "";
   });
@@ -1128,7 +1218,9 @@ async function loadChat(channelId) {
   document.getElementById("clear-chat-btn").hidden = !messages.length;
 
   if (!messages.length && !state.busy.has(channelId)) {
-    container.innerHTML = emptyStateHtml(agentById(channelId));
+    const ag = agentById(channelId);
+    const tm = ag ? null : teamById(channelId);
+    container.innerHTML = emptyStateHtml(ag, tm);
     container.querySelectorAll(".starter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const input = document.getElementById("chat-input");
@@ -1822,14 +1914,74 @@ async function saveAgent() {
   }
 }
 
+function openTeamDialog(team = null) {
+  state.editingTeamId = team ? team.id : null;
+  const form = document.getElementById("team-form");
+  form.reset();
+  setFieldError("team-error", "");
+  document.getElementById("team-dialog-title").textContent = team ? `Edit ${team.name}` : "New team";
+  document.getElementById("team-delete-btn").hidden = !team || teams().length <= 1;
+
+  const selected = new Set((team && team.member_ids) || []);
+  document.getElementById("team-members-list").innerHTML = agents()
+    .map(
+      (a) => `
+      <label class="choice">
+        <input type="checkbox" name="team_member" value="${escapeHtml(a.id)}" ${selected.has(a.id) ? "checked" : ""} />
+        <span><strong translate="no">${escapeHtml(a.name)}</strong> <span class="muted-line">${escapeHtml(kindLabel(a))}</span></span>
+      </label>`
+    )
+    .join("");
+
+  if (team) {
+    document.getElementById("team-name-input").value = team.name;
+    document.getElementById("team-desc-input").value = team.description || "";
+  }
+  document.getElementById("team-dialog").showModal();
+  document.getElementById("team-name-input").focus();
+}
+
+async function saveTeam() {
+  const name = document.getElementById("team-name-input").value.trim();
+  if (!name) {
+    setFieldError("team-error", "Give the team a name.", "team-name-input");
+    return;
+  }
+  setFieldError("team-error", "");
+  const memberIds = Array.from(document.querySelectorAll('input[name="team_member"]:checked')).map((el) => el.value);
+  try {
+    await withBusyButton(document.getElementById("team-save-btn"), "Saving…", async () => {
+      const updated = await post("/api/teams", {
+        id: state.editingTeamId,
+        name,
+        description: document.getElementById("team-desc-input").value.trim(),
+        member_ids: memberIds,
+      });
+      document.getElementById("team-dialog").close();
+      await refreshState();
+      if (!state.editingTeamId && updated.length) {
+        selectChannel(updated[updated.length - 1].id);
+      }
+      showToast(state.editingTeamId ? "Team saved" : "Team created");
+    });
+  } catch (err) {
+    setFieldError("team-error", err.message, "team-name-input");
+  }
+}
+
 function buildCommandItems() {
   const items = [
-    { label: "Team room", hint: "Chat", run: () => selectChannel(TEAM) },
+    ...teams().map((t) => ({
+      label: `Team: ${t.name}`,
+      hint: "Team chat",
+      run: () => selectChannel(t.id),
+    })),
     ...agents().map((a) => ({
       label: `Chat with ${a.name}`,
       hint: kindLabel(a),
       run: () => selectChannel(a.id),
     })),
+    { label: "New team", hint: "Team", run: () => openTeamDialog() },
     { label: "New agent", hint: "Team", run: () => openAgentDialog() },
     { label: "Agents and sub-agents", hint: "Side panel", run: () => setWorkspaceDrawer(true, "agents") },
     { label: "Shared notes", hint: "Side panel", run: () => setWorkspaceDrawer(true, "canvas") },
@@ -1978,6 +2130,7 @@ function wireEvents() {
     setMobileSidebar(false);
     setWorkspaceDrawer(true, "agents");
   });
+  on("panel-new-team-btn", "click", () => openTeamDialog());
   on("panel-new-agent-btn", "click", () => openAgentDialog());
   on("open-map-btn", "click", () => {
     setMobileSidebar(false);
@@ -2024,14 +2177,41 @@ function wireEvents() {
     }
   });
 
-  // Agents: create, edit, remove.
+  // Teams & agents: create, edit, remove.
+  on("new-team-btn", "click", () => {
+    setMobileSidebar(false);
+    openTeamDialog();
+  });
+  on("team-cancel-btn", "click", () => document.getElementById("team-dialog").close());
+  on("team-form", "submit", (e) => {
+    e.preventDefault();
+    saveTeam();
+  });
+  on("team-delete-btn", "click", () => {
+    const team = teamById(state.editingTeamId);
+    if (!team) return;
+    document.getElementById("team-dialog").close();
+    openConfirmDialog(
+      `Remove ${team.name}?`,
+      "The team leaves the sidebar. Its chat history stays on disk.",
+      "Remove team",
+      async () => {
+        await api(`/api/teams/${encodeURIComponent(team.id)}`, { method: "DELETE" });
+        await refreshState();
+        selectChannel(state.activeChannel, false);
+        showToast(`Removed ${team.name}`);
+      }
+    );
+  });
   on("new-agent-btn", "click", () => {
     setMobileSidebar(false);
     openAgentDialog();
   });
   on("bot-pill-btn", "click", () => {
     const agent = agentById(state.activeChannel);
-    if (agent) openAgentDialog(agent);
+    if (agent) return openAgentDialog(agent);
+    const team = teamById(state.activeChannel);
+    if (team) openTeamDialog(team);
   });
   on("agent-cancel-btn", "click", () => document.getElementById("agent-dialog").close());
   on("agent-form", "submit", (e) => {
@@ -2460,8 +2640,8 @@ function wireEvents() {
 function applyRouteFromUrl() {
   const params = new URLSearchParams(window.location.search);
   const panel = params.get("panel");
-  selectChannel(params.get("channel") || TEAM, false);
-  if (panel && ["canvas", "map", "activity"].includes(panel)) {
+  selectChannel(params.get("channel") || defaultTeamId(), false);
+  if (panel && ["agents", "canvas", "map", "activity"].includes(panel)) {
     setWorkspaceDrawer(true, panel, { pushHistory: false });
   } else {
     setWorkspaceDrawer(false, state.activePanel, { pushHistory: false });
