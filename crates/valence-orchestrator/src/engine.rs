@@ -485,7 +485,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 tool_results: Vec::new(),
             });
 
-            if response.tool_calls.is_empty() {
+            // With tools off, the text is the answer even when the model asks for a tool
+            // anyway. That call is never run.
+            if response.tool_calls.is_empty() || (tools_off && !response.text.trim().is_empty()) {
                 outcome.answer = response.text;
                 outcome.status = TaskStatus::Completed;
                 if let Some(err) = budget_trip {
@@ -938,8 +940,15 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         )?;
 
         let mut worker_limit = self.config.per_worker_budget;
-        let share = self.budget.snapshot().remaining_usd / subtasks.len().max(1) as f64;
-        worker_limit.max_usd = worker_limit.max_usd.min(share);
+        // Each worker gets an equal share of what is left, in USD and in tokens.
+        let left = self.budget.snapshot();
+        let workers = subtasks.len().max(1);
+        worker_limit.max_usd = worker_limit
+            .max_usd
+            .min(left.remaining_usd / workers as f64);
+        worker_limit.max_total_tokens = worker_limit
+            .max_total_tokens
+            .min(left.remaining_tokens / workers as u64);
 
         let mut join_set = JoinSet::new();
         for (idx, mut subtask) in subtasks.into_iter().enumerate() {
@@ -2144,6 +2153,65 @@ mod tests {
             assert!(!response.text.is_empty(), "{mode:?}");
             eprintln!("ran: live answer turn accepted in {mode:?} mode");
         }
+    }
+
+    #[tokio::test]
+    async fn forked_workers_share_the_tokens_that_are_left() {
+        let dir = tempdir().unwrap();
+        let list = || vec![call("1", "fs", json!({"action": "list", "path": "."}))];
+        // 3000 tokens for three workers. One reply is 1050 tokens, so each worker's share is
+        // used up by its first turn.
+        let config = OrchestratorConfig {
+            budget_limit: BudgetLimit {
+                max_usd: 100.0,
+                max_total_tokens: 3_000,
+            },
+            per_worker_budget: BudgetLimit {
+                max_usd: 100.0,
+                max_total_tokens: 500_000,
+            },
+            ..OrchestratorConfig::default()
+        };
+        let script = (0..9).map(|_| reply("", list())).collect();
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+        let subtasks = ["A", "B", "C"]
+            .map(|p| {
+                let mut task = TaskSpec::new(format!("s-{p}"), p);
+                task.max_turns = 3;
+                task
+            })
+            .to_vec();
+        orch.fork_workers("parent-tokens", subtasks).await.ok();
+        assert_eq!(adapter.recorded_requests().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_paid_answer_with_a_stray_tool_call_on_the_answer_turn_is_kept() {
+        let dir = tempdir().unwrap();
+        let list = || vec![call("1", "fs", json!({"action": "list", "path": "."}))];
+        let turn_cost = reply("", Vec::new())
+            .usage
+            .cost_usd(ElementTier::Hydrogen.default_rates());
+        // One and a half turns of budget: turn two runs with tools off and trips the breaker.
+        let config = OrchestratorConfig {
+            budget_limit: BudgetLimit {
+                max_usd: turn_cost * 1.5,
+                max_total_tokens: 1_000_000,
+            },
+            ..OrchestratorConfig::default()
+        };
+        // The model answers and asks for a tool anyway.
+        let script = vec![reply("", list()), reply("Found one file.", list())];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-stray", "List things"))
+            .await
+            .unwrap();
+        assert!(adapter.recorded_requests()[1].tools_disabled);
+        assert_eq!(outcome.answer, "Found one file.");
+        assert_eq!(outcome.status, TaskStatus::Completed);
+        assert!(has_event(&orch, &EventKind::BudgetHalted));
     }
 
     #[tokio::test]

@@ -288,6 +288,10 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - The model and effort flags for `claude` were read from its `--help`. Those for `codex` and `gemini` are the documented ones and were not run here, and no pinned call was sent to any real provider by the tests.
 - The Freefall preset was written against Freefall v0.3.0 and tested with the permission checks only. The test that lists the real server's tools runs when `freefall` is installed and is skipped otherwise.
 - `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
+- A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
+- The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
+- Changes to agents and teams are serialized inside one running program. Two Valence programs on the same folder can still overwrite each other's change.
+- A worker that crashes during `fork` fails the whole fork and the other workers' results are lost.
 
 ## Checks
 

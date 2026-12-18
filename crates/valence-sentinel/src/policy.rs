@@ -1,7 +1,8 @@
 use crate::error::SentinelError;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Explicit least-privilege authorization granted to a Cell or worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +181,12 @@ impl SentinelPolicy {
         match (parts.next().as_deref(), parts.next().as_deref()) {
             (Some(".valence" | ".git"), _) => true,
             (Some("valence.json"), None) => true,
-            (Some("skills"), Some(second)) => second != "drafts",
+            // The skill tool quarantines only the folder spelled exactly `drafts`, so any
+            // other spelling of it is a skill in use.
+            (Some("skills"), Some(_)) => rel
+                .components()
+                .nth(1)
+                .is_none_or(|second| second.as_os_str() != "drafts"),
             _ => false,
         }
     }
@@ -287,6 +293,25 @@ impl SentinelPolicy {
     }
 
     fn resolve_candidate(&self, raw: &Path) -> Result<PathBuf, SentinelError> {
+        // Looking up `\\server\share` already connects to that server and offers it the
+        // user's Windows credentials, so such a path is refused before any file call.
+        if let Some(remote) = remote_root(raw) {
+            let granted = self.grants.iter().filter_map(|g| match g {
+                CapabilityGrant::ReadPath { path } | CapabilityGrant::WritePath { path } => {
+                    Some(path.as_path())
+                }
+                _ => None,
+            });
+            let known = std::iter::once(self.workspace_root.as_path())
+                .chain(granted)
+                .any(|root| remote_root(root).as_ref() == Some(&remote));
+            if !known {
+                return Err(SentinelError::PathEscape {
+                    path: raw.display().to_string(),
+                    reason: "a network or device path outside the workspace is refused".to_owned(),
+                });
+            }
+        }
         let joined = if raw.is_absolute() {
             raw.to_path_buf()
         } else {
@@ -367,6 +392,20 @@ fn lexical_normalize(path: &Path) -> Result<PathBuf, SentinelError> {
     Ok(out)
 }
 
+/// Server and share of a Windows network path, or the device of a `\\.\` path.
+fn remote_root(path: &Path) -> Option<(OsString, OsString)> {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            Some((server.to_ascii_lowercase(), share.to_ascii_lowercase()))
+        }
+        Prefix::DeviceNS(device) => Some((OsString::new(), device.to_ascii_lowercase())),
+        _ => None,
+    }
+}
+
 /// Makes `path` absolute and lexically normal, then canonicalizes its deepest existing ancestor
 /// and re-appends the segments that do not exist yet. Normalizing first keeps a `..` behind a
 /// missing directory from surviving into the result. A path that exists but does not resolve
@@ -441,6 +480,47 @@ mod tests {
         assert!(policy.authorize_write("src/valence.json").is_ok());
         assert!(policy.authorize_write(".gitignore").is_ok());
         assert!(policy.authorize_read(".valence/agents.json").is_ok());
+    }
+
+    #[test]
+    fn only_the_exact_drafts_folder_is_writable_under_skills() {
+        let dir = tempdir().unwrap();
+        let policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        // The skill tool treats only a folder named exactly `drafts` as quarantined, so any
+        // other spelling would be a skill in use that nobody approved.
+        for denied in [
+            "skills/Drafts/x/SKILL.md",
+            "skills/DRAFTS/x/SKILL.md",
+            "skills/drafts./x/SKILL.md",
+            "skills/drafts::$DATA/x/SKILL.md",
+        ] {
+            assert!(
+                policy.authorize_write(denied).is_err(),
+                "{denied} was writable"
+            );
+        }
+        assert!(policy.authorize_write("skills/drafts/x/SKILL.md").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_or_device_path_is_refused_before_it_is_looked_up() {
+        let dir = tempdir().unwrap();
+        let policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        for path in [
+            r"\\valence-test.invalid\share\x",
+            "//valence-test.invalid/share/x",
+            r"\\?\UNC\valence-test.invalid\share\x",
+            r"\\.\pipe\valence-test",
+        ] {
+            for refused in [policy.authorize_read(path), policy.authorize_write(path)] {
+                let reason = refused.unwrap_err().to_string();
+                assert!(
+                    reason.contains("network or device path"),
+                    "{path}: {reason}"
+                );
+            }
+        }
     }
 
     #[test]
