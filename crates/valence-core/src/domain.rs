@@ -64,6 +64,9 @@ pub enum ThinkingLevel {
 }
 
 impl ThinkingLevel {
+    /// Every level, lowest first.
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Extra];
+
     /// Name used on the wire and on CLI flags (`low`, `medium`, `high`, `xhigh`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -158,6 +161,34 @@ impl Provider {
         }
     }
 
+    /// Effort levels `model` takes on this provider (`None`: the provider's automatic model),
+    /// lowest first. Empty: the provider has no effort setting and ignores one.
+    #[must_use]
+    pub fn effort_levels(self, model: Option<&str>) -> &'static [ThinkingLevel] {
+        const ALL: &[ThinkingLevel] = &ThinkingLevel::ALL;
+        const UP_TO_HIGH: &[ThinkingLevel] = &[
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ];
+        match self {
+            Self::GeminiApi | Self::Agy | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
+            Self::OpenRouter => UP_TO_HIGH,
+            Self::OpenAi => match model {
+                Some(m) if !openai_takes_effort(m) => &[],
+                _ => UP_TO_HIGH,
+            },
+            Self::GeminiCli | Self::Ollama | Self::Compatible => &[],
+            Self::Anthropic => match model {
+                None => ALL,
+                // `xhigh` arrived with Claude Opus 4.7.
+                Some(m) if claude_takes_effort(m) && m.contains("-4-6") => UP_TO_HIGH,
+                Some(m) if claude_takes_effort(m) => ALL,
+                Some(_) => &[],
+            },
+        }
+    }
+
     /// A local CLI that signs in on its own; Valence holds no key for it.
     #[must_use]
     pub const fn is_cli(self) -> bool {
@@ -179,6 +210,35 @@ impl Provider {
             _ => None,
         }
     }
+}
+
+/// Claude 4.6 and later take an effort setting (`output_config.effort`); older models reject it.
+#[must_use]
+pub fn claude_takes_effort(model: &str) -> bool {
+    let numbers: Vec<u32> = model
+        .split(['-', '.', '@'])
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    match numbers.as_slice() {
+        [major, ..] if *major >= 5 => true,
+        [4, minor, ..] => (6..100).contains(minor),
+        _ => false,
+    }
+}
+
+/// An OpenAI reasoning model (o-series, GPT-5 and later), the only ones that accept
+/// `reasoning_effort`; the API answers 400 to it on any other model.
+#[must_use]
+pub fn openai_takes_effort(model: &str) -> bool {
+    let mut chars = model.chars();
+    if chars.next() == Some('o') && chars.next().is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    model
+        .strip_prefix("gpt-")
+        .and_then(|rest| rest.split(['-', '.']).next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 5)
 }
 
 /// Price of one call of `model_id`. Gemini tier models and models without a known price use
@@ -263,6 +323,20 @@ impl ModelChoice {
                 Some(id.to_owned())
             }
         };
+        if let (Some(provider), Some(effort)) = (self.provider, self.effort) {
+            let levels = provider.effort_levels(self.model.as_deref());
+            if !levels.contains(&effort) {
+                return Err(if levels.is_empty() {
+                    format!(
+                        "{} takes no effort setting for this model",
+                        provider.label()
+                    )
+                } else {
+                    let names: Vec<&str> = levels.iter().map(|l| l.as_str()).collect();
+                    format!("{} takes the effort {}", provider.label(), names.join(", "))
+                });
+            }
+        }
         Ok(self)
     }
 }
@@ -437,6 +511,61 @@ impl TaskSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_effort_the_model_cannot_take_is_refused() {
+        let choice = |provider, model: Option<&str>, effort| ModelChoice {
+            provider: Some(provider),
+            model: model.map(str::to_owned),
+            effort: Some(effort),
+        };
+        assert!(
+            choice(Provider::Anthropic, None, ThinkingLevel::Extra)
+                .validated()
+                .is_ok()
+        );
+        assert!(
+            choice(
+                Provider::Anthropic,
+                Some("claude-sonnet-4-6"),
+                ThinkingLevel::Extra
+            )
+            .validated()
+            .is_err()
+        );
+        assert!(
+            choice(
+                Provider::Anthropic,
+                Some("claude-3-5-haiku"),
+                ThinkingLevel::Low
+            )
+            .validated()
+            .is_err()
+        );
+        assert!(
+            choice(Provider::OpenAi, Some("gpt-4o"), ThinkingLevel::Low)
+                .validated()
+                .is_err()
+        );
+        assert!(openai_takes_effort("gpt-5.1") && openai_takes_effort("o3"));
+        assert!(!openai_takes_effort("gpt-4.1") && !openai_takes_effort("omni-moderation"));
+        assert!(
+            choice(Provider::OpenAi, Some("o4-mini"), ThinkingLevel::High)
+                .validated()
+                .is_ok()
+        );
+        assert!(
+            choice(Provider::Ollama, Some("qwen3"), ThinkingLevel::Low)
+                .validated()
+                .is_err()
+        );
+        // Without a provider the effort follows whatever answers.
+        let auto = ModelChoice {
+            effort: Some(ThinkingLevel::Extra),
+            ..ModelChoice::default()
+        };
+        assert!(auto.validated().is_ok());
+    }
 
     #[test]
     fn local_clis_and_ollama_are_free_and_claude_has_its_price() {

@@ -11,7 +11,7 @@ pub mod ledger;
 pub use budget::{BudgetBreaker, BudgetLimit, BudgetSnapshot};
 pub use domain::{
     CostRates, ElementTier, GoalLineage, ModelChoice, PriorTurn, Provider, TaskSpec, ThinkingLevel,
-    TokenUsage, rates_for_model,
+    TokenUsage, claude_takes_effort, openai_takes_effort, rates_for_model,
 };
 pub use error::CoreError;
 pub use ledger::{EventKind, EventLedger, LedgerEntry};

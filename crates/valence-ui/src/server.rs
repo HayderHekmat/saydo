@@ -94,6 +94,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/secrets/{handle}", delete(delete_secret))
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
+        .route("/api/agents/{id}/model", post(post_agent_model))
         .route("/api/teams", get(get_teams).post(post_team))
         .route("/api/teams/{id}", delete(delete_team))
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
@@ -656,9 +657,19 @@ struct ProviderEntry {
     base_url: Option<String>,
     /// Picks its model per task tier when no model is chosen.
     auto: bool,
-    models: Vec<ListedModel>,
+    /// Effort levels of the automatic model, lowest first; empty when it has none.
+    efforts: &'static [ThinkingLevel],
+    models: Vec<ModelRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+/// A listed model and the effort levels it takes.
+#[derive(Debug, Serialize)]
+struct ModelRow {
+    #[serde(flatten)]
+    model: ListedModel,
+    efforts: &'static [ThinkingLevel],
 }
 
 #[derive(Debug, Serialize)]
@@ -711,9 +722,11 @@ async fn provider_entry(
         has_key: key.is_some(),
         base_url: None,
         auto: provider.tier_model(ElementTier::Hydrogen).is_some(),
+        efforts: provider.effort_levels(None),
         models: Vec::new(),
         error: None,
     };
+    let mut listed: Vec<ListedModel> = Vec::new();
     if let Some(preset) = ByoaPreset::from_provider(provider) {
         let binary = (preset == config.byoa_preset || preset == ByoaPreset::Custom)
             .then_some(config.byoa_binary.as_deref())
@@ -728,7 +741,7 @@ async fn provider_entry(
         // The key was checked when it was added; the tiers need no network call.
         Provider::GeminiApi => {
             entry.connected = key.is_some();
-            entry.models = [
+            listed = [
                 ElementTier::Hydrogen,
                 ElementTier::Carbon,
                 ElementTier::Neon,
@@ -751,7 +764,7 @@ async fn provider_entry(
         match catalog::list_models(provider, key.as_deref(), base.as_deref()).await {
             Ok(models) => {
                 entry.connected = true;
-                entry.models = models;
+                listed = models;
             }
             // A local server that is not running is simply not connected.
             Err(_) if provider == Provider::Ollama && !config.base_urls.contains_key(&provider) => {
@@ -762,6 +775,13 @@ async fn provider_entry(
             }
         }
     }
+    entry.models = listed
+        .into_iter()
+        .map(|model| ModelRow {
+            efforts: provider.effort_levels(Some(&model.id)),
+            model,
+        })
+        .collect();
     entry
 }
 
@@ -1064,6 +1084,27 @@ async fn post_agent(
         Some(slot) => *slot = profile,
         None => agents.push(profile),
     }
+    save_agents(&cell, &agents)?;
+    Ok(Json(agents))
+}
+
+/// Sets one agent's own provider, model and effort from the model menu. An empty field
+/// follows the folder's main model (the provider), the tier (the model) or the model's default
+/// (the effort).
+async fn post_agent_model(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(choice): Json<ModelChoice>,
+) -> Result<Json<Vec<AgentProfile>>, UiError> {
+    let choice = choice.validated().map_err(UiError::BadRequest)?;
+    let cell = state.active_cell().await;
+    let _roster = roster_writes();
+    let mut agents = load_agents(&cell)?;
+    let agent = agents
+        .iter_mut()
+        .find(|a| a.id == id)
+        .ok_or_else(|| UiError::NotFound(format!("agent `{id}` not found")))?;
+    agent.choice = choice;
     save_agents(&cell, &agents)?;
     Ok(Json(agents))
 }

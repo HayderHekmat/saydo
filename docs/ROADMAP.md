@@ -40,6 +40,7 @@
 - Turns are priced by model (Claude table, Ollama free, others estimated at Gemini tier rates)
 - Settings rebuilt as a side-tab layout that saves each change at once; "BYOA" replaced by "local CLI" in the interface
 - Claude Code runs lean: prompt on stdin, none of the user's settings, hooks, plugins, MCP servers or CLAUDE.md, only its `Read` tool (for screenshots), and Valence's tier ladder picks haiku, sonnet or opus. A call fell from about 56 000 input tokens and 10 s to about 700 tokens and 2 s
+- The model menu works per chat: in an agent's chat it sets that agent's provider, model and effort (Ctrl+Shift+E steps through them), with "Folder's main model" to clear it; only the levels the model takes are offered and accepted
 - Its text is shown as it is written (`draft` steps); the receipt names the model that answered and shows "your plan" instead of a price for a local CLI
 
 ## Next

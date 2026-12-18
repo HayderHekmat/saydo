@@ -3,7 +3,7 @@
 
 use crate::adapter::{ModelAdapter, ModelAdapterFuture, image_base64};
 use crate::error::ProviderError;
-use crate::types::{ModelRequest, ModelResponse, Role, ToolCall};
+use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
 use serde_json::{Value, json};
 use std::time::Duration;
 use valence_core::{Provider, TokenUsage};
@@ -128,6 +128,21 @@ impl OpenAiCompatAdapter {
                 .collect();
             if request.tools_disabled {
                 payload["tool_choice"] = json!("none");
+            }
+        }
+        // Only a pinned effort is sent, and to OpenAI only for a reasoning model: any other
+        // model refuses the field.
+        if let Some(effort) = request.choice.effort {
+            let effort = match effort {
+                ThinkingLevel::Extra => "high",
+                level => level.as_str(),
+            };
+            match self.provider {
+                Provider::OpenAi if valence_core::openai_takes_effort(model) => {
+                    payload["reasoning_effort"] = json!(effort);
+                }
+                Provider::OpenRouter => payload["reasoning"] = json!({ "effort": effort }),
+                _ => {}
             }
         }
         Ok(payload)
@@ -288,6 +303,41 @@ mod tests {
         );
         assert_eq!(msgs[3]["tool_call_id"], "call_1");
         assert_eq!(body["tool_choice"], "none");
+
+        // A pinned effort reaches OpenAI reasoning models and OpenRouter only, `xhigh` as `high`.
+        req.choice.effort = Some(ThinkingLevel::Extra);
+        let effort_of = |provider, req: &ModelRequest| {
+            OpenAiCompatAdapter::new(provider, "https://example.invalid/v1", None)
+                .unwrap()
+                .build_payload(req)
+                .unwrap()
+        };
+        req.choice.model = Some("gpt-4o".to_owned());
+        assert!(
+            effort_of(Provider::OpenAi, &req)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        req.choice.model = Some("o4-mini".to_owned());
+        assert_eq!(
+            effort_of(Provider::OpenAi, &req)["reasoning_effort"],
+            "high"
+        );
+        assert_eq!(
+            effort_of(Provider::OpenRouter, &req)["reasoning"]["effort"],
+            "high"
+        );
+        assert!(
+            effort_of(Provider::Ollama, &req)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        req.choice.effort = None;
+        assert!(
+            effort_of(Provider::OpenAi, &req)
+                .get("reasoning_effort")
+                .is_none()
+        );
 
         let reply = json!({
             "model": "llama3.2",
