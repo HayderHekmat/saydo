@@ -201,7 +201,7 @@ impl Gemini4Adapter {
 impl ModelAdapter for Gemini4Adapter {
     fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
         Box::pin(async move {
-            let model_id = request.tier.model_id();
+            let model_id = request.model_id();
             let (url, payload) = {
                 let empty = ReplayStore::new();
                 let guard = self.replay.lock();
@@ -327,7 +327,7 @@ fn interactions_payload(request: &ModelRequest, replay: &ReplayStore) -> Value {
     }
 
     let mut payload = json!({
-        "model": request.tier.model_id(),
+        "model": request.model_id(),
         "system_instruction": request.system_prefix,
         "input": steps,
         "store": false,
@@ -537,7 +537,7 @@ impl ModelAdapter for MockScriptedAdapter {
 mod tests {
     use super::*;
     use crate::types::{Message, ThinkingLevel, ToolSchema};
-    use valence_core::ElementTier;
+    use valence_core::{ElementTier, ModelChoice};
 
     #[test]
     fn builds_and_parses_gemini4_interactions_and_generate_content() {
@@ -553,11 +553,13 @@ mod tests {
                 parameters: json!({"type": "object"}),
             }],
             tools_disabled: false,
+            choice: ModelChoice::default(),
         };
 
         // The answer turn keeps the tool list and switches calling off.
         let answer_turn = ModelRequest {
             tools_disabled: true,
+            choice: ModelChoice::default(),
             ..req.clone()
         };
         let inter_off = Gemini4Adapter::build_interactions_payload(&answer_turn);
@@ -661,6 +663,7 @@ mod tests {
             ],
             hydrated_tools: Vec::new(),
             tools_disabled: false,
+            choice: ModelChoice::default(),
         };
         let store = adapter.replay.lock().unwrap();
         let input = &interactions_payload(&req, &store)["input"];

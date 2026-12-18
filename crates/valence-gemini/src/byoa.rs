@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
-use valence_core::{ElementTier, TokenUsage};
+use valence_core::{ElementTier, Provider, TokenUsage};
 
 const MAX_CLI_PROMPT_CHARS: usize = 28_000;
 
@@ -53,6 +53,31 @@ impl ByoaPreset {
             Self::Custom => "Custom CLI",
         }
     }
+
+    /// The CLI preset behind `provider` (`None` for the Gemini HTTP API).
+    #[must_use]
+    pub const fn from_provider(provider: Provider) -> Option<Self> {
+        match provider {
+            Provider::GeminiApi => None,
+            Provider::Agy => Some(Self::Agy),
+            Provider::GeminiCli => Some(Self::GeminiCli),
+            Provider::ClaudeCode => Some(Self::ClaudeCode),
+            Provider::CodexCli => Some(Self::CodexCli),
+            Provider::Custom => Some(Self::Custom),
+        }
+    }
+
+    /// This preset as a `Provider` an agent can pin.
+    #[must_use]
+    pub const fn provider(self) -> Provider {
+        match self {
+            Self::Agy => Provider::Agy,
+            Self::GeminiCli => Provider::GeminiCli,
+            Self::ClaudeCode => Provider::ClaudeCode,
+            Self::CodexCli => Provider::CodexCli,
+            Self::Custom => Provider::Custom,
+        }
+    }
 }
 
 /// Configuration for `ByoaCliAdapter`.
@@ -62,7 +87,8 @@ pub struct ByoaConfig {
     pub preset: ByoaPreset,
     /// Optional explicit binary path or executable override.
     pub binary_override: Option<String>,
-    /// Extra arguments (for `ByoaPreset::Custom`, `{prompt}` and `{model}` placeholders are replaced).
+    /// Extra arguments (for `ByoaPreset::Custom`, the `{prompt}`, `{model}` and `{effort}`
+    /// placeholders are replaced).
     #[serde(default)]
     pub extra_args: Vec<String>,
     /// Optional working directory for the CLI subprocess.
@@ -252,22 +278,47 @@ impl ByoaCliAdapter {
         })
     }
 
-    /// Builds exact command arguments for the configured preset without shell wrappers.
+    /// Model id passed to the CLI: the pinned one, else the `agy` id built from tier and effort
+    /// for `agy` and custom CLIs. `None` leaves the other CLIs on their own default model.
     #[must_use]
-    pub fn build_args(&self, model_id: &str, prompt: &str) -> Vec<String> {
+    pub fn cli_model(&self, request: &ModelRequest) -> Option<String> {
+        request
+            .choice
+            .model
+            .clone()
+            .or_else(|| match self.config.preset {
+                ByoaPreset::Agy | ByoaPreset::Custom => {
+                    Some(agy_model_id(request.tier, request.thinking_level).to_owned())
+                }
+                ByoaPreset::GeminiCli | ByoaPreset::ClaudeCode | ByoaPreset::CodexCli => None,
+            })
+    }
+
+    /// Builds exact command arguments for the configured preset without shell wrappers.
+    ///
+    /// `claude` and `codex` get a model or effort flag only when the agent pinned one; `gemini`
+    /// gets the model only (it has no effort flag). An unpinned `agy` model id carries the
+    /// effort in its suffix.
+    #[must_use]
+    pub fn build_args(&self, request: &ModelRequest, prompt: &str) -> Vec<String> {
+        let model = self.cli_model(request);
+        let model_flag = || {
+            model
+                .iter()
+                .flat_map(|id| ["--model".to_owned(), id.clone()])
+        };
+        let effort = request.choice.effort.map(ThinkingLevel::as_str);
         match self.config.preset {
             ByoaPreset::Agy => {
                 // Critical flag order for agy.exe: `-p` must appear after `--output-format json`
                 // and take the prompt directly as its argument.
-                let mut args = vec![
-                    "--output-format".to_owned(),
-                    "json".to_owned(),
-                    "--model".to_owned(),
-                    model_id.to_owned(),
+                let mut args = vec!["--output-format".to_owned(), "json".to_owned()];
+                args.extend(model_flag());
+                args.extend([
                     "--disable-slash-commands".to_owned(),
                     "--print-timeout".to_owned(),
                     format!("{}s", self.config.timeout_secs),
-                ];
+                ]);
                 args.extend(self.config.extra_args.iter().cloned());
                 args.push("-p".to_owned());
                 args.push(prompt.to_owned());
@@ -275,6 +326,7 @@ impl ByoaCliAdapter {
             }
             ByoaPreset::GeminiCli => {
                 let mut args = vec!["--output-format".to_owned(), "json".to_owned()];
+                args.extend(model_flag());
                 args.extend(self.config.extra_args.iter().cloned());
                 args.push("-p".to_owned());
                 args.push(prompt.to_owned());
@@ -287,11 +339,19 @@ impl ByoaCliAdapter {
                     "--output-format".to_owned(),
                     "json".to_owned(),
                 ];
+                args.extend(model_flag());
+                if let Some(level) = effort {
+                    args.extend(["--effort".to_owned(), level.to_owned()]);
+                }
                 args.extend(self.config.extra_args.iter().cloned());
                 args
             }
             ByoaPreset::CodexCli => {
                 let mut args = vec!["exec".to_owned(), prompt.to_owned()];
+                args.extend(model_flag());
+                if let Some(level) = effort {
+                    args.extend(["-c".to_owned(), format!("model_reasoning_effort={level}")]);
+                }
                 args.extend(self.config.extra_args.iter().cloned());
                 args
             }
@@ -308,7 +368,9 @@ impl ByoaCliAdapter {
                         if arg.contains("{prompt}") {
                             saw_prompt = true;
                         }
-                        arg.replace("{prompt}", prompt).replace("{model}", model_id)
+                        arg.replace("{prompt}", prompt)
+                            .replace("{model}", model.as_deref().unwrap_or_default())
+                            .replace("{effort}", request.thinking_level.as_str())
                     })
                     .collect();
                 if !saw_prompt && !self.config.extra_args.iter().any(|a| a == "--version") {
@@ -325,9 +387,18 @@ impl ModelAdapter for ByoaCliAdapter {
         Box::pin(async move {
             let exe = self.resolve_executable()?;
             let exe_label = exe.display().to_string();
-            let model_id = agy_model_id(request.tier, request.thinking_level);
             let prompt = format_cli_prompt(request);
-            let args = self.build_args(model_id, &prompt);
+            let args = self.build_args(request, &prompt);
+            // Reported to the ledger: what was passed, or that the CLI chose for itself.
+            let model_id = self
+                .cli_model(request)
+                .unwrap_or_else(|| format!("{}-default", self.config.preset.default_binary()));
+            if model_id.starts_with('-') {
+                return Err(ProviderError::CliFailed {
+                    binary: exe_label,
+                    reason: format!("model id `{model_id}` would be read as a flag"),
+                });
+            }
 
             let mut cmd = Command::new(&exe);
             cmd.args(&args)
@@ -365,7 +436,7 @@ impl ModelAdapter for ByoaCliAdapter {
                 });
             }
 
-            parse_byoa_output(self.config.preset, model_id, &stdout)
+            parse_byoa_output(self.config.preset, &model_id, &stdout)
         })
     }
 }
@@ -656,6 +727,7 @@ fn parse_cli_usage(meta: Option<&Value>) -> TokenUsage {
 mod tests {
     use super::*;
     use crate::types::Message;
+    use valence_core::ModelChoice;
 
     #[test]
     fn maps_element_tiers_to_agy_models() {
@@ -671,6 +743,71 @@ mod tests {
             agy_model_id(ElementTier::Neon, ThinkingLevel::Extra),
             "gemini-4-neon-xhigh"
         );
+    }
+
+    #[test]
+    fn each_cli_gets_the_pinned_model_and_effort_and_nothing_when_unpinned() {
+        let request = |choice: ModelChoice| ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: choice.effort.unwrap_or(ThinkingLevel::Medium),
+            system_prefix: String::new(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: Vec::new(),
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice,
+        };
+        let args = |preset, choice: ModelChoice| {
+            ByoaCliAdapter::new(ByoaConfig::new(preset))
+                .build_args(&request(choice), "hi")
+                .join(" ")
+        };
+        let pinned = || ModelChoice {
+            model: Some("opus".to_owned()),
+            effort: Some(ThinkingLevel::Extra),
+            ..ModelChoice::default()
+        };
+        let auto = ModelChoice::default;
+
+        assert_eq!(
+            args(ByoaPreset::ClaudeCode, auto()),
+            "-p hi --output-format json"
+        );
+        assert_eq!(
+            args(ByoaPreset::ClaudeCode, pinned()),
+            "-p hi --output-format json --model opus --effort xhigh"
+        );
+        assert_eq!(args(ByoaPreset::CodexCli, auto()), "exec hi");
+        assert_eq!(
+            args(ByoaPreset::CodexCli, pinned()),
+            "exec hi --model opus -c model_reasoning_effort=xhigh"
+        );
+        assert_eq!(
+            args(ByoaPreset::GeminiCli, auto()),
+            "--output-format json -p hi"
+        );
+        assert_eq!(
+            args(ByoaPreset::GeminiCli, pinned()),
+            "--output-format json --model opus -p hi"
+        );
+        // agy always names a model: the tier id with the effort suffix, or the pin as given.
+        assert!(args(ByoaPreset::Agy, auto()).contains("--model gemini-4-carbon-medium "));
+        assert!(args(ByoaPreset::Agy, pinned()).contains("--model opus "));
+
+        let mut custom = ByoaConfig::new(ByoaPreset::Custom);
+        custom.extra_args = vec!["-m={model}".to_owned(), "-e={effort}".to_owned()];
+        let custom = ByoaCliAdapter::new(custom);
+        assert_eq!(
+            custom.build_args(&request(pinned()), "hi"),
+            ["-m=opus", "-e=xhigh", "hi"]
+        );
+        assert_eq!(
+            custom.build_args(&request(auto()), "hi"),
+            ["-m=gemini-4-carbon-medium", "-e=medium", "hi"]
+        );
+        // Only agy's own model id is reported when nothing was pinned for another CLI.
+        let claude = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::ClaudeCode));
+        assert_eq!(claude.cli_model(&request(auto())), None);
     }
 
     #[test]
@@ -708,6 +845,7 @@ mod tests {
                 parameters: serde_json::json!({"type": "object"}),
             }],
             tools_disabled: false,
+            choice: ModelChoice::default(),
         };
         let formatted = format_cli_prompt(&req);
         assert!(formatted.contains("[VALENCE_TOOLS]"));
@@ -745,6 +883,7 @@ mod tests {
             messages: vec![Message::text(Role::User, "ignored")],
             hydrated_tools: Vec::new(),
             tools_disabled: false,
+            choice: ModelChoice::default(),
         };
         let resp = adapter.generate(&req).await.unwrap();
         assert!(resp.text.contains("cargo"));

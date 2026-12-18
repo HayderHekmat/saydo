@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use valence_core::{
-    BudgetBreaker, BudgetLimit, ElementTier, EventKind, EventLedger, TaskSpec, TokenUsage,
+    BudgetBreaker, BudgetLimit, ElementTier, EventKind, EventLedger, ModelChoice, TaskSpec,
+    TokenUsage,
 };
 use valence_gemini::{
     Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixFrame, Role, SystemSteering,
@@ -421,7 +422,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let snapshot = self.budget.snapshot();
             let mut compiled = self.compiler.compile(
                 tier,
-                router.thinking_level(),
+                task.choice
+                    .effort
+                    .unwrap_or_else(|| router.thinking_level()),
                 &turns,
                 &steering,
                 schemas.clone(),
@@ -435,6 +438,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // The answer turn keeps the schemas, so the request prefix stays the same, and
             // switches tool calling off. A call that comes back anyway is not run (see below).
             compiled.request.tools_disabled = tools_off;
+            // Set after compiling: a pin changes where the request goes, never the prefix.
+            compiled.request.choice.clone_from(&task.choice);
 
             let response = tokio::select! {
                 biased;
@@ -464,6 +469,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 json!({
                     "tier": tier,
                     "model_id": response.model_id,
+                    "provider": task.choice.provider,
                     "prefix_fingerprint": compiled.prefix_fingerprint,
                     "cache_hit_ratio": response.usage.cache_hit_ratio(),
                     "usage": response.usage,
@@ -756,6 +762,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         &mut self,
         budget_actor: &str,
         tier: ElementTier,
+        choice: ModelChoice,
         system: &str,
         user_text: String,
     ) -> Result<OneShot, OrchestratorError> {
@@ -763,12 +770,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let frame = PrefixFrame::new(system, Vec::new(), Vec::new());
         let request = ModelRequest {
             tier,
-            thinking_level: ThinkingLevel::Medium,
+            thinking_level: choice.effort.unwrap_or(ThinkingLevel::Medium),
             system_prefix: frame.render_system_prefix(),
             prefix_fingerprint: frame.fingerprint,
             messages: vec![Message::text(Role::User, user_text)],
             hydrated_tools: Vec::new(),
             tools_disabled: false,
+            choice,
         };
         let response = self.adapter.generate(&request).await?;
         let cost_usd = response.usage.cost_usd(tier.default_rates());
@@ -806,8 +814,20 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             render_recent(turns, 8, 600),
         );
         let brief_chars = brief.chars().count();
+        // The consult goes to the agent's backend, the one known to work for it, but on the
+        // advisor tier's model: a pinned model or effort belongs to the agent, not its advisor.
+        let choice = ModelChoice {
+            provider: task.choice.provider,
+            ..ModelChoice::default()
+        };
         let shot = self
-            .one_shot(&format!("{actor}/advisor"), tier, ADVISOR_SYSTEM, brief)
+            .one_shot(
+                &format!("{actor}/advisor"),
+                tier,
+                choice,
+                ADVISOR_SYSTEM,
+                brief,
+            )
             .await?;
         self.ledger.append(
             actor,
@@ -828,9 +848,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
 
     /// Peer review: one Carbon call that reads a finished answer and replies APPROVE or REVISE
     /// with short notes. The reviewer sees the task and the answer only, never the work history.
+    /// `choice` is the reviewer's own backend, model and effort.
     pub async fn review_answer(
         &mut self,
         reviewer: &str,
+        choice: &ModelChoice,
         reviewer_focus: &str,
         task_prompt: &str,
         answer: &str,
@@ -842,7 +864,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             clip_middle(answer, 8_000).0,
         );
         let shot = self
-            .one_shot(reviewer, ElementTier::Carbon, REVIEWER_SYSTEM, user_text)
+            .one_shot(
+                reviewer,
+                ElementTier::Carbon,
+                choice.clone(),
+                REVIEWER_SYSTEM,
+                user_text,
+            )
             .await?;
         let verdict = shot
             .text
@@ -1426,6 +1454,7 @@ mod tests {
                 requires_verification: false,
                 max_turns: 4,
                 prior_turns: Vec::new(),
+                choice: ModelChoice::default(),
             },
             TaskSpec {
                 id: "sub-2".to_owned(),
@@ -1435,6 +1464,7 @@ mod tests {
                 requires_verification: false,
                 max_turns: 4,
                 prior_turns: Vec::new(),
+                choice: ModelChoice::default(),
             },
         ];
 
@@ -1569,6 +1599,70 @@ mod tests {
 
     fn has_event(orch: &Orchestrator<MockScriptedAdapter>, wanted: &EventKind) -> bool {
         orch.ledger().entries().iter().any(|e| &e.kind == wanted)
+    }
+
+    #[tokio::test]
+    async fn a_pinned_choice_rides_on_every_request_and_leaves_the_prefix_alone() {
+        use valence_core::Provider;
+        let dir = tempdir().unwrap();
+        let config = || OrchestratorConfig {
+            advisor: AdvisorMode::OnDemand,
+            ..OrchestratorConfig::default()
+        };
+        let script = || {
+            vec![
+                reply(
+                    "",
+                    vec![call("1", ADVISOR_TOOL, json!({"question": "Ok?"}))],
+                ),
+                reply("Yes.", Vec::new()),
+                reply("Done.", Vec::new()),
+                reply("APPROVE", Vec::new()),
+            ]
+        };
+        let pinned = ModelChoice {
+            provider: Some(Provider::ClaudeCode),
+            model: Some("opus".to_owned()),
+            effort: Some(ThinkingLevel::Extra),
+        };
+        let reviewer = ModelChoice {
+            provider: Some(Provider::CodexCli),
+            ..ModelChoice::default()
+        };
+
+        let (adapter, mut orch) = mk_orch(dir.path(), script(), config());
+        let mut task = TaskSpec::new("t-pin", "Tidy up");
+        task.choice = pinned.clone();
+        orch.run_task(&task).await.unwrap();
+        orch.review_answer("rev", &reviewer, "risks", "Tidy up", "Done.")
+            .await
+            .unwrap();
+        let reqs = adapter.recorded_requests();
+
+        // Worker turns: the pin as given; the tier still says Hydrogen but the model is fixed.
+        for worker_turn in [&reqs[0], &reqs[2]] {
+            assert_eq!(worker_turn.choice, pinned);
+            assert_eq!(worker_turn.thinking_level, ThinkingLevel::Extra);
+            assert_eq!(worker_turn.model_id(), "opus");
+        }
+        // Advisor consult: same backend, but the advisor tier's model and the default effort.
+        assert_eq!(reqs[1].choice.provider, Some(Provider::ClaudeCode));
+        assert_eq!(reqs[1].model_id(), ElementTier::Neon.model_id());
+        assert_eq!(reqs[1].thinking_level, ThinkingLevel::Medium);
+        // Peer review: the reviewer's own choice.
+        assert_eq!(reqs[3].choice, reviewer);
+
+        // Without a pin the effort follows the tier, and the prefix is byte-identical.
+        let (plain, mut orch) = mk_orch(dir.path(), script(), config());
+        orch.run_task(&TaskSpec::new("t-auto", "Tidy up"))
+            .await
+            .unwrap();
+        let auto = plain.recorded_requests();
+        assert_eq!(auto[0].choice, ModelChoice::default());
+        assert_eq!(auto[0].thinking_level, ThinkingLevel::Low);
+        assert_eq!(auto[0].model_id(), ElementTier::Hydrogen.model_id());
+        assert_eq!(auto[0].prefix_fingerprint, reqs[0].prefix_fingerprint);
+        assert_eq!(auto[0].system_prefix, reqs[0].system_prefix);
     }
 
     #[tokio::test]
@@ -1911,7 +2005,13 @@ mod tests {
         let (_, mut orch) = mk_orch(dir.path(), script, OrchestratorConfig::default());
         for _ in 0..2 {
             let review = orch
-                .review_answer("advisor", "risks", "Task", "Answer")
+                .review_answer(
+                    "advisor",
+                    &ModelChoice::default(),
+                    "risks",
+                    "Task",
+                    "Answer",
+                )
                 .await
                 .unwrap();
             assert!(review.approved, "{:?}", review.notes);
@@ -2035,6 +2135,7 @@ mod tests {
             messages: vec![Message::text(Role::User, "Say hello.")],
             hydrated_tools: vec![advisor_schema()],
             tools_disabled: true,
+            choice: ModelChoice::default(),
         };
         for mode in [GeminiApiMode::Interactions, GeminiApiMode::GenerateContent] {
             let adapter = Gemini4Adapter::new(key.clone(), mode).unwrap();

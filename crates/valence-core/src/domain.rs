@@ -51,6 +51,91 @@ impl fmt::Display for ElementTier {
     }
 }
 
+/// Reasoning effort requested from the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Low,
+    #[default]
+    Medium,
+    High,
+    #[serde(alias = "xhigh")]
+    Extra,
+}
+
+impl ThinkingLevel {
+    /// Name used on the wire and on CLI flags (`low`, `medium`, `high`, `xhigh`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Extra => "xhigh",
+        }
+    }
+}
+
+/// Backend that answers an agent's model calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Provider {
+    /// Gemini 4 HTTP API with the configured key.
+    GeminiApi,
+    /// Antigravity CLI (`agy`).
+    Agy,
+    /// Google Gemini CLI (`gemini`).
+    GeminiCli,
+    /// Anthropic Claude Code CLI (`claude`).
+    ClaudeCode,
+    /// OpenAI Codex CLI (`codex`).
+    CodexCli,
+    /// The Cell's custom CLI binary.
+    Custom,
+}
+
+/// An agent's own choice of backend, model and effort. Every `None` keeps the automatic
+/// behaviour: the run's backend, the tier's model and the tier's effort.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelChoice {
+    /// Backend to call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    /// Exact model id. A pinned model stays in place when the tier escalates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Fixed reasoning effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ThinkingLevel>,
+}
+
+impl ModelChoice {
+    /// Trims the model id (empty means not pinned) and rejects one that is unsafe as a process
+    /// argument or a URL path segment. Call this wherever a choice enters from outside.
+    pub fn validated(mut self) -> Result<Self, String> {
+        self.model = match self.model.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(id) => {
+                let safe = id.len() <= 128
+                    && !id.starts_with(['-', '/', '.'])
+                    && !id.contains("..")
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._:/@-[]".contains(c));
+                if !safe {
+                    return Err(format!(
+                        "invalid model id `{id}`: use letters, digits and . _ : / @ - [ ], \
+                         starting with a letter or digit"
+                    ));
+                }
+                Some(id.to_owned())
+            }
+        };
+        Ok(self)
+    }
+}
+
 /// Token pricing in USD per 1,000,000 tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CostRates {
@@ -185,6 +270,9 @@ pub struct TaskSpec {
     /// Earlier conversation turns replayed before `prompt` (chat memory), oldest first.
     #[serde(default)]
     pub prior_turns: Vec<PriorTurn>,
+    /// Backend, model and effort pinned for this task.
+    #[serde(default)]
+    pub choice: ModelChoice,
 }
 
 /// One earlier conversation turn carried into a new task as chat memory.
@@ -210,6 +298,7 @@ impl TaskSpec {
             requires_verification: false,
             max_turns: 12,
             prior_turns: Vec::new(),
+            choice: ModelChoice::default(),
         }
     }
 }
@@ -232,6 +321,43 @@ mod tests {
         let cost = usage.cost_usd(rates);
         assert!((cost - 0.03625).abs() < 1e-9);
         assert!((usage.cache_hit_ratio() - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_model_id_is_trimmed_and_unsafe_ones_are_refused() {
+        let choice = |model: &str| ModelChoice {
+            model: Some(model.to_owned()),
+            ..ModelChoice::default()
+        };
+        assert_eq!(choice("  ").validated().unwrap().model, None);
+        for ok in ["gemini-4-neon", "anthropic/claude-opus-5.5", "opus[1m]"] {
+            assert_eq!(
+                choice(&format!(" {ok} "))
+                    .validated()
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some(ok)
+            );
+        }
+        for bad in [
+            "--dangerously-skip-permissions",
+            "../admin",
+            "a b",
+            "x;rm",
+            "a/../b",
+        ] {
+            assert!(choice(bad).validated().is_err(), "{bad} must be refused");
+        }
+        // Stored as flat keys, and an old `agents.json` without them still loads.
+        let parsed: ModelChoice =
+            serde_json::from_str(r#"{"provider":"claude-code","effort":"xhigh"}"#).unwrap();
+        assert_eq!(parsed.provider, Some(Provider::ClaudeCode));
+        assert_eq!(parsed.effort, Some(ThinkingLevel::Extra));
+        assert_eq!(
+            serde_json::to_string(&ModelChoice::default()).unwrap(),
+            "{}"
+        );
     }
 
     #[test]

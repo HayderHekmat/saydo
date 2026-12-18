@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use valence_core::{ElementTier, TokenUsage};
+pub use valence_core::ThinkingLevel;
+use valence_core::{ElementTier, ModelChoice, TokenUsage};
 
 /// Gemini 4 HTTP API mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -10,17 +11,6 @@ pub enum GeminiApiMode {
     Interactions,
     /// Legacy/stateless `generateContent` endpoint (`POST /v1beta/models/{model}:generateContent`).
     GenerateContent,
-}
-
-/// Thinking effort hint mapped cleanly to Gemini 4 reasoning levels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ThinkingLevel {
-    Low,
-    #[default]
-    Medium,
-    High,
-    Extra,
 }
 
 /// Conversation message role.
@@ -135,6 +125,21 @@ pub struct ModelRequest {
     /// starts with the same bytes as every other turn of the task.
     #[serde(default)]
     pub tools_disabled: bool,
+    /// What the agent pinned. `thinking_level` already holds a pinned effort; adapters read
+    /// `provider` and `model` here, and whether the effort was pinned at all.
+    #[serde(default)]
+    pub choice: ModelChoice,
+}
+
+impl ModelRequest {
+    /// The pinned model id, else the tier's Gemini 4 model id.
+    #[must_use]
+    pub fn model_id(&self) -> &str {
+        self.choice
+            .model
+            .as_deref()
+            .unwrap_or_else(|| self.tier.model_id())
+    }
 }
 
 /// Normalized response returned from a `ModelAdapter`.

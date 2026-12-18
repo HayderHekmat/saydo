@@ -189,4 +189,18 @@ One turn of `Orchestrator::run_task`, in order:
 
 Around the loop, the UI server adds chat memory (earlier turns replayed in a block-stable window; in the team room with each reply marked by its author), plan mode (the same loop under `SentinelPolicy::read_only()`, which also narrows MCP servers to their read-only tools), and peer review (one extra call, at most one revision). Decisions: ADR 0005 to 0008.
 
+### Provider, model and effort per agent
+
+`AgentProfile` carries a `ModelChoice` (provider, model id, effort), copied into `TaskSpec::choice` and from there onto every `ModelRequest`. The choice is set after `PrefixCompiler::compile`, so it changes where a request goes and never the prefix.
+
+- **Effort.** A pinned effort replaces the one `TriElementRouter` derives from the tier.
+- **Model.** `ModelRequest::model_id()` returns the pinned id, else the tier's. The router keeps moving the tier (steering, advisor consults, price), but a pinned model is not swapped.
+- **Provider.** The UI server builds one `BackendRouter` per run. It sends a request to the backend its agent pinned, else to the run's backend (Gemini API with a key, else the Cell's CLI). One orchestrator can therefore serve a team room whose agents use different backends.
+- **One-shots.** An advisor consult keeps the agent's provider and drops its model and effort; a peer review uses the reviewer's whole choice.
+- **Trust.** The provider decides which local program runs, so only the operator sets it (UI and HTTP API). The `agents` tool sets model and effort and refuses a provider. A model id is validated where it enters, because it becomes a process argument and a URL path segment.
+
+### Screen agent
+
+`freefall_preset()` in `valence-tools` is a second built-in MCP preset next to the code graph: `freefall mcp` over stdio, with the looking tools listed as read-only. Nothing of Freefall is vendored. The Sentinel gates the call (`McpServer` grant for co-workers, `McpServerQueries` for read-only agents); what Freefall then does on the desktop is outside the Cell and outside the `BudgetBreaker`.
+
 The earlier sections describe the v0.1 design and its first ideation pass. The second ideation run, with its catalogue, scores and critique, is in `docs/ideation/`.

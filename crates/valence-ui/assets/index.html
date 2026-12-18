@@ -394,6 +394,14 @@
               <button type="button" class="btn-ghost" id="cfg-codegraph-index" hidden>Index this folder again</button>
             </div>
           </div>
+          <div>
+            <span class="field-label">Screen agent (Freefall)</span>
+            <label class="check-row">
+              <input type="checkbox" id="cfg-screen-agent" name="screen_agent" />
+              <span>Let co-workers hand tasks to Freefall, which sees your screen and clicks and types in other programs</span>
+            </label>
+            <p class="muted-line" id="cfg-screen-agent-hint" role="status"></p>
+          </div>
           <details class="advanced">
             <summary>Advanced</summary>
             <label class="field-label" for="cfg-api-endpoint">API endpoint</label>
@@ -589,7 +597,7 @@
       </fieldset>
       <div class="form-row">
         <div>
-          <label class="field-label" for="agent-tier-input">Model</label>
+          <label class="field-label" for="agent-tier-input">Tier</label>
           <select class="input" id="agent-tier-input" name="agent_tier">
             <option value="">Automatic (starts fast, steps up when stuck)</option>
             <option value="hydrogen">Hydrogen: fast and cheap</option>
@@ -601,6 +609,35 @@
           <label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
           <input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
         </div>
+      </div>
+      <div class="form-row">
+        <div>
+          <label class="field-label" for="agent-provider-input">Provider</label>
+          <select class="input" id="agent-provider-input" name="agent_provider">
+            <option value="">Same as the chat</option>
+            <option value="gemini-api">Gemini API</option>
+            <option value="agy">Antigravity (agy)</option>
+            <option value="gemini-cli">Gemini CLI (gemini)</option>
+            <option value="claude-code">Claude Code (claude)</option>
+            <option value="codex-cli">Codex CLI (codex)</option>
+            <option value="custom">Custom CLI binary</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="agent-effort-input">Effort</label>
+          <select class="input" id="agent-effort-input" name="agent_effort">
+            <option value="">Automatic (follows the tier)</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="extra">Extra high</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="field-label" for="agent-model-input">Model id (optional)</label>
+        <input class="input" id="agent-model-input" name="agent_model" type="text" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Automatic (the tier's model)" />
+        <p class="muted-line">A model set here stays in place when the tier steps up. Cost is then an estimate at the tier's Gemini price.</p>
       </div>
       <div>
         <label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>

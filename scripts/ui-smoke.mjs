@@ -208,9 +208,23 @@ run: try {
   console.log("agent dialog:", await text("#agent-dialog-title"), "| icons:", await evaluate(`document.querySelectorAll(".icon-choice").length`));
   await shot("2_agent_dialog");
   await evaluate(`document.querySelector('input[name="agent_icon"][value="flask"]').checked = true`);
+  await evaluate(`document.getElementById("agent-model-input").value = " gemini-4-neon "`);
+  await evaluate(`document.getElementById("agent-effort-input").value = "extra"`);
   await click("#agent-save-btn");
   await sleep(1200);
   check("icon change saved", await evaluate(`state.app.agents.find((a) => a.id === "verifier").icon === "flask"`));
+  check("model and effort saved, provider left automatic", await evaluate(`(() => {
+    const a = state.app.agents.find((a) => a.id === "verifier");
+    return a.model === "gemini-4-neon" && a.effort === "extra" && !a.provider;
+  })()`));
+  await click("#bot-pill-btn");
+  await sleep(300);
+  check("the dialog shows the saved model and effort", await evaluate(`document.getElementById("agent-model-input").value === "gemini-4-neon" && document.getElementById("agent-effort-input").value === "extra" && document.getElementById("agent-provider-input").value === ""`));
+  await evaluate(`document.getElementById("agent-model-input").value = "--not-a-model"`);
+  await click("#agent-save-btn");
+  await sleep(800);
+  check("an unsafe model id is refused in the dialog", await evaluate(`!document.getElementById("agent-error").hidden && state.app.agents.find((a) => a.id === "verifier").model === "gemini-4-neon"`));
+  await evaluate(`document.getElementById("agent-dialog").close()`);
 
   // New agent as advisor, then remove it again.
   await click("#new-agent-btn");
@@ -218,11 +232,14 @@ run: try {
   await evaluate(`document.getElementById("agent-role-input").value = "Spots risks"`);
   await evaluate(`document.getElementById("agent-focus-input").value = "List risks first."`);
   await evaluate(`document.querySelector('input[name="agent_kind"][value="advisor"]').checked = true`);
+  await evaluate(`document.getElementById("agent-provider-input").value = "claude-code"`);
   await click("#agent-save-btn");
   await sleep(1200);
   check("new advisor created", await evaluate(`state.app.agents.find((a) => a.name === "Risk Owl")?.kind === "advisor"`));
   await evaluate(`selectChannel(state.app.agents.find((a) => a.name === "Risk Owl").id)`);
   await sleep(600);
+  // An agent with its own provider is not a demo chat, even with no key and no Cell CLI.
+  check("own provider saved and its chat leaves demo mode", await evaluate(`state.app.agents.find((a) => a.name === "Risk Owl").provider === "claude-code" && resolvedBackend() !== "simulate"`));
   await click("#bot-pill-btn");
   await click("#agent-delete-btn");
   await sleep(200);

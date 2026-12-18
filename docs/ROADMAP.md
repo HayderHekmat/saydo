@@ -21,6 +21,12 @@
 - Hardening: loopback-only UI with origin checks, protected control files, path-jail and vault fixes, torn-ledger recovery
 - Gemini adapter aligned with the documented stateless Interactions request shape; thought signatures replayed
 
+## v0.3: a choice per agent and a screen agent (done on this branch)
+- Provider, model id and effort per agent (`ModelChoice`), in the UI, the HTTP API, the `agents` tool (model and effort only) and `valence run --model --effort`
+- `BackendRouter`: agents in one run or one team room can use different backends
+- Local CLIs other than `agy` now receive the pinned model and effort, and the ledger no longer names an `agy` model for them
+- Freefall as a built-in MCP preset behind the **Screen agent** switch; read-only agents can look, never act
+
 ## Next
 Candidates from the ideation run in `docs/ideation/runs/2026-12-15-harness-features/report.md`, in its tournament order. The first one is built; the others are not.
 1. Reserved final answer (built)
@@ -31,6 +37,8 @@ Candidates from the ideation run in `docs/ideation/runs/2026-12-15-harness-featu
 
 Also open:
 - Run and verify the live Gemini path end to end; persist thought signatures across restarts
+- Run a pinned model and effort against the real `codex` and `gemini` CLIs; price turns by provider instead of by tier
+- Run the Freefall preset against an installed Freefall; pass its screenshot to models that take images
 - Streaming replies in the UI (server-sent events) and a stop button
 - MCP: idle timeout for kept sessions, streamed HTTP replies, a check against a third-party HTTP server
 - A ledger lock across processes, so the UI and the command line can share a Cell

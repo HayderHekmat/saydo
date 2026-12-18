@@ -384,7 +384,19 @@ function resolvedBackend() {
   if (state.replyMode === "gemini_api") return "gemini_api";
   if (hasKey) return "gemini_api";
   if (hasByoa) return "byoa";
+  if (channelBringsOwnProvider()) return "auto";
   return "simulate";
+}
+
+// True when every agent the open chat talks to has its own provider, so neither a key nor the
+// Cell's CLI is needed.
+function channelBringsOwnProvider() {
+  const team = teamById(state.activeChannel);
+  const members = team && team.member_ids ? team.member_ids : [];
+  const targets = agents().filter((a) =>
+    team ? members.length === 0 || members.includes(a.id) : a.id === state.activeChannel
+  );
+  return targets.length > 0 && targets.every((a) => a.provider);
 }
 
 function shouldSimulate() {
@@ -398,12 +410,14 @@ function updateModeIndicators() {
   let modeText = "Demo mode";
   if (backend === "byoa") {
     modeText = `BYOA (${activeByoaLabel()})`;
+  } else if (backend === "auto") {
+    modeText = "Agent's own provider";
   } else if (backend === "gemini_api") {
     modeText = hasKey ? "Live API" : "API key needed";
   }
   const dot = document.getElementById("composer-mode-dot");
   dot.className = "mode-dot";
-  if (backend === "byoa" || (backend === "gemini_api" && hasKey)) {
+  if (backend === "byoa" || backend === "auto" || (backend === "gemini_api" && hasKey)) {
     dot.classList.add("is-live");
   } else if (backend === "gemini_api" && !hasKey) {
     dot.classList.add("is-warn");
@@ -553,6 +567,7 @@ function renderAppState(data) {
     document.getElementById("cfg-byoa-preset").value = data.config.byoa_preset || "agy";
     document.getElementById("cfg-byoa-bin").value = data.config.byoa_binary || "";
     document.getElementById("cfg-codegraph").checked = Boolean(data.code_graph_enabled);
+    document.getElementById("cfg-screen-agent").checked = Boolean(data.screen_agent_enabled);
   }
   document.getElementById("cfg-clear-api-key").hidden = !data.api_key_configured;
   const detected = (data.detected_clis || []).filter((c) => c.available);
@@ -566,6 +581,12 @@ function renderAppState(data) {
     : data.code_graph_status ||
       "Uses codebase-memory-mcp installed on this computer. The folder is indexed when you switch this on.";
   document.getElementById("cfg-codegraph-index").hidden = !data.code_graph_enabled;
+  // Stays usable while enabled, so it can be switched off after Freefall was removed.
+  document.getElementById("cfg-screen-agent").disabled =
+    !data.screen_agent_available && !data.screen_agent_enabled;
+  document.getElementById("cfg-screen-agent-hint").textContent = !data.screen_agent_available
+    ? "Install Freefall on this computer to switch this on."
+    : "This works outside the folder: the safety rules, the spending limit and the secret vault do not cover what Freefall does. Freefall's own app sets how far it may go. Advisors can look, never act.";
   // Indexing runs in the background: look again until it has finished.
   clearTimeout(state.indexPoll);
   if ((data.code_graph_status || "").startsWith("Indexing this")) {
@@ -792,6 +813,7 @@ function renderAgentsHierarchy() {
         ? `<span class="badge badge-advisor">Advisor · read-only</span>`
         : `<span class="badge badge-tier">${escapeHtml(kindLabel(agent))}</span>`;
     const meta = [tierBadgeLabel(agent.default_tier), formatUsd(agent.budget_usd)];
+    meta.push(...[agent.provider, agent.model, agent.effort && `${agent.effort} effort`].filter(Boolean));
     if (agent.created_by && agent.created_by !== "operator") {
       meta.push(`by ${agent.created_by}`);
     }
@@ -958,6 +980,7 @@ function selectChannel(channelId, pushHistory = true) {
   state.activeChannel = teamById(channelId) || agentById(channelId) ? channelId : defaultTeamId();
   renderChannels();
   updateChannelHeader();
+  updateModeIndicators();
   syncUrl(pushHistory);
   setFieldError("chat-error", "");
   document.getElementById("chat-send-btn").disabled = state.busy.has(state.activeChannel);
@@ -1866,6 +1889,9 @@ function openAgentDialog(agent = null, defaultParentId = null) {
     document.getElementById("agent-role-input").value = agent.role;
     document.getElementById("agent-focus-input").value = agent.system_focus;
     document.getElementById("agent-tier-input").value = agent.default_tier || "";
+    document.getElementById("agent-provider-input").value = agent.provider || "";
+    document.getElementById("agent-model-input").value = agent.model || "";
+    document.getElementById("agent-effort-input").value = agent.effort || "";
     document.getElementById("agent-budget-input").value = agent.budget_usd;
     form.elements.agent_kind.value = agent.kind || "coworker";
   }
@@ -1900,6 +1926,9 @@ async function saveAgent() {
         role: document.getElementById("agent-role-input").value.trim(),
         system_focus: document.getElementById("agent-focus-input").value.trim(),
         default_tier: document.getElementById("agent-tier-input").value || null,
+        provider: document.getElementById("agent-provider-input").value || null,
+        model: document.getElementById("agent-model-input").value.trim() || null,
+        effort: document.getElementById("agent-effort-input").value || null,
         budget_usd: budget,
         kind: form.elements.agent_kind.value,
         icon: form.elements.agent_icon.value,
@@ -2444,7 +2473,7 @@ function wireEvents() {
   ["cfg-budget", "cfg-api-key", "cfg-byoa-bin"].forEach((id) =>
     on(id, "input", () => state.dirtyForms.add("config"))
   );
-  ["cfg-advisor", "cfg-byoa-preset", "cfg-codegraph"].forEach((id) =>
+  ["cfg-advisor", "cfg-byoa-preset", "cfg-codegraph", "cfg-screen-agent"].forEach((id) =>
     on(id, "change", () => state.dirtyForms.add("config"))
   );
   on("cfg-clear-api-key", "click", async (e) => {
@@ -2482,6 +2511,7 @@ function wireEvents() {
     setFieldError("config-error", "");
     const rawKey = document.getElementById("cfg-api-key").value;
     const graphBox = document.getElementById("cfg-codegraph");
+    const screenBox = document.getElementById("cfg-screen-agent");
     try {
       await withBusyButton(document.getElementById("config-save-btn"), "Saving…", async () => {
         const data = await post("/api/config", {
@@ -2493,6 +2523,7 @@ function wireEvents() {
           byoa_preset: document.getElementById("cfg-byoa-preset").value,
           byoa_binary: document.getElementById("cfg-byoa-bin").value.trim(),
           code_graph: graphBox.disabled ? null : graphBox.checked,
+          screen_agent: screenBox.disabled ? null : screenBox.checked,
         });
         document.getElementById("cfg-api-key").value = "";
         state.dirtyForms.delete("config");

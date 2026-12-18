@@ -16,8 +16,8 @@ pub mod templates;
 pub use error::ToolError;
 pub use fs_tool::FsTool;
 pub use mcp_tool::{
-    CODE_GRAPH_SERVER, McpServerConfig, McpTool, close_mcp_sessions, codebase_memory_preset,
-    index_code_graph,
+    CODE_GRAPH_SERVER, McpServerConfig, McpTool, SCREEN_AGENT_SERVER, close_mcp_sessions,
+    codebase_memory_preset, freefall_preset, index_code_graph,
 };
 pub use memory_tool::{DreamReport, EpisodeRecord, MemoryTool};
 pub use registry::{Tool, ToolFuture, ToolOutput, ToolRegistry};

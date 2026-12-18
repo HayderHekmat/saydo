@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use uuid::Uuid;
-use valence_core::{BudgetLimit, ElementTier, EventLedger, PriorTurn, TokenUsage};
+use valence_core::{
+    BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
+};
 use valence_gemini::{
     ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter,
-    ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse, PrefixFrame, ToolCall,
-    resolve_binary,
+    ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse, PrefixFrame, ProviderError,
+    ToolCall, resolve_binary,
 };
 use valence_orchestrator::{
     AdvisorMode, Orchestrator, OrchestratorConfig, StopSignal, TaskOutcome, TaskStatus,
@@ -136,6 +138,10 @@ pub struct AgentProfile {
     /// Actor or operator that created this agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+    /// This agent's own backend, model and effort, stored as `provider`, `model` and `effort`.
+    /// A pinned model stays in place when the tier escalates.
+    #[serde(flatten)]
+    pub choice: ModelChoice,
 }
 
 impl Default for AgentProfile {
@@ -151,6 +157,7 @@ impl Default for AgentProfile {
             icon: String::new(),
             parent_id: None,
             created_by: None,
+            choice: ModelChoice::default(),
         }
     }
 }
@@ -369,13 +376,44 @@ struct CellLocks {
     chats: HashMap<String, Arc<Mutex<()>>>,
 }
 
-/// Live Gemini adapter, local BYOA CLI adapter, or one of the simulation adapters.
+/// Sends each request to the backend its agent pinned, else to the backend picked for the run.
+#[derive(Debug)]
+pub struct BackendRouter {
+    /// Backend for a request without a pin. `None` when neither a key nor the Cell's CLI was
+    /// found, which is allowed only because some agent pins its own.
+    fallback: Option<Provider>,
+    /// Built once per run so thought signatures are replayed across its turns.
+    gemini: Option<Gemini4Adapter>,
+    cell: PathBuf,
+    config: CellConfig,
+}
+
+impl ModelAdapter for BackendRouter {
+    fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
+        let provider = request.choice.provider.or(self.fallback);
+        match (provider.map(ByoaPreset::from_provider), &self.gemini) {
+            (Some(Some(preset)), _) => {
+                let mut byoa = ByoaConfig::new(preset);
+                // The Cell's binary setting belongs to its own preset; a custom CLI has no
+                // other binary to run.
+                if preset == self.config.byoa_preset || preset == ByoaPreset::Custom {
+                    byoa.binary_override.clone_from(&self.config.byoa_binary);
+                }
+                byoa.working_dir = Some(self.cell.clone());
+                let adapter = ByoaCliAdapter::new(byoa);
+                Box::pin(async move { adapter.generate(request).await })
+            }
+            (Some(None), Some(gemini)) => gemini.generate(request),
+            (Some(None) | None, _) => Box::pin(async { Err(ProviderError::MissingApiKey) }),
+        }
+    }
+}
+
+/// Live backends (Gemini API and local CLIs) or one of the simulation adapters.
 #[derive(Debug)]
 pub enum AnyAdapter {
-    /// Real Gemini 4 API.
-    Live(Gemini4Adapter),
-    /// Local BYOA CLI adapter (`agy`, `gemini`, `claude`, `codex`, or custom).
-    Byoa(ByoaCliAdapter),
+    /// Real backends: the Gemini 4 API and the local BYOA CLIs, chosen per request.
+    Backends(BackendRouter),
     /// Scripted single-agent simulation.
     Scripted(MockScriptedAdapter),
     /// Keyword-routed simulation for parallel workers.
@@ -387,8 +425,7 @@ pub enum AnyAdapter {
 impl ModelAdapter for AnyAdapter {
     fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
         match self {
-            Self::Live(adapter) => adapter.generate(request),
-            Self::Byoa(adapter) => adapter.generate(request),
+            Self::Backends(router) => router.generate(request),
             Self::Scripted(adapter) => adapter.generate(request),
             Self::Routed(adapter) => adapter.generate(request),
             Self::Slow(delay, adapter) => Box::pin(async move {
@@ -534,42 +571,42 @@ impl AppState {
         }
 
         let api_key = self.inner.read().await.api_key.clone();
-        match backend {
-            ExecutionBackend::GeminiApi => {
-                let key = api_key.ok_or(UiError::Provider(
-                    valence_gemini::ProviderError::MissingApiKey,
-                ))?;
-                Ok(Arc::new(AnyAdapter::Live(Gemini4Adapter::new(key, mode)?)))
+        let gemini = api_key
+            .map(|key| Gemini4Adapter::new(key, mode))
+            .transpose()?;
+        let config = load_cell_config(cell)?;
+        let cell_cli = config.byoa_preset.provider();
+        let no_backend = || UiError::Provider(ProviderError::MissingApiKey);
+        // `backend` picks where unpinned agents go. An agent's own provider wins over it.
+        let fallback = match backend {
+            ExecutionBackend::GeminiApi if gemini.is_none() => return Err(no_backend()),
+            ExecutionBackend::GeminiApi => Some(Provider::GeminiApi),
+            ExecutionBackend::Byoa => Some(cell_cli),
+            ExecutionBackend::Auto if gemini.is_some() => Some(Provider::GeminiApi),
+            ExecutionBackend::Auto
+                if resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some() =>
+            {
+                Some(cell_cli)
             }
-            ExecutionBackend::Byoa => {
-                let config = load_cell_config(cell)?;
-                Ok(Arc::new(AnyAdapter::Byoa(Self::build_byoa_adapter(
-                    cell, &config,
-                ))))
-            }
+            // Nothing to fall back on: fine when agents bring their own backend, and an
+            // unpinned one then fails with the same missing-key error on its first call.
             ExecutionBackend::Auto => {
-                if let Some(key) = api_key {
-                    return Ok(Arc::new(AnyAdapter::Live(Gemini4Adapter::new(key, mode)?)));
+                if !load_agents(cell)?
+                    .iter()
+                    .any(|a| a.choice.provider.is_some())
+                {
+                    return Err(no_backend());
                 }
-                let config = load_cell_config(cell)?;
-                if resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some() {
-                    return Ok(Arc::new(AnyAdapter::Byoa(Self::build_byoa_adapter(
-                        cell, &config,
-                    ))));
-                }
-                Err(UiError::Provider(
-                    valence_gemini::ProviderError::MissingApiKey,
-                ))
+                None
             }
             ExecutionBackend::Simulate => unreachable!(),
-        }
-    }
-
-    fn build_byoa_adapter(cell: &Path, config: &CellConfig) -> ByoaCliAdapter {
-        let mut byoa = ByoaConfig::new(config.byoa_preset);
-        byoa.binary_override.clone_from(&config.byoa_binary);
-        byoa.working_dir = Some(cell.to_path_buf());
-        ByoaCliAdapter::new(byoa)
+        };
+        Ok(Arc::new(AnyAdapter::Backends(BackendRouter {
+            fallback,
+            gemini,
+            cell: cell.to_path_buf(),
+            config,
+        })))
     }
 
     /// Returns the simulation adapter when one is given, else a live or BYOA adapter.
@@ -857,6 +894,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             icon: "compass".to_owned(),
             parent_id: None,
             created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "researcher".to_owned(),
@@ -871,6 +909,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             icon: "search".to_owned(),
             parent_id: None,
             created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "verifier".to_owned(),
@@ -885,6 +924,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             icon: "shield".to_owned(),
             parent_id: None,
             created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "architect".to_owned(),
@@ -899,6 +939,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             icon: "layers".to_owned(),
             parent_id: None,
             created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "advisor".to_owned(),
@@ -912,6 +953,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             icon: "lightbulb".to_owned(),
             parent_id: None,
             created_by: None,
+            choice: ModelChoice::default(),
         },
     ]
 }
