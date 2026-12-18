@@ -26,6 +26,10 @@ pub enum CapabilityGrant {
         allowed_tools: Vec<String>,
         allowed_targets: Vec<String>,
     },
+    /// Permission to observe desktop screens, windows, cursor position, and screenshots (read-only).
+    ComputerUseObserve,
+    /// Permission to drive desktop mouse and keyboard input (implies `ComputerUseObserve`).
+    ComputerUseControl,
 }
 
 /// Logical action submitted to `Sentinel` for pre-execution authorization.
@@ -112,6 +116,7 @@ impl SentinelPolicy {
                 CapabilityGrant::McpServer { name } => {
                     Some(CapabilityGrant::McpServerQueries { name: name.clone() })
                 }
+                CapabilityGrant::ComputerUseControl => Some(CapabilityGrant::ComputerUseObserve),
                 other => Some(other.clone()),
             })
             .collect();
@@ -126,6 +131,40 @@ impl SentinelPolicy {
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Checks whether read-only desktop observation (`screenshot`, `windows`, etc.) is permitted.
+    pub fn authorize_computer_observe(&self) -> Result<(), SentinelError> {
+        let allowed = self.grants.iter().any(|g| {
+            matches!(
+                g,
+                CapabilityGrant::ComputerUseObserve | CapabilityGrant::ComputerUseControl
+            )
+        });
+        if allowed {
+            Ok(())
+        } else {
+            Err(SentinelError::CapabilityDenied {
+                action: "computer.observe".to_owned(),
+                reason: "desktop computer observation is not enabled in Settings".to_owned(),
+            })
+        }
+    }
+
+    /// Checks whether desktop input simulation (`click`, `type_text`, `hotkey`, etc.) is permitted.
+    pub fn authorize_computer_control(&self) -> Result<(), SentinelError> {
+        let allowed = self
+            .grants
+            .iter()
+            .any(|g| matches!(g, CapabilityGrant::ComputerUseControl));
+        if allowed {
+            Ok(())
+        } else {
+            Err(SentinelError::CapabilityDenied {
+                action: "computer.control".to_owned(),
+                reason: "desktop input control is disabled or running in read-only mode".to_owned(),
+            })
+        }
     }
 
     /// Checks whether the named MCP server may be used for its read-only tools: true with a
@@ -621,5 +660,21 @@ mod tests {
         assert!(policy.authorize_exec("cargo test --workspace").is_ok());
         assert!(policy.authorize_exec("cargo test && rm -rf /").is_err());
         assert!(policy.authorize_exec("curl https://evil.example").is_err());
+    }
+
+    #[test]
+    fn computer_use_defaults_deny_and_read_only_downgrades_control_to_observe() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        assert!(policy.authorize_computer_observe().is_err());
+        assert!(policy.authorize_computer_control().is_err());
+
+        policy.add_grant(CapabilityGrant::ComputerUseControl);
+        assert!(policy.authorize_computer_observe().is_ok());
+        assert!(policy.authorize_computer_control().is_ok());
+
+        let ro = policy.read_only();
+        assert!(ro.authorize_computer_observe().is_ok());
+        assert!(ro.authorize_computer_control().is_err());
     }
 }

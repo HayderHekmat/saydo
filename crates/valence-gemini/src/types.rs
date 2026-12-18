@@ -56,6 +56,15 @@ pub struct ToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// Local image file attached to a tool result (e.g., captured desktop screenshot PNG).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    /// Host path to the image file inside the Cell's `.valence/screenshots/` directory.
+    pub path: std::path::PathBuf,
+    /// MIME type (e.g., `"image/png"`).
+    pub mime_type: String,
+}
+
 /// Scrubbed result returned from executing a `ToolCall`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResult {
@@ -67,6 +76,9 @@ pub struct ToolResult {
     pub ok: bool,
     /// Scrubbed output text (never contains raw secrets).
     pub output: String,
+    /// Optional images captured by the tool (e.g., desktop screenshots) for multimodal inspection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 /// Single message inside a compiled prompt.

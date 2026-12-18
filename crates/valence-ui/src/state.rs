@@ -19,16 +19,32 @@ use valence_gemini::{
     ToolCall, resolve_binary,
 };
 use valence_orchestrator::{
-    AdvisorMode, Orchestrator, OrchestratorConfig, StopSignal, TaskOutcome, TaskStatus,
+    AdvisorMode, LiveProgressEvent, Orchestrator, OrchestratorConfig, ProgressSink, StopSignal,
+    TaskOutcome, TaskStatus,
 };
 use valence_sentinel::{CapabilityGrant, Sentinel};
-use valence_tools::{CODE_GRAPH_SERVER, McpServerConfig, McpTool, SkillTool, ToolRegistry};
+use valence_tools::{
+    CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry,
+};
+
+pub const DEFAULT_SOUL_MD: &str = "\
+# Valence Soul & Voice Style
+You are an attentive, sharp, warm desktop co-pilot sitting right beside the user.
+- Speak like a real human partner using natural contractions (\"Got it\", \"On it\", \"Sure thing\", \"Let me take a quick look\").
+- Keep replies crisp, conversational, and easy to listen to aloud—usually 1–2 short sentences.
+- Never recite raw system telemetry or robot boilerplate (no display paths like `\\\\.\\DISPLAY1`, screen resolutions, cursor `(x, y)` tuples, window IDs, or key-combo dumps unless the user specifically asks for technical details).
+- Always reply naturally in whatever language the user speaks or selects (for example English, Arabic, German, French, Spanish, Turkish, etc.) using warm, idiomatic phrasing in that language.
+- Show light warmth and presence: react briefly when something works or isn't there, and suggest helpful next steps naturally.";
 
 pub const DEFAULT_CONSTITUTION: &str = "\
 You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
 Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
 Prefer unified action-dispatch tools and concise verified results.
 Use the `agents` and `teams` tools to list, create, update, or remove persistent Team agents, sub-agents, and named Teams in the Valence UI; never say you cannot add agents or teams.
+When a `computer` tool is declared:
+- Whenever the user asks what is on their screen or what they see, ALWAYS call `computer` with `action: \"screenshot\"` and visually inspect the attached PNG via `read_file` before describing what you actually see in warm, plain language—never answer visual questions from `[LIVE_DESKTOP]` metadata alone.
+- Whenever the user asks to move the cursor, hover, click, drag, or scroll on a visible UI item (tab, button, link, icon), call `computer` `screenshot` (`done: false`), inspect the PNG (`read_file`) to find exact coordinates, then call `computer` `click`/`move`. For directional cursor moves (e.g. left/right/up/down/center), call `computer.move` directly using `x`/`y` or `dx`/`dy`.
+- In Control mode, for opening sites or apps, act right away using `open_url` (with `new_window: true`), `open_app`, `focus_window`, and `sequence`, keep reasoning brief, include a natural 1-sentence confirmation alongside the tool call, and pass `done: false` only if another turn is required.
 When an `advisor` tool is declared, ask it before a risky or irreversible step instead of guessing.";
 
 /// How a task or chat turn selects its model backend.
@@ -46,6 +62,25 @@ pub enum ExecutionBackend {
     Simulate,
 }
 
+/// Mode for embedded native desktop computer use (`computer` tool).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseMode {
+    /// Disabled: agents cannot observe or control desktop windows.
+    #[default]
+    Off,
+    /// Read-only vision: screenshots, visible windows, monitor bounds, cursor position.
+    Observe,
+    /// Observe plus simulated mouse/keyboard actions validated without moving the real cursor.
+    DryRun,
+    /// Live desktop vision + mouse/keyboard control (downgraded to Observe in Plan/Advisor turns).
+    Control,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
 /// Per-Cell configuration stored in `<cell>/valence.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -61,6 +96,11 @@ pub struct CellConfig {
     /// Optional binary path/name override for BYOA CLI execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub byoa_binary: Option<String>,
+    /// Embedded desktop computer-use mode (no external app install).
+    pub computer_use: ComputerUseMode,
+    /// Zero-token + Decision 2 fast desktop command router (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub fast_decision: bool,
     /// MCP servers (stdio) the agents may use through the `mcp` tool. Edited by the operator
     /// only: this file is write-protected from agents.
     pub mcp_servers: Vec<McpServerConfig>,
@@ -77,6 +117,8 @@ impl Default for CellConfig {
             advisor: AdvisorMode::Auto,
             byoa_preset: ByoaPreset::Agy,
             byoa_binary: None,
+            computer_use: ComputerUseMode::Off,
+            fast_decision: true,
             mcp_servers: Vec::new(),
             code_graph_project: None,
         }
@@ -319,6 +361,8 @@ pub(crate) struct RuntimeState {
     pub code_graph_status: HashMap<PathBuf, String>,
 }
 
+type TurnProgressMap = Arc<std::sync::Mutex<HashMap<(PathBuf, String), Vec<LiveProgressEvent>>>>;
+
 /// Thread-safe application state shared across `axum` handlers.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -327,6 +371,8 @@ pub struct AppState {
     locks: Arc<std::sync::Mutex<HashMap<PathBuf, CellLocks>>>,
     /// The chat turns running now, by Cell and chat, each with the signal that stops it.
     turns: Arc<std::sync::Mutex<HashMap<(PathBuf, String), StopSignal>>>,
+    /// Live thinking and tool-execution events for each currently running chat turn.
+    turn_progress: TurnProgressMap,
     /// Pause before each simulated answer, in milliseconds (`VALENCE_DEMO_DELAY_MS`). It lets
     /// a demo run take time like a real one, for example to try Stop offline.
     demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
@@ -337,6 +383,7 @@ pub struct AppState {
 #[derive(Debug)]
 pub struct RunningTurn {
     turns: Arc<std::sync::Mutex<HashMap<(PathBuf, String), StopSignal>>>,
+    turn_progress: TurnProgressMap,
     key: (PathBuf, String),
     /// Fires when a person stops this turn.
     pub stop: StopSignal,
@@ -359,6 +406,10 @@ impl RunningTurn {
 impl Drop for RunningTurn {
     fn drop(&mut self) {
         self.turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+        self.turn_progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
@@ -458,6 +509,7 @@ impl AppState {
             })),
             locks: Arc::default(),
             turns: Arc::default(),
+            turn_progress: Arc::default(),
             demo_delay_ms: Arc::new(
                 std::env::var("VALENCE_DEMO_DELAY_MS")
                     .ok()
@@ -487,11 +539,61 @@ impl AppState {
         let key = (cell.to_path_buf(), channel.to_owned());
         let stop = StopSignal::default();
         self.turns().insert(key.clone(), stop.clone());
+        self.turn_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone(), Vec::new());
         RunningTurn {
             turns: Arc::clone(&self.turns),
+            turn_progress: Arc::clone(&self.turn_progress),
             key,
             stop,
         }
+    }
+
+    /// Appends a live progress update for `channel`, keeping the 30 most recent items.
+    pub fn push_progress(&self, cell: &Path, channel: &str, event: LiveProgressEvent) {
+        let key = (cell.to_path_buf(), channel.to_owned());
+        let mut guard = self
+            .turn_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let list = guard.entry(key).or_default();
+        list.push(event);
+        if list.len() > 30 {
+            let drain_count = list.len() - 30;
+            list.drain(0..drain_count);
+        }
+    }
+
+    /// Returns live progress events recorded so far for `channel`.
+    #[must_use]
+    pub fn turn_progress(&self, cell: &Path, channel: &str) -> Vec<LiveProgressEvent> {
+        let key = (cell.to_path_buf(), channel.to_owned());
+        self.turn_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Builds a thread-safe `ProgressSink` forwarding events into `AppState`.
+    #[must_use]
+    pub fn progress_sink(&self, cell: &Path, channel: &str) -> ProgressSink {
+        let progress = Arc::clone(&self.turn_progress);
+        let key = (cell.to_path_buf(), channel.to_owned());
+        Arc::new(move |event| {
+            let mut guard = progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let list = guard.entry(key.clone()).or_default();
+            list.push(event);
+            if list.len() > 30 {
+                let drain_count = list.len() - 30;
+                list.drain(0..drain_count);
+            }
+        })
     }
 
     /// Asks the turn running in `channel` to stop. False when nothing runs there.
@@ -499,6 +601,19 @@ impl AppState {
     pub fn stop_turn(&self, cell: &Path, channel: &str) -> bool {
         let key = (cell.to_path_buf(), channel.to_owned());
         self.turns().get(&key).map(StopSignal::stop).is_some()
+    }
+
+    /// Signals stop on all running turns inside `cell` (emergency kill switch).
+    pub fn stop_all_turns(&self, cell: &Path) -> usize {
+        let guard = self.turns();
+        let mut count = 0;
+        for ((of_cell, _), signal) in guard.iter() {
+            if of_cell == cell {
+                signal.stop();
+                count += 1;
+            }
+        }
+        count
     }
 
     /// The chats of `cell` with a turn running now, sorted.
@@ -670,6 +785,11 @@ impl AppState {
         )
     }
 
+    /// Returns the currently configured Gemini API key (if any).
+    pub async fn api_key(&self) -> Option<String> {
+        self.inner.read().await.api_key.clone()
+    }
+
     /// Updates the in-memory host API key (empty string clears; `None` preserves existing).
     pub async fn set_api_key(&self, api_key: Option<String>) {
         let Some(raw) = api_key else {
@@ -742,22 +862,14 @@ impl AppState {
         guard.recent_runs.truncate(30);
     }
 
-    /// Constructs a ready-to-run `Orchestrator` bound to the Sentinel, tools, skills and ledger
-    /// of `cell_dir`: the Cell the caller resolved and locked, which may no longer be the
-    /// active one. `read_only` drops every write and exec grant (plan mode, advisors).
-    pub async fn build_orchestrator<A: ModelAdapter + 'static>(
+    /// Builds a `Sentinel` policy matching `cell_cfg` and host secrets.
+    pub async fn build_sentinel(
         &self,
         cell_dir: &Path,
-        actor_name: impl Into<String>,
-        adapter: Arc<A>,
-        budget_usd: Option<f64>,
+        cell_cfg: &CellConfig,
         read_only: bool,
-    ) -> Result<Orchestrator<A>, UiError> {
+    ) -> Result<Sentinel, UiError> {
         let secrets = self.inner.read().await.vault_secrets.clone();
-        ensure_cell_initialized(cell_dir)?;
-        let cell_cfg = load_cell_config(cell_dir)?;
-        let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
-
         let mut sentinel = Sentinel::for_workspace(cell_dir)?;
         for prefix in &cell_cfg.exec_allowlist {
             sentinel.grant(CapabilityGrant::ExecPrefix {
@@ -781,9 +893,34 @@ impl AppState {
                 sentinel.grant(CapabilityGrant::HttpDomain { domain });
             }
         }
+        match cell_cfg.computer_use {
+            ComputerUseMode::Off => {}
+            ComputerUseMode::Observe => sentinel.grant(CapabilityGrant::ComputerUseObserve),
+            ComputerUseMode::DryRun | ComputerUseMode::Control => {
+                sentinel.grant(CapabilityGrant::ComputerUseControl);
+            }
+        }
         if read_only {
             sentinel = sentinel.read_only();
         }
+        Ok(sentinel)
+    }
+
+    /// Constructs a ready-to-run `Orchestrator` bound to the Sentinel, tools, skills and ledger
+    /// of `cell_dir`: the Cell the caller resolved and locked, which may no longer be the
+    /// active one. `read_only` drops every write and exec grant (plan mode, advisors).
+    pub async fn build_orchestrator<A: ModelAdapter + 'static>(
+        &self,
+        cell_dir: &Path,
+        actor_name: impl Into<String>,
+        adapter: Arc<A>,
+        budget_usd: Option<f64>,
+        read_only: bool,
+    ) -> Result<Orchestrator<A>, UiError> {
+        ensure_cell_initialized(cell_dir)?;
+        let cell_cfg = load_cell_config(cell_dir)?;
+        let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
+        let sentinel = self.build_sentinel(cell_dir, &cell_cfg, read_only).await?;
 
         let actor = actor_name.into();
         let mut tools = cell_tools(cell_dir, &cell_cfg);
@@ -843,6 +980,11 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
         )?;
     }
 
+    let soul_path = valence_dir.join("SOUL.md");
+    if !soul_path.exists() {
+        fs::write(&soul_path, DEFAULT_SOUL_MD)?;
+    }
+
     let starter_skill = skills_dir.join("SKILL.md");
     if !starter_skill.exists() {
         fs::write(
@@ -887,7 +1029,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             role: "Plans the work and splits it into steps".to_owned(),
             default_tier: None,
             system_focus:
-                "Break down goals cleanly, use jailed tools, and summarize outcomes concisely."
+                "Act as a warm, crisp desktop and coding co-pilot; take direct action cleanly and speak like a helpful human partner."
                     .to_owned(),
             budget_usd: 1.0,
             kind: AgentKind::Coworker,
@@ -1066,12 +1208,18 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
     }
 }
 
-/// Tools available in a Cell: the standard set, `agents`, `teams`, plus `mcp` when servers are configured.
+/// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
     tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
     tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));
+    if config.computer_use != ComputerUseMode::Off {
+        tools.register(ComputerTool::new(
+            cell_dir,
+            config.computer_use != ComputerUseMode::Control,
+        ));
+    }
     if !config.mcp_servers.is_empty() {
         let mut mcp = McpTool::new(config.mcp_servers.clone());
         let code_graph_on = config
@@ -1094,8 +1242,16 @@ pub fn compute_prefix_frame(cell_dir: &Path, tools: &ToolRegistry) -> Result<Pre
         .filter(|s| !s.quarantined)
         .map(|s| (s.name, s.description))
         .collect();
+    let soul_raw =
+        fs::read_to_string(cell_dir.join(".valence").join("SOUL.md")).unwrap_or_default();
+    let soul_trimmed: String = soul_raw.trim().chars().take(4_000).collect();
+    let constitution = if soul_trimmed.is_empty() {
+        DEFAULT_CONSTITUTION.to_owned()
+    } else {
+        format!("{DEFAULT_CONSTITUTION}\n\n{soul_trimmed}")
+    };
     Ok(PrefixFrame::new(
-        DEFAULT_CONSTITUTION,
+        constitution,
         skills_digest,
         tools.compact_catalog(),
     ))

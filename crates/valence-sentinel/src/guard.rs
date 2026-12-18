@@ -84,6 +84,16 @@ impl Sentinel {
         self.policy.authorize_write(path)
     }
 
+    /// Authorizes read-only desktop observation (`screenshot`, `windows`, etc.).
+    pub fn authorize_computer_observe(&self) -> Result<(), SentinelError> {
+        self.policy.authorize_computer_observe()
+    }
+
+    /// Authorizes active desktop mouse/keyboard input (`click`, `type_text`, `hotkey`, etc.).
+    pub fn authorize_computer_control(&self) -> Result<(), SentinelError> {
+        self.policy.authorize_computer_control()
+    }
+
     /// Authorizes shell command execution and resolves any authorized `{{SECRET:...}}` surrogates.
     pub fn authorize_and_resolve_exec(&self, command: &str) -> Result<String, SentinelError> {
         self.policy.authorize_exec(command)?;

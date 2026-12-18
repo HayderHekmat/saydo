@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#f6f7fb" id="theme-color-meta" />
   <title>Valence</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body>
@@ -17,7 +18,11 @@
       <div class="sidebar-top">
         <div class="brand-row">
           <span class="wordmark" translate="no">
-            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3" /><circle cx="18" cy="6" r="3" /><circle cx="12" cy="18" r="3" /><path d="M8 8l3 7M16 8l-3 7M9 6h6" /></svg>
+            <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
+              <path class="brand-mark-arms" d="M34 40H78L118 144V200L102 216L34 40Z" />
+              <path class="brand-mark-arms" d="M222 40H178L138 144V200L154 216L222 40Z" />
+              <circle class="brand-mark-nucleus" cx="128" cy="70" r="22" />
+            </svg>
             Valence
           </span>
           <div class="brand-actions">
@@ -76,6 +81,7 @@
         </div>
 
         <div class="topbar-right">
+          <button type="button" class="btn-ghost computer-pill" id="computer-status-btn" hidden title="Desktop computer-use mode (double-press Esc to stop and disarm)">Screen: Off</button>
           <button type="button" class="btn-ghost" id="clear-chat-btn" aria-label="Clear chat">Clear<span class="wide-only"> chat</span></button>
           <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel"><span class="wide-only">Side panel</span><span class="mobile-only">Panel</span></button>
           <button type="button" class="btn-ghost" id="theme-toggle-btn" aria-label="Switch to dark mode">Dark</button>
@@ -105,6 +111,38 @@
         <form class="composer-box" id="chat-form" novalidate>
           <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
           <div class="attach-strip is-hidden" id="attach-strip" aria-label="Attached files"></div>
+          <div class="voice-bar is-hidden" id="voice-bar" role="status" aria-live="polite">
+            <div class="voice-bar-head">
+              <span class="voice-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="voice-live-text" id="voice-live-text">Listening continuously… speak anytime</span>
+              <div class="voice-bar-actions">
+                <button type="button" class="btn-ghost voice-interrupt-btn" id="voice-interrupt-btn" hidden>Interrupt</button>
+                <button type="button" class="btn-ghost voice-stop-btn" id="voice-stop-btn">Stop</button>
+              </div>
+            </div>
+            <div class="voice-bar-controls">
+              <select id="voice-lang-select" class="voice-select voice-lang-select" aria-label="Voice language" title="Listening &amp; reply language"></select>
+              <select id="voice-select" class="voice-select" aria-label="Voice tone" title="Pick a natural neural voice"></select>
+              <label class="voice-toggle" title="Send automatically after a brief pause while keeping the mic live">
+                <input type="checkbox" id="opt-voice-auto" checked /> Auto-send
+              </label>
+              <label class="voice-toggle" title="Read the agent's replies aloud">
+                <input type="checkbox" id="opt-voice-speak" checked /> Speak
+              </label>
+              <label class="voice-toggle" title="Show floating cursor companion orb on your desktop">
+                <input type="checkbox" id="opt-cursor-orb" checked /> Cursor orb
+              </label>
+              <label class="voice-toggle" title="Wait for the wake word before sending voice commands">
+                <input type="checkbox" id="opt-wake-word" /> Wake word
+              </label>
+              <input type="text" id="voice-wake-word" class="voice-wake-input" value="valence" aria-label="Wake word" title="Say this word to wake voice control (e.g. Hey Valence)" hidden />
+            </div>
+          </div>
+          <div class="queued-bar" id="queued-bar" role="status" hidden>
+            <span class="queued-bar-label">Queued next:</span>
+            <span class="queued-bar-text" id="queued-bar-text"></span>
+            <button type="button" class="btn-ghost queued-cancel-btn" id="queued-cancel-btn">Cancel</button>
+          </div>
           <label class="sr-only" for="chat-input">Message</label>
           <textarea
             class="composer-textarea"
@@ -130,7 +168,16 @@
               <span class="mode-dot" id="composer-mode-dot" aria-hidden="true"></span>
               <span id="composer-mode-label">Demo mode</span>
             </button>
-            <button type="submit" class="btn btn-primary" id="chat-send-btn">Send</button>
+            <div class="composer-actions">
+              <button type="button" class="btn btn-voice" id="voice-btn" title="Start continuous voice co-pilot mode">
+                <svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3M8 22h8"/></svg>
+                <span id="voice-btn-label">Voice</span>
+              </button>
+              <button type="submit" class="btn btn-primary" id="chat-send-btn">
+                <span id="chat-send-label">Send</span>
+                <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+              </button>
+            </div>
           </div>
         </form>
       </footer>
@@ -186,6 +233,10 @@
           </div>
           <p class="muted-line">Every agent reads these before it starts.</p>
           <form id="memory-form" class="stack-form" novalidate>
+            <div>
+              <label class="field-label" for="soul-md">Soul &amp; voice style <span translate="no">(SOUL.md)</span></label>
+              <textarea class="input mono-input" id="soul-md" name="soul_md" rows="4" autocomplete="off" spellcheck="false"></textarea>
+            </div>
             <div>
               <label class="field-label" for="mem-md">What the team should remember <span translate="no">(MEMORY.md)</span></label>
               <textarea class="input mono-input" id="mem-md" name="memory_md" rows="7" autocomplete="off" spellcheck="false"></textarea>
@@ -395,12 +446,18 @@
             </div>
           </div>
           <div>
-            <span class="field-label">Screen agent (Freefall)</span>
+            <label class="field-label" for="cfg-computer-use">Desktop computer use (embedded)</label>
+            <select class="input" id="cfg-computer-use" name="computer_use">
+              <option value="off">Off</option>
+              <option value="observe">Observe only (screenshots, windows, layout)</option>
+              <option value="dry_run">Dry run (observe + simulate clicks &amp; keys safely)</option>
+              <option value="control">Live control (see screen + click, drag, type &amp; hotkeys)</option>
+            </select>
+            <p class="muted-line">Built natively into Valence—no external app install needed. Double-press <kbd translate="no">Esc</kbd> anytime to stop runs and disarm Live control.</p>
             <label class="check-row">
-              <input type="checkbox" id="cfg-screen-agent" name="screen_agent" />
-              <span>Let co-workers hand tasks to Freefall, which sees your screen and clicks and types in other programs</span>
+              <input type="checkbox" id="cfg-fast-decision" name="fast_decision" checked />
+              <span>Fast command router (instant zero-token shortcuts + Gemini Decision 2)</span>
             </label>
-            <p class="muted-line" id="cfg-screen-agent-hint" role="status"></p>
           </div>
           <details class="advanced">
             <summary>Advanced</summary>

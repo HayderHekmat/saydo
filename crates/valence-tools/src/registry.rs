@@ -6,10 +6,10 @@ use crate::skill_tool::SkillTool;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use valence_gemini::{ToolCall, ToolDescriptor, ToolResult, ToolSchema};
+use valence_gemini::{ImageAttachment, ToolCall, ToolDescriptor, ToolResult, ToolSchema};
 use valence_sentinel::Sentinel;
 
 /// Boxed future alias for async tool execution.
@@ -26,6 +26,9 @@ pub struct ToolOutput {
     /// operator. The model never sees them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<serde_json::Value>,
+    /// Optional captured image files returned to multimodal model adapters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 impl ToolOutput {
@@ -36,6 +39,7 @@ impl ToolOutput {
             ok: true,
             content: content.into(),
             receipt: None,
+            images: Vec::new(),
         }
     }
 
@@ -46,6 +50,7 @@ impl ToolOutput {
             ok: false,
             content: content.into(),
             receipt: None,
+            images: Vec::new(),
         }
     }
 
@@ -53,6 +58,16 @@ impl ToolOutput {
     #[must_use]
     pub fn with_receipt(mut self, receipt: serde_json::Value) -> Self {
         self.receipt = Some(receipt);
+        self
+    }
+
+    /// Attaches an image file for multimodal inspection.
+    #[must_use]
+    pub fn with_image(mut self, path: impl Into<PathBuf>, mime_type: impl Into<String>) -> Self {
+        self.images.push(ImageAttachment {
+            path: path.into(),
+            mime_type: mime_type.into(),
+        });
         self
     }
 }
@@ -156,6 +171,7 @@ impl ToolRegistry {
             name: call.name.clone(),
             ok: out.ok,
             output: sentinel.scrub_observation(&out.content),
+            images: out.images,
         };
         Ok((result, receipt))
     }

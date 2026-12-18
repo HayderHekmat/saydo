@@ -218,6 +218,34 @@ struct OneShot {
     cost_usd: f64,
 }
 
+/// One short line describing a live progress update during a running task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveProgressEvent {
+    /// Event category: `"thinking"`, `"thought"`, `"action"`, or `"action_done"`.
+    pub kind: String,
+    /// Actor that produced this event.
+    pub actor: String,
+    /// Concise human-readable status or reasoning line.
+    pub summary: String,
+    /// Tool success flag when `kind == "action_done"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    /// Unix epoch milliseconds when emitted.
+    pub timestamp_ms: i64,
+}
+
+/// Callback receiving live task progress updates.
+pub type ProgressSink = Arc<dyn Fn(LiveProgressEvent) + Send + Sync>;
+
+#[derive(Clone)]
+struct ProgressHandle(ProgressSink);
+
+impl std::fmt::Debug for ProgressHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ProgressHandle").field(&"..").finish()
+    }
+}
+
 /// Core Valence runtime uniting `TriElementRouter`, `BudgetBreaker`, `PrefixCompiler`,
 /// `Sentinel`, `ToolRegistry`, `ModelAdapter`, and `EventLedger`.
 #[derive(Debug)]
@@ -230,6 +258,7 @@ pub struct Orchestrator<A: ModelAdapter> {
     budget: BudgetBreaker,
     config: OrchestratorConfig,
     stop: StopSignal,
+    progress: Option<ProgressHandle>,
 }
 
 impl<A: ModelAdapter + 'static> Orchestrator<A> {
@@ -253,6 +282,26 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             budget,
             config,
             stop: StopSignal::default(),
+            progress: None,
+        }
+    }
+
+    /// Attaches a sink receiving live thinking and tool execution updates for this run and any forked workers.
+    #[must_use]
+    pub fn with_progress(mut self, sink: ProgressSink) -> Self {
+        self.progress = Some(ProgressHandle(sink));
+        self
+    }
+
+    fn emit_progress(&self, kind: &str, actor: &str, summary: impl Into<String>, ok: Option<bool>) {
+        if let Some(handle) = &self.progress {
+            (handle.0)(LiveProgressEvent {
+                kind: kind.to_owned(),
+                actor: actor.to_owned(),
+                summary: summary.into(),
+                ok,
+                timestamp_ms: Utc::now().timestamp_millis(),
+            });
         }
     }
 
@@ -441,6 +490,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // Set after compiling: a pin changes where the request goes, never the prefix.
             compiled.request.choice.clone_from(&task.choice);
 
+            self.emit_progress(
+                "thinking",
+                &actor,
+                format!("Thinking (step {})…", turn_idx + 1),
+                None,
+            );
+
             let response = tokio::select! {
                 biased;
                 () = self.stop.stopped() => {
@@ -485,6 +541,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 tool_results: Vec::new(),
             });
 
+            if !response.tool_calls.is_empty() && !response.text.trim().is_empty() {
+                let thought: String = response.text.trim().chars().take(240).collect();
+                self.emit_progress("thought", &actor, thought, None);
+            }
+
             // With tools off, the text is the answer even when the model asks for a tool
             // anyway. That call is never run.
             if response.tool_calls.is_empty() || (tools_off && !response.text.trim().is_empty()) {
@@ -526,6 +587,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     break 'turns;
                 }
                 signature_parts.push(format!("{}:{}", call.name, call.arguments));
+                self.emit_progress("action", &actor, describe_call_live(call), None);
 
                 let mut result = if advisor_on && call.name == ADVISOR_TOOL {
                     let question = call
@@ -563,6 +625,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         name: call.name.clone(),
                         ok,
                         output,
+                        images: Vec::new(),
                     }
                 } else {
                     distinct_tools.insert(call.name.clone());
@@ -576,6 +639,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 let (clipped, cut) = clip_middle(&result.output, self.config.max_tool_output_chars);
                 outcome.saved_prompt_chars += cut;
                 result.output = clipped;
+                self.emit_progress(
+                    "action_done",
+                    &actor,
+                    describe_call(call, result.ok),
+                    Some(result.ok),
+                );
                 if outcome.tool_events.len() < MAX_TOOL_EVENTS {
                     outcome.tool_events.push(
                         self.sentinel
@@ -591,6 +660,32 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 tool_calls: Vec::new(),
                 tool_results: results,
             });
+
+            // Direct desktop control completes immediately without burning a second model turn
+            // unless an action failed or the model explicitly requested continuation (`done: false`).
+            if !had_errors
+                && !self.stop.is_stopped()
+                && is_direct_computer_control_done(&response.tool_calls)
+            {
+                let fallback_answer = turns
+                    .last()
+                    .map(|m| {
+                        m.tool_results
+                            .iter()
+                            .map(|r| r.output.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let pre = response.text.trim();
+                outcome.answer = if pre.is_empty() {
+                    fallback_answer
+                } else {
+                    pre.to_owned()
+                };
+                outcome.status = TaskStatus::Completed;
+                break 'turns;
+            }
 
             // A turn that only asked the advisor is neither a clean tool turn nor an error:
             // it must not de-escalate the router or reset its error streak.
@@ -698,7 +793,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
     ) -> Result<ToolResult, OrchestratorError> {
         let dispatched = self.tools.dispatch_with_receipt(call, &self.sentinel).await;
         let mut receipt = None;
-        let (kind, ok, output) = match dispatched {
+        let (kind, ok, output, images) = match dispatched {
             Ok((result, made)) => {
                 receipt = made;
                 self.ledger.append(
@@ -707,7 +802,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     EventKind::ToolAuthorized,
                     json!({ "tool": call.name, "call_id": call.id }),
                 )?;
-                (EventKind::ToolExecuted, result.ok, result.output)
+                (
+                    EventKind::ToolExecuted,
+                    result.ok,
+                    result.output,
+                    result.images,
+                )
             }
             Err(ToolError::Sentinel(err)) => (
                 EventKind::ToolDenied,
@@ -716,6 +816,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     "SENTINEL_DENIED: {}",
                     self.sentinel.scrub_observation(&err.to_string())
                 ),
+                Vec::new(),
             ),
             Err(err) => (
                 EventKind::ToolExecuted,
@@ -724,6 +825,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     "TOOL_ERROR: {}",
                     self.sentinel.scrub_observation(&err.to_string())
                 ),
+                Vec::new(),
             ),
         };
 
@@ -756,6 +858,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             name: call.name.clone(),
             ok,
             output,
+            images,
         })
     }
 
@@ -969,6 +1072,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             worker_cfg.actor_name = worker_actor.clone();
             worker_cfg.budget_limit = worker_limit;
             let stop = self.stop.clone();
+            let progress = self.progress.clone();
 
             join_set.spawn(async move {
                 let mut worker = Orchestrator::new(
@@ -980,6 +1084,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     worker_cfg,
                 )
                 .with_stop(stop);
+                if let Some(handle) = progress {
+                    worker = worker.with_progress(handle.0);
+                }
                 let result = worker.run_task(&subtask).await;
                 let spent = worker.budget().snapshot();
                 (
@@ -1131,6 +1238,114 @@ fn describe_call(call: &ToolCall, ok: bool) -> String {
     }
     line.push_str(if ok { " ok" } else { " failed" });
     line
+}
+
+fn describe_call_live(call: &ToolCall) -> String {
+    let text = |key: &str| call.arguments.get(key).and_then(Value::as_str);
+    if call.name == "computer" {
+        return match text("action").unwrap_or("action") {
+            "focus_window" => {
+                if let Some(title) = text("window_title") {
+                    format!("Focusing window \"{title}\"…")
+                } else {
+                    "Focusing window…".to_owned()
+                }
+            }
+            "sequence" => {
+                let count = call
+                    .arguments
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                format!("Running {count} desktop actions…")
+            }
+            "click" | "double_click" | "right_click" => {
+                let x = call.arguments.get("x").and_then(Value::as_i64).unwrap_or(0);
+                let y = call.arguments.get("y").and_then(Value::as_i64).unwrap_or(0);
+                format!("Moving cursor to ({x}, {y}) and clicking…")
+            }
+            "move" => {
+                let x = call.arguments.get("x").and_then(Value::as_i64).unwrap_or(0);
+                let y = call.arguments.get("y").and_then(Value::as_i64).unwrap_or(0);
+                format!("Moving cursor to ({x}, {y})…")
+            }
+            "drag" => {
+                let x1 = call
+                    .arguments
+                    .get("from_x")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let y1 = call
+                    .arguments
+                    .get("from_y")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let x2 = call
+                    .arguments
+                    .get("to_x")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let y2 = call
+                    .arguments
+                    .get("to_y")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                format!("Dragging cursor ({x1}, {y1}) -> ({x2}, {y2})…")
+            }
+            "hotkey" => {
+                let keys = call
+                    .arguments
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    })
+                    .unwrap_or_default();
+                format!("Pressing {keys}…")
+            }
+            "key" => format!("Pressing key {}…", text("key").unwrap_or("")),
+            "type_text" => "Typing text…".to_owned(),
+            "scroll" => "Scrolling screen…".to_owned(),
+            "screenshot" | "snapshot" => "Looking at screen…".to_owned(),
+            other => format!("Desktop: {other}…"),
+        };
+    }
+    let summary = describe_call(call, true);
+    format!("Running {}…", summary.trim_end_matches(" ok"))
+}
+
+fn is_direct_computer_control_done(calls: &[ToolCall]) -> bool {
+    !calls.is_empty()
+        && calls.iter().all(|call| {
+            if call.name != "computer" {
+                return false;
+            }
+            if call.arguments.get("done").and_then(Value::as_bool) == Some(false) {
+                return false;
+            }
+            matches!(
+                call.arguments.get("action").and_then(Value::as_str),
+                Some(
+                    "open_url"
+                        | "open_app"
+                        | "focus_window"
+                        | "sequence"
+                        | "move"
+                        | "click"
+                        | "double_click"
+                        | "right_click"
+                        | "drag"
+                        | "scroll"
+                        | "type_text"
+                        | "key"
+                        | "hotkey"
+                        | "wait"
+                )
+            )
+        })
 }
 
 /// Keeps the first two thirds and the last third of `max` characters and reports how many
@@ -2000,6 +2215,7 @@ mod tests {
             name: name.to_owned(),
             ok: true,
             output: long.clone(),
+            images: Vec::new(),
         };
         let mut turns = vec![
             Message {
@@ -2284,5 +2500,99 @@ mod tests {
             orch.ledger().verify_chain().unwrap(),
             orch.ledger().entries().len()
         );
+    }
+
+    #[tokio::test]
+    async fn direct_computer_control_completes_in_one_turn_unless_done_false() {
+        struct MockComputerTool;
+        impl valence_tools::Tool for MockComputerTool {
+            fn descriptor(&self) -> valence_gemini::ToolDescriptor {
+                valence_gemini::ToolDescriptor {
+                    name: "computer".to_owned(),
+                    summary: "mock computer".to_owned(),
+                    actions: vec![
+                        "hotkey".to_owned(),
+                        "screenshot".to_owned(),
+                        "open_url".to_owned(),
+                    ],
+                }
+            }
+            fn schema(&self) -> ToolSchema {
+                ToolSchema {
+                    name: "computer".to_owned(),
+                    description: "mock computer".to_owned(),
+                    parameters: json!({"type": "object"}),
+                }
+            }
+            fn execute<'a>(
+                &'a self,
+                args: Value,
+                _sentinel: &'a Sentinel,
+            ) -> valence_tools::ToolFuture<'a> {
+                Box::pin(async move {
+                    let act = args.get("action").and_then(Value::as_str).unwrap_or("");
+                    Ok(valence_tools::ToolOutput::ok(format!("Executed: {act}")))
+                })
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut tools = ToolRegistry::new();
+        tools.register(MockComputerTool);
+        let frame = mk_frame(&tools);
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+
+        // Direct control (`hotkey`) finishes in 1 turn without a follow-up model call.
+        let one_turn_adapter = Arc::new(valence_gemini::MockScriptedAdapter::new(vec![reply(
+            "Opened a new window.",
+            vec![ToolCall {
+                id: "c1".to_owned(),
+                name: "computer".to_owned(),
+                arguments: json!({"action": "hotkey", "keys": ["ctrl", "n"]}),
+            }],
+        )]));
+        let mut orch1 = Orchestrator::new(
+            one_turn_adapter,
+            sentinel.clone(),
+            tools.clone(),
+            frame.clone(),
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let out1 = orch1
+            .run_task(&TaskSpec::new("t-fast", "Open a new window"))
+            .await
+            .unwrap();
+        assert_eq!(out1.status, TaskStatus::Completed);
+        assert_eq!(out1.turns_executed, 1);
+        assert_eq!(out1.answer, "Opened a new window.");
+
+        // `done: false` proceeds to turn 2.
+        let two_turn_adapter = Arc::new(valence_gemini::MockScriptedAdapter::new(vec![
+            reply(
+                "",
+                vec![ToolCall {
+                    id: "c1".to_owned(),
+                    name: "computer".to_owned(),
+                    arguments: json!({"action": "open_url", "url": "https://example.com", "done": false}),
+                }],
+            ),
+            reply("Finished follow-up.", Vec::new()),
+        ]));
+        let mut orch2 = Orchestrator::new(
+            two_turn_adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let out2 = orch2
+            .run_task(&TaskSpec::new("t-two", "Open and verify"))
+            .await
+            .unwrap();
+        assert_eq!(out2.status, TaskStatus::Completed);
+        assert_eq!(out2.turns_executed, 2);
+        assert_eq!(out2.answer, "Finished follow-up.");
     }
 }
