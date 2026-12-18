@@ -27,6 +27,21 @@
 - Local CLIs other than `agy` now receive the pinned model and effort, and the ledger no longer names an `agy` model for them
 - Embedded native desktop computer use and continuous voice mode; read-only agents can observe, never act
 
+## v0.4: live turns (done on this branch)
+- One event stream (`GET /api/events`, server-sent events) replaces the 450 ms progress poll and the 2 s state poll: turns starting and ending, every step, every stored message
+- `LiveTurns` (`valence-ui/src/live.rs`) holds the running turns, their stop signals, their steps so far and the feed; a page that opens or reloads mid-run gets the steps taken so far
+- The working row shows one list of steps per agent; an answer is shown as soon as it exists, before a review or the other agents finish
+- Fixes from a code review: a failed desktop shortcut is no longer tried again by the next matcher, shortcuts obey Stop, the emergency switch stops the turns of every folder, a failed reply is never stamped as a plan, a new agent or team cannot replace one with the same name, a team cannot lose its last member, one damaged line no longer makes a chat unreadable
+
+## v0.5: any model (done on this branch)
+- New providers next to Gemini and the local CLIs: Anthropic (Messages API), OpenAI, OpenRouter, Ollama and any OpenAI-compatible endpoint
+- A folder main model, picked from a model menu on the chip under the message box (search, keyboard, grouped by provider); Settings, Models connects a provider after checking its key or address
+- Keys stay in memory; base URLs of local servers are saved with the folder
+- Turns are priced by model (Claude table, Ollama free, others estimated at Gemini tier rates)
+- Settings rebuilt as a side-tab layout that saves each change at once; "BYOA" replaced by "local CLI" in the interface
+- Claude Code runs lean: prompt on stdin, none of the user's settings, hooks, plugins, MCP servers or CLAUDE.md, only its `Read` tool (for screenshots), and Valence's tier ladder picks haiku, sonnet or opus. A call fell from about 56 000 input tokens and 10 s to about 700 tokens and 2 s
+- Its text is shown as it is written (`draft` steps); the receipt names the model that answered and shows "your plan" instead of a price for a local CLI
+
 ## Next
 Candidates from the ideation run in `docs/ideation/runs/2026-12-15-harness-features/report.md`, in its tournament order. The first one is built; the others are not.
 1. Reserved final answer (built)
@@ -37,9 +52,12 @@ Candidates from the ideation run in `docs/ideation/runs/2026-12-15-harness-featu
 
 Also open:
 - Run and verify the live Gemini path end to end; persist thought signatures across restarts
-- Run a pinned model and effort against the real `codex` and `gemini` CLIs; price turns by provider instead of by tier
+- Run a pinned model and effort against the real `codex` and `gemini` CLIs
+- Run the Anthropic and OpenAI-compatible adapters against the real APIs; keep thinking blocks between tool calls for Claude; price cache writes at their real rate
 - Pass multimodal screenshots to vision-capable models and tighten low-latency batched desktop control
-- Streaming replies in the UI (server-sent events) and a stop button
+- Answers shown word by word for the API adapters too (Gemini `streamGenerateContent`, Anthropic and OpenAI server-sent events) and for `agy`, `gemini` and `codex`; Claude Code already streams through `valence_gemini::stream`
+- In the team room, store each agent's reply when it finishes instead of after the whole round
+- A stop signal for `/api/run`, `/api/fork` and the heartbeat tick, which the emergency switch cannot reach today
 - MCP: idle timeout for kept sessions, streamed HTTP replies, a check against a third-party HTTP server
 - A ledger lock across processes, so the UI and the command line can share a Cell
 - OS-level sandbox around `shell` (Windows Job Objects, Linux namespaces and seccomp)

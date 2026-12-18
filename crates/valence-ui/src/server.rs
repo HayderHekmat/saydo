@@ -1,7 +1,8 @@
 use crate::error::UiError;
+use crate::live::{LiveUpdate, RunningTurn};
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
-    ExecutionBackend, PLAN_DECLINED, RunHistoryEntry, RunningTurn, SecretPublicInfo, TeamProfile,
+    ExecutionBackend, PLAN_DECLINED, RunHistoryEntry, SecretPublicInfo, TeamProfile,
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
     compute_prefix_frame, load_agents, load_cell_config, load_chat_messages, load_teams,
@@ -12,26 +13,30 @@ use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use valence_core::{
-    ElementTier, EventKind, EventLedger, LedgerEntry, ModelChoice, PriorTurn, TaskSpec,
+    ElementTier, EventKind, EventLedger, LedgerEntry, ModelChoice, PriorTurn, Provider, TaskSpec,
 };
 use valence_gemini::{
-    ByoaConfig, ByoaPreset, DetectedCli, GeminiApiMode, GeminiDecisionClient, ModelAdapter,
-    ThinkingLevel, agy_model_id, detect_available_clis, prewarm_agy_worker, resolve_binary,
+    ByoaConfig, ByoaPreset, DetectedCli, GeminiApiMode, GeminiDecisionClient, ListedModel,
+    ModelAdapter, ProviderError, ThinkingLevel, agy_model_id, catalog, detect_available_clis,
+    prewarm_agy_worker, resolve_binary,
 };
 use valence_orchestrator::{
     AdvisorMode, AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport,
-    HeartbeatScheduler, HeartbeatTask, LiveProgressEvent, Orchestrator, OrchestratorError,
-    ReviewOutcome, TaskOutcome, TaskStatus, build_antigravity_sidecar,
+    HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
+    TaskStatus, build_antigravity_sidecar,
 };
 use valence_tools::{
     CODE_GRAPH_SERVER, ComputerTool, CursorOverlayEvent, CursorOverlayMode, DreamReport,
@@ -78,8 +83,13 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/app.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
         .route("/api/state", get(get_state))
+        .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
         .route("/api/config", post(post_config))
+        .route("/api/models", get(get_models))
+        .route("/api/models/main", post(post_main_model))
+        .route("/api/providers", post(post_provider))
+        .route("/api/providers/{provider}", delete(delete_provider))
         .route("/api/secrets", post(post_secret))
         .route("/api/secrets/{handle}", delete(delete_secret))
         .route("/api/agents", get(get_agents).post(post_agent))
@@ -88,7 +98,6 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/teams/{id}", delete(delete_team))
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
-        .route("/api/chats/{channel_id}/progress", get(get_chat_progress))
         .route("/api/chats/{channel_id}/decline", post(post_chat_decline))
         .route("/api/chats/{channel_id}/stop", post(post_chat_stop))
         .route(
@@ -412,8 +421,10 @@ struct StateResponse {
     advisor_consults: usize,
     /// Local BYOA CLIs discovered on this machine.
     detected_clis: Vec<DetectedCli>,
-    /// True when the active Cell's configured BYOA preset/binary resolves to an executable.
+    /// True when the active Cell's configured local CLI preset/binary resolves to an executable.
     byoa_available: bool,
+    /// Providers holding a key in memory (the keys themselves never leave the server).
+    keyed_providers: Vec<Provider>,
 }
 
 async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError> {
@@ -504,7 +515,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         agents,
         teams,
         plans_waiting,
-        working: state.working(&active_cell),
+        working: state.live().working(&active_cell),
         previews,
         active_skills,
         draft_skills,
@@ -516,6 +527,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         advisor_consults,
         detected_clis,
         byoa_available,
+        keyed_providers: state.keyed_providers().await,
     })
 }
 
@@ -626,6 +638,250 @@ async fn post_config(
         start_code_graph_index(&state, &cell, server).await;
     }
     state.set_api_key(req.api_key).await;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+/// One provider as the model menu and the Models settings show it.
+#[derive(Debug, Serialize)]
+struct ProviderEntry {
+    id: Provider,
+    label: &'static str,
+    /// `api` (hosted, key), `local` (a server on this machine or network) or `cli`.
+    kind: &'static str,
+    /// It can answer now: a key is set, the local server answered, or the CLI was found.
+    connected: bool,
+    needs_key: bool,
+    has_key: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    /// Picks its model per task tier when no model is chosen.
+    auto: bool,
+    models: Vec<ListedModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ModelsResponse {
+    main: ModelChoice,
+    providers: Vec<ProviderEntry>,
+}
+
+/// A provider error in words for the settings page.
+fn provider_problem(err: &ProviderError) -> String {
+    match err {
+        ProviderError::ApiStatus {
+            status: 401 | 403, ..
+        } => "The provider rejected this key.".to_owned(),
+        ProviderError::MissingApiKey => "Add a key first.".to_owned(),
+        ProviderError::Http(e) if e.is_timeout() => "No answer within 8 seconds.".to_owned(),
+        ProviderError::Http(e) if e.is_connect() => "Could not reach this address.".to_owned(),
+        ProviderError::ApiStatus { status, .. } => format!("The provider answered {status}."),
+        other => other.to_string().chars().take(200).collect(),
+    }
+}
+
+/// Where a provider is reached: the folder's address, else the usual one.
+fn provider_base_url(config: &CellConfig, provider: Provider) -> Option<String> {
+    config
+        .base_urls
+        .get(&provider)
+        .cloned()
+        .or_else(|| catalog::default_base_url(provider).map(str::to_owned))
+}
+
+async fn provider_entry(
+    state: &AppState,
+    config: &CellConfig,
+    provider: Provider,
+) -> ProviderEntry {
+    let key = state.provider_key(provider).await;
+    let mut entry = ProviderEntry {
+        id: provider,
+        label: provider.label(),
+        kind: if provider.is_cli() {
+            "cli"
+        } else if catalog::needs_key(provider) {
+            "api"
+        } else {
+            "local"
+        },
+        connected: false,
+        needs_key: catalog::needs_key(provider),
+        has_key: key.is_some(),
+        base_url: None,
+        auto: provider.tier_model(ElementTier::Hydrogen).is_some(),
+        models: Vec::new(),
+        error: None,
+    };
+    if let Some(preset) = ByoaPreset::from_provider(provider) {
+        let binary = (preset == config.byoa_preset || preset == ByoaPreset::Custom)
+            .then_some(config.byoa_binary.as_deref())
+            .flatten();
+        entry.connected = resolve_binary(preset, binary).is_some();
+        return entry;
+    }
+    if matches!(provider, Provider::Ollama | Provider::Compatible) {
+        entry.base_url = provider_base_url(config, provider);
+    }
+    let listable = match provider {
+        // The key was checked when it was added; the tiers need no network call.
+        Provider::GeminiApi => {
+            entry.connected = key.is_some();
+            entry.models = [
+                ElementTier::Hydrogen,
+                ElementTier::Carbon,
+                ElementTier::Neon,
+            ]
+            .into_iter()
+            .map(|t| ListedModel {
+                id: t.model_id().to_owned(),
+                label: t.model_id().to_owned(),
+            })
+            .filter(|_| key.is_some())
+            .collect();
+            false
+        }
+        Provider::Compatible => entry.base_url.is_some(),
+        Provider::Ollama => true,
+        _ => key.is_some(),
+    };
+    if listable {
+        let base = provider_base_url(config, provider);
+        match catalog::list_models(provider, key.as_deref(), base.as_deref()).await {
+            Ok(models) => {
+                entry.connected = true;
+                entry.models = models;
+            }
+            // A local server that is not running is simply not connected.
+            Err(_) if provider == Provider::Ollama && !config.base_urls.contains_key(&provider) => {
+            }
+            Err(err) => {
+                entry.connected = key.is_some();
+                entry.error = Some(provider_problem(&err));
+            }
+        }
+    }
+    entry
+}
+
+/// The providers and models the model menu offers, listed live (keys never leave the server).
+async fn get_models(State(state): State<AppState>) -> Result<Json<ModelsResponse>, UiError> {
+    let config = load_cell_config(&state.active_cell().await)?;
+    let shown = Provider::ALL
+        .into_iter()
+        .filter(|p| *p != Provider::Custom || config.byoa_preset == ByoaPreset::Custom);
+    let providers = futures_util::future::join_all(
+        shown.map(|provider| provider_entry(&state, &config, provider)),
+    )
+    .await;
+    Ok(Json(ModelsResponse {
+        main: config.main_model,
+        providers,
+    }))
+}
+
+/// Sets the folder's main model. An empty choice goes back to the automatic one.
+async fn post_main_model(
+    State(state): State<AppState>,
+    Json(choice): Json<ModelChoice>,
+) -> Result<Json<StateResponse>, UiError> {
+    let choice = choice.validated().map_err(UiError::BadRequest)?;
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    config.main_model = choice;
+    save_cell_config(&cell, &config)?;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConnectProviderReq {
+    provider: Provider,
+    /// Empty or omitted keeps the key already held.
+    #[serde(default)]
+    api_key: Option<String>,
+    /// Address of a local or self-hosted provider.
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
+/// Checks a key or an address by listing the provider's models, and keeps it only when the
+/// check passes. Keys stay in memory; addresses are saved with the folder.
+async fn post_provider(
+    State(state): State<AppState>,
+    Json(req): Json<ConnectProviderReq>,
+) -> Result<Json<ProviderEntry>, UiError> {
+    let provider = req.provider;
+    if provider.is_cli() {
+        return Err(UiError::BadRequest(
+            "A local CLI uses its own sign-in; run it once in a terminal.".to_owned(),
+        ));
+    }
+    let new_key = req
+        .api_key
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty());
+    if let Some(key) = &new_key {
+        let plausible =
+            key.len() >= 8 && key.len() <= 512 && key.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        if !plausible {
+            return Err(UiError::BadRequest(
+                "That doesn't look like an API key. Paste only the key.".to_owned(),
+            ));
+        }
+    }
+    let key = match new_key.clone() {
+        Some(key) => Some(key),
+        None => state.provider_key(provider).await,
+    };
+    let base_url = match (provider, req.base_url.as_deref().map(str::trim)) {
+        (Provider::Ollama | Provider::Compatible, Some(url)) if !url.is_empty() => {
+            Some(catalog::normalize_base_url(url).map_err(UiError::BadRequest)?)
+        }
+        (Provider::Compatible, _) => {
+            return Err(UiError::BadRequest(
+                "Enter the base URL of the endpoint.".to_owned(),
+            ));
+        }
+        _ => None,
+    };
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let target = base_url
+        .clone()
+        .or_else(|| provider_base_url(&config, provider));
+    if let Some(url) = &target {
+        catalog::check_endpoint(url, key.is_some()).map_err(UiError::BadRequest)?;
+    }
+    catalog::list_models(provider, key.as_deref(), target.as_deref())
+        .await
+        .map_err(|err| UiError::BadRequest(provider_problem(&err)))?;
+    if new_key.is_some() {
+        state.set_provider_key(provider, new_key).await;
+    }
+    if let Some(url) = base_url {
+        config.base_urls.insert(provider, url);
+        save_cell_config(&cell, &config)?;
+    }
+    Ok(Json(provider_entry(&state, &config, provider).await))
+}
+
+/// Forgets a provider's key (and a saved address). A main model on it goes back to automatic.
+async fn delete_provider(
+    State(state): State<AppState>,
+    AxumPath(provider): AxumPath<Provider>,
+) -> Result<Json<StateResponse>, UiError> {
+    state.set_provider_key(provider, None).await;
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let had_url = config.base_urls.remove(&provider).is_some();
+    let was_main = config.main_model.provider == Some(provider);
+    if was_main {
+        config.main_model = ModelChoice::default();
+    }
+    if had_url || was_main {
+        save_cell_config(&cell, &config)?;
+    }
     Ok(Json(build_state_response(&state).await?))
 }
 
@@ -781,6 +1037,11 @@ async fn post_agent(
         )));
     }
     let mut agents = load_agents(&cell)?;
+    if req.id.is_none() && agents.iter().any(|a| a.id == id) {
+        return Err(UiError::BadRequest(format!(
+            "an agent `{id}` already exists; pick another name, or edit that agent"
+        )));
+    }
     let existing_created_by = agents
         .iter()
         .find(|a| a.id == id)
@@ -824,8 +1085,16 @@ async fn delete_agent(
             "the last agent cannot be removed".to_owned(),
         ));
     }
-    save_agents(&cell, &agents)?;
     let mut teams = load_teams(&cell)?;
+    // A team without members means everyone: removing its last member would quietly send
+    // its messages to all agents.
+    if let Some(team) = teams.iter().find(|t| t.member_ids == [id.as_str()]) {
+        return Err(UiError::BadRequest(format!(
+            "`{id}` is the only member of the team `{}`; add another member or remove that team first",
+            team.name
+        )));
+    }
+    save_agents(&cell, &agents)?;
     let mut teams_changed = false;
     for team in &mut teams {
         let before_members = team.member_ids.len();
@@ -888,6 +1157,11 @@ async fn post_team(
     }
 
     let mut teams = load_teams(&cell)?;
+    if req.id.is_none() && teams.iter().any(|t| t.id == id) {
+        return Err(UiError::BadRequest(format!(
+            "a team `{id}` already exists; pick another name, or edit that team"
+        )));
+    }
     let existing_created_by = teams
         .iter()
         .find(|t| t.id == id)
@@ -946,6 +1220,7 @@ async fn delete_chat(
     let _run = state.run_shared(&cell).await;
     let _chat = state.chat_guard(&cell, &channel).await;
     clear_chat(&cell, &channel)?;
+    state.live().message_stored(&cell, &channel);
     Ok(Json(Vec::new()))
 }
 
@@ -970,6 +1245,7 @@ async fn post_chat_decline(
     }
     let note = ChatMessage::new(&channel, "system", "Valence", PLAN_DECLINED);
     append_chat_message(&cell, &note)?;
+    state.live().message_stored(&cell, &channel);
     Ok(Json(load_chat_messages(&cell, &channel)?))
 }
 
@@ -1103,23 +1379,38 @@ async fn post_file(
     ))
 }
 
-/// Stops the turn running in a chat. It takes no lock, so it never waits for the turn it
-/// stops. The turn ends at its next safe point and answers the waiting send request.
-#[derive(Debug, Serialize)]
-struct ChatProgressResp {
-    running: bool,
-    events: Vec<LiveProgressEvent>,
+/// Everything that happens in the open folder, as it happens (server-sent events): first the
+/// chats working now with their steps so far, then each turn that starts, every step it takes,
+/// every message stored and every turn that ends. The stream belongs to the folder that was
+/// open when it started; a page that switches folders opens a new one.
+async fn get_events(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let cell = state.active_cell().await;
+    let (working, feed) = state.live().watch(&cell);
+    let hello = LiveUpdate::Hello { working };
+    let updates = stream::unfold((Some(hello), feed, cell), |(hello, mut feed, cell)| async {
+        if let Some(hello) = hello {
+            return Some((sse_event(&hello), (None, feed, cell)));
+        }
+        loop {
+            match feed.recv().await {
+                Ok((of_cell, update)) if of_cell == cell => {
+                    return Some((sse_event(&update), (None, feed, cell)));
+                }
+                Ok(_) => {}
+                // A page that fell too far behind missed steps for good. Its stream ends
+                // here; the browser connects again and starts over from a fresh snapshot.
+                Err(_) => return None,
+            }
+        }
+    });
+    Sse::new(updates).keep_alive(KeepAlive::default())
 }
 
-async fn get_chat_progress(
-    State(state): State<AppState>,
-    AxumPath(channel_id): AxumPath<String>,
-) -> Result<Json<ChatProgressResp>, UiError> {
-    let channel = sanitize_identifier(&channel_id)?;
-    let cell = state.active_cell().await;
-    let running = state.working(&cell).iter().any(|c| c == &channel);
-    let events = state.turn_progress(&cell, &channel);
-    Ok(Json(ChatProgressResp { running, events }))
+fn sse_event(update: &LiveUpdate) -> Result<SseEvent, Infallible> {
+    // A `LiveUpdate` is strings and numbers: it always serialises.
+    Ok(SseEvent::default().data(serde_json::to_string(update).unwrap_or_default()))
 }
 
 async fn live_desktop_context(cell: &Path) -> Option<String> {
@@ -1154,6 +1445,8 @@ fn voice_lang_context(voice_lang: Option<&str>) -> Option<String> {
     ))
 }
 
+/// Stops the turn running in a chat. It takes no lock, so it never waits for the turn it
+/// stops. The turn ends at its next safe point and answers the waiting send request.
 async fn post_chat_stop(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
@@ -1162,7 +1455,7 @@ async fn post_chat_stop(
     // ponytail: looks in the folder that is open now; a turn left running in a folder the
     // person has since switched away from is stopped after switching back.
     let cell = state.active_cell().await;
-    if !state.stop_turn(&cell, &channel) {
+    if !state.live().stop(&cell, &channel) {
         return Err(UiError::BadRequest(
             "nothing is running in this chat".to_owned(),
         ));
@@ -1198,18 +1491,25 @@ async fn chat_send(
     // the run to another folder.
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
-    let agents = load_agents(&cell)?;
-    let teams = load_teams(&cell)?;
-    let active_team = teams.iter().find(|t| t.id == channel);
     // Resolve the channel before anything is written or locked, so a bad channel leaves no
     // file and no lock behind.
-    if active_team.is_none() && !agents.iter().any(|a| a.id == channel) {
+    if !load_teams(&cell)?.iter().any(|t| t.id == channel)
+        && !load_agents(&cell)?.iter().any(|a| a.id == channel)
+    {
         return Err(UiError::NotFound(format!("chat `{channel}` not found")));
     }
     let _chat = state.chat_guard(&cell, &channel).await;
-    let turn = state.begin_turn(&cell, &channel);
+    // Read again now that the turn before this one is over: it may have added an agent this
+    // message mentions, or turned one into an advisor.
+    let agents = load_agents(&cell)?;
+    let teams = load_teams(&cell)?;
+    let active_team = teams.iter().find(|t| t.id == channel);
+    if active_team.is_none() && !agents.iter().any(|a| a.id == channel) {
+        return Err(UiError::NotFound(format!("chat `{channel}` not found")));
+    }
+    let turn = state.live().begin(&cell, &channel);
     let history = load_chat_messages(&cell, &channel)?;
-    append_chat_message(&cell, &ChatMessage::new(&channel, "user", "You", &text))?;
+    turn.store(&ChatMessage::new(&channel, "user", "You", &text))?;
 
     let sent = if let Some(team) = active_team {
         let roster = team_members(team, &agents);
@@ -1222,7 +1522,7 @@ async fn chat_send(
         Err(err) => {
             // The user's message is already stored; say why no reply follows it.
             let note = ChatMessage::new(&channel, "system", "Valence", &format!("No reply: {err}"));
-            append_chat_message(&cell, &note)?;
+            turn.store(&note)?;
             return Err(err);
         }
     };
@@ -1355,6 +1655,15 @@ fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bo
     task
 }
 
+/// How a desktop shortcut went once it was tried.
+enum FastAttempt {
+    /// It ran, and its reply is in the chat.
+    Done,
+    /// It did not run to the end; the text says why. Steps before the failure may have
+    /// happened, so no other shortcut may try the same request again.
+    Failed(String),
+}
+
 async fn execute_fast_desktop_action(
     state: &AppState,
     turn: &RunningTurn,
@@ -1363,21 +1672,29 @@ async fn execute_fast_desktop_action(
     action: FastDesktopAction,
     cost_usd: f64,
     user_text: &str,
-) -> Result<bool, UiError> {
+) -> Result<FastAttempt, UiError> {
     let (cell, channel) = (turn.cell(), turn.channel());
+    // Stop and the emergency switch reach a shortcut too: nothing touches the desktop after
+    // them. The agent run that follows sees the same signal and ends the turn as stopped.
+    if turn.stop.is_stopped() {
+        return Ok(FastAttempt::Failed("the turn was stopped".to_owned()));
+    }
     let sentinel = state.build_sentinel(cell, cfg, false).await?;
     let dry_run = cfg.computer_use == ComputerUseMode::DryRun;
     let tool = ComputerTool::new(cell, dry_run);
-    let Ok(out) = tool.execute(action.arguments.clone(), &sentinel).await else {
-        return Ok(false);
+    let (ok, output, tool_receipt) = match tool.execute(action.arguments.clone(), &sentinel).await {
+        Ok(out) => (out.ok, out.content, out.receipt),
+        Err(err) => (false, err.to_string(), None),
     };
-    if !out.ok {
-        return Ok(false);
-    }
+    // A dry run did nothing: the chat says what would have happened, not that it happened.
+    let reply = if dry_run {
+        output.clone()
+    } else {
+        action.reply
+    };
 
     let task_id = format!("fast-{}-{}", agent.id, Uuid::new_v4());
-    let mut receipt = out
-        .receipt
+    let mut receipt = tool_receipt
         .unwrap_or_else(|| serde_json::json!({ "kind": "computer", "action": action.action }));
     if let Some(obj) = receipt.as_object_mut() {
         obj.insert("route".to_owned(), serde_json::json!(action.route_label));
@@ -1412,8 +1729,8 @@ async fn execute_fast_desktop_action(
                     serde_json::json!({
                         "call_id": "fast_call_1",
                         "tool": "computer",
-                        "ok": true,
-                        "output": out.content,
+                        "ok": ok,
+                        "output": output,
                         "receipt": receipt,
                     }),
                 )
@@ -1425,8 +1742,8 @@ async fn execute_fast_desktop_action(
                 EventKind::TaskCompleted,
                 serde_json::json!({
                     "task_id": task_id,
-                    "status": "completed",
-                    "answer": action.reply,
+                    "status": if ok { "completed" } else { "failed" },
+                    "answer": if ok { &reply } else { &output },
                     "total_cost_usd": cost_usd,
                     "turns_executed": 0,
                 }),
@@ -1435,23 +1752,27 @@ async fn execute_fast_desktop_action(
         } else {
             None
         };
+    // A failed attempt is in the activity log like any other; the chat gets no reply for it.
+    if !ok {
+        return Ok(FastAttempt::Failed(output));
+    }
 
     if let (Some(seq), Some(obj)) = (ledger_seq, receipt.as_object_mut()) {
         obj.insert("ledger_seq".to_owned(), serde_json::json!(seq));
     }
 
-    let mut msg = ChatMessage::new(channel, "agent", &agent.name, &action.reply);
+    let mut msg = ChatMessage::new(channel, "agent", &agent.name, &reply);
     msg.cost_usd = Some(cost_usd);
     msg.tool_events = vec![format!("computer.{} ok", action.action)];
     msg.receipts = vec![receipt];
-    append_chat_message(cell, &msg)?;
+    turn.store(&msg)?;
 
     state
         .record_run(RunHistoryEntry {
             id: task_id,
             kind: "chat".to_owned(),
             label: format!("@{}", agent.name),
-            summary: action.reply,
+            summary: reply,
             tier_trajectory: Vec::new(),
             prefix_fingerprint: action.route_label.to_owned(),
             shared_prefix_verified: None,
@@ -1460,7 +1781,7 @@ async fn execute_fast_desktop_action(
             timestamp: Utc::now(),
         })
         .await;
-    Ok(true)
+    Ok(FastAttempt::Done)
 }
 
 enum FastRouteOutcome {
@@ -1468,12 +1789,23 @@ enum FastRouteOutcome {
     Fallthrough(String),
 }
 
+/// What the agent is told after a shortcut failed, so it neither repeats the steps that
+/// already ran nor assumes that any of them did.
+fn after_failed_shortcut(context: &str, reason: &str) -> FastRouteOutcome {
+    FastRouteOutcome::Fallthrough(format!(
+        "{context}\n\n[SHORTCUT_FAILED]\nA desktop shortcut already tried this request and failed: {reason}\nSome of its steps may have run. Look at the desktop before you repeat any of them."
+    ))
+}
+
+/// Tries the request as a desktop shortcut: first the built-in commands, then, when
+/// `classify` allows sending the text to the Gemini API, a one-call intent classifier.
 async fn try_fast_desktop_route(
     state: &AppState,
     turn_ctx: &RunningTurn,
     agent: &AgentProfile,
     cell_cfg: &CellConfig,
     text: &str,
+    classify: bool,
 ) -> Result<FastRouteOutcome, UiError> {
     let cell = turn_ctx.cell();
     let mode_tag = match cell_cfg.computer_use {
@@ -1483,11 +1815,16 @@ async fn try_fast_desktop_route(
     };
     let dry_run = cell_cfg.computer_use == ComputerUseMode::DryRun;
     // Skip OS window/monitor enumeration completely for window-agnostic single/compound shortcuts.
+    // Only when one of them fails is the desktop looked at, for the agent that takes over.
+    let mut failed = None;
     if !needs_window_context(text)
         && let Some(fast) = match_fast_command(text, None, (1920, 1080))
-        && execute_fast_desktop_action(state, turn_ctx, agent, cell_cfg, fast, 0.0, text).await?
     {
-        return Ok(FastRouteOutcome::Executed);
+        match execute_fast_desktop_action(state, turn_ctx, agent, cell_cfg, fast, 0.0, text).await?
+        {
+            FastAttempt::Done => return Ok(FastRouteOutcome::Executed),
+            FastAttempt::Failed(why) => failed = Some(why),
+        }
     }
 
     let meta = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
@@ -1501,16 +1838,31 @@ async fn try_fast_desktop_route(
             m.summary
         ));
     }
+    if let Some(why) = failed {
+        return Ok(after_failed_shortcut(&extra_context, &why));
+    }
     let focused_window = meta.as_ref().and_then(|m| m.focused_window.as_deref());
     let screen_size = meta.as_ref().map_or((1920, 1080), |m| m.screen_size);
 
-    if let Some(fast) = match_fast_command(text, focused_window, screen_size)
-        && execute_fast_desktop_action(state, turn_ctx, agent, cell_cfg, fast, 0.0, text).await?
-    {
-        return Ok(FastRouteOutcome::Executed);
+    if let Some(fast) = match_fast_command(text, focused_window, screen_size) {
+        return Ok(
+            match execute_fast_desktop_action(state, turn_ctx, agent, cell_cfg, fast, 0.0, text)
+                .await?
+            {
+                FastAttempt::Done => FastRouteOutcome::Executed,
+                FastAttempt::Failed(why) => after_failed_shortcut(&extra_context, &why),
+            },
+        );
     }
 
-    let api_key = state.api_key().await;
+    // The classifier sends the request and the title of the focused window to the Gemini
+    // API. A turn that runs on another backend sends nothing there.
+    // ponytail: the cost of a classification that leads to no action is not recorded.
+    let api_key = if classify {
+        state.api_key().await
+    } else {
+        None
+    };
     let speculative = needs_speculative_screenshot(text);
     let dec_fut = async {
         let key = api_key?;
@@ -1538,7 +1890,8 @@ async fn try_fast_desktop_route(
     if let Some(ref decision) = dec_opt
         && decision.confidence >= 0.78
         && let Some(dec_action) = map_decision_intent(&decision.intent, focused_window, screen_size)
-        && execute_fast_desktop_action(
+    {
+        let attempt = execute_fast_desktop_action(
             state,
             turn_ctx,
             agent,
@@ -1547,9 +1900,11 @@ async fn try_fast_desktop_route(
             decision.estimated_cost_usd,
             text,
         )
-        .await?
-    {
-        return Ok(FastRouteOutcome::Executed);
+        .await?;
+        return Ok(match attempt {
+            FastAttempt::Done => FastRouteOutcome::Executed,
+            FastAttempt::Failed(why) => after_failed_shortcut(&extra_context, &why),
+        });
     }
 
     let want_shot = speculative
@@ -1573,6 +1928,72 @@ async fn try_fast_desktop_route(
     Ok(FastRouteOutcome::Fallthrough(extra_context))
 }
 
+/// The chat message for what `agent` answered. Only a completed answer to a plan request is
+/// a plan: a turn that was stopped, failed or ran out of turns proposed nothing, and must
+/// not wait for an approval that would let the agent act.
+fn chat_reply(
+    channel: &str,
+    agent: &AgentProfile,
+    outcome: &TaskOutcome,
+    plan: bool,
+) -> ChatMessage {
+    let mut reply = ChatMessage::from_outcome(channel, &agent.name, outcome);
+    if plan && outcome.status == TaskStatus::Completed && reply.mode.is_empty() {
+        reply.mode = "plan".to_owned();
+    }
+    reply
+}
+
+/// What a chat turn adds to every task prompt before a model sees it: the state of the
+/// desktop while computer use is on, and the language to answer in.
+///
+/// `None` means there is nothing left to run. With the fast command router on, a request to
+/// one acting agent that is neither a plan nor up for review goes to the router first, and
+/// the router carried it out and stored the reply.
+async fn prompt_extras(
+    state: &AppState,
+    turn: &RunningTurn,
+    answering: &[&AgentProfile],
+    text: &str,
+    req: &ChatSendReq,
+) -> Result<Option<String>, UiError> {
+    let cell = turn.cell();
+    let backend = effective_backend(req.backend, req.simulate);
+    let fast_route = match (answering, load_cell_config(cell).ok()) {
+        ([agent], Some(cfg))
+            if req.mode != "plan"
+                && !req.review
+                && agent.kind != AgentKind::Advisor
+                && backend != ExecutionBackend::Simulate
+                && cfg.fast_decision
+                && matches!(
+                    cfg.computer_use,
+                    ComputerUseMode::Control | ComputerUseMode::DryRun
+                ) =>
+        {
+            Some((*agent, cfg))
+        }
+        _ => None,
+    };
+    let mut extras = match fast_route {
+        Some((agent, cfg)) => {
+            // Only a turn that goes to the Gemini API anyway may use its classifier.
+            let provider = agent.choice.provider.or(cfg.main_model.provider);
+            let classify = backend != ExecutionBackend::Byoa
+                && matches!(provider, None | Some(Provider::GeminiApi));
+            match try_fast_desktop_route(state, turn, agent, &cfg, text, classify).await? {
+                FastRouteOutcome::Executed => return Ok(None),
+                FastRouteOutcome::Fallthrough(extra) => extra,
+            }
+        }
+        None => live_desktop_context(cell).await.unwrap_or_default(),
+    };
+    if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
+        extras.push_str(&lang_hint);
+    }
+    Ok(Some(extras))
+}
+
 async fn send_to_agent(
     state: &AppState,
     turn_ctx: &RunningTurn,
@@ -1589,31 +2010,10 @@ async fn send_to_agent(
     let plan = req.mode == "plan";
     let mut task = chat_task(agent, history, text, plan);
     let backend = effective_backend(req.backend, req.simulate);
-    let cfg = load_cell_config(cell).ok();
-    let fast_eligible = !plan
-        && !req.review
-        && agent.kind != AgentKind::Advisor
-        && backend != ExecutionBackend::Simulate
-        && cfg.as_ref().is_some_and(|c| {
-            c.fast_decision
-                && matches!(
-                    c.computer_use,
-                    ComputerUseMode::Control | ComputerUseMode::DryRun
-                )
-        });
-
-    if fast_eligible && let Some(cell_cfg) = cfg.as_ref() {
-        match try_fast_desktop_route(state, turn_ctx, agent, cell_cfg, text).await? {
-            FastRouteOutcome::Executed => return Ok(None),
-            FastRouteOutcome::Fallthrough(extra) => task.prompt.push_str(&extra),
-        }
-    } else if let Some(desktop) = live_desktop_context(cell).await {
-        task.prompt.push_str(&desktop);
-    }
-
-    if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
-        task.prompt.push_str(&lang_hint);
-    }
+    let Some(extras) = prompt_extras(state, turn_ctx, &[agent], text, req).await? else {
+        return Ok(None);
+    };
+    task.prompt.push_str(&extras);
     let reviewer = if req.review && !plan {
         pick_reviewer(agents, agent)
     } else {
@@ -1637,32 +2037,24 @@ async fn send_to_agent(
         .build_orchestrator(cell, agent.id.clone(), adapter, budget, read_only)
         .await?
         .with_stop(stop.clone())
-        .with_progress(state.progress_sink(cell, channel));
+        .with_progress(turn_ctx.progress_sink());
     let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
 
-    let mut reply = ChatMessage::from_outcome(channel, &agent.name, &turn.outcome);
-    // A stopped turn proposed nothing: it must not show up as a plan to approve.
-    if plan && reply.mode.is_empty() {
-        reply.mode = "plan".to_owned();
-    }
-    append_chat_message(cell, &reply)?;
+    turn_ctx.store(&chat_reply(channel, agent, &turn.outcome, plan))?;
     let mut cost_usd = turn.outcome.total_cost_usd;
     if let (Some(review), Some(reviewer)) = (&turn.review, reviewer) {
         let mut note = ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
         note.mode = "review".to_owned();
         note.cost_usd = Some(review.cost_usd);
-        append_chat_message(cell, &note)?;
+        turn_ctx.store(&note)?;
         cost_usd += review.cost_usd;
     }
     if let Some(revised) = &turn.revised {
-        append_chat_message(
-            cell,
-            &ChatMessage::from_outcome(channel, &agent.name, revised),
-        )?;
+        turn_ctx.store(&ChatMessage::from_outcome(channel, &agent.name, revised))?;
         cost_usd += revised.total_cost_usd;
     }
     if let Some(note) = &turn.note {
-        append_chat_message(cell, &ChatMessage::new(channel, "system", "Valence", note))?;
+        turn_ctx.store(&ChatMessage::new(channel, "system", "Valence", note))?;
     }
 
     let last = turn.revised.as_ref().unwrap_or(&turn.outcome);
@@ -1768,37 +2160,12 @@ async fn send_to_team(
     let targets = room_targets(text, roster, history);
     let mut subtasks = room_tasks(&team.id, &targets, history, text, plan);
     let backend = effective_backend(req.backend, req.simulate);
-    let cfg = load_cell_config(cell).ok();
-    let fast_eligible = !plan
-        && !req.review
-        && backend != ExecutionBackend::Simulate
-        && targets.len() == 1
-        && targets[0].kind != AgentKind::Advisor
-        && cfg.as_ref().is_some_and(|c| {
-            c.fast_decision
-                && matches!(
-                    c.computer_use,
-                    ComputerUseMode::Control | ComputerUseMode::DryRun
-                )
-        });
-    if fast_eligible && let Some(cell_cfg) = cfg.as_ref() {
-        match try_fast_desktop_route(state, turn, &targets[0], cell_cfg, text).await? {
-            FastRouteOutcome::Executed => return Ok(None),
-            FastRouteOutcome::Fallthrough(extra) => {
-                if let Some(sub) = subtasks.first_mut() {
-                    sub.prompt.push_str(&extra);
-                }
-            }
-        }
-    } else if let Some(desktop) = live_desktop_context(cell).await {
-        for sub in &mut subtasks {
-            sub.prompt.push_str(&desktop);
-        }
-    }
-    if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
-        for sub in &mut subtasks {
-            sub.prompt.push_str(&lang_hint);
-        }
+    let answering: Vec<&AgentProfile> = targets.iter().collect();
+    let Some(extras) = prompt_extras(state, turn, &answering, text, req).await? else {
+        return Ok(None);
+    };
+    for sub in &mut subtasks {
+        sub.prompt.push_str(&extras);
     }
     let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
     let simulated = (backend == ExecutionBackend::Simulate).then(|| {
@@ -1821,7 +2188,7 @@ async fn send_to_team(
         .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
         .await?
         .with_stop(stop.clone())
-        .with_progress(state.progress_sink(cell, channel));
+        .with_progress(turn.progress_sink());
     // Advisors stay read-only in team rooms too, and so does everyone while planning.
     let read_only: Vec<String> = targets
         .iter()
@@ -1838,11 +2205,7 @@ async fn send_to_team(
         .await?;
 
     for (agent, outcome) in targets.iter().zip(&report.worker_outcomes) {
-        let mut reply = ChatMessage::from_outcome(channel, &agent.name, outcome);
-        if plan && reply.mode.is_empty() {
-            reply.mode = "plan".to_owned();
-        }
-        append_chat_message(cell, &reply)?;
+        turn.store(&chat_reply(channel, agent, outcome, plan))?;
     }
 
     // Second opinion in the room: one review of the whole round, by the first advisor (preferring
@@ -1880,7 +2243,7 @@ async fn send_to_team(
                             ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
                         note.mode = "review".to_owned();
                         note.cost_usd = Some(review.cost_usd);
-                        append_chat_message(cell, &note)?;
+                        turn.store(&note)?;
                         review_cost_usd = review.cost_usd;
                         None
                     }
@@ -1890,7 +2253,7 @@ async fn send_to_team(
         };
         if let Some(reason) = skipped {
             let note = format!("Second opinion skipped: {reason}");
-            append_chat_message(cell, &ChatMessage::new(channel, "system", "Valence", &note))?;
+            turn.store(&ChatMessage::new(channel, "system", "Valence", &note))?;
         }
     }
 
@@ -2406,7 +2769,7 @@ async fn get_screenshot(
 /// to `Observe` so GUI input cannot continue running.
 async fn post_computer_kill(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
     let cell = state.active_cell().await;
-    let _stopped = state.stop_all_turns(&cell);
+    let _stopped = state.live().stop_all();
     update_cursor_overlay(CursorOverlayEvent::Hide);
     let mut config = load_cell_config(&cell)?;
     if config.computer_use == ComputerUseMode::Control {
@@ -2940,6 +3303,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_main_model_on_a_compatible_endpoint_answers_unpinned_agents() {
+        use valence_core::ThinkingLevel;
+        use valence_gemini::{Message, ModelRequest, ProviderError, Role};
+
+        // A stand-in for LM Studio or vLLM: lists two models and echoes the one called.
+        let fake = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "m1"}, {"id": "m2"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    let model = body["model"].as_str().unwrap_or_default().to_owned();
+                    Json(json!({
+                        "model": model,
+                        "choices": [{"finish_reason": "stop",
+                                     "message": {"content": format!("pong from {model}")}}],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+                    }))
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fake_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let connect = |body: serde_json::Value| {
+            client
+                .post(format!("{base}/api/providers"))
+                .json(&body)
+                .send()
+        };
+        // A pasted endpoint address is cleaned up, checked by listing, then saved.
+        let pasted = format!("http://{fake_addr}/v1/chat/completions");
+        let entry: serde_json::Value =
+            connect(json!({"provider": "compatible", "base_url": pasted}))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        assert_eq!(entry["connected"], true);
+        assert_eq!(entry["base_url"], format!("http://{fake_addr}/v1"));
+        assert_eq!(entry["models"][1]["id"], "m2");
+        let metadata =
+            connect(json!({"provider": "compatible", "base_url": "http://169.254.169.254"}));
+        assert_eq!(metadata.await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let junk_key = connect(json!({"provider": "anthropic", "api_key": "paste here please"}));
+        assert_eq!(junk_key.await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+        let saved = client
+            .post(format!("{base}/api/models/main"))
+            .json(&json!({"provider": "compatible", "model": "m2"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(saved.status().is_success());
+        let models: serde_json::Value = client
+            .get(format!("{base}/api/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(models["main"]["model"], "m2");
+        assert!(
+            models["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("api_key").is_none())
+        );
+
+        // Unpinned requests go to the main model; an agent's own provider still wins.
+        let mut config = load_cell_config(dir.path()).unwrap();
+        config.byoa_binary = Some("valence-test-no-such-cli".to_owned());
+        config.byoa_preset = ByoaPreset::Custom;
+        save_cell_config(dir.path(), &config).unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let adapter = state
+            .resolve_adapter(
+                dir.path(),
+                ExecutionBackend::Auto,
+                None,
+                GeminiApiMode::Interactions,
+            )
+            .await
+            .unwrap();
+        let request = |provider: Option<Provider>| ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "ping")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider,
+                ..ModelChoice::default()
+            },
+        };
+        let reply = adapter.generate(&request(None)).await.unwrap();
+        assert_eq!(reply.text, "pong from m2");
+        let pinned = adapter.generate(&request(Some(Provider::Custom))).await;
+        assert!(
+            matches!(pinned, Err(ProviderError::CliFailed { .. })),
+            "{pinned:?}"
+        );
+
+        // Forgetting the endpoint sends the folder back to the automatic choice.
+        let after: serde_json::Value = client
+            .delete(format!("{base}/api/providers/compatible"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(after["config"]["main_model"].get("provider").is_none());
+    }
+
+    #[tokio::test]
     async fn plan_then_approve_with_review_and_agent_and_template_management() {
         let (base, dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -3076,6 +3564,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rebind.status(), reqwest::StatusCode::FORBIDDEN);
+        // The event stream is behind the same check: another site cannot listen in.
+        let listen = client
+            .get(format!("{base}/api/events"))
+            .header("Host", "evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listen.status(), reqwest::StatusCode::FORBIDDEN);
+        // Neither the model list nor a provider key can be reached from another site.
+        let models = client
+            .get(format!("{base}/api/models"))
+            .header("Host", "evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(models.status(), reqwest::StatusCode::FORBIDDEN);
+        let connect = client
+            .post(format!("{base}/api/providers"))
+            .header("Origin", "http://evil.example")
+            .json(&json!({ "provider": "openai", "api_key": "sk-attacker-key" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(connect.status(), reqwest::StatusCode::FORBIDDEN);
 
         let body = json!({ "default_budget_usd": 1.0, "exec_allowlist": [] });
         let csrf = client
@@ -3207,7 +3719,7 @@ mod tests {
         };
         let cell = state.active_cell().await;
         for _ in 0..500 {
-            if !state.working(&cell).is_empty() {
+            if !state.live().working(&cell).is_empty() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3237,7 +3749,7 @@ mod tests {
         assert_eq!(last["sender_kind"], "agent");
         assert_eq!(last["mode"], "stopped");
         assert_eq!(last["text"], valence_orchestrator::STOPPED_ANSWER);
-        assert!(state.working(&cell).is_empty());
+        assert!(state.live().working(&cell).is_empty());
 
         // The stop ended with its turn: it is refused now.
         let late = client.post(&stop).send().await.unwrap();
@@ -3250,7 +3762,7 @@ mod tests {
             tokio::spawn(async move { post_json(&client, url, ask).await })
         };
         for _ in 0..500 {
-            if !state.working(&cell).is_empty() {
+            if !state.live().working(&cell).is_empty() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3285,6 +3797,225 @@ mod tests {
         let last = next["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["sender_kind"], "agent");
         assert_ne!(last["mode"], "stopped");
+    }
+
+    #[tokio::test]
+    async fn the_roster_and_a_damaged_chat_file_fail_safe() {
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let agent = |name: &str| json!({ "name": name, "role": "r", "default_tier": null, "system_focus": "f", "budget_usd": 0.4 });
+
+        // A new agent or team with the name of an existing one is refused, not swapped in.
+        let clash = client
+            .post(format!("{base}/api/agents"))
+            .json(&agent("Advisor"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(clash.status().as_u16(), 400);
+        let roster: serde_json::Value = client
+            .get(format!("{base}/api/agents"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let advisor = roster
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "advisor")
+            .unwrap();
+        assert_eq!(advisor["kind"], "advisor");
+        // Naming the agent to edit still works.
+        let mut edit = agent("Advisor");
+        edit["id"] = json!("advisor");
+        edit["kind"] = json!("advisor");
+        post_json(&client, format!("{base}/api/agents"), edit).await;
+
+        let team = json!({ "name": "Reviewers", "member_ids": ["verifier"] });
+        post_json(&client, format!("{base}/api/teams"), team.clone()).await;
+        let again = client
+            .post(format!("{base}/api/teams"))
+            .json(&team)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status().as_u16(), 400);
+
+        // A team without members means everyone, so its last member cannot be removed.
+        let last_member = client
+            .delete(format!("{base}/api/agents/verifier"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(last_member.status().as_u16(), 400);
+        assert!(
+            load_agents(dir.path())
+                .unwrap()
+                .iter()
+                .any(|a| a.id == "verifier")
+        );
+
+        // A line cut short by a crash is skipped; the rest of the chat still loads.
+        let whole = ChatMessage::new("researcher", "user", "You", "hello");
+        append_chat_message(dir.path(), &whole).unwrap();
+        let file = dir.path().join(".valence/chats/researcher.jsonl");
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str("{\"id\":\"cut sho\n");
+        fs::write(&file, text).unwrap();
+        append_chat_message(dir.path(), &whole).unwrap();
+        let chat: serde_json::Value = client
+            .get(format!("{base}/api/chats/researcher"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(chat.as_array().unwrap().len(), 2);
+
+        // Only a completed answer to a plan request is a plan to approve.
+        let verifier = &load_agents(dir.path()).unwrap()[0];
+        let mut outcome = TaskOutcome {
+            answer: "Worker failed: provider down".to_owned(),
+            status: TaskStatus::Failed,
+            ..TaskOutcome::default()
+        };
+        assert_eq!(chat_reply("crew", verifier, &outcome, true).mode, "");
+        outcome.status = TaskStatus::Completed;
+        assert_eq!(chat_reply("crew", verifier, &outcome, true).mode, "plan");
+        assert_eq!(chat_reply("crew", verifier, &outcome, false).mode, "");
+    }
+
+    #[tokio::test]
+    async fn a_desktop_shortcut_obeys_stop_logs_a_failure_and_a_dry_run_says_so() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let cell = state.active_cell().await;
+        let agents = load_agents(&cell).unwrap();
+        let agent = agents.iter().find(|a| a.id == "verifier").unwrap();
+        // `wait` does nothing to the desktop, whatever happens to it here.
+        let shortcut = || FastDesktopAction {
+            action: "wait".to_owned(),
+            arguments: json!({ "action": "wait", "ms": 1 }),
+            reply: "Waited.".to_owned(),
+            route_label: "fast-path",
+        };
+        let ledger = || {
+            EventLedger::open(cell.join(".valence").join("ledger.jsonl"))
+                .unwrap()
+                .entries()
+                .to_vec()
+        };
+        let mut cfg = load_cell_config(&cell).unwrap();
+        let turn = state.live().begin(&cell, "verifier");
+
+        // Computer use is off: the attempt fails, is in the activity log as failed, and
+        // leaves no reply in the chat.
+        let before = ledger().len();
+        let denied =
+            execute_fast_desktop_action(&state, &turn, agent, &cfg, shortcut(), 0.0, "wait").await;
+        assert!(
+            matches!(denied, Ok(FastAttempt::Failed(why)) if why.contains("capability denied"))
+        );
+        let logged = ledger();
+        let failed = &logged[before..];
+        assert!(
+            failed
+                .iter()
+                .any(|e| { matches!(e.kind, EventKind::ToolExecuted) && e.payload["ok"] == false })
+        );
+        assert!(failed.iter().any(|e| {
+            matches!(e.kind, EventKind::TaskCompleted) && e.payload["status"] == "failed"
+        }));
+        assert!(load_chat_messages(&cell, "verifier").unwrap().is_empty());
+
+        // A dry run changes nothing, and the chat says what would have happened.
+        cfg.computer_use = ComputerUseMode::DryRun;
+        let dry =
+            execute_fast_desktop_action(&state, &turn, agent, &cfg, shortcut(), 0.0, "wait").await;
+        assert!(matches!(dry, Ok(FastAttempt::Done)));
+        let chat = load_chat_messages(&cell, "verifier").unwrap();
+        assert_eq!(chat.len(), 1);
+        assert!(
+            chat[0].text.starts_with("[DRY-RUN] Would "),
+            "{}",
+            chat[0].text
+        );
+
+        // After Stop nothing is tried: no log entry, no reply.
+        let before = ledger().len();
+        turn.stop.stop();
+        let stopped =
+            execute_fast_desktop_action(&state, &turn, agent, &cfg, shortcut(), 0.0, "wait").await;
+        assert!(matches!(stopped, Ok(FastAttempt::Failed(_))));
+        assert_eq!(ledger().len(), before);
+        assert_eq!(load_chat_messages(&cell, "verifier").unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_follows_a_turn_from_start_to_finish() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let mut events = client
+            .get(format!("{base}/api/events"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events.headers()[header::CONTENT_TYPE], "text/event-stream");
+
+        let sent = post_json(
+            &client,
+            format!("{base}/api/chats/researcher/send"),
+            json!({ "message": "Look around", "simulate": true }),
+        )
+        .await;
+
+        // The turn is over, so everything it published is on the stream by now.
+        let mut seen = String::new();
+        while !seen.contains(r#""type":"finished""#) {
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(10), events.chunk())
+                .await
+                .expect("the stream went quiet before the turn finished")
+                .unwrap()
+                .expect("the stream ended early");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        let updates: Vec<serde_json::Value> = seen
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        let kinds: Vec<&str> = updates
+            .iter()
+            .map(|u| u["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(updates[0], json!({ "type": "hello", "working": [] }));
+        // The turn starts, the person's message is stored, and the end comes last.
+        assert_eq!(kinds[1..3], ["started", "message"]);
+        assert_eq!(kinds.last(), Some(&"finished"));
+
+        // Steps are numbered from 1 without a gap, and the last one is the whole answer,
+        // on the stream before the reply is stored.
+        let steps: Vec<&serde_json::Value> =
+            updates.iter().filter(|u| u["type"] == "step").collect();
+        assert!(
+            steps.len() >= 2,
+            "a demo turn thinks and answers: {kinds:?}"
+        );
+        for (i, step) in steps.iter().enumerate() {
+            assert_eq!(step["seq"], i as u64 + 1);
+            assert_eq!(step["channel"], "researcher");
+        }
+        let answer = steps[steps.len() - 1];
+        assert_eq!(answer["kind"], "answer");
+        assert_eq!(answer["actor"], "researcher");
+        let reply = sent["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(answer["summary"], reply["text"]);
+        let answer_at = updates.iter().position(|u| u == answer).unwrap();
+        assert_eq!(kinds[answer_at + 1..], ["message", "finished"]);
     }
 
     #[tokio::test]

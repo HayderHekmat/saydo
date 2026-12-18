@@ -277,7 +277,7 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn image_base64(img: &crate::types::ImageAttachment) -> Option<String> {
+pub(crate) fn image_base64(img: &crate::types::ImageAttachment) -> Option<String> {
     let bytes = std::fs::read(&img.path).ok()?;
     if bytes.is_empty() {
         return None;

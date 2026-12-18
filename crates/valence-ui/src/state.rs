@@ -1,4 +1,5 @@
 use crate::error::UiError;
+use crate::live::LiveTurns;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,13 +15,12 @@ use valence_core::{
     BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
 };
 use valence_gemini::{
-    ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter,
-    ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse, PrefixFrame, ProviderError,
-    ToolCall, resolve_binary,
+    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode,
+    MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse,
+    OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, catalog, resolve_binary,
 };
 use valence_orchestrator::{
-    AdvisorMode, LiveProgressEvent, Orchestrator, OrchestratorConfig, ProgressSink, StopSignal,
-    TaskOutcome, TaskStatus,
+    AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome, TaskStatus,
 };
 use valence_sentinel::{CapabilityGrant, Sentinel};
 use valence_tools::{
@@ -37,7 +37,7 @@ You are an attentive, sharp, warm desktop co-pilot sitting right beside the user
 - Show light warmth and presence: react briefly when something works or isn't there, and suggest helpful next steps naturally.";
 
 pub const DEFAULT_CONSTITUTION: &str = "\
-You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
+You are Valence, a capability-jailed agent operating inside an isolated Cell.
 Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
 Prefer unified action-dispatch tools and concise verified results.
 Use the `agents` and `teams` tools to list, create, update, or remove persistent Team agents, sub-agents, and named Teams in the Valence UI; never say you cannot add agents or teams.
@@ -107,6 +107,13 @@ pub struct CellConfig {
     /// Name the code graph server gave this folder. Written after indexing; agents are told it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_graph_project: Option<String>,
+    /// The folder's main model. Agents without their own provider use it; empty keeps the
+    /// automatic choice (Gemini key, then the local CLI).
+    pub main_model: ModelChoice,
+    /// Addresses of local or self-hosted providers (Ollama, OpenAI-compatible). No keys here:
+    /// keys live in memory only.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub base_urls: HashMap<Provider, String>,
 }
 
 impl Default for CellConfig {
@@ -121,6 +128,8 @@ impl Default for CellConfig {
             fast_decision: true,
             mcp_servers: Vec::new(),
             code_graph_project: None,
+            main_model: ModelChoice::default(),
+            base_urls: HashMap::new(),
         }
     }
 }
@@ -247,6 +256,9 @@ pub struct ChatMessage {
     /// Advisor consults made during this turn.
     #[serde(default)]
     pub advisor_calls: usize,
+    /// Models that answered this turn (`TaskOutcome::models`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 impl ChatMessage {
@@ -269,6 +281,7 @@ impl ChatMessage {
             mode: String::new(),
             saved_prompt_chars: 0,
             advisor_calls: 0,
+            models: Vec::new(),
         }
     }
 
@@ -284,6 +297,7 @@ impl ChatMessage {
             receipts: outcome.receipts.clone(),
             saved_prompt_chars: outcome.saved_prompt_chars,
             advisor_calls: outcome.advisor_calls,
+            models: outcome.models.clone(),
             // A stopped turn is never a plan or an answer; the UI shows it as a note.
             mode: if outcome.status == TaskStatus::Stopped {
                 "stopped".to_owned()
@@ -355,13 +369,13 @@ pub(crate) struct RuntimeState {
     pub active_cell: PathBuf,
     pub known_cells: Vec<PathBuf>,
     pub api_key: Option<String>,
+    /// Keys of the other hosted providers, in memory only.
+    pub provider_keys: HashMap<Provider, String>,
     pub vault_secrets: Vec<StoredSecret>,
     pub recent_runs: Vec<RunHistoryEntry>,
     /// Last outcome of indexing a Cell in the code graph, for the settings page.
     pub code_graph_status: HashMap<PathBuf, String>,
 }
-
-type TurnProgressMap = Arc<std::sync::Mutex<HashMap<(PathBuf, String), Vec<LiveProgressEvent>>>>;
 
 /// Thread-safe application state shared across `axum` handlers.
 #[derive(Debug, Clone)]
@@ -369,51 +383,11 @@ pub struct AppState {
     inner: Arc<RwLock<RuntimeState>>,
     // ponytail: one entry per Cell and chat ever used; never pruned.
     locks: Arc<std::sync::Mutex<HashMap<PathBuf, CellLocks>>>,
-    /// The chat turns running now, by Cell and chat, each with the signal that stops it.
-    turns: Arc<std::sync::Mutex<HashMap<(PathBuf, String), StopSignal>>>,
-    /// Live thinking and tool-execution events for each currently running chat turn.
-    turn_progress: TurnProgressMap,
+    /// The chat turns running now, and the feed of what they do.
+    live: LiveTurns,
     /// Pause before each simulated answer, in milliseconds (`VALENCE_DEMO_DELAY_MS`). It lets
     /// a demo run take time like a real one, for example to try Stop offline.
     demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
-}
-
-/// One running chat turn. While it lives the chat counts as working and can be stopped;
-/// dropping it ends both, on every way out of the turn.
-#[derive(Debug)]
-pub struct RunningTurn {
-    turns: Arc<std::sync::Mutex<HashMap<(PathBuf, String), StopSignal>>>,
-    turn_progress: TurnProgressMap,
-    key: (PathBuf, String),
-    /// Fires when a person stops this turn.
-    pub stop: StopSignal,
-}
-
-impl RunningTurn {
-    /// The Cell the turn runs in.
-    #[must_use]
-    pub fn cell(&self) -> &Path {
-        &self.key.0
-    }
-
-    /// The chat the turn belongs to.
-    #[must_use]
-    pub fn channel(&self) -> &str {
-        &self.key.1
-    }
-}
-
-impl Drop for RunningTurn {
-    fn drop(&mut self) {
-        self.turns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-        self.turn_progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-    }
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -427,7 +401,8 @@ struct CellLocks {
     chats: HashMap<String, Arc<Mutex<()>>>,
 }
 
-/// Sends each request to the backend its agent pinned, else to the backend picked for the run.
+/// Sends each request to the backend its agent pinned, else to the folder's main model, else
+/// to the backend picked for the run.
 #[derive(Debug)]
 pub struct BackendRouter {
     /// Backend for a request without a pin. `None` when neither a key nor the Cell's CLI was
@@ -435,36 +410,89 @@ pub struct BackendRouter {
     fallback: Option<Provider>,
     /// Built once per run so thought signatures are replayed across its turns.
     gemini: Option<Gemini4Adapter>,
+    /// Keys of the other hosted providers.
+    keys: HashMap<Provider, String>,
     cell: PathBuf,
     config: CellConfig,
 }
 
-impl ModelAdapter for BackendRouter {
-    fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
-        let provider = request.choice.provider.or(self.fallback);
-        match (provider.map(ByoaPreset::from_provider), &self.gemini) {
-            (Some(Some(preset)), _) => {
-                let mut byoa = ByoaConfig::new(preset);
-                // The Cell's binary setting belongs to its own preset; a custom CLI has no
-                // other binary to run.
-                if preset == self.config.byoa_preset || preset == ByoaPreset::Custom {
-                    byoa.binary_override.clone_from(&self.config.byoa_binary);
-                }
-                byoa.working_dir = Some(self.cell.clone());
-                let adapter = ByoaCliAdapter::new(byoa);
-                Box::pin(async move { adapter.generate(request).await })
+impl BackendRouter {
+    /// The adapter for `provider`, or the reason it cannot answer.
+    fn adapter_for(&self, provider: Provider) -> Result<Box<dyn ModelAdapter>, ProviderError> {
+        if let Some(preset) = ByoaPreset::from_provider(provider) {
+            let mut byoa = ByoaConfig::new(preset);
+            // The Cell's binary setting belongs to its own preset; a custom CLI has no other
+            // binary to run.
+            if preset == self.config.byoa_preset || preset == ByoaPreset::Custom {
+                byoa.binary_override.clone_from(&self.config.byoa_binary);
             }
-            (Some(None), Some(gemini)) => gemini.generate(request),
-            (Some(None) | None, _) => Box::pin(async { Err(ProviderError::MissingApiKey) }),
+            byoa.working_dir = Some(self.cell.clone());
+            return Ok(Box::new(ByoaCliAdapter::new(byoa)));
+        }
+        let key = self.keys.get(&provider).cloned();
+        match provider {
+            Provider::GeminiApi => self
+                .gemini
+                .clone()
+                .map(|g| Box::new(g) as Box<dyn ModelAdapter>)
+                .ok_or(ProviderError::MissingApiKey),
+            Provider::Anthropic => Ok(Box::new(AnthropicAdapter::new(
+                key.ok_or(ProviderError::MissingApiKey)?,
+            )?)),
+            _ => {
+                if catalog::needs_key(provider) && key.is_none() {
+                    return Err(ProviderError::MissingApiKey);
+                }
+                let base = self
+                    .config
+                    .base_urls
+                    .get(&provider)
+                    .map(String::as_str)
+                    .or(catalog::default_base_url(provider))
+                    .ok_or_else(|| ProviderError::NoModel(provider.label().to_owned()))?;
+                Ok(Box::new(OpenAiCompatAdapter::new(provider, base, key)?))
+            }
         }
     }
 }
 
-/// Live backends (Gemini API and local CLIs) or one of the simulation adapters.
+impl ModelAdapter for BackendRouter {
+    fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
+        // The folder's main model applies only to requests that pinned no provider.
+        let main = &self.config.main_model;
+        let routed = match (request.choice.provider, main.provider) {
+            (None, Some(provider)) => {
+                let mut routed = request.clone();
+                routed.choice.provider = Some(provider);
+                routed.choice.model = request.choice.model.clone().or(main.model.clone());
+                routed.choice.effort = request.choice.effort.or(main.effort);
+                if let Some(effort) = main.effort.filter(|_| request.choice.effort.is_none()) {
+                    routed.thinking_level = effort;
+                }
+                Some(routed)
+            }
+            _ => None,
+        };
+        let provider = routed
+            .as_ref()
+            .and_then(|r| r.choice.provider)
+            .or(request.choice.provider)
+            .or(self.fallback);
+        let adapter = provider
+            .ok_or(ProviderError::MissingApiKey)
+            .and_then(|p| self.adapter_for(p));
+        Box::pin(async move {
+            let request = routed.as_ref().unwrap_or(request);
+            adapter?.generate(request).await
+        })
+    }
+}
+
+/// Live backends (model APIs and local CLIs) or one of the simulation adapters.
 #[derive(Debug)]
 pub enum AnyAdapter {
-    /// Real backends: the Gemini 4 API and the local BYOA CLIs, chosen per request.
-    Backends(BackendRouter),
+    /// Real backends: the model APIs and the local CLIs, chosen per request.
+    Backends(Box<BackendRouter>),
     /// Scripted single-agent simulation.
     Scripted(MockScriptedAdapter),
     /// Keyword-routed simulation for parallel workers.
@@ -493,23 +521,30 @@ impl AppState {
         let path = initial_cell.as_ref().to_path_buf();
         ensure_cell_initialized(&path)?;
         let canonical = fs::canonicalize(&path).unwrap_or(path);
-        let api_key = std::env::var("GEMINI_API_KEY")
-            .ok()
-            .map(|k| k.trim().to_owned())
-            .filter(|k| !k.is_empty());
+        let env_key = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|k| k.trim().to_owned())
+                .filter(|k| !k.is_empty())
+        };
+        let api_key = env_key("GEMINI_API_KEY");
+        let provider_keys = [Provider::Anthropic, Provider::OpenAi, Provider::OpenRouter]
+            .into_iter()
+            .filter_map(|p| Some((p, env_key(catalog::key_env(p)?)?)))
+            .collect();
 
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
                 known_cells: vec![canonical.clone()],
                 active_cell: canonical,
                 api_key,
+                provider_keys,
                 vault_secrets: Vec::new(),
                 recent_runs: Vec::new(),
                 code_graph_status: HashMap::new(),
             })),
             locks: Arc::default(),
-            turns: Arc::default(),
-            turn_progress: Arc::default(),
+            live: LiveTurns::default(),
             demo_delay_ms: Arc::new(
                 std::env::var("VALENCE_DEMO_DELAY_MS")
                     .ok()
@@ -526,107 +561,10 @@ impl AppState {
             .store(ms, std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn turns(&self) -> std::sync::MutexGuard<'_, HashMap<(PathBuf, String), StopSignal>> {
-        self.turns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Marks the turn of `channel` as running. Call it while holding the chat's guard, so a
-    /// chat has one running turn at most and a stop can only reach the turn it was meant for.
+    /// The chat turns running now: begin, stop and watch them here.
     #[must_use]
-    pub fn begin_turn(&self, cell: &Path, channel: &str) -> RunningTurn {
-        let key = (cell.to_path_buf(), channel.to_owned());
-        let stop = StopSignal::default();
-        self.turns().insert(key.clone(), stop.clone());
-        self.turn_progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone(), Vec::new());
-        RunningTurn {
-            turns: Arc::clone(&self.turns),
-            turn_progress: Arc::clone(&self.turn_progress),
-            key,
-            stop,
-        }
-    }
-
-    /// Appends a live progress update for `channel`, keeping the 30 most recent items.
-    pub fn push_progress(&self, cell: &Path, channel: &str, event: LiveProgressEvent) {
-        let key = (cell.to_path_buf(), channel.to_owned());
-        let mut guard = self
-            .turn_progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let list = guard.entry(key).or_default();
-        list.push(event);
-        if list.len() > 30 {
-            let drain_count = list.len() - 30;
-            list.drain(0..drain_count);
-        }
-    }
-
-    /// Returns live progress events recorded so far for `channel`.
-    #[must_use]
-    pub fn turn_progress(&self, cell: &Path, channel: &str) -> Vec<LiveProgressEvent> {
-        let key = (cell.to_path_buf(), channel.to_owned());
-        self.turn_progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Builds a thread-safe `ProgressSink` forwarding events into `AppState`.
-    #[must_use]
-    pub fn progress_sink(&self, cell: &Path, channel: &str) -> ProgressSink {
-        let progress = Arc::clone(&self.turn_progress);
-        let key = (cell.to_path_buf(), channel.to_owned());
-        Arc::new(move |event| {
-            let mut guard = progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let list = guard.entry(key.clone()).or_default();
-            list.push(event);
-            if list.len() > 30 {
-                let drain_count = list.len() - 30;
-                list.drain(0..drain_count);
-            }
-        })
-    }
-
-    /// Asks the turn running in `channel` to stop. False when nothing runs there.
-    #[must_use]
-    pub fn stop_turn(&self, cell: &Path, channel: &str) -> bool {
-        let key = (cell.to_path_buf(), channel.to_owned());
-        self.turns().get(&key).map(StopSignal::stop).is_some()
-    }
-
-    /// Signals stop on all running turns inside `cell` (emergency kill switch).
-    pub fn stop_all_turns(&self, cell: &Path) -> usize {
-        let guard = self.turns();
-        let mut count = 0;
-        for ((of_cell, _), signal) in guard.iter() {
-            if of_cell == cell {
-                signal.stop();
-                count += 1;
-            }
-        }
-        count
-    }
-
-    /// The chats of `cell` with a turn running now, sorted.
-    #[must_use]
-    pub fn working(&self, cell: &Path) -> Vec<String> {
-        let mut chats: Vec<String> = self
-            .turns()
-            .keys()
-            .filter(|(of_cell, _)| of_cell == cell)
-            .map(|(_, channel)| channel.clone())
-            .collect();
-        chats.sort();
-        chats
+    pub fn live(&self) -> &LiveTurns {
+        &self.live
     }
 
     /// Reads the current active Cell path.
@@ -685,7 +623,10 @@ impl AppState {
             }));
         }
 
-        let api_key = self.inner.read().await.api_key.clone();
+        let (api_key, keys) = {
+            let guard = self.inner.read().await;
+            (guard.api_key.clone(), guard.provider_keys.clone())
+        };
         let gemini = api_key
             .map(|key| Gemini4Adapter::new(key, mode))
             .transpose()?;
@@ -703,12 +644,13 @@ impl AppState {
             {
                 Some(cell_cli)
             }
-            // Nothing to fall back on: fine when agents bring their own backend, and an
-            // unpinned one then fails with the same missing-key error on its first call.
+            // Nothing to fall back on: fine when the folder or its agents name a model, and an
+            // unpinned agent then fails with the same missing-key error on its first call.
             ExecutionBackend::Auto => {
-                if !load_agents(cell)?
-                    .iter()
-                    .any(|a| a.choice.provider.is_some())
+                if config.main_model.provider.is_none()
+                    && !load_agents(cell)?
+                        .iter()
+                        .any(|a| a.choice.provider.is_some())
                 {
                     return Err(no_backend());
                 }
@@ -716,12 +658,18 @@ impl AppState {
             }
             ExecutionBackend::Simulate => unreachable!(),
         };
-        Ok(Arc::new(AnyAdapter::Backends(BackendRouter {
+        // A backend named on the request wins over the folder's main model.
+        let mut config = config;
+        if backend != ExecutionBackend::Auto {
+            config.main_model = ModelChoice::default();
+        }
+        Ok(Arc::new(AnyAdapter::Backends(Box::new(BackendRouter {
             fallback,
             gemini,
+            keys,
             cell: cell.to_path_buf(),
             config,
-        })))
+        }))))
     }
 
     /// Returns the simulation adapter when one is given, else a live or BYOA adapter.
@@ -802,6 +750,40 @@ impl AppState {
         } else {
             Some(trimmed)
         };
+    }
+
+    /// The in-memory key of `provider` (the Gemini key for `GeminiApi`).
+    pub async fn provider_key(&self, provider: Provider) -> Option<String> {
+        let guard = self.inner.read().await;
+        if provider == Provider::GeminiApi {
+            return guard.api_key.clone();
+        }
+        guard.provider_keys.get(&provider).cloned()
+    }
+
+    /// Providers that hold a key now (Gemini included).
+    pub async fn keyed_providers(&self) -> Vec<Provider> {
+        let guard = self.inner.read().await;
+        Provider::ALL
+            .into_iter()
+            .filter(|p| match p {
+                Provider::GeminiApi => guard.api_key.is_some(),
+                p => guard.provider_keys.contains_key(p),
+            })
+            .collect()
+    }
+
+    /// Stores (`Some`) or forgets (`None`) the key of `provider`, in memory only.
+    pub async fn set_provider_key(&self, provider: Provider, key: Option<String>) {
+        let key = key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+        let mut guard = self.inner.write().await;
+        if provider == Provider::GeminiApi {
+            guard.api_key = key;
+        } else if let Some(key) = key {
+            guard.provider_keys.insert(provider, key);
+        } else {
+            guard.provider_keys.remove(&provider);
+        }
     }
 
     /// Registers or updates a write-only surrogate secret in host memory.
@@ -1272,10 +1254,11 @@ pub fn load_chat_messages(cell_dir: &Path, channel_id: &str) -> Result<Vec<ChatM
     let mut out = Vec::new();
     for line_res in reader.lines() {
         let line = line_res?;
-        if line.trim().is_empty() {
-            continue;
+        // A line cut short by a crash or a full disk is skipped: one bad line must not make
+        // the whole chat unreadable.
+        if let Ok(msg) = serde_json::from_str(&line) {
+            out.push(msg);
         }
-        out.push(serde_json::from_str(&line)?);
     }
     Ok(out)
 }
@@ -1287,7 +1270,8 @@ pub fn append_chat_message(cell_dir: &Path, msg: &ChatMessage) -> Result<(), UiE
     fs::create_dir_all(&chats_dir)?;
     let path = chats_dir.join(format!("{clean}.jsonl"));
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", serde_json::to_string(msg)?)?;
+    // One write, so a message is in the file whole or not at all.
+    file.write_all(format!("{}\n", serde_json::to_string(msg)?).as_bytes())?;
     Ok(())
 }
 

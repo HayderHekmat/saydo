@@ -77,10 +77,10 @@ enum Commands {
         /// Gemini 4 API endpoint mode.
         #[arg(long, value_enum, default_value_t = ApiArg::Interactions)]
         api: ApiArg,
-        /// Route through a local BYOA agent CLI (e.g., `agy` for Google AI Pro) instead of API key.
+        /// Route through a local agent CLI (e.g., `agy` for Google AI Pro) instead of an API key.
         #[arg(long, value_enum)]
         byoa: Option<ByoaArg>,
-        /// Custom BYOA CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
+        /// Custom local CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
         #[arg(long)]
         byoa_bin: Option<String>,
         /// Exact model id to use instead of the tier's model. It stays when the tier escalates.
@@ -107,10 +107,10 @@ enum Commands {
         /// Gemini 4 API endpoint mode.
         #[arg(long, value_enum, default_value_t = ApiArg::Interactions)]
         api: ApiArg,
-        /// Route through a local BYOA agent CLI (e.g., `agy` for Google AI Pro) instead of API key.
+        /// Route through a local agent CLI (e.g., `agy` for Google AI Pro) instead of an API key.
         #[arg(long, value_enum)]
         byoa: Option<ByoaArg>,
-        /// Custom BYOA CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
+        /// Custom local CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
         #[arg(long)]
         byoa_bin: Option<String>,
     },
