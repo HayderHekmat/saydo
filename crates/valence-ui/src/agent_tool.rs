@@ -1,4 +1,7 @@
-use crate::state::{AgentKind, AgentProfile, load_agents, sanitize_identifier, save_agents};
+use crate::state::{
+    AgentKind, AgentProfile, TeamProfile, load_agents, load_teams, sanitize_identifier,
+    save_agents, save_teams,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use valence_core::ElementTier;
@@ -185,9 +188,15 @@ impl AgentsTool {
         };
 
         let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
+        let teams = load_teams(&self.cell_dir).map_err(Self::map_ui_err)?;
         if agents.iter().any(|a| a.id == id) {
             return Ok(ToolOutput::err(format!(
                 "agent `{id}` already exists; use action=`update` to modify it"
+            )));
+        }
+        if teams.iter().any(|t| t.id == id) {
+            return Err(Self::tool_err(format!(
+                "id `{id}` is already used by a Team; choose another name"
             )));
         }
 
@@ -382,6 +391,16 @@ impl AgentsTool {
             }
         }
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
+        let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui_err)?;
+        let mut teams_changed = false;
+        for team in &mut teams {
+            let before = team.member_ids.len();
+            team.member_ids.retain(|m| m != &id);
+            teams_changed |= team.member_ids.len() != before;
+        }
+        if teams_changed {
+            save_teams(&self.cell_dir, &teams).map_err(Self::map_ui_err)?;
+        }
         Ok(
             ToolOutput::ok(format!("Removed agent `{}` (id={id})", removed.name)).with_receipt(
                 json!({
@@ -457,6 +476,297 @@ impl Tool for AgentsTool {
     }
 }
 
+/// Unified action-dispatch tool allowing agents (when not read-only) to inspect, create,
+/// update, and remove persistent named Teams inside `.valence/teams.json`.
+#[derive(Debug, Clone)]
+pub struct TeamsTool {
+    cell_dir: PathBuf,
+    actor: Option<String>,
+}
+
+impl TeamsTool {
+    /// Creates a `TeamsTool` bound to `cell_dir` and optional calling actor id.
+    #[must_use]
+    pub fn new(cell_dir: impl Into<PathBuf>, actor: Option<String>) -> Self {
+        Self {
+            cell_dir: cell_dir.into(),
+            actor,
+        }
+    }
+
+    fn err(reason: impl Into<String>) -> ToolError {
+        ToolError::InvalidArgs {
+            tool: "teams".to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    fn map_ui(err: crate::error::UiError) -> ToolError {
+        match err {
+            crate::error::UiError::BadRequest(msg) | crate::error::UiError::NotFound(msg) => {
+                Self::err(msg)
+            }
+            crate::error::UiError::Io(io_err) => ToolError::Io(io_err),
+            crate::error::UiError::Json(json_err) => ToolError::Json(json_err),
+            other => ToolError::Io(std::io::Error::other(other.to_string())),
+        }
+    }
+
+    fn parse_members(
+        args: &Value,
+        agents: &[AgentProfile],
+    ) -> Result<Option<Vec<String>>, ToolError> {
+        let Some(arr) = args.get("member_ids").and_then(Value::as_array) else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let Some(raw) = entry.as_str() else {
+                return Err(Self::err("member_ids entries must be strings"));
+            };
+            let id = sanitize_identifier(raw).map_err(Self::map_ui)?;
+            if !agents.iter().any(|a| a.id == id) {
+                return Err(Self::err(format!("member agent `{id}` does not exist")));
+            }
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    fn handle_list(&self) -> Result<ToolOutput, ToolError> {
+        let teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
+        let mut lines = Vec::with_capacity(teams.len() + 1);
+        lines.push(format!("{} team(s) in Cell:", teams.len()));
+        for team in &teams {
+            let members = if team.member_ids.is_empty() {
+                "all agents".to_owned()
+            } else {
+                team.member_ids.join(", ")
+            };
+            lines.push(format!(
+                "- {} (id={}, members=[{}]): {}",
+                team.name, team.id, members, team.description
+            ));
+        }
+        Ok(ToolOutput::ok(lines.join("\n")))
+    }
+
+    fn handle_create(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot create teams",
+            ));
+        }
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Self::err("`create` requires non-empty `name`"))?;
+        let description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let id = match args.get("id").and_then(Value::as_str) {
+            Some(explicit) => AgentsTool::slugify_id(explicit)?,
+            None => AgentsTool::slugify_id(name)?,
+        };
+
+        let agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
+        if agents.iter().any(|a| a.id == id) {
+            return Err(Self::err(format!(
+                "id `{id}` is already used by an agent; choose another name"
+            )));
+        }
+        let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
+        if teams.iter().any(|t| t.id == id) {
+            return Ok(ToolOutput::err(format!(
+                "team `{id}` already exists; use action=`update` to modify it"
+            )));
+        }
+        let member_ids = Self::parse_members(args, &agents)?.unwrap_or_default();
+        let created_by = self
+            .actor
+            .as_deref()
+            .and_then(|a| sanitize_identifier(a).ok());
+
+        let profile = TeamProfile {
+            id: id.clone(),
+            name: name.to_owned(),
+            description,
+            member_ids,
+            created_by,
+        };
+        let member_count = if profile.member_ids.is_empty() {
+            agents.len()
+        } else {
+            profile.member_ids.len()
+        };
+        teams.push(profile.clone());
+        save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
+
+        Ok(ToolOutput::ok(format!(
+            "Created team `{name}` (id={id}, members={member_count})"
+        ))
+        .with_receipt(json!({
+            "kind": "team",
+            "action": "create",
+            "id": profile.id,
+            "name": profile.name,
+            "member_count": member_count,
+        })))
+    }
+
+    fn handle_update(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot update teams",
+            ));
+        }
+        let raw_id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Self::err("`update` requires `id`"))?;
+        let id = sanitize_identifier(raw_id).map_err(Self::map_ui)?;
+        let agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
+        let parsed_members = Self::parse_members(args, &agents)?;
+        let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
+        let slot = teams
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(|| Self::err(format!("team `{id}` not found")))?;
+
+        if let Some(name) = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            slot.name = name.to_owned();
+        }
+        if let Some(desc) = args.get("description").and_then(Value::as_str) {
+            slot.description = desc.trim().to_owned();
+        }
+        if let Some(members) = parsed_members {
+            slot.member_ids = members;
+        }
+        let updated = slot.clone();
+        let member_count = if updated.member_ids.is_empty() {
+            agents.len()
+        } else {
+            updated.member_ids.len()
+        };
+        save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
+
+        Ok(
+            ToolOutput::ok(format!("Updated team `{}` (id={id})", updated.name)).with_receipt(
+                json!({
+                    "kind": "team",
+                    "action": "update",
+                    "id": updated.id,
+                    "name": updated.name,
+                    "member_count": member_count,
+                }),
+            ),
+        )
+    }
+
+    fn handle_remove(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot remove teams",
+            ));
+        }
+        let raw_id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Self::err("`remove` requires `id`"))?;
+        let id = sanitize_identifier(raw_id).map_err(Self::map_ui)?;
+        let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
+        let Some(removed) = teams.iter().find(|t| t.id == id).cloned() else {
+            return Err(Self::err(format!("team `{id}` not found")));
+        };
+        if teams.len() <= 1 {
+            return Err(Self::err("the last remaining team cannot be removed"));
+        }
+        teams.retain(|t| t.id != id);
+        save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
+        Ok(
+            ToolOutput::ok(format!("Removed team `{}` (id={id})", removed.name)).with_receipt(
+                json!({
+                    "kind": "team",
+                    "action": "remove",
+                    "id": removed.id,
+                    "name": removed.name,
+                    "member_count": removed.member_ids.len(),
+                }),
+            ),
+        )
+    }
+}
+
+impl Tool for TeamsTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "teams".to_owned(),
+            summary: "List, create, rename, configure members of, or remove persistent named Teams in the Valence UI."
+                .to_owned(),
+            actions: vec![
+                "list".to_owned(),
+                "create".to_owned(),
+                "update".to_owned(),
+                "remove".to_owned(),
+            ],
+        }
+    }
+
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "teams".to_owned(),
+            description: "Manage persistent named Teams (multi-agent chat rooms with optional member subsets) in `.valence/teams.json`."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "update", "remove"]
+                    },
+                    "id": { "type": "string", "description": "Target team id (update/remove or explicit create id; `crew` is the default team)" },
+                    "name": { "type": "string", "description": "Team display name, e.g. Security Squad" },
+                    "description": { "type": "string", "description": "Short summary of the team's focus" },
+                    "member_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Agent ids in this team; omit or pass [] to include all Cell agents."
+                    }
+                },
+                "required": ["action"]
+            }),
+        }
+    }
+
+    fn execute<'a>(&'a self, args: Value, sentinel: &'a Sentinel) -> ToolFuture<'a> {
+        Box::pin(async move {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Self::err("missing required string field `action`"))?;
+            match action {
+                "list" => self.handle_list(),
+                "create" => self.handle_create(&args, sentinel),
+                "update" => self.handle_update(&args, sentinel),
+                "remove" => self.handle_remove(&args, sentinel),
+                other => Err(Self::err(format!("unsupported action `{other}`"))),
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +825,70 @@ mod tests {
         let removed = tool
             .execute(
                 json!({ "action": "remove", "id": "security-advisor" }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(removed.ok);
+    }
+
+    #[tokio::test]
+    async fn teams_tool_creates_updates_lists_removes_and_enforces_read_only() {
+        let dir = tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tool = TeamsTool::new(dir.path(), Some("coordinator".to_owned()));
+
+        let created = tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Security Squad",
+                    "description": "Auth & vulnerability review",
+                    "member_ids": ["verifier", "advisor"]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(created.ok, "{}", created.content);
+        assert_eq!(created.receipt.as_ref().unwrap()["id"], "security-squad");
+        assert_eq!(created.receipt.as_ref().unwrap()["member_count"], 2);
+
+        let updated = tool
+            .execute(
+                json!({
+                    "action": "update",
+                    "id": "security-squad",
+                    "name": "Red Team",
+                    "member_ids": ["verifier"]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(updated.ok);
+        assert!(updated.content.contains("Red Team"));
+
+        let listed = tool
+            .execute(json!({ "action": "list" }), &sentinel)
+            .await
+            .unwrap();
+        assert!(listed.ok);
+        assert!(listed.content.contains("Red Team"));
+
+        let denied = tool
+            .execute(
+                json!({ "action": "create", "name": "Blocked Team" }),
+                &sentinel.read_only(),
+            )
+            .await
+            .unwrap();
+        assert!(!denied.ok);
+
+        let removed = tool
+            .execute(
+                json!({ "action": "remove", "id": "security-squad" }),
                 &sentinel,
             )
             .await

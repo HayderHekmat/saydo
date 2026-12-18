@@ -1,11 +1,11 @@
 use crate::error::UiError;
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ExecutionBackend,
-    PLAN_DECLINED, RunHistoryEntry, RunningTurn, SecretPublicInfo, append_chat_message,
-    build_simulated_agent_adapter, build_simulated_fork_adapter, build_simulated_plan_adapter,
-    cell_tools, chat_memory, clean_display_path, clear_chat, compute_prefix_frame, load_agents,
-    load_cell_config, load_chat_messages, room_memory, sanitize_identifier, save_agents,
-    save_cell_config,
+    PLAN_DECLINED, RunHistoryEntry, RunningTurn, SecretPublicInfo, TeamProfile,
+    append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
+    build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
+    compute_prefix_frame, load_agents, load_cell_config, load_chat_messages, load_teams,
+    room_memory, sanitize_identifier, save_agents, save_cell_config, save_teams, team_members,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -74,6 +74,8 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/secrets/{handle}", delete(delete_secret))
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
+        .route("/api/teams", get(get_teams).post(post_team))
+        .route("/api/teams/{id}", delete(delete_team))
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
         .route("/api/chats/{channel_id}/decline", post(post_chat_decline))
@@ -350,7 +352,8 @@ struct StateResponse {
     config: CellConfig,
     secrets: Vec<SecretPublicInfo>,
     agents: Vec<AgentProfile>,
-    /// Chats (`"crew"` or an agent id) whose last message is a plan waiting for approval.
+    teams: Vec<TeamProfile>,
+    /// Chats (a team id or an agent id) whose last message is a plan waiting for approval.
     plans_waiting: Vec<String>,
     /// Chats with a turn running now, in any browser tab.
     working: Vec<String>,
@@ -386,6 +389,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
     let byoa_available =
         resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some();
     let agents = load_agents(&active_cell)?;
+    let teams = load_teams(&active_cell)?;
     let skills = SkillTool::new(&active_cell).discover()?;
     let active_skills = skills.iter().filter(|s| !s.quarantined).count();
     let draft_skills = skills.iter().filter(|s| s.quarantined).count();
@@ -416,7 +420,12 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
     // folder ever holds chats large enough for this to show.
     let mut plans_waiting = Vec::new();
     let mut previews = std::collections::HashMap::new();
-    for channel in std::iter::once("crew").chain(agents.iter().map(|a| a.id.as_str())) {
+    for channel in teams
+        .iter()
+        .map(|t| t.id.as_str())
+        .chain(agents.iter().map(|a| a.id.as_str()))
+    {
+        let is_team = teams.iter().any(|t| t.id == channel);
         let Some(last) = load_chat_messages(&active_cell, channel)
             .ok()
             .and_then(|mut messages| messages.pop())
@@ -436,7 +445,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
             .collect();
         let who = match last.sender_kind.as_str() {
             "user" => "You: ",
-            "agent" if channel == "crew" => &format!("{}: ", last.sender_name),
+            "agent" if is_team => &format!("{}: ", last.sender_name),
             _ => "",
         };
         previews.insert(channel.to_owned(), format!("{who}{line}"));
@@ -458,6 +467,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         config,
         secrets,
         agents,
+        teams,
         plans_waiting,
         working: state.working(&active_cell),
         previews,
@@ -713,6 +723,12 @@ async fn post_agent(
     };
 
     let cell = state.active_cell().await;
+    let teams = load_teams(&cell)?;
+    if teams.iter().any(|t| t.id == id) {
+        return Err(UiError::BadRequest(format!(
+            "`{id}` is already used by a Team; pick another agent name"
+        )));
+    }
     let mut agents = load_agents(&cell)?;
     let existing_created_by = agents
         .iter()
@@ -756,7 +772,105 @@ async fn delete_agent(
         ));
     }
     save_agents(&cell, &agents)?;
+    let mut teams = load_teams(&cell)?;
+    let mut teams_changed = false;
+    for team in &mut teams {
+        let before_members = team.member_ids.len();
+        team.member_ids.retain(|m| m != &id);
+        teams_changed |= team.member_ids.len() != before_members;
+    }
+    if teams_changed {
+        save_teams(&cell, &teams)?;
+    }
     Ok(Json(agents))
+}
+
+async fn get_teams(State(state): State<AppState>) -> Result<Json<Vec<TeamProfile>>, UiError> {
+    let cell = state.active_cell().await;
+    Ok(Json(load_teams(&cell)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertTeamReq {
+    /// Existing team to edit; omitted creates one whose id is derived from `name`.
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    member_ids: Vec<String>,
+}
+
+async fn post_team(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertTeamReq>,
+) -> Result<Json<Vec<TeamProfile>>, UiError> {
+    let clean_name = req.name.trim();
+    if clean_name.is_empty() {
+        return Err(UiError::BadRequest("team name cannot be empty".to_owned()));
+    }
+    let id = match &req.id {
+        Some(existing) => sanitize_identifier(existing)?,
+        None => sanitize_identifier(&clean_name.replace(' ', "-"))?,
+    };
+    let cell = state.active_cell().await;
+    let agents = load_agents(&cell)?;
+    if agents.iter().any(|a| a.id == id) {
+        return Err(UiError::BadRequest(format!(
+            "`{id}` is already used by an agent; choose another team name"
+        )));
+    }
+    let mut member_ids = Vec::with_capacity(req.member_ids.len());
+    for raw in &req.member_ids {
+        let clean = sanitize_identifier(raw)?;
+        if !agents.iter().any(|a| a.id == clean) {
+            return Err(UiError::BadRequest(format!(
+                "team member `{clean}` does not exist"
+            )));
+        }
+        if !member_ids.contains(&clean) {
+            member_ids.push(clean);
+        }
+    }
+
+    let mut teams = load_teams(&cell)?;
+    let existing_created_by = teams
+        .iter()
+        .find(|t| t.id == id)
+        .and_then(|t| t.created_by.clone());
+    let profile = TeamProfile {
+        id: id.clone(),
+        name: clean_name.to_owned(),
+        description: req.description.trim().to_owned(),
+        member_ids,
+        created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
+    };
+    match teams.iter_mut().find(|t| t.id == id) {
+        Some(slot) => *slot = profile,
+        None => teams.push(profile),
+    }
+    save_teams(&cell, &teams)?;
+    Ok(Json(teams))
+}
+
+async fn delete_team(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<TeamProfile>>, UiError> {
+    let cell = state.active_cell().await;
+    let mut teams = load_teams(&cell)?;
+    let before = teams.len();
+    teams.retain(|t| t.id != id);
+    if teams.len() == before {
+        return Err(UiError::NotFound(format!("team `{id}` not found")));
+    }
+    if teams.is_empty() {
+        return Err(UiError::BadRequest(
+            "the last team cannot be removed".to_owned(),
+        ));
+    }
+    save_teams(&cell, &teams)?;
+    Ok(Json(teams))
 }
 
 async fn get_chat(
@@ -978,18 +1092,21 @@ async fn chat_send(
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
     let agents = load_agents(&cell)?;
+    let teams = load_teams(&cell)?;
+    let active_team = teams.iter().find(|t| t.id == channel);
     // Resolve the channel before anything is written or locked, so a bad channel leaves no
     // file and no lock behind.
-    if channel != "crew" && !agents.iter().any(|a| a.id == channel) {
-        return Err(UiError::NotFound(format!("agent `{channel}` not found")));
+    if active_team.is_none() && !agents.iter().any(|a| a.id == channel) {
+        return Err(UiError::NotFound(format!("chat `{channel}` not found")));
     }
     let _chat = state.chat_guard(&cell, &channel).await;
     let turn = state.begin_turn(&cell, &channel);
     let history = load_chat_messages(&cell, &channel)?;
     append_chat_message(&cell, &ChatMessage::new(&channel, "user", "You", &text))?;
 
-    let sent = if channel == "crew" {
-        send_to_crew(&state, &turn, &agents, &history, &text, &req).await
+    let sent = if let Some(team) = active_team {
+        let roster = team_members(team, &agents);
+        send_to_team(&state, &turn, team, &roster, &agents, &history, &text, &req).await
     } else {
         send_to_agent(&state, &turn, &agents, &history, &text, &req).await
     };
@@ -1238,6 +1355,7 @@ fn room_targets(text: &str, agents: &[AgentProfile], history: &[ChatMessage]) ->
 /// One task per room agent. All of them get the same earlier room turns (shared cache); the
 /// persona sits in the new message, after them.
 fn room_tasks(
+    team_id: &str,
     targets: &[AgentProfile],
     history: &[ChatMessage],
     text: &str,
@@ -1265,7 +1383,7 @@ fn room_tasks(
                 ""
             };
             let mut spec = TaskSpec::new(
-                format!("crew-{}-{}", agent.id, Uuid::new_v4()),
+                format!("{team_id}-{}-{}", agent.id, Uuid::new_v4()),
                 format!(
                     "[Agent Role: {name} ({})]\n{}{advise_only}\nYour earlier replies in this room are marked [{name}].\n\nShared room request: {request}{plan_only}",
                     agent.role,
@@ -1280,18 +1398,21 @@ fn room_tasks(
         .collect()
 }
 
-async fn send_to_crew(
+#[allow(clippy::too_many_arguments)]
+async fn send_to_team(
     state: &AppState,
     turn: &RunningTurn,
-    agents: &[AgentProfile],
+    team: &TeamProfile,
+    roster: &[AgentProfile],
+    all_agents: &[AgentProfile],
     history: &[ChatMessage],
     text: &str,
     req: &ChatSendReq,
 ) -> Result<Option<bool>, UiError> {
-    let (cell, stop) = (turn.cell(), &turn.stop);
+    let (cell, channel, stop) = (turn.cell(), turn.channel(), &turn.stop);
     let plan = req.mode == "plan";
-    let targets = room_targets(text, agents, history);
-    let subtasks = room_tasks(&targets, history, text, plan);
+    let targets = room_targets(text, roster, history);
+    let subtasks = room_tasks(&team.id, &targets, history, text, plan);
     let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
 
     let backend = effective_backend(req.backend, req.simulate);
@@ -1315,33 +1436,39 @@ async fn send_to_crew(
         .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
         .await?
         .with_stop(stop.clone());
-    // Advisors stay read-only in the team room too, and so does everyone while planning.
+    // Advisors stay read-only in team rooms too, and so does everyone while planning.
     let read_only: Vec<String> = targets
         .iter()
         .filter(|agent| plan || agent.kind == AgentKind::Advisor)
         .map(|agent| agent.id.clone())
         .collect();
     let report = orch
-        .fork_named_workers("crew-dispatch", subtasks, &names, &read_only)
+        .fork_named_workers(
+            &format!("{}-dispatch", team.id),
+            subtasks,
+            &names,
+            &read_only,
+        )
         .await?;
 
     for (agent, outcome) in targets.iter().zip(&report.worker_outcomes) {
-        let mut reply = ChatMessage::from_outcome("crew", &agent.name, outcome);
+        let mut reply = ChatMessage::from_outcome(channel, &agent.name, outcome);
         if plan && reply.mode.is_empty() {
             reply.mode = "plan".to_owned();
         }
         append_chat_message(cell, &reply)?;
     }
 
-    // Second opinion in the room: one review of the whole round, by the first advisor (or,
-    // without one, by an agent that did not answer). It costs one call however many agents
-    // answered. A REVISE verdict is shown; nobody revises automatically.
+    // Second opinion in the room: one review of the whole round, by the first advisor (preferring
+    // one on the team roster), else an agent that did not answer.
     let mut review_cost_usd = 0.0;
     if req.review && !plan && !stop.is_stopped() {
-        let reviewer = agents
+        let reviewer = roster
             .iter()
             .find(|a| a.kind == AgentKind::Advisor)
-            .or_else(|| agents.iter().find(|a| !names.contains(&a.id)));
+            .or_else(|| all_agents.iter().find(|a| a.kind == AgentKind::Advisor))
+            .or_else(|| roster.iter().find(|a| !names.contains(&a.id)))
+            .or_else(|| all_agents.iter().find(|a| !names.contains(&a.id)));
         let answers: Vec<String> = targets
             .iter()
             .zip(&report.worker_outcomes)
@@ -1363,7 +1490,7 @@ async fn send_to_crew(
                 match reviewed {
                     Ok(review) => {
                         let mut note =
-                            ChatMessage::new("crew", "agent", &reviewer.name, &review.notes);
+                            ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
                         note.mode = "review".to_owned();
                         note.cost_usd = Some(review.cost_usd);
                         append_chat_message(cell, &note)?;
@@ -1376,7 +1503,7 @@ async fn send_to_crew(
         };
         if let Some(reason) = skipped {
             let note = format!("Second opinion skipped: {reason}");
-            append_chat_message(cell, &ChatMessage::new("crew", "system", "Valence", &note))?;
+            append_chat_message(cell, &ChatMessage::new(channel, "system", "Valence", &note))?;
         }
     }
 
@@ -1384,7 +1511,7 @@ async fn send_to_crew(
         .record_run(RunHistoryEntry {
             id: Uuid::new_v4().to_string(),
             kind: "chat".to_owned(),
-            label: format!("Team room ({} agents)", report.worker_outcomes.len()),
+            label: format!("{} ({} agents)", team.name, report.worker_outcomes.len()),
             summary: text.to_owned(),
             tier_trajectory: report
                 .worker_outcomes
@@ -2040,6 +2167,79 @@ mod tests {
         assert_eq!(crew_res["shared_prefix_verified"], true);
         assert_eq!(crew_res["messages"].as_array().unwrap().len(), 3);
 
+        // 4b. Multi-team management: create second team, edit existing team, chat scoped to roster, delete
+        let teams: serde_json::Value = client
+            .post(format!("{base}/api/teams"))
+            .json(&json!({
+                "name": "Security Squad",
+                "description": "Checks auth & safety",
+                "member_ids": ["verifier", "advisor"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            teams
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == "security-squad")
+        );
+
+        let renamed: serde_json::Value = client
+            .post(format!("{base}/api/teams"))
+            .json(&json!({
+                "id": "crew",
+                "name": "Core Crew",
+                "description": "Primary engineering team",
+                "member_ids": []
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            renamed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == "crew" && t["name"] == "Core Crew")
+        );
+
+        let sec_chat: serde_json::Value = client
+            .post(format!("{base}/api/chats/security-squad/send"))
+            .json(&json!({
+                "message": "@all check auth boundaries",
+                "simulate": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sec_chat["messages"].as_array().unwrap().len(), 3);
+
+        client
+            .delete(format!("{base}/api/teams/security-squad"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        let last_del = client
+            .delete(format!("{base}/api/teams/crew"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(last_del.status(), reqwest::StatusCode::BAD_REQUEST);
+
         // 5. Visualization reflects ledger topology, cache series, and swimlanes
         let viz: serde_json::Value = client
             .get(format!("{base}/api/viz"))
@@ -2653,7 +2853,7 @@ mod tests {
         let targets = room_targets("@verifier fix it", &agents, &history);
         assert_eq!(targets[0].id, "verifier");
         let both: Vec<AgentProfile> = agents[1..3].to_vec();
-        let tasks = room_tasks(&both, &history, "fix it", true);
+        let tasks = room_tasks("crew", &both, &history, "fix it", true);
 
         assert_eq!(tasks[0].prior_turns, tasks[1].prior_turns);
         assert_eq!(tasks[0].prior_turns.len(), 2);
@@ -2683,7 +2883,7 @@ mod tests {
             said("agent", "Verifier", "1. Edit the test."),
             said("system", "Valence", PLAN_DECLINED),
         ];
-        let room = &room_tasks(&both, &declined, "go on", false)[0];
+        let room = &room_tasks("crew", &both, &declined, "go on", false)[0];
         assert_eq!(room.prior_turns.len(), 2);
         assert!(
             room.prompt.contains("I declined the plan above"),

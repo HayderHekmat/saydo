@@ -1843,6 +1843,32 @@ select.input option {
 }
 
 /* Agents & sub-agents hierarchy panel */
+.roster-section-label {
+  padding: 8px 10px 2px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.teams-block h3 {
+  margin: 0;
+}
+
+.teams-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.team-members-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 6px 10px;
+  padding-top: 4px;
+}
+
 .agents-hierarchy {
   display: flex;
   flex-direction: column;
@@ -1855,6 +1881,7 @@ select.input option {
   gap: 8px;
 }
 
+.team-card,
 .agent-card,
 .subagent-card {
   display: flex;
