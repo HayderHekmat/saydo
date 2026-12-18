@@ -549,6 +549,18 @@ function syncUrl(push = false) {
   }
 }
 
+function isCompactViewport() {
+  return window.matchMedia && window.matchMedia("(max-width: 960px)").matches;
+}
+
+function setDesktopSidebarCollapsed(collapsed) {
+  document.getElementById("app-shell").classList.toggle("is-sidebar-collapsed", collapsed);
+  localStorage.setItem("valence_sidebar_collapsed", collapsed ? "1" : "0");
+  if (!isCompactViewport()) {
+    document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", String(!collapsed));
+  }
+}
+
 function setMobileSidebar(open) {
   document.getElementById("sidebar").classList.toggle("is-open", open);
   document.getElementById("drawer-backdrop").classList.toggle("is-open", open);
@@ -2437,8 +2449,14 @@ function wireEvents() {
     }
   });
 
-  on("mobile-menu-btn", "click", () => setMobileSidebar(true));
-  on("sidebar-close-btn", "click", () => setMobileSidebar(false));
+  on("mobile-menu-btn", "click", () => {
+    if (isCompactViewport()) setMobileSidebar(true);
+    else setDesktopSidebarCollapsed(false);
+  });
+  on("sidebar-close-btn", "click", () => {
+    if (isCompactViewport()) setMobileSidebar(false);
+    else setDesktopSidebarCollapsed(true);
+  });
   on("drawer-backdrop", "click", () => setMobileSidebar(false));
 
   on("workspace-toggle-btn", "click", () => setWorkspaceDrawer(!state.workspaceOpen, state.activePanel));
@@ -3971,6 +3989,7 @@ function applyRouteFromUrl() {
 
 (async function init() {
   initTheme();
+  setDesktopSidebarCollapsed(localStorage.getItem("valence_sidebar_collapsed") === "1");
   wireEvents();
   try {
     await refreshState();
