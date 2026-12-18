@@ -253,6 +253,38 @@ fn text_block(text: &str) -> Value {
     json!({ "type": "text", "text": text })
 }
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((triple >> 18) & 0x3f) as usize]));
+        out.push(char::from(TABLE[((triple >> 12) & 0x3f) as usize]));
+        out.push(if chunk.len() > 1 {
+            char::from(TABLE[((triple >> 6) & 0x3f) as usize])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(TABLE[(triple & 0x3f) as usize])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn image_base64(img: &crate::types::ImageAttachment) -> Option<String> {
+    let bytes = std::fs::read(&img.path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(encode_base64(&bytes))
+}
+
 /// Raw provider turn recorded for this model message, if any.
 fn replayed<'a>(msg: &Message, replay: &'a ReplayStore) -> Option<&'a Value> {
     replay.get(&msg.tool_calls.first()?.id)
@@ -300,11 +332,21 @@ fn interactions_payload(request: &ModelRequest, replay: &ReplayStore) -> Value {
             }
             Role::Tool => {
                 for result in &msg.tool_results {
+                    let mut result_blocks = vec![text_block(&result.output)];
+                    for img in &result.images {
+                        if let Some(data) = image_base64(img) {
+                            result_blocks.push(json!({
+                                "type": "image",
+                                "mime_type": img.mime_type,
+                                "data": data,
+                            }));
+                        }
+                    }
                     steps.push(json!({
                         "type": "function_result",
                         "name": result.name,
                         "call_id": result.call_id,
-                        "result": [text_block(&result.output)]
+                        "result": result_blocks
                     }));
                 }
             }
@@ -425,6 +467,16 @@ fn message_to_gemini_content(msg: &Message) -> Value {
                 &result.call_id,
             )
         }));
+        for img in &result.images {
+            if let Some(data) = image_base64(img) {
+                parts.push(json!({
+                    "inlineData": {
+                        "mimeType": img.mime_type,
+                        "data": data,
+                    }
+                }));
+            }
+        }
     }
 
     if parts.is_empty() {
@@ -656,6 +708,7 @@ mod tests {
                         name: "fs".to_owned(),
                         ok: true,
                         output: "a.txt".to_owned(),
+                        images: Vec::new(),
                     }],
                 },
                 Message::text(Role::User, "steer"),

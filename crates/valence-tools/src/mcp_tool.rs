@@ -66,19 +66,6 @@ impl McpServerConfig {
 /// Name of the code-graph server preset in `valence.json`.
 pub const CODE_GRAPH_SERVER: &str = "codegraph";
 
-/// Name of the screen-agent (Freefall) server preset in `valence.json`.
-pub const SCREEN_AGENT_SERVER: &str = "freefall";
-
-/// Freefall tools that look at the screen or report on tasks and never click, type or start
-/// a task. Checked against `src/freefall/mcp/__init__.py` at Freefall v0.3.0 (commit 2a563a4).
-/// `freefall_stop` and `freefall_set_mode` change what a running task does, so they are not here.
-const FREEFALL_QUERIES: &[&str] = &[
-    "freefall_observe",
-    "freefall_task_status",
-    "freefall_tasks",
-    "freefall_decide",
-];
-
 /// Query tools of `codebase-memory-mcp` that do not change the graph or the workspace.
 const CODE_GRAPH_QUERIES: &[&str] = &[
     "search_graph",
@@ -150,49 +137,6 @@ pub fn codebase_memory_preset() -> Option<McpServerConfig> {
     })
 }
 
-/// Returns the `freefall` server config (Freefall's MCP server over stdio) when Freefall is
-/// installed. Checked against Freefall v0.3.0:
-/// - Windows MSI: no `freefall` command exists. Its own launcher runs the bundled Python in
-///   `%ProgramFiles%\Freefall\brain`, so the server is started the same way.
-/// - Elsewhere, and for a pip install on Windows: `freefall mcp`, found on `PATH` or in
-///   `~/.local/bin`, where the Linux installer puts it.
-///
-/// Freefall sees the screen and clicks and types in other programs, all of it outside the
-/// Cell's path jail and command allow list. Its own app decides how far that goes: without the
-/// app a task is a dry run, and only the app can grant the mode that takes over the pointer.
-/// Read-only agents get the tools that look and report, never the ones that act.
-#[must_use]
-pub fn freefall_preset() -> Option<McpServerConfig> {
-    let msi_python = std::env::var_os("ProgramFiles")
-        .filter(|_| cfg!(windows))
-        .map(|dir| PathBuf::from(dir).join("Freefall/brain/python/python.exe"))
-        .filter(|python| python.is_file());
-    if let Some(python) = msi_python {
-        // `-I -B` as in the installer's `freefall-brain.cmd`: no user site-packages, no .pyc.
-        return Some(freefall_config(
-            &python,
-            &["-I", "-B", "-m", "freefall.cli", "mcp"],
-        ));
-    }
-    let linux_install = std::env::var_os("HOME").map(|home| {
-        PathBuf::from(home)
-            .join(".local")
-            .join("bin")
-            .join("freefall")
-    });
-    find_program("freefall", linux_install).map(|path| freefall_config(&path, &["mcp"]))
-}
-
-fn freefall_config(command: &Path, args: &[&str]) -> McpServerConfig {
-    McpServerConfig {
-        name: SCREEN_AGENT_SERVER.to_owned(),
-        command: command.to_string_lossy().into_owned(),
-        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        read_only_tools: FREEFALL_QUERIES.iter().map(|t| (*t).to_owned()).collect(),
-        ..McpServerConfig::default()
-    }
-}
-
 /// The first part of the server's command line that is a file inside `root`. Such a file can
 /// be rewritten by the agent and would then run outside the command allow list.
 fn file_inside_workspace<'a>(config: &'a McpServerConfig, root: &Path) -> Option<&'a str> {
@@ -244,19 +188,10 @@ impl Tool for McpTool {
             }
             None => String::new(),
         };
-        let screen_agent = if self.servers.iter().any(|s| s.name == SCREEN_AGENT_SERVER) {
-            " The `freefall` server works on the operator's real desktop, outside this folder: \
-             `freefall_run_task` hands it a task in plain words (poll `freefall_task_status` with \
-             the returned id), `freefall_decide` answers questions about what is on screen. You \
-             get no screenshot yourself. Use it only when the task asks for work in another \
-             program, and never type a secret through it."
-        } else {
-            ""
-        };
         ToolSchema {
             name: "mcp".to_owned(),
             description: format!(
-                "Use operator-configured MCP servers. `servers` lists them. Use `tools` first to see a server's tools and their arguments, then `call` one with `tool` and `arguments`.{code_graph}{screen_agent}"
+                "Use operator-configured MCP servers. `servers` lists them. Use `tools` first to see a server's tools and their arguments, then `call` one with `tool` and `arguments`.{code_graph}"
             ),
             parameters: json!({
                 "type": "object",
@@ -368,6 +303,7 @@ impl Tool for McpTool {
                     ok,
                     content: cap_output(content),
                     receipt: None,
+                    images: Vec::new(),
                 }
             })
         })
@@ -1258,95 +1194,6 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }
-
-    #[tokio::test]
-    async fn a_read_only_agent_may_watch_the_screen_agent_but_never_make_it_act() {
-        let dir = tempdir().unwrap();
-        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        // The command does not exist: "failed to start" means the Sentinel let the call through.
-        let tool = McpTool::new(vec![freefall_config(
-            Path::new("valence-no-such-freefall"),
-            &["mcp"],
-        )]);
-        let call = |name: &str| json!({"action": "call", "server": "freefall", "tool": name});
-        let acting = [
-            "freefall_run_task",
-            "freefall_act",
-            "freefall_point",
-            "freefall_set_mode",
-            "freefall_stop",
-        ];
-
-        // Not switched on by the operator: nobody reaches it, not even to look.
-        for name in FREEFALL_QUERIES.iter().chain(&acting) {
-            let denied = tool.execute(call(name), &sentinel).await.unwrap_err();
-            assert!(matches!(denied, ToolError::Sentinel(_)), "{name}");
-        }
-
-        sentinel.grant(CapabilityGrant::McpServer {
-            name: SCREEN_AGENT_SERVER.to_owned(),
-        });
-        let read_only = sentinel.read_only();
-        for name in acting {
-            let refused = tool.execute(call(name), &read_only).await.unwrap();
-            assert!(
-                refused.content.contains("read-only mode"),
-                "{name}: {}",
-                refused.content
-            );
-            let started = tool.execute(call(name), &sentinel).await.unwrap();
-            assert!(
-                started.content.contains("failed to start"),
-                "{name}: {}",
-                started.content
-            );
-        }
-        for name in FREEFALL_QUERIES {
-            let looked = tool.execute(call(name), &read_only).await.unwrap();
-            assert!(
-                looked.content.contains("failed to start"),
-                "{name}: {}",
-                looked.content
-            );
-        }
-
-        // Agents are told what it is only when it is configured.
-        assert!(tool.schema().description.contains("real desktop"));
-        assert!(
-            !McpTool::new(Vec::new())
-                .schema()
-                .description
-                .contains("freefall")
-        );
-    }
-
-    #[tokio::test]
-    async fn lists_tools_of_the_real_freefall_server_when_installed() {
-        let Some(config) = freefall_preset() else {
-            eprintln!("skipped: freefall is not installed");
-            return;
-        };
-        let dir = tempdir().unwrap();
-        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        sentinel.grant(CapabilityGrant::McpServer {
-            name: SCREEN_AGENT_SERVER.to_owned(),
-        });
-        let tool = McpTool::new(vec![config]);
-        let out = tool
-            .execute(json!({"action": "tools", "server": "freefall"}), &sentinel)
-            .await
-            .unwrap();
-        assert!(out.ok, "{}", out.content);
-        // The read-only list must name real tools; listing them starts no task.
-        for name in FREEFALL_QUERIES {
-            assert!(out.content.contains(name), "{name} is not a server tool");
-        }
-        eprintln!(
-            "ran: real freefall listed {} tools",
-            out.content.lines().count() - 1
-        );
-        close_and_remove(dir).await;
     }
 
     #[tokio::test]

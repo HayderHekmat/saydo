@@ -91,7 +91,7 @@ The program is then at `target\release\valence-cli.exe`. There is nothing else t
 | Work in two chats at once | Just switch chats: each chat waits for its own reply, and a dot marks the ones still working |
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and icon |
 | Give an agent its own provider, model or effort | In the same dialog: **Provider** (Gemini API or one of the local CLIs), **Model id** and **Effort**. Each one left on automatic follows the chat's engine and the tier. See [Provider, model and effort per agent](#provider-model-and-effort-per-agent) |
-| Let agents work in other programs | Settings, General, **Screen agent (Freefall)** (needs Freefall installed). Co-workers can then hand a task to Freefall, which sees the screen and clicks and types. See [Screen agent](#screen-agent-freefall) |
+| Let agents work on your desktop | Settings, General, **Desktop computer use (embedded)**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
 | Let agents look up code structure | Settings, General, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
 | See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after and the exact diff, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
@@ -153,30 +153,16 @@ Every agent can pin three things. Whatever is left on automatic behaves as befor
 - Agents can set `model` and `effort` on other agents through the `agents` tool. Only you can set a provider: it decides which program runs on your machine.
 - A model id may hold letters, digits and `. _ : / @ - [ ]`. Anything else is refused, since the id becomes a command-line argument.
 
-## Screen agent (Freefall)
+## Desktop computer use
 
-[Freefall](https://github.com/walidboulanouar/freefall) (MIT) is an open-source voice and screen agent that presents itself as an alternative to OpenAI Skydive. Valence does not copy it. It talks to an installed Freefall through Freefall's own MCP server (`freefall mcp`), the same way it talks to the code graph.
+Valence includes native embedded desktop vision, smooth cursor control, keyboard automation, and continuous voice interaction—requiring zero external software installation.
 
-With the switch on, co-workers can call `freefall_run_task` (hand over a task in plain words), `freefall_task_status` and `freefall_tasks` (follow it), `freefall_decide` (ask a question about what is on screen), `freefall_act` and `freefall_point` (single steps), `freefall_stop` and `freefall_set_mode`. Advisors and plan mode can call only the four that look and report: `freefall_observe`, `freefall_task_status`, `freefall_tasks` and `freefall_decide`.
+With **Desktop computer use** configured in Settings, agents can call the `computer` tool:
 
-Read this before switching it on:
-
-- Freefall works on your real desktop, outside the folder. The path jail, the command allow list and the secret vault do not cover what it does there, and the activity log records the call and its text reply, not the clicks.
-- How far it may go is set in Freefall, not in Valence. Without the Freefall app a task is a dry run. With the app it runs in the app's current mode, and only the app can grant the mode that takes over the pointer.
-- Freefall uses its own model and keys. That spend is not in the receipt and not under the spending limit.
-- Valence passes text only, so agents do not see the screenshot. They ask Freefall about the screen instead.
-- Voice, the on-screen companion and the menu-bar app stay Freefall's. Valence adds no microphone or screen capture of its own.
-- Install Freefall yourself from its repository. It is built for macOS; its Windows and Linux builds are previews, and its Windows launcher says of itself that it plans a task and does not click or type yet.
-- Where Valence looks for it: on Windows the MSI's bundled Python (`%ProgramFiles%\Freefall\brain\python\python.exe -I -B -m freefall.cli mcp`, the way Freefall's own launcher starts it, since the MSI installs no `freefall` command); otherwise `freefall mcp` on `PATH` or in `~/.local/bin`. For any other install, write the entry into `valence.json` yourself under the name `freefall`; the switch leaves an existing entry as it is.
-
-```json
-{
-  "name": "freefall",
-  "command": "/path/to/freefall",
-  "args": ["mcp"],
-  "read_only_tools": ["freefall_observe", "freefall_task_status", "freefall_tasks", "freefall_decide"]
-}
-```
+- **Off:** Disabled (default).
+- **Observe only:** Capture screenshots (`snapshot`, `screenshot`) and inspect monitors/windows/cursor coordinates.
+- **Dry run:** Observe plus validate simulated clicks, drags, typing, and hotkeys without moving the real cursor.
+- **Live control:** Full desktop control (`focus_window`, `move`, `click`, `double_click`, `right_click`, `drag`, `scroll`, `type_text`, `key`, `hotkey`, `sequence`, `wait`). Read-only plan mode and advisors remain restricted to Observe. Double-press `Esc` (or click the **Screen: Control** pill in the top bar) anytime to stop running turns and disarm Live control back to Observe.
 
 ## Command line
 
@@ -218,7 +204,7 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 | `uploads/` | Files you attached to messages |
 | `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
 
-To use an MCP server other than the two built-in ones (code graph and Freefall), add it to `valence.json` by hand:
+To use an MCP server other than the built-in code-graph preset, add it to `valence.json` by hand:
 
 ```json
 {
@@ -270,7 +256,6 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 | zerostack, agoragentic-rust-framework, GitButler | READMEs and file layout read as references for loop, permission and Rust workspace design; no code taken |
 | mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
 | codebase-memory-mcp | The code graph behind the **Code graph** switch |
-| Freefall | The screen agent behind the **Screen agent** switch, used through its MCP server; no code taken |
 | Agoragentic Desktop | Ideas taken after reading its README and UI source (v0.19.26) and looking at the running app: room activity, a plan card with owner, status and decline, a receipt with hashes and the exact diff, saving a run as a skill, stopping a reply, attaching files, copy and edit-as-new on messages, the opening question in an empty chat. Everything is written anew for Valence; no code, artwork, name or colours taken |
 
 ## Known limits
@@ -286,7 +271,6 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - Attached files stay in `uploads/` until you delete them; removing a file from a message does not delete it. Names are reduced to ASCII letters, digits, `.`, `-` and `_`.
 
 - The model and effort flags for `claude` were read from its `--help`. Those for `codex` and `gemini` are the documented ones and were not run here, and no pinned call was sent to any real provider by the tests.
-- The Freefall preset was written against Freefall v0.3.0 and tested with the permission checks only. The test that lists the real server's tools runs when `freefall` is installed and is skipped otherwise.
 - `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
 - A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.

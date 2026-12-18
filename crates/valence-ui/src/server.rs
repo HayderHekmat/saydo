@@ -1,7 +1,7 @@
 use crate::error::UiError;
 use crate::state::{
-    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ExecutionBackend,
-    PLAN_DECLINED, RunHistoryEntry, RunningTurn, SecretPublicInfo, TeamProfile,
+    AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
+    ExecutionBackend, PLAN_DECLINED, RunHistoryEntry, RunningTurn, SecretPublicInfo, TeamProfile,
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
     compute_prefix_frame, load_agents, load_cell_config, load_chat_messages, load_teams,
@@ -25,22 +25,27 @@ use valence_core::{
     ElementTier, EventKind, EventLedger, LedgerEntry, ModelChoice, PriorTurn, TaskSpec,
 };
 use valence_gemini::{
-    ByoaPreset, DetectedCli, GeminiApiMode, ModelAdapter, detect_available_clis, resolve_binary,
+    ByoaConfig, ByoaPreset, DetectedCli, GeminiApiMode, GeminiDecisionClient, ModelAdapter,
+    ThinkingLevel, agy_model_id, detect_available_clis, prewarm_agy_worker, resolve_binary,
 };
 use valence_orchestrator::{
     AdvisorMode, AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport,
-    HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
-    TaskStatus, build_antigravity_sidecar,
+    HeartbeatScheduler, HeartbeatTask, LiveProgressEvent, Orchestrator, OrchestratorError,
+    ReviewOutcome, TaskOutcome, TaskStatus, build_antigravity_sidecar,
 };
 use valence_tools::{
-    CODE_GRAPH_SERVER, DreamReport, EpisodeRecord, McpServerConfig, MemoryTool,
-    SCREEN_AGENT_SERVER, SKILL_TEMPLATES, SkillCapsule, SkillTool, close_mcp_sessions,
-    codebase_memory_preset, freefall_preset, index_code_graph, skill_template,
+    CODE_GRAPH_SERVER, ComputerTool, CursorOverlayEvent, CursorOverlayMode, DreamReport,
+    EpisodeRecord, FastDesktopAction, McpServerConfig, MemoryTool, SKILL_TEMPLATES, SkillCapsule,
+    SkillTool, Tool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
+    map_decision_intent, match_fast_command, needs_speculative_screenshot, needs_window_context,
+    skill_template, update_cursor_overlay,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
+const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
+const VALENCE_LOGO_SVG: &str = include_str!("../assets/valence-logo.svg");
 
 /// Newest ledger entries returned by `GET /api/ledger`.
 const LEDGER_PAGE: usize = 500;
@@ -68,6 +73,8 @@ pub fn build_router(state: AppState) -> Router {
 pub fn build_router_with(state: AppState, access: Access) -> Router {
     Router::new()
         .route("/", get(serve_index))
+        .route("/favicon.svg", get(serve_favicon))
+        .route("/assets/valence-logo.svg", get(serve_logo))
         .route("/assets/app.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
         .route("/api/state", get(get_state))
@@ -81,6 +88,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/teams/{id}", delete(delete_team))
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
+        .route("/api/chats/{channel_id}/progress", get(get_chat_progress))
         .route("/api/chats/{channel_id}/decline", post(post_chat_decline))
         .route("/api/chats/{channel_id}/stop", post(post_chat_stop))
         .route(
@@ -104,6 +112,10 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/heartbeat/sidecar", post(post_sidecar))
         .route("/api/heartbeat/tick", post(post_heartbeat_tick))
         .route("/api/codegraph/index", post(post_code_graph_index))
+        .route("/api/screenshots/{name}", get(get_screenshot))
+        .route("/api/computer/kill", post(post_computer_kill))
+        .route("/api/voice/warm", post(post_voice_warm))
+        .route("/api/cursor/state", post(post_cursor_state))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
@@ -347,6 +359,26 @@ async fn serve_js() -> impl IntoResponse {
     )
 }
 
+async fn serve_favicon() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+        )],
+        FAVICON_SVG,
+    )
+}
+
+async fn serve_logo() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+        )],
+        VALENCE_LOGO_SVG,
+    )
+}
+
 #[derive(Debug, Serialize)]
 struct StateResponse {
     active_cell: String,
@@ -374,10 +406,6 @@ struct StateResponse {
     code_graph_enabled: bool,
     /// How indexing this Cell went ("" when it was not started from this server).
     code_graph_status: String,
-    /// The `freefall` command was found on this machine.
-    screen_agent_available: bool,
-    /// The Freefall screen agent is enabled for this Cell.
-    screen_agent_enabled: bool,
     /// Characters of tool output kept out of prompts, summed over the ledger.
     saved_prompt_chars: u64,
     /// Advisor consults recorded in the ledger.
@@ -471,11 +499,6 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
             .mcp_servers
             .iter()
             .any(|s| s.name == CODE_GRAPH_SERVER),
-        screen_agent_available: freefall_preset().is_some(),
-        screen_agent_enabled: config
-            .mcp_servers
-            .iter()
-            .any(|s| s.name == SCREEN_AGENT_SERVER),
         config,
         secrets,
         agents,
@@ -530,8 +553,10 @@ struct UpdateConfigReq {
     byoa_binary: Option<String>,
     /// Turns the code-graph MCP preset on or off; omitted keeps the current state.
     code_graph: Option<bool>,
-    /// Turns the Freefall screen-agent MCP preset on or off; omitted keeps the current state.
-    screen_agent: Option<bool>,
+    /// Embedded desktop computer-use mode (`off`, `observe`, `dry_run`, `control`).
+    computer_use: Option<ComputerUseMode>,
+    /// Toggle for zero-token + Decision 2 fast desktop command routing.
+    fast_decision: Option<bool>,
 }
 
 async fn post_config(
@@ -588,19 +613,11 @@ async fn post_config(
             config.mcp_servers.push(preset);
         }
     }
-    if let Some(enable) = req.screen_agent {
-        let is_freefall = |s: &McpServerConfig| s.name == SCREEN_AGENT_SERVER;
-        if !enable {
-            config.mcp_servers.retain(|s| !is_freefall(s));
-        } else if !config.mcp_servers.iter().any(is_freefall) {
-            // An entry that is already there stays as it is: it may be hand-written, and the
-            // form sends `true` on every save while the switch is on.
-            config.mcp_servers.push(freefall_preset().ok_or_else(|| {
-                UiError::BadRequest(
-                    "Freefall was not found on this machine; install it first".to_owned(),
-                )
-            })?);
-        }
+    if let Some(mode) = req.computer_use {
+        config.computer_use = mode;
+    }
+    if let Some(fast) = req.fast_decision {
+        config.fast_decision = fast;
     }
     save_cell_config(&cell, &config)?;
     // The server list may have changed: sessions of removed servers must not linger.
@@ -980,6 +997,9 @@ struct ChatSendReq {
     /// Have a second agent review the answer (one call, at most one revision).
     #[serde(default)]
     review: bool,
+    /// Optional BCP-47 voice language tag (e.g. `"ar-SA"`, `"de-DE"`). Empty or `"auto"` omits any hint.
+    #[serde(default)]
+    voice_lang: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1085,6 +1105,55 @@ async fn post_file(
 
 /// Stops the turn running in a chat. It takes no lock, so it never waits for the turn it
 /// stops. The turn ends at its next safe point and answers the waiting send request.
+#[derive(Debug, Serialize)]
+struct ChatProgressResp {
+    running: bool,
+    events: Vec<LiveProgressEvent>,
+}
+
+async fn get_chat_progress(
+    State(state): State<AppState>,
+    AxumPath(channel_id): AxumPath<String>,
+) -> Result<Json<ChatProgressResp>, UiError> {
+    let channel = sanitize_identifier(&channel_id)?;
+    let cell = state.active_cell().await;
+    let running = state.working(&cell).iter().any(|c| c == &channel);
+    let events = state.turn_progress(&cell, &channel);
+    Ok(Json(ChatProgressResp { running, events }))
+}
+
+async fn live_desktop_context(cell: &Path) -> Option<String> {
+    let cfg = load_cell_config(cell).ok()?;
+    let mode_tag = match cfg.computer_use {
+        ComputerUseMode::Off => return None,
+        ComputerUseMode::Observe => "observe",
+        ComputerUseMode::DryRun => "dry_run",
+        ComputerUseMode::Control => "control",
+    };
+    let summary = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
+        .await
+        .ok()
+        .flatten()
+        .map(|m| m.summary)?;
+    Some(format!(
+        "\n\n[DESKTOP_MODE: {mode_tag}]\n[LIVE_DESKTOP]\n{summary}"
+    ))
+}
+
+fn voice_lang_context(voice_lang: Option<&str>) -> Option<String> {
+    let tag = voice_lang?.trim();
+    if tag.is_empty()
+        || tag.eq_ignore_ascii_case("auto")
+        || tag.len() > 24
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some(format!(
+        "\n\n[VOICE_LANG: {tag}] Reply naturally in language `{tag}` unless the user explicitly asks for another language."
+    ))
+}
+
 async fn post_chat_stop(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
@@ -1286,28 +1355,271 @@ fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bo
     task
 }
 
-async fn send_to_agent(
+async fn execute_fast_desktop_action(
     state: &AppState,
     turn: &RunningTurn,
+    agent: &AgentProfile,
+    cfg: &CellConfig,
+    action: FastDesktopAction,
+    cost_usd: f64,
+    user_text: &str,
+) -> Result<bool, UiError> {
+    let (cell, channel) = (turn.cell(), turn.channel());
+    let sentinel = state.build_sentinel(cell, cfg, false).await?;
+    let dry_run = cfg.computer_use == ComputerUseMode::DryRun;
+    let tool = ComputerTool::new(cell, dry_run);
+    let Ok(out) = tool.execute(action.arguments.clone(), &sentinel).await else {
+        return Ok(false);
+    };
+    if !out.ok {
+        return Ok(false);
+    }
+
+    let task_id = format!("fast-{}-{}", agent.id, Uuid::new_v4());
+    let mut receipt = out
+        .receipt
+        .unwrap_or_else(|| serde_json::json!({ "kind": "computer", "action": action.action }));
+    if let Some(obj) = receipt.as_object_mut() {
+        obj.insert("route".to_owned(), serde_json::json!(action.route_label));
+    }
+
+    let ledger_seq =
+        if let Ok(mut ledger) = EventLedger::open(cell.join(".valence").join("ledger.jsonl")) {
+            let start_seq = ledger
+                .append(
+                    &agent.id,
+                    None,
+                    EventKind::TaskStarted,
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "prompt": user_text,
+                        "route": action.route_label,
+                    }),
+                )
+                .ok()
+                .map(|entry| entry.seq);
+            let _ = ledger.append(
+                &agent.id,
+                start_seq,
+                EventKind::ToolAuthorized,
+                serde_json::json!({ "call_id": "fast_call_1", "tool": "computer" }),
+            );
+            let exec_seq = ledger
+                .append(
+                    &agent.id,
+                    start_seq,
+                    EventKind::ToolExecuted,
+                    serde_json::json!({
+                        "call_id": "fast_call_1",
+                        "tool": "computer",
+                        "ok": true,
+                        "output": out.content,
+                        "receipt": receipt,
+                    }),
+                )
+                .ok()
+                .map(|entry| entry.seq);
+            let _ = ledger.append(
+                &agent.id,
+                start_seq,
+                EventKind::TaskCompleted,
+                serde_json::json!({
+                    "task_id": task_id,
+                    "status": "completed",
+                    "answer": action.reply,
+                    "total_cost_usd": cost_usd,
+                    "turns_executed": 0,
+                }),
+            );
+            exec_seq
+        } else {
+            None
+        };
+
+    if let (Some(seq), Some(obj)) = (ledger_seq, receipt.as_object_mut()) {
+        obj.insert("ledger_seq".to_owned(), serde_json::json!(seq));
+    }
+
+    let mut msg = ChatMessage::new(channel, "agent", &agent.name, &action.reply);
+    msg.cost_usd = Some(cost_usd);
+    msg.tool_events = vec![format!("computer.{} ok", action.action)];
+    msg.receipts = vec![receipt];
+    append_chat_message(cell, &msg)?;
+
+    state
+        .record_run(RunHistoryEntry {
+            id: task_id,
+            kind: "chat".to_owned(),
+            label: format!("@{}", agent.name),
+            summary: action.reply,
+            tier_trajectory: Vec::new(),
+            prefix_fingerprint: action.route_label.to_owned(),
+            shared_prefix_verified: None,
+            cache_hit_ratio: 1.0,
+            cost_usd,
+            timestamp: Utc::now(),
+        })
+        .await;
+    Ok(true)
+}
+
+enum FastRouteOutcome {
+    Executed,
+    Fallthrough(String),
+}
+
+async fn try_fast_desktop_route(
+    state: &AppState,
+    turn_ctx: &RunningTurn,
+    agent: &AgentProfile,
+    cell_cfg: &CellConfig,
+    text: &str,
+) -> Result<FastRouteOutcome, UiError> {
+    let cell = turn_ctx.cell();
+    let mode_tag = match cell_cfg.computer_use {
+        ComputerUseMode::DryRun => "dry_run",
+        ComputerUseMode::Control => "control",
+        ComputerUseMode::Off | ComputerUseMode::Observe => "observe",
+    };
+    let dry_run = cell_cfg.computer_use == ComputerUseMode::DryRun;
+    // Skip OS window/monitor enumeration completely for window-agnostic single/compound shortcuts.
+    if !needs_window_context(text)
+        && let Some(fast) = match_fast_command(text, None, (1920, 1080))
+        && execute_fast_desktop_action(state, turn_ctx, agent, cell_cfg, fast, 0.0, text).await?
+    {
+        return Ok(FastRouteOutcome::Executed);
+    }
+
+    let meta = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
+        .await
+        .ok()
+        .flatten();
+    let mut extra_context = String::new();
+    if let Some(ref m) = meta {
+        extra_context.push_str(&format!(
+            "\n\n[DESKTOP_MODE: {mode_tag}]\n[LIVE_DESKTOP]\n{}",
+            m.summary
+        ));
+    }
+    let focused_window = meta.as_ref().and_then(|m| m.focused_window.as_deref());
+    let screen_size = meta.as_ref().map_or((1920, 1080), |m| m.screen_size);
+
+    if let Some(fast) = match_fast_command(text, focused_window, screen_size)
+        && execute_fast_desktop_action(state, turn_ctx, agent, cell_cfg, fast, 0.0, text).await?
+    {
+        return Ok(FastRouteOutcome::Executed);
+    }
+
+    let api_key = state.api_key().await;
+    let speculative = needs_speculative_screenshot(text);
+    let dec_fut = async {
+        let key = api_key?;
+        if text.len() > 240 {
+            return None;
+        }
+        let client = GeminiDecisionClient::new(key).ok()?;
+        client
+            .classify_desktop_command(text, focused_window)
+            .await
+            .ok()
+    };
+    let shot_fut = async {
+        if !speculative {
+            return None;
+        }
+        let tool = ComputerTool::new(cell, dry_run);
+        tokio::task::spawn_blocking(move || tool.capture_speculative_screenshot().ok())
+            .await
+            .ok()
+            .flatten()
+    };
+    let (dec_opt, mut shot_opt) = tokio::join!(dec_fut, shot_fut);
+
+    if let Some(ref decision) = dec_opt
+        && decision.confidence >= 0.78
+        && let Some(dec_action) = map_decision_intent(&decision.intent, focused_window, screen_size)
+        && execute_fast_desktop_action(
+            state,
+            turn_ctx,
+            agent,
+            cell_cfg,
+            dec_action,
+            decision.estimated_cost_usd,
+            text,
+        )
+        .await?
+    {
+        return Ok(FastRouteOutcome::Executed);
+    }
+
+    let want_shot = speculative
+        || dec_opt
+            .as_ref()
+            .is_some_and(|d| d.needs_screenshot_prob >= 0.65);
+    if want_shot && shot_opt.is_none() {
+        let tool = ComputerTool::new(cell, dry_run);
+        shot_opt = tokio::task::spawn_blocking(move || tool.capture_speculative_screenshot().ok())
+            .await
+            .ok()
+            .flatten();
+    }
+    if let Some((_file, abs_path, _w, _h, _lbl)) = shot_opt {
+        extra_context.push_str(&format!(
+            "\n\n[VISUAL_ATTACHMENT]\nCaptured desktop screenshot PNG file(s):\n- {}\nIMPORTANT: Right now, use `read_file` on the PNG path above BEFORE answering or choosing click coordinates.",
+            abs_path.display()
+        ));
+    }
+
+    Ok(FastRouteOutcome::Fallthrough(extra_context))
+}
+
+async fn send_to_agent(
+    state: &AppState,
+    turn_ctx: &RunningTurn,
     agents: &[AgentProfile],
     history: &[ChatMessage],
     text: &str,
     req: &ChatSendReq,
 ) -> Result<Option<bool>, UiError> {
-    let (cell, channel, stop) = (turn.cell(), turn.channel(), &turn.stop);
+    let (cell, channel, stop) = (turn_ctx.cell(), turn_ctx.channel(), &turn_ctx.stop);
     let agent = agents
         .iter()
         .find(|a| a.id == channel)
         .ok_or_else(|| UiError::NotFound(format!("agent `{channel}` not found")))?;
     let plan = req.mode == "plan";
-    let task = chat_task(agent, history, text, plan);
+    let mut task = chat_task(agent, history, text, plan);
+    let backend = effective_backend(req.backend, req.simulate);
+    let cfg = load_cell_config(cell).ok();
+    let fast_eligible = !plan
+        && !req.review
+        && agent.kind != AgentKind::Advisor
+        && backend != ExecutionBackend::Simulate
+        && cfg.as_ref().is_some_and(|c| {
+            c.fast_decision
+                && matches!(
+                    c.computer_use,
+                    ComputerUseMode::Control | ComputerUseMode::DryRun
+                )
+        });
+
+    if fast_eligible && let Some(cell_cfg) = cfg.as_ref() {
+        match try_fast_desktop_route(state, turn_ctx, agent, cell_cfg, text).await? {
+            FastRouteOutcome::Executed => return Ok(None),
+            FastRouteOutcome::Fallthrough(extra) => task.prompt.push_str(&extra),
+        }
+    } else if let Some(desktop) = live_desktop_context(cell).await {
+        task.prompt.push_str(&desktop);
+    }
+
+    if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
+        task.prompt.push_str(&lang_hint);
+    }
     let reviewer = if req.review && !plan {
         pick_reviewer(agents, agent)
     } else {
         None
     };
 
-    let backend = effective_backend(req.backend, req.simulate);
     let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let tier = agent.default_tier.unwrap_or(ElementTier::Hydrogen);
         AnyAdapter::Scripted(if plan {
@@ -1324,7 +1636,8 @@ async fn send_to_agent(
     let mut orch = state
         .build_orchestrator(cell, agent.id.clone(), adapter, budget, read_only)
         .await?
-        .with_stop(stop.clone());
+        .with_stop(stop.clone())
+        .with_progress(state.progress_sink(cell, channel));
     let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
 
     let mut reply = ChatMessage::from_outcome(channel, &agent.name, &turn.outcome);
@@ -1453,10 +1766,41 @@ async fn send_to_team(
     let (cell, channel, stop) = (turn.cell(), turn.channel(), &turn.stop);
     let plan = req.mode == "plan";
     let targets = room_targets(text, roster, history);
-    let subtasks = room_tasks(&team.id, &targets, history, text, plan);
-    let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
-
+    let mut subtasks = room_tasks(&team.id, &targets, history, text, plan);
     let backend = effective_backend(req.backend, req.simulate);
+    let cfg = load_cell_config(cell).ok();
+    let fast_eligible = !plan
+        && !req.review
+        && backend != ExecutionBackend::Simulate
+        && targets.len() == 1
+        && targets[0].kind != AgentKind::Advisor
+        && cfg.as_ref().is_some_and(|c| {
+            c.fast_decision
+                && matches!(
+                    c.computer_use,
+                    ComputerUseMode::Control | ComputerUseMode::DryRun
+                )
+        });
+    if fast_eligible && let Some(cell_cfg) = cfg.as_ref() {
+        match try_fast_desktop_route(state, turn, &targets[0], cell_cfg, text).await? {
+            FastRouteOutcome::Executed => return Ok(None),
+            FastRouteOutcome::Fallthrough(extra) => {
+                if let Some(sub) = subtasks.first_mut() {
+                    sub.prompt.push_str(&extra);
+                }
+            }
+        }
+    } else if let Some(desktop) = live_desktop_context(cell).await {
+        for sub in &mut subtasks {
+            sub.prompt.push_str(&desktop);
+        }
+    }
+    if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
+        for sub in &mut subtasks {
+            sub.prompt.push_str(&lang_hint);
+        }
+    }
+    let names: Vec<String> = targets.iter().map(|a| a.id.clone()).collect();
     let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let items: Vec<(String, ElementTier, String)> = targets
             .iter()
@@ -1476,7 +1820,8 @@ async fn send_to_team(
     let mut orch = state
         .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
         .await?
-        .with_stop(stop.clone());
+        .with_stop(stop.clone())
+        .with_progress(state.progress_sink(cell, channel));
     // Advisors stay read-only in team rooms too, and so does everyone while planning.
     let read_only: Vec<String> = targets
         .iter()
@@ -1755,6 +2100,7 @@ async fn post_fork(
 
 #[derive(Debug, Serialize)]
 struct MemoryResp {
+    soul_md: String,
     memory_md: String,
     user_md: String,
     episodes: Vec<EpisodeRecord>,
@@ -1763,6 +2109,7 @@ struct MemoryResp {
 async fn get_memory(State(state): State<AppState>) -> Result<Json<MemoryResp>, UiError> {
     let cell = state.active_cell().await;
     let valence_dir = cell.join(".valence");
+    let soul_md = fs::read_to_string(valence_dir.join("SOUL.md")).unwrap_or_default();
     let memory_md = fs::read_to_string(valence_dir.join("MEMORY.md")).unwrap_or_default();
     let user_md = fs::read_to_string(valence_dir.join("USER.md")).unwrap_or_default();
     let episodes_path = valence_dir.join("episodes.jsonl");
@@ -1776,6 +2123,7 @@ async fn get_memory(State(state): State<AppState>) -> Result<Json<MemoryResp>, U
         Vec::new()
     };
     Ok(Json(MemoryResp {
+        soul_md,
         memory_md,
         user_md,
         episodes,
@@ -1784,6 +2132,7 @@ async fn get_memory(State(state): State<AppState>) -> Result<Json<MemoryResp>, U
 
 #[derive(Debug, Deserialize)]
 struct UpdateMemoryReq {
+    soul_md: Option<String>,
     memory_md: Option<String>,
     user_md: Option<String>,
     add_topic: Option<String>,
@@ -1800,6 +2149,9 @@ async fn post_memory(
     let cell = state.active_cell().await;
     let valence_dir = cell.join(".valence");
     fs::create_dir_all(&valence_dir)?;
+    if let Some(s) = req.soul_md {
+        fs::write(valence_dir.join("SOUL.md"), s)?;
+    }
     if let Some(m) = req.memory_md {
         fs::write(valence_dir.join("MEMORY.md"), m)?;
     }
@@ -2021,6 +2373,108 @@ async fn post_sidecar(
     Ok(Json(bp))
 }
 
+async fn get_screenshot(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Response, UiError> {
+    let Some(stem) = name.strip_suffix(".png") else {
+        return Err(UiError::BadRequest(
+            "screenshot filename must end with .png".to_owned(),
+        ));
+    };
+    let clean_stem = sanitize_identifier(stem)?;
+    let cell = state.active_cell().await;
+    let path = cell
+        .join(".valence")
+        .join("screenshots")
+        .join(format!("{clean_stem}.png"));
+    if !path.is_file() {
+        return Err(UiError::NotFound("screenshot not found".to_owned()));
+    }
+    let bytes = fs::read(&path)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Emergency kill switch: stops all active turns in the active Cell and disarms `Control` back
+/// to `Observe` so GUI input cannot continue running.
+async fn post_computer_kill(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let _stopped = state.stop_all_turns(&cell);
+    update_cursor_overlay(CursorOverlayEvent::Hide);
+    let mut config = load_cell_config(&cell)?;
+    if config.computer_use == ComputerUseMode::Control {
+        config.computer_use = ComputerUseMode::Observe;
+        save_cell_config(&cell, &config)?;
+    }
+    Ok(Json(build_state_response(&state).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct CursorStateReq {
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    listening: bool,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    transcript: Option<String>,
+}
+
+async fn post_cursor_state(
+    Json(req): Json<CursorStateReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let mode_str = req.mode.as_deref().unwrap_or("").trim();
+    if !req.active || mode_str.eq_ignore_ascii_case("idle") {
+        update_cursor_overlay(CursorOverlayEvent::Hide);
+        return Ok(Json(serde_json::json!({ "ok": true })));
+    }
+    let mode = match mode_str.to_ascii_lowercase().as_str() {
+        "armed" => CursorOverlayMode::Armed,
+        "listening" => CursorOverlayMode::Listening,
+        "working" => CursorOverlayMode::Working,
+        "acting" => CursorOverlayMode::Acting,
+        "speaking" => CursorOverlayMode::Speaking,
+        _ if req.listening => CursorOverlayMode::Listening,
+        _ => CursorOverlayMode::Working,
+    };
+    update_cursor_overlay(CursorOverlayEvent::State {
+        mode,
+        listening: req.listening,
+        label: req.label,
+        transcript: req.transcript,
+    });
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn post_voice_warm(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let config = load_cell_config(&cell)?;
+    let mut warming = false;
+    if config.byoa_preset == ByoaPreset::Agy {
+        warming = true;
+        let mut byoa = ByoaConfig::new(ByoaPreset::Agy);
+        byoa.binary_override = config.byoa_binary.clone();
+        byoa.working_dir = Some(cell);
+        let model_id = agy_model_id(ElementTier::Hydrogen, ThinkingLevel::Low);
+        tokio::spawn(async move {
+            prewarm_agy_worker(&byoa, model_id).await;
+        });
+    }
+    Ok(Json(serde_json::json!({ "warming": warming })))
+}
+
 #[derive(Debug, Deserialize)]
 struct HeartbeatTickReq {
     cron: String,
@@ -2121,7 +2575,8 @@ mod tests {
                 "exec_allowlist": ["cargo test"],
                 "api_key": "secret-gemini-key-123",
                 "byoa_preset": "gemini-cli",
-                "byoa_binary": "custom-gemini"
+                "byoa_binary": "custom-gemini",
+                "computer_use": "control"
             }))
             .send()
             .await
@@ -2157,6 +2612,19 @@ mod tests {
         let state_json: serde_json::Value = serde_json::from_str(&state_text).unwrap();
         assert_eq!(state_json["config"]["byoa_preset"], "gemini-cli");
         assert_eq!(state_json["config"]["byoa_binary"], "custom-gemini");
+        assert_eq!(state_json["config"]["computer_use"], "control");
+
+        // Emergency kill switch disarms live computer control back to observe
+        let killed: serde_json::Value = client
+            .post(format!("{base}/api/computer/kill"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(killed["config"]["computer_use"], "observe");
 
         // 4. Create custom agent + 1-on-1 chat + #crew parallel @mention chat
         let agents: serde_json::Value = client
@@ -2586,36 +3054,6 @@ mod tests {
         .await;
         assert_eq!(state["config"]["advisor"], "off");
         assert_eq!(state["code_graph_enabled"], false);
-        // The screen agent is off until the operator switches it on, and it cannot be switched
-        // on without Freefall installed. Switching it off is always possible.
-        assert_eq!(state["screen_agent_enabled"], false);
-        let screen = |on: bool| {
-            let body =
-                json!({ "default_budget_usd": 2.0, "exec_allowlist": [], "screen_agent": on });
-            client.post(format!("{base}/api/config")).json(&body).send()
-        };
-        if state["screen_agent_available"] == false {
-            assert_eq!(
-                screen(true).await.unwrap().status(),
-                reqwest::StatusCode::BAD_REQUEST
-            );
-        }
-        // A hand-written entry survives a save with the switch on, whether or not Freefall is
-        // found, and the switch removes it.
-        let mut config = load_cell_config(dir.path()).unwrap();
-        let by_hand = McpServerConfig {
-            name: SCREEN_AGENT_SERVER.to_owned(),
-            command: "my-freefall".to_owned(),
-            ..McpServerConfig::default()
-        };
-        config.mcp_servers.push(by_hand.clone());
-        save_cell_config(dir.path(), &config).unwrap();
-        let kept: serde_json::Value = screen(true).await.unwrap().json().await.unwrap();
-        assert_eq!(kept["screen_agent_enabled"], true);
-        assert_eq!(load_cell_config(dir.path()).unwrap().mcp_servers, [by_hand]);
-        let off: serde_json::Value = screen(false).await.unwrap().json().await.unwrap();
-        assert_eq!(off["screen_agent_enabled"], false);
-        assert!(load_cell_config(dir.path()).unwrap().mcp_servers.is_empty());
         // Indexing is refused, and starts nothing, while the code graph is off.
         let index = client
             .post(format!("{base}/api/codegraph/index"))
@@ -3298,5 +3736,42 @@ mod tests {
         assert_eq!(ids("mail me@researcher.example"), ["coordinator"]);
         assert_eq!(ids("nobody named"), ["coordinator"]);
         assert_eq!(ids("@all hands").len(), 5);
+    }
+
+    #[test]
+    fn voice_lang_context_validates_bcp47_tags_and_ignores_auto_or_invalid() {
+        assert_eq!(voice_lang_context(None), None);
+        assert_eq!(voice_lang_context(Some("")), None);
+        assert_eq!(voice_lang_context(Some("auto")), None);
+        assert_eq!(voice_lang_context(Some("AUTO")), None);
+        assert_eq!(voice_lang_context(Some("en US")), None);
+        assert_eq!(voice_lang_context(Some("ar-SA;drop")), None);
+        assert!(
+            voice_lang_context(Some("ar-SA")).is_some_and(|s| s.contains("[VOICE_LANG: ar-SA]"))
+        );
+        assert!(
+            voice_lang_context(Some("de-DE")).is_some_and(|s| s.contains("[VOICE_LANG: de-DE]"))
+        );
+    }
+
+    #[tokio::test]
+    async fn cursor_state_endpoint_accepts_modes_and_hide() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        for payload in [
+            json!({ "active": true, "mode": "listening", "listening": true, "label": "Listening…", "transcript": "open browser" }),
+            json!({ "active": true, "mode": "working", "listening": true, "label": "Moving cursor…" }),
+            json!({ "active": false, "mode": "idle", "listening": false }),
+        ] {
+            let res = client
+                .post(format!("{base}/api/cursor/state"))
+                .json(&payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body: serde_json::Value = res.json().await.unwrap();
+            assert_eq!(body["ok"], true);
+        }
     }
 }

@@ -3,14 +3,299 @@ use crate::error::ProviderError;
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 use valence_core::{ElementTier, Provider, TokenUsage};
 
 const MAX_CLI_PROMPT_CHARS: usize = 28_000;
+const MAX_STREAM_TURNS: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AgyPoolKey {
+    exe: PathBuf,
+    model_id: String,
+    working_dir: Option<PathBuf>,
+    extra_args: Vec<String>,
+}
+
+struct AgyStreamSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    last_prefix_fp: String,
+    last_tools_disabled: bool,
+    first_msg_hash: u64,
+    last_sent_hash: u64,
+    last_reply_hash: u64,
+    turns: usize,
+    prev_usage: TokenUsage,
+}
+
+static AGY_STREAM_POOL: OnceLock<Mutex<HashMap<AgyPoolKey, Arc<Mutex<AgyStreamSession>>>>> =
+    OnceLock::new();
+
+fn agy_stream_pool() -> &'static Mutex<HashMap<AgyPoolKey, Arc<Mutex<AgyStreamSession>>>> {
+    AGY_STREAM_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn spawn_agy_stream_session(key: &AgyPoolKey) -> Result<AgyStreamSession, ProviderError> {
+    let mut cmd = Command::new(&key.exe);
+    let mut args = vec![
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--model".to_owned(),
+        key.model_id.clone(),
+        "--disable-slash-commands".to_owned(),
+    ];
+    if let Some(dir) = &key.working_dir {
+        args.push("--add-dir".to_owned());
+        args.push(dir.display().to_string());
+        cmd.current_dir(dir);
+    }
+    args.extend(key.extra_args.iter().cloned());
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|e| ProviderError::CliFailed {
+        binary: key.exe.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    let stdin = child.stdin.take().ok_or_else(|| ProviderError::CliFailed {
+        binary: key.exe.display().to_string(),
+        reason: "failed to capture stdin for agy stream-json".to_owned(),
+    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ProviderError::CliFailed {
+            binary: key.exe.display().to_string(),
+            reason: "failed to capture stdout for agy stream-json".to_owned(),
+        })?;
+    Ok(AgyStreamSession {
+        child,
+        stdin,
+        stdout: BufReader::new(stdout),
+        last_prefix_fp: String::new(),
+        last_tools_disabled: false,
+        first_msg_hash: 0,
+        last_sent_hash: 0,
+        last_reply_hash: 0,
+        turns: 0,
+        prev_usage: TokenUsage::default(),
+    })
+}
+
+/// Pre-spawns an idle persistent `agy` stream worker so the first voice/chat turn avoids process cold-start.
+pub async fn prewarm_agy_worker(config: &ByoaConfig, model_id: &str) {
+    if config.preset != ByoaPreset::Agy || model_id.starts_with('-') {
+        return;
+    }
+    let Some(exe) = resolve_binary(config.preset, config.binary_override.as_deref()) else {
+        return;
+    };
+    let key = AgyPoolKey {
+        exe,
+        model_id: model_id.to_owned(),
+        working_dir: config.working_dir.clone(),
+        extra_args: config.extra_args.clone(),
+    };
+    let mut guard = agy_stream_pool().lock().await;
+    let should_spawn = match guard.get(&key) {
+        Some(existing) => {
+            if let Ok(mut s) = existing.try_lock() {
+                !matches!(s.child.try_wait(), Ok(None))
+            } else {
+                false
+            }
+        }
+        None => true,
+    };
+    if should_spawn && let Ok(session) = spawn_agy_stream_session(&key) {
+        guard.insert(key, Arc::new(Mutex::new(session)));
+    }
+}
+
+fn hash_message_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let mut s = text
+        .split("\n\n[DESKTOP_MODE:")
+        .next()
+        .unwrap_or(text)
+        .split("\n\n[VOICE_LANG:")
+        .next()
+        .unwrap_or(text)
+        .split("\n\n[VISUAL_ATTACHMENT]")
+        .next()
+        .unwrap_or(text)
+        .trim();
+    if let Some(rest) = s.strip_prefix("[You are ")
+        && let Some((_head, body)) = rest.split_once("]\n\n")
+    {
+        s = body.trim();
+    }
+    if let Some(rest) = s.strip_prefix("[Agent Role: ")
+        && let Some((_head, body)) = rest.split_once("\n\nShared room request: ")
+    {
+        s = body.trim();
+    }
+    if s.starts_with('[')
+        && let Some((first_line, rest)) = s.split_once('\n')
+        && first_line.ends_with(']')
+        && first_line.len() <= 48
+        && !first_line.contains(':')
+    {
+        s = rest.trim();
+    }
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hash_first_message(messages: &[crate::types::Message]) -> u64 {
+    messages
+        .first()
+        .map_or(0, |first| hash_message_text(&first.text))
+}
+
+fn find_delta_start(
+    logical: &[crate::types::Message],
+    last_sent_hash: u64,
+    last_reply_hash: u64,
+) -> Option<usize> {
+    if last_reply_hash != 0 {
+        for idx in (0..logical.len()).rev() {
+            let msg = &logical[idx];
+            if msg.role == Role::Model
+                && !msg.text.trim().is_empty()
+                && hash_message_text(&msg.text) == last_reply_hash
+            {
+                if idx + 1 < logical.len() {
+                    return Some(idx + 1);
+                }
+                return None;
+            }
+        }
+    }
+    if last_sent_hash != 0 {
+        for idx in (0..logical.len()).rev() {
+            let msg = &logical[idx];
+            if msg.role == Role::Tool
+                && idx >= 2
+                && logical[idx - 1].role == Role::Model
+                && logical[idx - 2].role == Role::User
+                && hash_message_text(&logical[idx - 2].text) == last_sent_hash
+            {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+fn is_runtime_tail(msg: &crate::types::Message) -> bool {
+    msg.role == Role::User
+        && msg.tool_calls.is_empty()
+        && msg.tool_results.is_empty()
+        && msg.text.trim_start().starts_with("[RUNTIME_TAIL ")
+}
+
+fn logical_messages(messages: &[crate::types::Message]) -> &[crate::types::Message] {
+    let mut end = messages.len();
+    while end > 0 && is_runtime_tail(&messages[end - 1]) {
+        end -= 1;
+    }
+    &messages[..end]
+}
+
+fn subtract_cumulative_usage(current: TokenUsage, previous: TokenUsage) -> TokenUsage {
+    TokenUsage {
+        input_tokens: current.input_tokens.saturating_sub(previous.input_tokens),
+        cached_input_tokens: current
+            .cached_input_tokens
+            .saturating_sub(previous.cached_input_tokens),
+        output_tokens: current.output_tokens.saturating_sub(previous.output_tokens),
+        thinking_tokens: current
+            .thinking_tokens
+            .saturating_sub(previous.thinking_tokens),
+    }
+}
+
+/// Formats only newly added messages (`messages[start_idx..]`) for a warm `agy` stream continuation.
+#[must_use]
+pub fn format_cli_delta_prompt(request: &ModelRequest, start_idx: usize) -> String {
+    format_cli_delta_prompt_slice(logical_messages(&request.messages), start_idx, request)
+}
+
+fn format_cli_delta_prompt_slice(
+    messages: &[crate::types::Message],
+    start_idx: usize,
+    request: &ModelRequest,
+) -> String {
+    let mut sections = Vec::new();
+    let slice = messages.get(start_idx..).unwrap_or(&[]);
+    for msg in slice {
+        let role_tag = match msg.role {
+            Role::System => "SYSTEM",
+            Role::User => "USER",
+            Role::Model => "ASSISTANT",
+            Role::Tool => "TOOL",
+        };
+        if !msg.text.trim().is_empty() {
+            sections.push(format!("[{role_tag}]\n{}", msg.text.trim()));
+        }
+        for res in &msg.tool_results {
+            sections.push(format!(
+                "[TOOL_RESULT name={} ok={}]\n{}",
+                res.name, res.ok, res.output
+            ));
+        }
+    }
+
+    let mut recent_images: Vec<PathBuf> = slice
+        .iter()
+        .rev()
+        .flat_map(|m| m.tool_results.iter().rev())
+        .flat_map(|r| r.images.iter().rev())
+        .map(|img| img.path.clone())
+        .take(2)
+        .collect();
+    recent_images.reverse();
+    if !recent_images.is_empty() {
+        let image_list = recent_images
+            .iter()
+            .map(|p| format!("- {}", p.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(format!(
+            "[VISUAL_ATTACHMENT]\nCaptured desktop screenshot PNG file(s):\n{image_list}\nIMPORTANT: Right now, use `read_file` on the PNG path(s) above before answering in natural conversational language."
+        ));
+    }
+
+    if request.tools_disabled {
+        sections.push(
+            "[CONSTRAINTS]\nRespond directly with your final answer in text; do not invoke tools."
+                .to_owned(),
+        );
+    } else if !request.hydrated_tools.is_empty() {
+        sections.push(
+            "[VALENCE_TOOL_PROTOCOL]\nKeep reasoning brief; start each ```valence_tool JSON block on its own new line when calling Valence tools, or answer naturally."
+                .to_owned(),
+        );
+    }
+    sections.join("\n\n")
+}
 
 /// Supported Bring-Your-Own-Agent (BYOA) local CLI providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -319,6 +604,16 @@ impl ByoaCliAdapter {
                     "--print-timeout".to_owned(),
                     format!("{}s", self.config.timeout_secs),
                 ]);
+                if let Some(dir) = &self.config.working_dir {
+                    let has_images = request.messages.iter().any(|m| {
+                        m.tool_results.iter().any(|r| !r.images.is_empty())
+                            || m.text.contains("[VISUAL_ATTACHMENT]")
+                    });
+                    if has_images {
+                        args.push("--add-dir".to_owned());
+                        args.push(dir.display().to_string());
+                    }
+                }
                 args.extend(self.config.extra_args.iter().cloned());
                 args.push("-p".to_owned());
                 args.push(prompt.to_owned());
@@ -387,8 +682,6 @@ impl ModelAdapter for ByoaCliAdapter {
         Box::pin(async move {
             let exe = self.resolve_executable()?;
             let exe_label = exe.display().to_string();
-            let prompt = format_cli_prompt(request);
-            let args = self.build_args(request, &prompt);
             // Reported to the ledger: what was passed, or that the CLI chose for itself.
             let model_id = self
                 .cli_model(request)
@@ -399,6 +692,15 @@ impl ModelAdapter for ByoaCliAdapter {
                     reason: format!("model id `{model_id}` would be read as a flag"),
                 });
             }
+
+            if self.config.preset == ByoaPreset::Agy
+                && let Ok(resp) = self.generate_agy_stream(&exe, &model_id, request).await
+            {
+                return Ok(resp);
+            }
+
+            let prompt = format_cli_prompt(request);
+            let args = self.build_args(request, &prompt);
 
             let mut cmd = Command::new(&exe);
             cmd.args(&args)
@@ -441,6 +743,184 @@ impl ModelAdapter for ByoaCliAdapter {
     }
 }
 
+impl ByoaCliAdapter {
+    async fn generate_agy_stream(
+        &self,
+        exe: &Path,
+        model_id: &str,
+        request: &ModelRequest,
+    ) -> Result<ModelResponse, ProviderError> {
+        let key = AgyPoolKey {
+            exe: exe.to_path_buf(),
+            model_id: model_id.to_owned(),
+            working_dir: self.config.working_dir.clone(),
+            extra_args: self.config.extra_args.clone(),
+        };
+
+        let session_arc = {
+            let mut guard = agy_stream_pool().lock().await;
+            if let Some(existing) = guard.get(&key) {
+                Arc::clone(existing)
+            } else {
+                let fresh = Arc::new(Mutex::new(spawn_agy_stream_session(&key)?));
+                guard.insert(key.clone(), Arc::clone(&fresh));
+                fresh
+            }
+        };
+
+        let mut session = session_arc.lock().await;
+        let alive = matches!(session.child.try_wait(), Ok(None));
+        let logical = logical_messages(&request.messages);
+        let req_first_hash = hash_first_message(logical);
+
+        let delta_start = if alive
+            && session.turns > 0
+            && session.turns < MAX_STREAM_TURNS
+            && session.last_prefix_fp == request.prefix_fingerprint
+            && session.last_tools_disabled == request.tools_disabled
+            && session.first_msg_hash == req_first_hash
+        {
+            find_delta_start(logical, session.last_sent_hash, session.last_reply_hash)
+        } else {
+            None
+        };
+
+        let last_user_hash = logical
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map_or(0, |m| hash_message_text(&m.text));
+
+        let prompt = if let Some(start_idx) = delta_start {
+            format_cli_delta_prompt_slice(logical, start_idx, request)
+        } else {
+            if !alive || session.turns > 0 {
+                *session = spawn_agy_stream_session(&key)?;
+            }
+            format_cli_prompt(request)
+        };
+
+        let payload = serde_json::json!({
+            "event": "user",
+            "message": { "content": prompt }
+        })
+        .to_string();
+
+        let turn_timeout = Duration::from_secs(self.config.timeout_secs);
+        let timed = timeout(turn_timeout, async {
+            session
+                .stdin
+                .write_all(payload.as_bytes())
+                .await
+                .map_err(|e| ProviderError::CliFailed {
+                    binary: exe.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+            session
+                .stdin
+                .write_all(b"\n")
+                .await
+                .map_err(|e| ProviderError::CliFailed {
+                    binary: exe.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+            session
+                .stdin
+                .flush()
+                .await
+                .map_err(|e| ProviderError::CliFailed {
+                    binary: exe.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let read_n = session.stdout.read_line(&mut line).await.map_err(|e| {
+                    ProviderError::CliFailed {
+                        binary: exe.display().to_string(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                if read_n == 0 {
+                    return Err(ProviderError::Decode(
+                        "agy stream-json reached unexpected EOF".to_owned(),
+                    ));
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                if val.get("event").and_then(Value::as_str) != Some("result") {
+                    continue;
+                }
+                let result_obj = val.get("result").ok_or_else(|| {
+                    ProviderError::Decode("agy stream-json result missing payload".to_owned())
+                })?;
+                if let Some(status) = result_obj.get("status").and_then(Value::as_str)
+                    && !status.eq_ignore_ascii_case("SUCCESS")
+                    && result_obj.get("response").and_then(Value::as_str).is_none()
+                {
+                    return Err(ProviderError::CliFailed {
+                        binary: exe.display().to_string(),
+                        reason: format!("agy stream-json status `{status}`: {result_obj}"),
+                    });
+                }
+                let raw_text = result_obj
+                    .get("response")
+                    .or_else(|| result_obj.get("result"))
+                    .or_else(|| result_obj.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                let cum_usage = parse_cli_usage(result_obj.get("usage"));
+                let delta_usage = subtract_cumulative_usage(cum_usage, session.prev_usage);
+                session.prev_usage = cum_usage;
+                session.turns += 1;
+                let (clean_text, tool_calls) = extract_valence_tool_calls(&raw_text);
+                session
+                    .last_prefix_fp
+                    .clone_from(&request.prefix_fingerprint);
+                session.last_tools_disabled = request.tools_disabled;
+                session.first_msg_hash = req_first_hash;
+                session.last_sent_hash = last_user_hash;
+                session.last_reply_hash = if clean_text.is_empty() {
+                    0
+                } else {
+                    hash_message_text(&clean_text)
+                };
+
+                return Ok(ModelResponse {
+                    text: clean_text,
+                    tool_calls,
+                    usage: delta_usage,
+                    model_id: model_id.to_owned(),
+                });
+            }
+        })
+        .await;
+
+        let io_res = match timed {
+            Ok(res) => res,
+            Err(_) => Err(ProviderError::CliTimeout {
+                binary: exe.display().to_string(),
+                timeout_secs: self.config.timeout_secs,
+            }),
+        };
+
+        if io_res.is_err() {
+            // Drop broken stream session so the next attempt or fallback starts clean.
+            drop(session);
+            agy_stream_pool().lock().await.remove(&key);
+        }
+        io_res
+    }
+}
+
 /// Formats `ModelRequest` into a single prompt bounded safely under Windows `CreateProcess` limits.
 #[must_use]
 pub fn format_cli_prompt(request: &ModelRequest) -> String {
@@ -472,7 +952,28 @@ pub fn format_cli_prompt(request: &ModelRequest) -> String {
         }
     }
 
+    let mut recent_images: Vec<PathBuf> = request
+        .messages
+        .iter()
+        .rev()
+        .flat_map(|m| m.tool_results.iter().rev())
+        .flat_map(|r| r.images.iter().rev())
+        .map(|img| img.path.clone())
+        .take(2)
+        .collect();
+    recent_images.reverse();
+
     let mut tail_sections = Vec::new();
+    if !recent_images.is_empty() {
+        let image_list = recent_images
+            .iter()
+            .map(|p| format!("- {}", p.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        tail_sections.push(format!(
+            "[VISUAL_ATTACHMENT]\nCaptured desktop screenshot PNG file(s):\n{image_list}\nIMPORTANT: Right now, use your built-in read-only file/image reader (`read_file`) to visually inspect the PNG file(s) above BEFORE answering or choosing click coordinates. Describe the actual visual contents on screen (text, open page, UI elements, layout) — never say you only have window metadata."
+        ));
+    }
     if !request.tools_disabled && !request.hydrated_tools.is_empty() {
         let mut tool_lines = Vec::with_capacity(request.hydrated_tools.len());
         for tool in &request.hydrated_tools {
@@ -482,7 +983,7 @@ pub fn format_cli_prompt(request: &ModelRequest) -> String {
             ));
         }
         tail_sections.push(format!(
-            "[VALENCE_TOOLS]\n{}\n\n[VALENCE_TOOL_PROTOCOL]\nYou are executing a turn inside the Valence Orchestrator.\nDo NOT use your host CLI's built-in tools (such as define_subagent, invoke_subagent, shell, or file editors). Only the Valence tools in [VALENCE_TOOLS] mutate the active Cell and Team sidebar.\nTo invoke one or more Valence tools on this turn, output fenced blocks tagged `valence_tool` containing valid JSON:\n```valence_tool\n{{\"name\": \"<tool_name>\", \"arguments\": {{...}}}}\n```\nWait after emitting `valence_tool` blocks without claiming they already ran; Valence will execute them and return `[TOOL_RESULT ...]` on the next turn.\nIf no tool call is needed, reply normally in Markdown with no `valence_tool` block.",
+            "[VALENCE_TOOLS]\n{}\n\n[VALENCE_TOOL_PROTOCOL]\nYou are executing a turn inside the Valence Orchestrator.\nDo NOT use your host CLI's built-in editing, shell, or subagent tools (`define_subagent`, `invoke_subagent`, shell, file writes). (Exception: DO use `read_file` to inspect any PNG listed in `[VISUAL_ATTACHMENT]`.)\nBe concise: skip lengthy deliberation; act directly with one `valence_tool` block or answer in 1-2 natural sentences.\nTo invoke one or more Valence tools on this turn, start each fenced block on its own new line tagged `valence_tool` containing valid JSON:\n```valence_tool\n{{\"name\": \"<tool_name>\", \"arguments\": {{...}}}}\n```\nWait after emitting `valence_tool` blocks without claiming they already ran; Valence will execute them and return `[TOOL_RESULT ...]` on the next turn.\nIf no tool call is needed, reply normally in Markdown with no `valence_tool` block.",
             tool_lines.join("\n")
         ));
     }
@@ -593,9 +1094,32 @@ pub fn parse_byoa_output(
     })
 }
 
-fn is_tool_fence_open(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed == "```valence_tool" || trimmed == "```valence-tool"
+fn find_tool_fence_open(slice: &str) -> Option<(usize, usize)> {
+    let mut search_pos = 0;
+    while let Some(rel) = slice[search_pos..].find("```") {
+        let fence_start = search_pos + rel;
+        let mut idx = fence_start + 3;
+        while let Some(ch) = slice.as_bytes().get(idx)
+            && (*ch == b' ' || *ch == b'\t')
+        {
+            idx += 1;
+        }
+        if let Some(tag) = slice.get(idx..idx + 12)
+            && (tag.eq_ignore_ascii_case("valence_tool")
+                || tag.eq_ignore_ascii_case("valence-tool"))
+        {
+            let body_start = idx + 12;
+            let valid_delim = match slice.as_bytes().get(body_start) {
+                None => true,
+                Some(b) => matches!(*b, b'\n' | b'\r' | b' ' | b'\t' | b'{' | b'['),
+            };
+            if valid_delim {
+                return Some((fence_start, body_start));
+            }
+        }
+        search_pos = fence_start + 3;
+    }
+    None
 }
 
 fn push_parsed_tool_value(val: Value, out: &mut Vec<ToolCall>) -> bool {
@@ -636,44 +1160,46 @@ fn push_parsed_tool_value(val: Value, out: &mut Vec<ToolCall>) -> bool {
 /// Extracts ```` ```valence_tool ```` fenced JSON calls from model text and returns `(remaining_text, tool_calls)`.
 #[must_use]
 pub fn extract_valence_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
-    let mut kept_lines = Vec::new();
+    let mut kept = String::with_capacity(text.len());
     let mut calls = Vec::new();
-    let lines: Vec<&str> = text.lines().collect();
-    let mut i = 0;
+    let mut cursor = 0;
 
-    while i < lines.len() {
-        if is_tool_fence_open(lines[i]) {
-            let start = i;
-            i += 1;
-            let mut body_lines = Vec::new();
-            let mut closed = false;
-            while i < lines.len() {
-                if lines[i].trim() == "```" {
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                body_lines.push(lines[i]);
-                i += 1;
-            }
-            let block_body = body_lines.join("\n");
-            if closed
-                && let Ok(parsed) = serde_json::from_str::<Value>(block_body.trim())
+    while let Some((rel_open, rel_body)) = find_tool_fence_open(&text[cursor..]) {
+        let abs_open = cursor + rel_open;
+        let abs_body = cursor + rel_body;
+        let mut search_close = abs_body;
+        let mut matched_end = None;
+
+        while let Some(rel_close) = text[search_close..].find("```") {
+            let abs_close = search_close + rel_close;
+            let body = text[abs_body..abs_close].trim();
+            if let Ok(parsed) = serde_json::from_str::<Value>(body)
                 && push_parsed_tool_value(parsed, &mut calls)
             {
-                continue;
+                matched_end = Some(abs_close + 3);
+                break;
             }
-            for &raw_line in &lines[start..i] {
-                kept_lines.push(raw_line);
+            search_close = abs_close + 3;
+        }
+
+        if let Some(after_close) = matched_end {
+            kept.push_str(&text[cursor..abs_open]);
+            cursor = after_close;
+            if kept.is_empty() || kept.ends_with('\n') {
+                if text[cursor..].starts_with("\r\n") {
+                    cursor += 2;
+                } else if text[cursor..].starts_with('\n') {
+                    cursor += 1;
+                }
             }
         } else {
-            kept_lines.push(lines[i]);
-            i += 1;
+            kept.push_str(&text[cursor..abs_body]);
+            cursor = abs_body;
         }
     }
 
-    let cleaned = kept_lines.join("\n").trim().to_owned();
-    (cleaned, calls)
+    kept.push_str(&text[cursor..]);
+    (kept.trim().to_owned(), calls)
 }
 
 fn extract_json_payload(raw: &str) -> Option<Value> {
@@ -852,6 +1378,35 @@ mod tests {
         assert!(formatted.contains("- agents: Create agents"));
         assert!(formatted.contains("[VALENCE_TOOL_PROTOCOL]"));
 
+        // Verify [VISUAL_ATTACHMENT] and --add-dir when a screenshot image is attached
+        let mut vis_req = req.clone();
+        vis_req.messages.push(Message {
+            role: Role::Tool,
+            text: String::new(),
+            tool_calls: Vec::new(),
+            tool_results: vec![crate::types::ToolResult {
+                call_id: "byoa_call_1".to_owned(),
+                name: "computer".to_owned(),
+                ok: true,
+                output: "Snapshot captured".to_owned(),
+                images: vec![crate::types::ImageAttachment {
+                    path: PathBuf::from("C:/temp/shot.png"),
+                    mime_type: "image/png".to_owned(),
+                }],
+            }],
+        });
+        let vis_prompt = format_cli_prompt(&vis_req);
+        assert!(vis_prompt.contains("[VISUAL_ATTACHMENT]"));
+        assert!(vis_prompt.contains("shot.png"));
+
+        let adapter = ByoaCliAdapter::new(ByoaConfig {
+            preset: ByoaPreset::Agy,
+            working_dir: Some(PathBuf::from("C:/temp/cell")),
+            ..ByoaConfig::default()
+        });
+        let args = adapter.build_args(&vis_req, &vis_prompt);
+        assert!(args.windows(2).any(|w| w == ["--add-dir", "C:/temp/cell"]));
+
         let stdout = serde_json::json!({
             "status": "SUCCESS",
             "response": "Creating advisor.\n```valence_tool\n{\"name\":\"agents\",\"arguments\":{\"action\":\"create\",\"name\":\"Security Reviewer\",\"kind\":\"advisor\"}}\n```",
@@ -864,6 +1419,55 @@ mod tests {
         assert_eq!(parsed.tool_calls[0].name, "agents");
         assert_eq!(parsed.tool_calls[0].arguments["name"], "Security Reviewer");
         assert_eq!(parsed.tool_calls[0].arguments["kind"], "advisor");
+    }
+
+    #[test]
+    fn extracts_inline_and_multiline_valence_tool_fences() {
+        let move_msg = "Sure thing—moving the mouse to the center of your screen now.```valence_tool\n{\"name\": \"computer\", \"arguments\": {\"action\": \"move\", \"x\": 960, \"y\": 510}}\n```";
+        let (clean, calls) = extract_valence_tool_calls(move_msg);
+        assert_eq!(
+            clean,
+            "Sure thing—moving the mouse to the center of your screen now."
+        );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "computer");
+        assert_eq!(calls[0].arguments["action"], "move");
+        assert_eq!(calls[0].arguments["x"], 960);
+        assert_eq!(calls[0].arguments["y"], 510);
+
+        let shot_msg = "Let me take a quick look at your screen to check what's up.```valence_tool\n{\"name\": \"computer\", \"arguments\": {\"action\": \"screenshot\", \"done\": false}}\n```";
+        let (clean, calls) = extract_valence_tool_calls(shot_msg);
+        assert_eq!(
+            clean,
+            "Let me take a quick look at your screen to check what's up."
+        );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "computer");
+        assert_eq!(calls[0].arguments["action"], "screenshot");
+        assert_eq!(calls[0].arguments["done"], false);
+
+        let one_line = "Checking.```valence_tool {\"name\":\"computer\",\"arguments\":{\"action\":\"move\",\"dx\":100}}```";
+        let (clean, calls) = extract_valence_tool_calls(one_line);
+        assert_eq!(clean, "Checking.");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments["dx"], 100);
+
+        let mixed = "First.```VALENCE_TOOL\n{\"name\":\"computer\",\"arguments\":{\"action\":\"move\",\"dx\":10}}\n```\nSecond.\n```valence-tool\n{\"name\":\"computer\",\"arguments\":{\"action\":\"screenshot\"}}\n```\nDone.";
+        let (clean, calls) = extract_valence_tool_calls(mixed);
+        assert_eq!(clean, "First.\nSecond.\nDone.");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].arguments["dx"], 10);
+        assert_eq!(calls[1].arguments["action"], "screenshot");
+
+        let unclosed = "Broken.```valence_tool\n{\"name\":\"computer\"}\n";
+        let (clean, calls) = extract_valence_tool_calls(unclosed);
+        assert!(calls.is_empty());
+        assert_eq!(clean, unclosed.trim());
+
+        let unknown_tag = "Ignore ```valence_tools\n{\"name\":\"computer\"}\n```";
+        let (clean, calls) = extract_valence_tool_calls(unknown_tag);
+        assert!(calls.is_empty());
+        assert_eq!(clean, unknown_tag);
     }
 
     #[tokio::test]
@@ -887,5 +1491,153 @@ mod tests {
         };
         let resp = adapter.generate(&req).await.unwrap();
         assert!(resp.text.contains("cargo"));
+    }
+
+    #[test]
+    fn delta_prompt_and_cumulative_usage_subtraction_work_across_turns() {
+        let mut req = ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "Long static system rules".to_owned(),
+            prefix_fingerprint: "fp-1".to_owned(),
+            messages: vec![
+                Message::text(Role::User, "Open Google"),
+                Message::text(Role::Model, "Opening Google now."),
+                Message::text(Role::User, "Now check the weather"),
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice::default(),
+        };
+        let delta = format_cli_delta_prompt(&req, 2);
+        assert!(delta.contains("Now check the weather"));
+        assert!(!delta.contains("Open Google"));
+        assert!(!delta.contains("Long static system rules"));
+
+        // Ensure first-message hash ignores volatile `[DESKTOP_MODE:` and `[VOICE_LANG:` suffixes appended on Turn 1.
+        let mut req_turn1 = req.clone();
+        req_turn1.messages[0].text =
+            "Open Google\n\n[DESKTOP_MODE: control]\n[LIVE_DESKTOP]\nDisplay: ...\n\n[VOICE_LANG: de-DE] Reply naturally in language `de-DE`."
+                .to_owned();
+        assert_eq!(
+            hash_first_message(&req_turn1.messages),
+            hash_first_message(&req.messages)
+        );
+        let mut req_lang_only = req.clone();
+        req_lang_only.messages[0].text =
+            "Open Google\n\n[VOICE_LANG: ar-SA] Reply naturally in language `ar-SA`.".to_owned();
+        assert_eq!(
+            hash_first_message(&req_lang_only.messages),
+            hash_first_message(&req.messages)
+        );
+
+        // Team room turns wrap Turn 1 in `[Agent Role: ...]\n\nShared room request: ...` and
+        // prefix assistant replies with `[Coordinator]\n` on Turn 2; hashes must still align.
+        let room_turn1 = vec![Message::text(
+            Role::User,
+            "[Agent Role: Coordinator (Plans work)]\nBe warm.\nYour earlier replies in this room are marked [Coordinator].\n\nShared room request: Open Google\n\n[DESKTOP_MODE: control]\n[LIVE_DESKTOP]\nDisplay: ...",
+        )];
+        let room_turn2 = vec![
+            Message::text(Role::User, "Open Google"),
+            Message::text(Role::Model, "[Coordinator]\nOpening Google now."),
+            Message::text(Role::User, "Now scroll down"),
+        ];
+        assert_eq!(
+            hash_first_message(&room_turn1),
+            hash_first_message(&room_turn2)
+        );
+        let reply_hash = hash_message_text("Opening Google now.");
+        let sent_hash = hash_message_text(&room_turn1[0].text);
+        assert_eq!(
+            find_delta_start(&room_turn2, sent_hash, reply_hash),
+            Some(2)
+        );
+        req.messages.push(Message {
+            role: Role::Tool,
+            text: String::new(),
+            tool_calls: Vec::new(),
+            tool_results: vec![crate::types::ToolResult {
+                call_id: "c1".to_owned(),
+                name: "computer".to_owned(),
+                ok: true,
+                output: "Captured screen".to_owned(),
+                images: vec![crate::types::ImageAttachment {
+                    path: PathBuf::from("C:/shot.png"),
+                    mime_type: "image/png".to_owned(),
+                }],
+            }],
+        });
+        let img_delta = format_cli_delta_prompt(&req, 3);
+        assert!(img_delta.contains("[VISUAL_ATTACHMENT]"));
+        assert!(img_delta.contains("shot.png"));
+
+        let turn1 = TokenUsage {
+            input_tokens: 15_990,
+            cached_input_tokens: 0,
+            output_tokens: 14,
+            thinking_tokens: 12,
+        };
+        let turn2_cum = TokenUsage {
+            input_tokens: 18_278,
+            cached_input_tokens: 13_793,
+            output_tokens: 28,
+            thinking_tokens: 24,
+        };
+        let diff = subtract_cumulative_usage(turn2_cum, turn1);
+        assert_eq!(diff.input_tokens, 2_288);
+        assert_eq!(diff.cached_input_tokens, 13_793);
+        assert_eq!(diff.output_tokens, 14);
+        assert_eq!(diff.thinking_tokens, 12);
+
+        // Verify `find_delta_start` continues cleanly even after multi-turn tool calls shrink replay history
+        // (`screenshot` -> `click` -> next chat turn `"maxim"`).
+        let completed_reply = "Clicking on the third video for you.";
+        let replayed = vec![
+            Message::text(
+                Role::User,
+                "On the third video from the top.\n\n[DESKTOP_MODE: control]",
+            ),
+            Message::text(Role::Model, completed_reply),
+            Message::text(Role::User, "maxim\n\n[DESKTOP_MODE: control]"),
+        ];
+        let delta_idx = find_delta_start(&replayed, 0, hash_message_text(completed_reply));
+        assert_eq!(delta_idx, Some(2));
+        let continued_prompt = format_cli_delta_prompt(
+            &{
+                let mut r = req.clone();
+                r.messages = replayed;
+                r
+            },
+            2,
+        );
+        assert!(continued_prompt.contains("maxim"));
+        assert!(!continued_prompt.contains("On the third video"));
+
+        // Verify `[RUNTIME_TAIL ...]` is stripped so multi-turn stream continuation hits Turn 2+.
+        let tail = Message::text(
+            Role::User,
+            "[RUNTIME_TAIL tier=hydrogen budget_remaining_usd=0.9900 timestamp=2026-12-18T14:26:00Z]",
+        );
+        let turn1_msgs = vec![Message::text(Role::User, "Open Google"), tail.clone()];
+        let logical_t1 = logical_messages(&turn1_msgs);
+        assert_eq!(logical_t1.len(), 1);
+        let expected_next_idx = logical_t1.len() + 1;
+        assert_eq!(expected_next_idx, 2);
+
+        let mut req_t2 = req.clone();
+        req_t2.messages = vec![
+            Message::text(Role::User, "Open Google"),
+            Message::text(Role::Model, "Opening Google now."),
+            Message::text(Role::User, "Move cursor right"),
+            tail,
+        ];
+        let logical_t2 = logical_messages(&req_t2.messages);
+        assert_eq!(logical_t2.len(), 3);
+        assert!(logical_t2.len() > expected_next_idx);
+        assert_eq!(logical_t2[expected_next_idx - 1].role, Role::Model);
+        let delta_t2 = format_cli_delta_prompt(&req_t2, expected_next_idx);
+        assert!(delta_t2.contains("Move cursor right"));
+        assert!(!delta_t2.contains("Open Google"));
+        assert!(!delta_t2.contains("[RUNTIME_TAIL"));
     }
 }

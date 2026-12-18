@@ -67,8 +67,8 @@ The immutable, canonically ordered leading region of every prompt—composed of 
 ### `Reserved Final Answer`
 A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
 
-### `Screen Agent`
-An external agent that sees the screen and clicks and types in other programs. Valence uses Freefall for it, through the MCP Bridge (`freefall mcp`). It works outside the Cell, so the Sentinel only decides who may call it: co-workers all of its tools, read-only agents the ones that look and report. It is off until the operator switches it on.
+### `Desktop Computer Use`
+Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Valence with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns and an instant double-Esc disarm switch.
 
 ### `Sentinel Policy`
 The deny-by-default host authority governing a Cell. It mediates every filesystem, process, network, and credential boundary before execution and scrubs sensitive material from every returning observation.

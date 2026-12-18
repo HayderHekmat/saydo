@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>Valence</title>
+  <rect width="64" height="64" rx="14" fill="#0F172A" />
+  <path d="M10 13H21L30 37V49L25 54L10 13Z" fill="#818CF8" />
+  <path d="M54 13H43L34 37V49L39 54L54 13Z" fill="#818CF8" />
+  <circle cx="32" cy="20" r="5.5" fill="#22D3EE" />
+</svg>

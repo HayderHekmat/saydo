@@ -4,7 +4,10 @@
 //! Unified action-dispatch tool suite (`fs`, `shell`, `memory`, `skill`, optional `mcp`)
 //! with Two-Stage Tool Retrieval and mandatory `Sentinel` enforcement.
 
+pub mod computer_tool;
+pub mod cursor_overlay;
 pub mod error;
+pub mod fast_command;
 pub mod fs_tool;
 pub mod mcp_tool;
 pub mod memory_tool;
@@ -13,11 +16,19 @@ pub mod shell_tool;
 pub mod skill_tool;
 pub mod templates;
 
+pub use computer_tool::{ComputerTool, DesktopSnapshotMeta};
+pub use cursor_overlay::{
+    CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,
+};
 pub use error::ToolError;
+pub use fast_command::{
+    FastDesktopAction, map_decision_intent, match_fast_command, needs_speculative_screenshot,
+    needs_window_context,
+};
 pub use fs_tool::FsTool;
 pub use mcp_tool::{
-    CODE_GRAPH_SERVER, McpServerConfig, McpTool, SCREEN_AGENT_SERVER, close_mcp_sessions,
-    codebase_memory_preset, freefall_preset, index_code_graph,
+    CODE_GRAPH_SERVER, McpServerConfig, McpTool, close_mcp_sessions, codebase_memory_preset,
+    index_code_graph,
 };
 pub use memory_tool::{DreamReport, EpisodeRecord, MemoryTool};
 pub use registry::{Tool, ToolFuture, ToolOutput, ToolRegistry};

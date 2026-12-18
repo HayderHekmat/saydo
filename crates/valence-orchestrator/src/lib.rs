@@ -10,8 +10,8 @@ pub mod heartbeat;
 pub mod router;
 
 pub use engine::{
-    ADVISOR_TOOL, AdvisorMode, ForkReport, Orchestrator, OrchestratorConfig, ReviewOutcome,
-    STOPPED_ANSWER, StopSignal, TaskOutcome, TaskStatus,
+    ADVISOR_TOOL, AdvisorMode, ForkReport, LiveProgressEvent, Orchestrator, OrchestratorConfig,
+    ProgressSink, ReviewOutcome, STOPPED_ANSWER, StopSignal, TaskOutcome, TaskStatus,
 };
 pub use error::OrchestratorError;
 pub use heartbeat::{
