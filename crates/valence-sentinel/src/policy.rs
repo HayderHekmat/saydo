@@ -392,7 +392,8 @@ fn lexical_normalize(path: &Path) -> Result<PathBuf, SentinelError> {
     Ok(out)
 }
 
-/// Server and share of a Windows network path, or the device of a `\\.\` path.
+/// What a Windows path that is not on an ordinary drive points at: the server and share of
+/// a network path, or the name behind `\\.\` or `\\?\` (a device, or a route to one).
 fn remote_root(path: &Path) -> Option<(OsString, OsString)> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
@@ -401,8 +402,10 @@ fn remote_root(path: &Path) -> Option<(OsString, OsString)> {
         Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
             Some((server.to_ascii_lowercase(), share.to_ascii_lowercase()))
         }
-        Prefix::DeviceNS(device) => Some((OsString::new(), device.to_ascii_lowercase())),
-        _ => None,
+        Prefix::DeviceNS(name) | Prefix::Verbatim(name) => {
+            Some((OsString::new(), name.to_ascii_lowercase()))
+        }
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => None,
     }
 }
 
@@ -512,6 +515,7 @@ mod tests {
             "//valence-test.invalid/share/x",
             r"\\?\UNC\valence-test.invalid\share\x",
             r"\\.\pipe\valence-test",
+            r"\\?\GLOBALROOT\Device\Mup\valence-test.invalid\share\x",
         ] {
             for refused in [policy.authorize_read(path), policy.authorize_write(path)] {
                 let reason = refused.unwrap_err().to_string();
