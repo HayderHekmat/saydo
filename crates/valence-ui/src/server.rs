@@ -20,7 +20,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 use uuid::Uuid;
-use valence_core::{ElementTier, EventKind, EventLedger, LedgerEntry, PriorTurn, TaskSpec};
+use valence_core::{
+    ElementTier, EventKind, EventLedger, LedgerEntry, ModelChoice, PriorTurn, TaskSpec,
+};
 use valence_gemini::{
     ByoaPreset, DetectedCli, GeminiApiMode, ModelAdapter, detect_available_clis, resolve_binary,
 };
@@ -30,9 +32,9 @@ use valence_orchestrator::{
     TaskStatus, build_antigravity_sidecar,
 };
 use valence_tools::{
-    CODE_GRAPH_SERVER, DreamReport, EpisodeRecord, McpServerConfig, MemoryTool, SKILL_TEMPLATES,
-    SkillCapsule, SkillTool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
-    skill_template,
+    CODE_GRAPH_SERVER, DreamReport, EpisodeRecord, McpServerConfig, MemoryTool,
+    SCREEN_AGENT_SERVER, SKILL_TEMPLATES, SkillCapsule, SkillTool, close_mcp_sessions,
+    codebase_memory_preset, freefall_preset, index_code_graph, skill_template,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -371,6 +373,10 @@ struct StateResponse {
     code_graph_enabled: bool,
     /// How indexing this Cell went ("" when it was not started from this server).
     code_graph_status: String,
+    /// The `freefall` command was found on this machine.
+    screen_agent_available: bool,
+    /// The Freefall screen agent is enabled for this Cell.
+    screen_agent_enabled: bool,
     /// Characters of tool output kept out of prompts, summed over the ledger.
     saved_prompt_chars: u64,
     /// Advisor consults recorded in the ledger.
@@ -464,6 +470,11 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
             .mcp_servers
             .iter()
             .any(|s| s.name == CODE_GRAPH_SERVER),
+        screen_agent_available: freefall_preset().is_some(),
+        screen_agent_enabled: config
+            .mcp_servers
+            .iter()
+            .any(|s| s.name == SCREEN_AGENT_SERVER),
         config,
         secrets,
         agents,
@@ -518,6 +529,8 @@ struct UpdateConfigReq {
     byoa_binary: Option<String>,
     /// Turns the code-graph MCP preset on or off; omitted keeps the current state.
     code_graph: Option<bool>,
+    /// Turns the Freefall screen-agent MCP preset on or off; omitted keeps the current state.
+    screen_agent: Option<bool>,
 }
 
 async fn post_config(
@@ -572,6 +585,20 @@ async fn post_config(
                 index_with = Some(preset.clone());
             }
             config.mcp_servers.push(preset);
+        }
+    }
+    if let Some(enable) = req.screen_agent {
+        let is_freefall = |s: &McpServerConfig| s.name == SCREEN_AGENT_SERVER;
+        if !enable {
+            config.mcp_servers.retain(|s| !is_freefall(s));
+        } else if !config.mcp_servers.iter().any(is_freefall) {
+            // An entry that is already there stays as it is: it may be hand-written, and the
+            // form sends `true` on every save while the switch is on.
+            config.mcp_servers.push(freefall_preset().ok_or_else(|| {
+                UiError::BadRequest(
+                    "Freefall was not found on this machine; install it first".to_owned(),
+                )
+            })?);
         }
     }
     save_cell_config(&cell, &config)?;
@@ -680,6 +707,9 @@ struct UpsertAgentReq {
     icon: String,
     #[serde(default)]
     parent_id: Option<String>,
+    /// `provider`, `model` and `effort`; each one absent or null means automatic.
+    #[serde(flatten)]
+    choice: ModelChoice,
 }
 
 async fn post_agent(
@@ -722,6 +752,8 @@ async fn post_agent(
         None => None,
     };
 
+    let choice = req.choice.validated().map_err(UiError::BadRequest)?;
+
     let cell = state.active_cell().await;
     let teams = load_teams(&cell)?;
     if teams.iter().any(|t| t.id == id) {
@@ -745,6 +777,7 @@ async fn post_agent(
         icon,
         parent_id,
         created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
+        choice,
     };
     // An edit keeps the agent's place in the list.
     match agents.iter_mut().find(|a| a.id == id) {
@@ -1160,6 +1193,7 @@ async fn run_agent_turn<A: ModelAdapter + 'static>(
     let review = match orch
         .review_answer(
             &reviewer.id,
+            &reviewer.choice,
             &reviewer.system_focus,
             &task.prompt,
             &turn.outcome.answer,
@@ -1242,6 +1276,7 @@ fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bo
 
     let mut task = TaskSpec::new(format!("chat-{}-{}", agent.id, Uuid::new_v4()), prompt);
     task.initial_tier = agent.default_tier;
+    task.choice.clone_from(&agent.choice);
     task.prior_turns = prior;
     task
 }
@@ -1392,6 +1427,7 @@ fn room_tasks(
                 ),
             );
             spec.initial_tier = agent.default_tier;
+            spec.choice.clone_from(&agent.choice);
             spec.prior_turns.clone_from(&prior);
             spec
         })
@@ -1482,6 +1518,7 @@ async fn send_to_team(
                 let reviewed = orch
                     .review_answer(
                         &reviewer.id,
+                        &reviewer.choice,
                         &reviewer.system_focus,
                         text,
                         &answers.join("\n\n"),
@@ -2349,6 +2386,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_pins_its_own_backend_model_and_effort() {
+        use valence_core::{Provider, ThinkingLevel};
+        use valence_gemini::{Message, ModelRequest, ProviderError, Role};
+
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let state = AppState::initialize(dir.path()).unwrap();
+        // No key, and a Cell CLI that is installed nowhere.
+        let mut config = load_cell_config(dir.path()).unwrap();
+        config.byoa_binary = Some("valence-test-no-such-cli".to_owned());
+        save_cell_config(dir.path(), &config).unwrap();
+        let resolve = || {
+            state.resolve_adapter(
+                dir.path(),
+                ExecutionBackend::Auto,
+                None,
+                GeminiApiMode::Interactions,
+            )
+        };
+        assert!(matches!(
+            resolve().await,
+            Err(UiError::Provider(ProviderError::MissingApiKey))
+        ));
+
+        let upsert = |pins: serde_json::Value| {
+            let mut body = json!({
+                "id": "researcher", "name": "Researcher", "role": "Finds", "system_focus": "Look"
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(pins.as_object().unwrap().clone());
+            client.post(format!("{base}/api/agents")).json(&body).send()
+        };
+        let refused = upsert(json!({ "model": "--dangerously-skip-permissions" }));
+        assert_eq!(refused.await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+        let pins = json!({ "provider": "custom", "model": " opus ", "effort": "high" });
+        let agents: serde_json::Value = upsert(pins).await.unwrap().json().await.unwrap();
+        let saved = agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "researcher")
+            .unwrap();
+        assert_eq!(saved["provider"], "custom");
+        assert_eq!(saved["model"], "opus");
+        assert_eq!(saved["effort"], "high");
+
+        // The pin reaches the chat task and the team-room task.
+        let agents = load_agents(dir.path()).unwrap();
+        let researcher = agents.iter().find(|a| a.id == "researcher").unwrap();
+        assert_eq!(researcher.choice.provider, Some(Provider::Custom));
+        assert_eq!(researcher.choice.effort, Some(ThinkingLevel::High));
+        let chat = chat_task(researcher, &[], "hi", false);
+        assert_eq!(chat.choice, researcher.choice);
+        let room = room_tasks("crew", std::slice::from_ref(researcher), &[], "hi", false);
+        assert_eq!(room[0].choice, researcher.choice);
+
+        // One agent with its own backend is enough to start. Its requests go to that backend
+        // (here a CLI that cannot be found), everyone else's still need a key.
+        let adapter = resolve().await.unwrap();
+        let request = |choice: &ModelChoice| ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: String::new(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "hi")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: choice.clone(),
+        };
+        let pinned = adapter.generate(&request(&researcher.choice)).await;
+        assert!(
+            matches!(&pinned, Err(ProviderError::CliFailed { binary, .. }) if binary == "valence-test-no-such-cli"),
+            "{pinned:?}"
+        );
+        let unpinned = adapter.generate(&request(&ModelChoice::default())).await;
+        assert!(matches!(unpinned, Err(ProviderError::MissingApiKey)));
+    }
+
+    #[tokio::test]
     async fn plan_then_approve_with_review_and_agent_and_template_management() {
         let (base, dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -2463,6 +2581,36 @@ mod tests {
         .await;
         assert_eq!(state["config"]["advisor"], "off");
         assert_eq!(state["code_graph_enabled"], false);
+        // The screen agent is off until the operator switches it on, and it cannot be switched
+        // on without Freefall installed. Switching it off is always possible.
+        assert_eq!(state["screen_agent_enabled"], false);
+        let screen = |on: bool| {
+            let body =
+                json!({ "default_budget_usd": 2.0, "exec_allowlist": [], "screen_agent": on });
+            client.post(format!("{base}/api/config")).json(&body).send()
+        };
+        if state["screen_agent_available"] == false {
+            assert_eq!(
+                screen(true).await.unwrap().status(),
+                reqwest::StatusCode::BAD_REQUEST
+            );
+        }
+        // A hand-written entry survives a save with the switch on, whether or not Freefall is
+        // found, and the switch removes it.
+        let mut config = load_cell_config(dir.path()).unwrap();
+        let by_hand = McpServerConfig {
+            name: SCREEN_AGENT_SERVER.to_owned(),
+            command: "my-freefall".to_owned(),
+            ..McpServerConfig::default()
+        };
+        config.mcp_servers.push(by_hand.clone());
+        save_cell_config(dir.path(), &config).unwrap();
+        let kept: serde_json::Value = screen(true).await.unwrap().json().await.unwrap();
+        assert_eq!(kept["screen_agent_enabled"], true);
+        assert_eq!(load_cell_config(dir.path()).unwrap().mcp_servers, [by_hand]);
+        let off: serde_json::Value = screen(false).await.unwrap().json().await.unwrap();
+        assert_eq!(off["screen_agent_enabled"], false);
+        assert!(load_cell_config(dir.path()).unwrap().mcp_servers.is_empty());
         // Indexing is refused, and starts nothing, while the code graph is off.
         let index = client
             .post(format!("{base}/api/codegraph/index"))

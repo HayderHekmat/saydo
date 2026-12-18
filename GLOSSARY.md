@@ -49,6 +49,9 @@ A zero-idle waking schedule that evaluates due periodic tasks against current ti
 ### `MCP Bridge`
 The `mcp` tool. It reaches a configured Model Context Protocol server, a local program over stdio or an endpoint over Streamable HTTP, and lets an agent list and call that server's tools. A local server stays running between calls. Each server needs its own Capability Grant; an HTTP server also needs a grant for its host.
 
+### `Model Choice`
+An agent's own provider, model id and effort (`ModelChoice`). Each one is optional; what is not set follows the chat's engine and the Element Tier. The choice travels on every request and never enters the Prefix Frame, so agents with different choices still share one Prefix Fingerprint. A pinned model stays in place when the tier escalates.
+
 ### `Peer Review`
 One review of a finished answer by a second agent, which replies APPROVE or REVISE with notes. A REVISE verdict gives the first agent exactly one revision.
 
@@ -63,6 +66,9 @@ The immutable, canonically ordered leading region of every prompt—composed of 
 
 ### `Reserved Final Answer`
 A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
+
+### `Screen Agent`
+An external agent that sees the screen and clicks and types in other programs. Valence uses Freefall for it, through the MCP Bridge (`freefall mcp`). It works outside the Cell, so the Sentinel only decides who may call it: co-workers all of its tools, read-only agents the ones that look and report. It is off until the operator switches it on.
 
 ### `Sentinel Policy`
 The deny-by-default host authority governing a Cell. It mediates every filesystem, process, network, and credential boundary before execution and scrubs sensitive material from every returning observation.

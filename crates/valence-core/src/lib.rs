@@ -9,6 +9,9 @@ pub mod error;
 pub mod ledger;
 
 pub use budget::{BudgetBreaker, BudgetLimit, BudgetSnapshot};
-pub use domain::{CostRates, ElementTier, GoalLineage, PriorTurn, TaskSpec, TokenUsage};
+pub use domain::{
+    CostRates, ElementTier, GoalLineage, ModelChoice, PriorTurn, Provider, TaskSpec, ThinkingLevel,
+    TokenUsage,
+};
 pub use error::CoreError;
 pub use ledger::{EventKind, EventLedger, LedgerEntry};

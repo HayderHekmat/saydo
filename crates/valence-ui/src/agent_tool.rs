@@ -4,7 +4,7 @@ use crate::state::{
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use valence_core::ElementTier;
+use valence_core::{ElementTier, ModelChoice};
 use valence_gemini::{ToolDescriptor, ToolSchema};
 use valence_sentinel::Sentinel;
 use valence_tools::{Tool, ToolError, ToolFuture, ToolOutput};
@@ -54,6 +54,48 @@ impl AgentsTool {
                 "invalid default_tier `{other}`; expected hydrogen, carbon, or neon"
             ))),
         }
+    }
+
+    /// Applies `model` and `effort` from tool arguments (`auto` or empty clears the pin).
+    /// The provider is the operator's choice: it decides which local program runs, so an agent
+    /// asking for one is refused instead of silently ignored.
+    fn apply_choice(args: &Value, choice: &mut ModelChoice) -> Result<(), ToolError> {
+        if args.get("provider").is_some_and(|p| !p.is_null()) {
+            return Err(Self::tool_err(
+                "`provider` can only be set by the operator in the Valence UI",
+            ));
+        }
+        // `auto` or an empty string clears a pin.
+        let pin = |key: &str| {
+            let raw = args.get(key).and_then(Value::as_str)?.trim();
+            Some(if raw.eq_ignore_ascii_case("auto") {
+                ""
+            } else {
+                raw
+            })
+        };
+        if let Some(raw) = pin("model") {
+            choice.model = ModelChoice {
+                model: Some(raw.to_owned()),
+                ..ModelChoice::default()
+            }
+            .validated()
+            .map_err(Self::tool_err)?
+            .model;
+        }
+        if let Some(raw) = pin("effort") {
+            choice.effort = if raw.is_empty() {
+                None
+            } else {
+                let level = serde_json::from_value(json!(raw.to_ascii_lowercase()));
+                Some(level.map_err(|_| {
+                    Self::tool_err(format!(
+                        "invalid effort `{raw}`; expected auto, low, medium, high, or extra"
+                    ))
+                })?)
+            };
+        }
+        Ok(())
     }
 
     fn parse_kind(raw: &str) -> Result<AgentKind, ToolError> {
@@ -112,14 +154,17 @@ impl AgentsTool {
                 Some(parent) => format!("sub-agent of `{parent}`"),
                 None => "top-level".to_owned(),
             };
+            // Only what is pinned is listed; an unpinned field follows the tier.
+            let pins = serde_json::to_string(&a.choice).unwrap_or_default();
             lines.push(format!(
-                "- {} (id={}, {}, {}, tier={}, budget=${:.2}): {}",
+                "- {} (id={}, {}, {}, tier={}, budget=${:.2}, pinned={}): {}",
                 a.name,
                 a.id,
                 Self::kind_str(a.kind),
                 scope,
                 Self::tier_str(a.default_tier),
                 a.budget_usd,
+                pins,
                 a.role
             ));
         }
@@ -177,6 +222,8 @@ impl AgentsTool {
             .and_then(Value::as_f64)
             .unwrap_or(0.75)
             .clamp(0.05, 5.0);
+        let mut choice = ModelChoice::default();
+        Self::apply_choice(args, &mut choice)?;
         let icon = match args.get("icon").and_then(Value::as_str) {
             Some(raw) if !raw.trim().is_empty() => {
                 sanitize_identifier(raw).map_err(Self::map_ui_err)?
@@ -245,6 +292,7 @@ impl AgentsTool {
             icon,
             parent_id: parent_id.clone(),
             created_by,
+            choice,
         };
         agents.push(profile.clone());
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
@@ -326,6 +374,7 @@ impl AgentsTool {
         if let Some(budget) = args.get("budget_usd").and_then(Value::as_f64) {
             slot.budget_usd = budget.clamp(0.05, 5.0);
         }
+        Self::apply_choice(args, &mut slot.choice)?;
         if let Some(icon) = args
             .get("icon")
             .and_then(Value::as_str)
@@ -449,6 +498,8 @@ impl Tool for AgentsTool {
                     "system_focus": { "type": "string", "description": "Detailed agent instructions" },
                     "kind": { "type": "string", "enum": ["coworker", "advisor"] },
                     "default_tier": { "type": "string", "enum": ["auto", "hydrogen", "carbon", "neon"] },
+                    "model": { "type": "string", "description": "Exact model id to pin, or `auto` to follow the tier. A pinned model is not swapped on escalation." },
+                    "effort": { "type": "string", "enum": ["auto", "low", "medium", "high", "extra"], "description": "Fixed reasoning effort, or `auto` to follow the tier." },
                     "budget_usd": { "type": "number", "minimum": 0.05, "maximum": 5.0 },
                     "icon": { "type": "string" },
                     "as_subagent": { "type": "boolean", "description": "When true, links the new agent as a sub-agent under the current agent unless parent_id is given." },
@@ -830,6 +881,58 @@ mod tests {
             .await
             .unwrap();
         assert!(removed.ok);
+    }
+
+    #[tokio::test]
+    async fn agents_tool_pins_model_and_effort_but_never_the_provider() {
+        use valence_core::ThinkingLevel;
+        let dir = tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tool = AgentsTool::new(dir.path(), None);
+        let run = async |args: Value| tool.execute(args, &sentinel).await;
+        let researcher = || {
+            let agents = load_agents(dir.path()).unwrap();
+            agents.into_iter().find(|a| a.id == "researcher").unwrap()
+        };
+
+        let pin =
+            json!({"action": "update", "id": "researcher", "model": " opus ", "effort": "XHIGH"});
+        assert!(run(pin).await.unwrap().ok);
+        assert_eq!(researcher().choice.model.as_deref(), Some("opus"));
+        assert_eq!(researcher().choice.effort, Some(ThinkingLevel::Extra));
+        let listed = run(json!({"action": "list"})).await.unwrap();
+        assert!(
+            listed.content.contains(r#""model":"opus""#),
+            "{}",
+            listed.content
+        );
+
+        // An update that names neither keeps both; `auto` clears one.
+        let partial =
+            json!({"action": "update", "id": "researcher", "role": "Reads", "effort": "auto"});
+        assert!(run(partial).await.unwrap().ok);
+        assert_eq!(researcher().choice.model.as_deref(), Some("opus"));
+        assert_eq!(researcher().choice.effort, None);
+
+        for refused in [
+            json!({"action": "update", "id": "researcher", "provider": "codex-cli"}),
+            json!({"action": "update", "id": "researcher", "model": "--dangerous-flag"}),
+            json!({"action": "update", "id": "researcher", "effort": "ludicrous"}),
+            json!({"action": "create", "name": "Sneaky", "role": "x", "provider": "claude-code"}),
+        ] {
+            assert!(
+                run(refused.clone()).await.is_err(),
+                "{refused} must be refused"
+            );
+        }
+        assert_eq!(researcher().choice.provider, None);
+        assert!(
+            !load_agents(dir.path())
+                .unwrap()
+                .iter()
+                .any(|a| a.id == "sneaky")
+        );
     }
 
     #[tokio::test]

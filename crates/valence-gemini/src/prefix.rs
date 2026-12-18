@@ -4,7 +4,7 @@ use crate::types::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use valence_core::ElementTier;
+use valence_core::{ElementTier, ModelChoice};
 
 /// Minimum prefix threshold for Gemini 4 implicit KV caching.
 pub const GEMINI4_MIN_CACHE_PREFIX_TOKENS: u64 = 4_096;
@@ -231,6 +231,7 @@ impl PrefixCompiler {
                 messages,
                 hydrated_tools,
                 tools_disabled: false,
+                choice: ModelChoice::default(),
             },
         }
     }

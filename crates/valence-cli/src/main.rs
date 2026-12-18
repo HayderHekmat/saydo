@@ -9,7 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
-use valence_core::{BudgetLimit, ElementTier, EventKind, EventLedger, TaskSpec, TokenUsage};
+use valence_core::{
+    BudgetLimit, ElementTier, EventKind, EventLedger, ModelChoice, TaskSpec, ThinkingLevel,
+    TokenUsage,
+};
 use valence_gemini::{
     ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter,
     ModelAdapter, ModelResponse, ToolCall, resolve_binary,
@@ -80,6 +83,12 @@ enum Commands {
         /// Custom BYOA CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
         #[arg(long)]
         byoa_bin: Option<String>,
+        /// Exact model id to use instead of the tier's model. It stays when the tier escalates.
+        #[arg(long)]
+        model: Option<String>,
+        /// Fixed reasoning effort (low, medium, high, extra) instead of the tier's.
+        #[arg(long, value_parser = parse_effort)]
+        effort: Option<ThinkingLevel>,
     },
     /// Fork parallel Hydrogen workers sharing an identical pinned prefix fingerprint.
     Fork {
@@ -199,6 +208,11 @@ impl TierArg {
     }
 }
 
+fn parse_effort(raw: &str) -> Result<ThinkingLevel, String> {
+    serde_json::from_value(json!(raw.to_ascii_lowercase()))
+        .map_err(|_| "expected low, medium, high or extra".to_owned())
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ApiArg {
     Interactions,
@@ -263,7 +277,14 @@ async fn main() -> Result<()> {
             api,
             byoa,
             byoa_bin,
+            model,
+            effort,
         }) => {
+            let pins = ModelChoice {
+                provider: None,
+                model,
+                effort,
+            };
             cmd_run(
                 &dir,
                 &prompt,
@@ -273,6 +294,7 @@ async fn main() -> Result<()> {
                 api.into(),
                 byoa.map(Into::into),
                 byoa_bin,
+                pins.validated().map_err(anyhow::Error::msg)?,
             )
             .await
         }
@@ -389,9 +411,11 @@ async fn cmd_run(
     api_mode: GeminiApiMode,
     byoa: Option<ByoaPreset>,
     byoa_bin: Option<String>,
+    choice: ModelChoice,
 ) -> Result<()> {
     let mut task = TaskSpec::new(format!("task-{}", Uuid::new_v4()), prompt);
     task.initial_tier = tier.to_option();
+    task.choice = choice;
 
     if simulate {
         let adapter = Arc::new(build_simulated_run_adapter(prompt));
