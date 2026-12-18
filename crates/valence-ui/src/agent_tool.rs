@@ -1,6 +1,6 @@
 use crate::state::{
-    AgentKind, AgentProfile, TeamProfile, load_agents, load_teams, sanitize_identifier,
-    save_agents, save_teams,
+    AgentKind, AgentProfile, TeamProfile, load_agents, load_teams, roster_writes,
+    sanitize_identifier, save_agents, save_teams,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -234,6 +234,7 @@ impl AgentsTool {
             },
         };
 
+        let _roster = roster_writes();
         let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
         let teams = load_teams(&self.cell_dir).map_err(Self::map_ui_err)?;
         if agents.iter().any(|a| a.id == id) {
@@ -329,6 +330,7 @@ impl AgentsTool {
             .and_then(Value::as_str)
             .ok_or_else(|| Self::tool_err("`update` requires `id`"))?;
         let id = sanitize_identifier(raw_id).map_err(Self::map_ui_err)?;
+        let _roster = roster_writes();
         let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
         let valid_parents: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
         let slot = agents
@@ -425,6 +427,7 @@ impl AgentsTool {
             .and_then(Value::as_str)
             .ok_or_else(|| Self::tool_err("`remove` requires `id`"))?;
         let id = sanitize_identifier(raw_id).map_err(Self::map_ui_err)?;
+        let _roster = roster_writes();
         let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
         let Some(removed) = agents.iter().find(|a| a.id == id).cloned() else {
             return Err(Self::tool_err(format!("agent `{id}` not found")));
@@ -627,6 +630,7 @@ impl TeamsTool {
             None => AgentsTool::slugify_id(name)?,
         };
 
+        let _roster = roster_writes();
         let agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
         if agents.iter().any(|a| a.id == id) {
             return Err(Self::err(format!(
@@ -683,6 +687,7 @@ impl TeamsTool {
             .and_then(Value::as_str)
             .ok_or_else(|| Self::err("`update` requires `id`"))?;
         let id = sanitize_identifier(raw_id).map_err(Self::map_ui)?;
+        let _roster = roster_writes();
         let agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
         let parsed_members = Self::parse_members(args, &agents)?;
         let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
@@ -737,6 +742,7 @@ impl TeamsTool {
             .and_then(Value::as_str)
             .ok_or_else(|| Self::err("`remove` requires `id`"))?;
         let id = sanitize_identifier(raw_id).map_err(Self::map_ui)?;
+        let _roster = roster_writes();
         let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
         let Some(removed) = teams.iter().find(|t| t.id == id).cloned() else {
             return Err(Self::err(format!("team `{id}` not found")));
@@ -933,6 +939,27 @@ mod tests {
                 .iter()
                 .any(|a| a.id == "sneaky")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn agents_created_at_the_same_moment_are_all_kept() {
+        let dir = tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let before = load_agents(dir.path()).unwrap().len();
+        let mut workers = tokio::task::JoinSet::new();
+        for i in 0..24 {
+            let cell = dir.path().to_path_buf();
+            workers.spawn(async move {
+                let sentinel = Sentinel::for_workspace(&cell).unwrap();
+                let args =
+                    json!({"action": "create", "name": format!("Helper {i}"), "role": "Helps"});
+                AgentsTool::new(&cell, None).execute(args, &sentinel).await
+            });
+        }
+        while let Some(created) = workers.join_next().await {
+            assert!(created.unwrap().unwrap().ok);
+        }
+        assert_eq!(load_agents(dir.path()).unwrap().len(), before + 24);
     }
 
     #[tokio::test]

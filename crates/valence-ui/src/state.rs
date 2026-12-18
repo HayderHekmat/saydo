@@ -975,6 +975,25 @@ pub fn save_cell_config(cell_dir: &Path, config: &CellConfig) -> Result<(), UiEr
     Ok(())
 }
 
+/// Held by anything that loads `agents.json` or `teams.json`, changes it and saves it again,
+/// so two changes at the same moment cannot overwrite each other.
+// ponytail: one lock for the process; a second Valence process on the same Cell is not covered.
+pub(crate) fn roster_writes() -> std::sync::MutexGuard<'static, ()> {
+    static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Replaces `path` in one step, so a reader never sees a half-written file. Callers hold
+/// `roster_writes()`, which is why one temporary name is enough.
+fn write_atomic(path: &Path, text: &str) -> Result<(), UiError> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Loads `AgentProfile`s from `<cell>/.valence/agents.json`.
 pub fn load_agents(cell_dir: &Path) -> Result<Vec<AgentProfile>, UiError> {
     let path = cell_dir.join(".valence").join("agents.json");
@@ -991,8 +1010,7 @@ pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiErr
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, serde_json::to_string_pretty(agents)?)?;
-    Ok(())
+    write_atomic(&path, &serde_json::to_string_pretty(agents)?)
 }
 
 /// Default Team seeded into each new Cell (`"crew"`).
@@ -1027,8 +1045,7 @@ pub fn save_teams(cell_dir: &Path, teams: &[TeamProfile]) -> Result<(), UiError>
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, serde_json::to_string_pretty(teams)?)?;
-    Ok(())
+    write_atomic(&path, &serde_json::to_string_pretty(teams)?)
 }
 
 /// Resolves the ordered member agents for `team` (empty `member_ids` includes all agents).

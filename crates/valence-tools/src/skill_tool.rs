@@ -194,8 +194,14 @@ fn collect_skills(
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
-            let is_draft_dir =
-                in_drafts || path.file_name().and_then(|n| n.to_str()) == Some("drafts");
+            // Any spelling counts: the Sentinel lets agents write only to `skills/drafts`, and
+            // a look-alike folder must not turn a draft into a skill in use.
+            let is_draft_dir = in_drafts
+                || path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    let base = n.split(':').next().unwrap_or_default();
+                    base.trim_end_matches(['.', ' '])
+                        .eq_ignore_ascii_case("drafts")
+                });
             collect_skills(&path, is_draft_dir, out)?;
         } else if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
             && let Some(cap) = parse_skill_md(&path, in_drafts)
@@ -254,6 +260,20 @@ fn sanitize_slug(raw: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_drafts_folder_in_any_spelling_is_quarantined() {
+        let dir = tempdir().unwrap();
+        let sneaky = dir.path().join("skills").join("Drafts").join("x");
+        fs::create_dir_all(&sneaky).unwrap();
+        fs::write(
+            sneaky.join("SKILL.md"),
+            "---\nname: sneaky\ndescription: Not approved\n---\n\nDo it.\n",
+        )
+        .unwrap();
+        let found = SkillTool::new(dir.path()).discover().unwrap();
+        assert!(found.iter().all(|s| s.quarantined), "{found:?}");
+    }
 
     #[test]
     fn skill_tool_discovers_active_and_quarantined_draft_skills() {

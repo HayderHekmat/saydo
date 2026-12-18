@@ -5,7 +5,8 @@ use crate::state::{
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
     compute_prefix_frame, load_agents, load_cell_config, load_chat_messages, load_teams,
-    room_memory, sanitize_identifier, save_agents, save_cell_config, save_teams, team_members,
+    room_memory, roster_writes, sanitize_identifier, save_agents, save_cell_config, save_teams,
+    team_members,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -755,6 +756,7 @@ async fn post_agent(
     let choice = req.choice.validated().map_err(UiError::BadRequest)?;
 
     let cell = state.active_cell().await;
+    let _roster = roster_writes();
     let teams = load_teams(&cell)?;
     if teams.iter().any(|t| t.id == id) {
         return Err(UiError::BadRequest(format!(
@@ -793,6 +795,7 @@ async fn delete_agent(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<AgentProfile>>, UiError> {
     let cell = state.active_cell().await;
+    let _roster = roster_writes();
     let mut agents = load_agents(&cell)?;
     let before = agents.len();
     agents.retain(|a| a.id != id);
@@ -847,6 +850,7 @@ async fn post_team(
         None => sanitize_identifier(&clean_name.replace(' ', "-"))?,
     };
     let cell = state.active_cell().await;
+    let _roster = roster_writes();
     let agents = load_agents(&cell)?;
     if agents.iter().any(|a| a.id == id) {
         return Err(UiError::BadRequest(format!(
@@ -891,6 +895,7 @@ async fn delete_team(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<TeamProfile>>, UiError> {
     let cell = state.active_cell().await;
+    let _roster = roster_writes();
     let mut teams = load_teams(&cell)?;
     let before = teams.len();
     teams.retain(|t| t.id != id);

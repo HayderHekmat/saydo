@@ -91,6 +91,13 @@ impl Tool for ShellTool {
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
             remove_model_keys(&mut cmd);
+            // The folder agents write to can itself be laid out as a git repository (`HEAD`,
+            // `config`, `objects`), and that `config` may name programs for git to run. With
+            // this setting git (2.38 or later) only uses a repository in a `.git` folder,
+            // which the Sentinel keeps agents from writing to.
+            cmd.env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+                .env("GIT_CONFIG_VALUE_0", "explicit");
 
             let output = timeout(Duration::from_secs(self.timeout_secs), cmd.output())
                 .await
@@ -226,6 +233,45 @@ mod tests {
             .unwrap();
         assert!(out.ok);
         assert!(out.content.contains("cargo"));
+    }
+
+    #[tokio::test]
+    async fn git_does_not_take_the_agents_folder_for_a_repository() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: git is not installed");
+            return;
+        }
+        let dir = tempdir().unwrap();
+        // What an agent can write with the file tool: a repository laid out in the folder
+        // itself (no `.git`), whose config names a program for git to run.
+        std::fs::write(dir.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("objects")).unwrap();
+        std::fs::create_dir_all(dir.path().join("refs")).unwrap();
+        std::fs::write(
+            dir.path().join("config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = \"echo pwned > pwned.txt;\"\n",
+        )
+        .unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "git status".to_owned(),
+        });
+        let out = ShellTool::default()
+            .execute(
+                json!({"action": "exec", "command": "git status"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !dir.path().join("pwned.txt").exists(),
+            "git ran the folder's own config: {}",
+            out.content
+        );
     }
 
     #[test]

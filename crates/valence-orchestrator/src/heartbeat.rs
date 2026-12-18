@@ -19,7 +19,11 @@ pub struct CronExpr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CronField {
     Any,
-    Step(u32),
+    /// `*/every`, counted from the field's first value (`start`).
+    Step {
+        start: u32,
+        every: u32,
+    },
     Values(Vec<u32>),
 }
 
@@ -43,14 +47,24 @@ impl CronExpr {
         })
     }
 
-    /// Returns `true` when `dt` (truncated to minute precision) matches all 5 cron fields.
+    /// Returns `true` when `dt` (truncated to minute precision) matches the expression. As in
+    /// cron, when day of month and day of week are both given (neither starts with `*`),
+    /// matching either one is enough.
     #[must_use]
     pub fn matches(&self, dt: DateTime<Utc>) -> bool {
         self.minute.matches(dt.minute())
             && self.hour.matches(dt.hour())
-            && self.dom.matches(dt.day())
             && self.month.matches(dt.month())
-            && self.dow.matches(dt.weekday().num_days_from_sunday())
+            && match (&self.dom, &self.dow) {
+                (CronField::Values(_), CronField::Values(_)) => {
+                    self.dom.matches(dt.day())
+                        || self.dow.matches(dt.weekday().num_days_from_sunday())
+                }
+                _ => {
+                    self.dom.matches(dt.day())
+                        && self.dow.matches(dt.weekday().num_days_from_sunday())
+                }
+            }
     }
 
     /// Original cron expression text.
@@ -64,7 +78,7 @@ impl CronField {
     fn matches(&self, value: u32) -> bool {
         match self {
             Self::Any => true,
-            Self::Step(step) => *step > 0 && value.is_multiple_of(*step),
+            Self::Step { start, every } => value.saturating_sub(*start).is_multiple_of(*every),
             Self::Values(vals) => vals.contains(&value),
         }
     }
@@ -86,13 +100,16 @@ fn parse_field(
                 expr: full_expr.to_owned(),
                 reason: format!("invalid step `{raw}`"),
             })?;
-        if step == 0 {
+        if step == 0 || step > max {
             return Err(OrchestratorError::InvalidCron {
                 expr: full_expr.to_owned(),
-                reason: "step cannot be zero".to_owned(),
+                reason: format!("step must be between 1 and {max}"),
             });
         }
-        return Ok(CronField::Step(step));
+        return Ok(CronField::Step {
+            start: min,
+            every: step,
+        });
     }
 
     let mut values = Vec::new();
@@ -271,6 +288,35 @@ mod tests {
     use valence_gemini::{MockScriptedAdapter, ModelResponse, PrefixFrame};
     use valence_sentinel::Sentinel;
     use valence_tools::ToolRegistry;
+
+    #[test]
+    fn steps_count_from_the_field_start_and_two_day_fields_are_alternatives() {
+        let at = |day, hour, minute| {
+            Utc.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .unwrap()
+        };
+
+        let quarter_hours = CronExpr::parse("*/15 * * * *").unwrap();
+        assert!(quarter_hours.matches(at(3, 7, 0)) && quarter_hours.matches(at(3, 7, 45)));
+        assert!(!quarter_hours.matches(at(3, 7, 10)));
+
+        // Days start at 1: every second day is the 1st, 3rd, 5th...
+        let every_other_day = CronExpr::parse("0 0 */2 * *").unwrap();
+        assert!(every_other_day.matches(at(1, 0, 0)) && every_other_day.matches(at(31, 0, 0)));
+        assert!(!every_other_day.matches(at(2, 0, 0)));
+
+        // Day of month and day of week both given: either one is enough, as in cron.
+        // 1 December 2026 is a Tuesday, the 7th a Monday.
+        let first_or_monday = CronExpr::parse("0 9 1 * 1").unwrap();
+        assert!(first_or_monday.matches(at(1, 9, 0)) && first_or_monday.matches(at(7, 9, 0)));
+        assert!(!first_or_monday.matches(at(8, 9, 0)));
+        // With only one of them given, the other still has to hold.
+        let mondays = CronExpr::parse("0 9 * * 1").unwrap();
+        assert!(mondays.matches(at(7, 9, 0)) && !mondays.matches(at(1, 9, 0)));
+
+        // A step that can never be reached twice is a typo, not a schedule.
+        assert!(CronExpr::parse("*/100 * * * *").is_err());
+    }
 
     #[tokio::test]
     async fn heartbeat_burns_zero_tokens_when_idle_and_wakes_when_due() {
