@@ -109,13 +109,27 @@ run: try {
         && document.querySelector("[data-stop-turn]").textContent === "Stop"`)
     );
     check("room activity shows the chat working", await evaluate(`document.getElementById("activity-summary").textContent.includes("1 working")`));
+    check(
+      "the event stream is open and the working row shows the step being taken",
+      await evaluate(`state.liveSource.readyState === EventSource.OPEN && Boolean(document.querySelector("[data-live-trace] .step.is-run"))`)
+    );
+    check(
+      "a message sent while the chat works is queued, not dropped",
+      await evaluate(`(sendMessage("and then the tests"), state.queuedCommands.get("verifier")?.text === "and then the tests"
+        && !document.getElementById("queued-bar").hidden)`)
+    );
+    await evaluate(`(state.queuedCommands.delete("verifier"), syncQueuedBar())`);
     await shot("8_working");
     // A reload must not cut the turn off, and the reloaded page still shows it working.
     await send("Page.reload");
     await sleep(1500);
     check(
       "a reload keeps the turn and shows it working",
-      await evaluate(`Boolean(document.querySelector("[data-stop-turn]")) && document.getElementById("chat-send-btn").disabled`)
+      await evaluate(`Boolean(document.querySelector("[data-stop-turn]")) && document.getElementById("chat-send-label").textContent === "Queue"`)
+    );
+    check(
+      "the reloaded page gets the steps taken so far",
+      await evaluate(`state.liveProgress.get("verifier").length > 0 && Boolean(document.querySelector("[data-live-trace] .step"))`)
     );
     await click("[data-stop-turn]");
     await sleep(300);
@@ -125,7 +139,7 @@ run: try {
       "the stopped turn leaves a note and frees the chat",
       await evaluate(`!document.querySelector("[data-pending]")
         && [...document.querySelectorAll(".msg-row.is-stopped .badge")].some((b) => b.textContent === "Stopped")
-        && !document.getElementById("chat-send-btn").disabled`)
+        && document.getElementById("chat-send-label").textContent === "Send"`)
     );
     await shot("8b_stopped");
     break run;
@@ -142,6 +156,7 @@ run: try {
   await sleep(2500);
   check("plan reply is marked as a plan", Boolean(await text(".badge-plan")));
   check("plan box unticks after a plan", await evaluate(`!document.getElementById("opt-plan").checked`));
+  check("the page follows the event stream", await evaluate(`state.liveSource.readyState === EventSource.OPEN && !state.offline`));
   await shot("1_plan");
   check(
     "plan card names revision and owner, and the room shows a plan waiting",
@@ -200,6 +215,12 @@ run: try {
   await evaluate(`document.getElementById("chat-form").requestSubmit()`);
   await sleep(2500);
   check("markup in chat stays text", await evaluate(`window.__xss === undefined && !document.querySelector("#chat-messages img")`));
+  check(
+    "an asterisk is emphasis only when it hugs a word, and never inside code",
+    await evaluate(`formatInlineMarkdown("rm *.tmp *.log and 2 * 3 * 4") === "rm *.tmp *.log and 2 * 3 * 4"
+      && formatInlineMarkdown("an *important* point") === "an <em>important</em> point"
+      && formatInlineMarkdown("\\u0060a*b*c\\u0060 **x**") === "<code>a*b*c</code> <strong>x</strong>"`)
+  );
   check("bold renders", await evaluate(`Boolean(document.querySelector("#chat-messages .is-user strong"))`));
 
   // Edit the agent from the top bar.
@@ -254,10 +275,38 @@ run: try {
   await shot("3a_folder");
   await click("#folder-close-btn");
 
-  // Settings: general tab and skills tab.
+  // The model chip opens the model menu, not Settings; Esc closes it.
+  await click("#composer-mode-btn");
+  await sleep(1200);
+  check("model chip opens the model menu, not Settings", await evaluate(`!document.getElementById("model-menu").hidden && !document.getElementById("settings-dialog").open && document.getElementById("composer-mode-btn").getAttribute("aria-expanded") === "true"`));
+  check("Demo is in the model menu", await evaluate(`[...document.querySelectorAll(".model-row")].some((r) => r.textContent.includes("Demo (offline)"))`));
+  await shot("2c_model_menu");
+  await evaluate(`document.getElementById("model-search").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await sleep(200);
+  check("Esc closes the model menu", await evaluate(`document.getElementById("model-menu").hidden`));
+  // Optional: a fake OpenAI-compatible server (MODEL_FAKE_URL) checks picking a model with / and : in its id.
+  const fakeUrl = process.env.MODEL_FAKE_URL;
+  if (fakeUrl) {
+    const connected = await evaluate(`fetch("/api/providers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "compatible", base_url: ${JSON.stringify(fakeUrl)} }) }).then((r) => r.ok)`);
+    check("a compatible endpoint connects", connected);
+    await click("#composer-mode-btn");
+    await sleep(1200);
+    await evaluate(`[...document.querySelectorAll(".model-row")].find((r) => r.textContent.includes("vendor/model:free"))?.click()`);
+    await sleep(800);
+    check("picking a model with / and : sets the chip", (await text("#composer-mode-label")).includes("vendor/model:free"));
+    await click("#composer-mode-btn");
+    await sleep(1200);
+    await evaluate(`[...document.querySelectorAll(".model-row")].find((r) => r.textContent.includes("Demo (offline)"))?.click()`);
+    await sleep(600);
+    check("Demo can be picked again", (await text("#composer-mode-label")).startsWith("Demo"));
+  }
+
+  // Settings: models tab and skills tab.
   await click("#open-settings-btn");
-  await sleep(400);
+  await sleep(1200);
   check("Settings has no folder picker", await evaluate(`document.getElementById("settings-dialog").open && !document.querySelector("#settings-dialog #cell-select")`));
+  check("Models tab lists the providers", await evaluate(`document.getElementById("stab-models").classList.contains("is-active") && document.querySelectorAll("#provider-list .provider-row").length >= 6`));
+  check("no BYOA wording in the UI", await evaluate(`!/BYOA/.test(document.body.innerText)`));
   await shot("3_settings");
   await click("#stabbtn-skills");
   await sleep(900);
@@ -388,9 +437,21 @@ run: try {
   await sleep(2000);
   check("the waiting chat finished", await evaluate(`state.busy.size === 0 && !document.querySelector(".busy-dot")`));
 
+  // A receipt the person has open stays open when a reply lands, in another chat or in its own.
+  const receiptOpen = `document.querySelector("#chat-messages .msg-row[data-msg] details").open`;
+  await evaluate(`selectChannel("verifier")`);
+  await sleep(500);
+  await evaluate(`(${receiptOpen} = true, sendMessage("two", { channel: "researcher" }))`);
+  await sleep(2500);
+  check("a reply in another chat leaves an open receipt open", await evaluate(`${receiptOpen} && state.busy.size === 0`));
+  await evaluate(`sendMessage("three")`);
+  await sleep(2500);
+  check("a reply in its own chat leaves an open receipt open", await evaluate(`${receiptOpen} && state.busy.size === 0`));
+
   // Narrow layout, with the side panel closed so the chat itself is measured.
   await evaluate(`setWorkspaceDrawer(false)`);
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await sleep(500);
   // A chat with messages, so Clear chat is offered.
   await evaluate(`selectChannel("researcher")`);
@@ -402,6 +463,12 @@ run: try {
     await evaluate(`["#mobile-menu-btn", "#bot-pill-btn", "#clear-chat-btn", "#workspace-toggle-btn", "#theme-toggle-btn", "#chat-input", "#chat-send-btn"]
       .map((sel) => document.querySelector(sel))
       .every((el) => { const r = el.getBoundingClientRect(); return el.offsetParent !== null && r.width > 0 && r.left >= 0 && r.right <= window.innerWidth; })`)
+  );
+  check(
+    "on a touch screen the buttons are at least 44 px tall",
+    await evaluate(`matchMedia("(pointer: coarse)").matches
+      && ["#chat-send-btn", "#voice-btn", "#workspace-toggle-btn", "#theme-toggle-btn", "#mobile-menu-btn"]
+        .every((sel) => document.querySelector(sel).getBoundingClientRect().height >= 44)`)
   );
   check("room activity fits in 390 px", await evaluate(`(() => { const el = document.getElementById("room-activity"); el.open = true; const ok = el.scrollWidth <= window.innerWidth && document.documentElement.scrollWidth <= window.innerWidth; el.open = false; return ok; })()`));
   check(

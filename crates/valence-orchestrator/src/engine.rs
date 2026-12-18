@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 use valence_core::{
     BudgetBreaker, BudgetLimit, ElementTier, EventKind, EventLedger, ModelChoice, TaskSpec,
-    TokenUsage,
+    TokenUsage, rates_for_model,
 };
 use valence_gemini::{
     Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixFrame, Role, SystemSteering,
@@ -183,6 +183,10 @@ pub struct TaskOutcome {
     /// `tool_events`.
     #[serde(default)]
     pub receipts: Vec<Value>,
+    /// Models that answered the task's turns, in first-use order (`claude-code:...` for a
+    /// local CLI, `ollama:...` for Ollama).
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 /// Verdict of a one-call peer review.
@@ -221,7 +225,8 @@ struct OneShot {
 /// One short line describing a live progress update during a running task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveProgressEvent {
-    /// Event category: `"thinking"`, `"thought"`, `"action"`, or `"action_done"`.
+    /// Event category: `"thinking"`, `"thought"`, `"action"`, `"action_done"`, or `"answer"`
+    /// (the actor's whole answer, as soon as it has one).
     pub kind: String,
     /// Actor that produced this event.
     pub actor: String,
@@ -298,10 +303,41 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             (handle.0)(LiveProgressEvent {
                 kind: kind.to_owned(),
                 actor: actor.to_owned(),
-                summary: summary.into(),
+                // The same scrub as the receipt: a step never shows a secret.
+                summary: self.sentinel.scrub_observation(&summary.into()),
                 ok,
                 timestamp_ms: Utc::now().timestamp_millis(),
             });
+        }
+    }
+
+    /// A sink that shows the text the model is writing as a `"draft"` step of `actor`, or
+    /// `None` when nobody watches.
+    fn draft_sink(&self, actor: &str) -> Option<valence_gemini::DraftSink> {
+        let handle = self.progress.clone()?;
+        let (actor, sentinel) = (actor.to_owned(), self.sentinel.clone());
+        Some(Arc::new(move |text: &str| {
+            (handle.0)(LiveProgressEvent {
+                kind: "draft".to_owned(),
+                actor: actor.clone(),
+                summary: sentinel.scrub_observation(text),
+                ok: None,
+                timestamp_ms: Utc::now().timestamp_millis(),
+            });
+        }))
+    }
+
+    /// Calls the model, passing its text on as drafts while it writes when someone watches.
+    async fn generate_live(
+        &self,
+        actor: &str,
+        request: &ModelRequest,
+    ) -> Result<valence_gemini::ModelResponse, valence_gemini::ProviderError> {
+        match self.draft_sink(actor) {
+            Some(sink) => {
+                valence_gemini::with_draft_sink(sink, self.adapter.generate(request)).await
+            }
+            None => self.adapter.generate(request).await,
         }
     }
 
@@ -503,19 +539,24 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     outcome.status = TaskStatus::Stopped;
                     break;
                 }
-                response = self.adapter.generate(&compiled.request) => response?,
+                response = self.generate_live(&actor, &compiled.request) => response?,
             };
             outcome.turns_executed += 1;
+            if !outcome.models.contains(&response.model_id) {
+                outcome.models.push(response.model_id.clone());
+            }
             outcome.tier_trajectory.push(tier);
             outcome.total_usage.add_assign(&response.usage);
-            let turn_usd = response.usage.cost_usd(tier.default_rates());
+            let turn_usd = response
+                .usage
+                .cost_usd(rates_for_model(&response.model_id, tier));
             outcome.total_cost_usd += turn_usd;
             largest_turn_usd = largest_turn_usd.max(turn_usd);
             largest_turn_tokens = largest_turn_tokens.max(response.usage.total_tokens());
             // The call is already paid for: keep its result even when it trips the breaker.
             let budget_trip = self
                 .budget
-                .record_usage(&actor, tier, &response.usage)
+                .record_cost(&actor, turn_usd, response.usage.total_tokens())
                 .err();
 
             self.ledger.append(
@@ -764,6 +805,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             };
         }
 
+        // The answer is shown as soon as it exists; a review or other workers may still run.
+        if outcome.status == TaskStatus::Completed {
+            self.emit_progress("answer", &actor, outcome.answer.as_str(), None);
+        }
+
         let completed = self.ledger.append(
             &actor,
             parent,
@@ -884,10 +930,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             choice,
         };
         let response = self.adapter.generate(&request).await?;
-        let cost_usd = response.usage.cost_usd(tier.default_rates());
+        let cost_usd = response
+            .usage
+            .cost_usd(rates_for_model(&response.model_id, tier));
         // A trip here is reported by the caller's next `check_can_proceed`; the paid text is kept.
         self.budget
-            .record_usage(budget_actor, tier, &response.usage)
+            .record_cost(budget_actor, cost_usd, response.usage.total_tokens())
             .ok();
         Ok(OneShot {
             text: response.text,
@@ -968,6 +1016,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             clip_middle(task_prompt, 4_000).0,
             clip_middle(answer, 8_000).0,
         );
+        self.emit_progress("thinking", reviewer, "Reviewing the answer…", None);
         let shot = self
             .one_shot(
                 reviewer,

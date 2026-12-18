@@ -94,8 +94,8 @@
       </header>
 
       <div class="setup-bar is-hidden" id="setup-banner">
-        <p class="setup-text">Demo mode: replies are simulated until you add a <span translate="no">Gemini</span> API key or connect a local BYOA CLI.</p>
-        <button type="button" class="btn btn-secondary" id="setup-connect-btn">Connect</button>
+        <p class="setup-text">Replies are simulated until you connect a model: <span translate="no">Gemini</span>, Claude, OpenAI, a local Ollama or a CLI you already use.</p>
+        <button type="button" class="btn btn-secondary" id="setup-connect-btn">Connect a model</button>
       </div>
 
       <details class="activity-bar" id="room-activity">
@@ -116,10 +116,11 @@
         <form class="composer-box" id="chat-form" novalidate>
           <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
           <div class="attach-strip is-hidden" id="attach-strip" aria-label="Attached files"></div>
-          <div class="voice-bar is-hidden" id="voice-bar" role="status" aria-live="polite">
+          <div class="voice-bar is-hidden" id="voice-bar">
             <div class="voice-bar-head">
               <span class="voice-wave" aria-hidden="true"><i></i><i></i><i></i></span>
               <span class="voice-live-text" id="voice-live-text">Listening continuously… speak anytime</span>
+              <span class="sr-only" id="voice-status" role="status"></span>
               <div class="voice-bar-actions">
                 <button type="button" class="btn-ghost voice-interrupt-btn" id="voice-interrupt-btn" hidden>Interrupt</button>
                 <button type="button" class="btn-ghost voice-stop-btn" id="voice-stop-btn">Stop</button>
@@ -127,14 +128,14 @@
             </div>
             <div class="voice-bar-controls">
               <select id="voice-lang-select" class="voice-select voice-lang-select" aria-label="Voice language" title="Listening &amp; reply language"></select>
-              <select id="voice-select" class="voice-select" aria-label="Voice tone" title="Pick a natural neural voice"></select>
+              <select id="voice-select" class="voice-select" aria-label="Voice tone" title="Voice used for spoken replies"></select>
               <label class="voice-toggle" title="Send automatically after a brief pause while keeping the mic live">
                 <input type="checkbox" id="opt-voice-auto" checked /> Auto-send
               </label>
               <label class="voice-toggle" title="Read the agent's replies aloud">
                 <input type="checkbox" id="opt-voice-speak" checked /> Speak
               </label>
-              <label class="voice-toggle" title="Show floating cursor companion orb on your desktop">
+              <label class="voice-toggle" title="Show a marker next to the cursor on your desktop">
                 <input type="checkbox" id="opt-cursor-orb" checked /> Cursor orb
               </label>
               <label class="voice-toggle" title="Wait for the wake word before sending voice commands">
@@ -169,12 +170,27 @@
               <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here.">Attach</button>
               <input type="file" id="attach-input" multiple hidden />
             </div>
-            <button type="button" class="mode-link" id="composer-mode-btn" title="Change in Settings">
-              <span class="mode-dot" id="composer-mode-dot" aria-hidden="true"></span>
-              <span id="composer-mode-label">Demo mode</span>
-            </button>
+            <div class="model-picker">
+              <button type="button" class="mode-link" id="composer-mode-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-menu" aria-label="Model, Demo (offline)">
+                <span class="mode-dot" id="composer-mode-dot" aria-hidden="true"></span>
+                <span class="mode-label" id="composer-mode-label">Demo (offline)</span>
+                <svg class="mode-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+              </button>
+              <div class="model-menu" id="model-menu" role="dialog" aria-label="Choose a model" hidden>
+                <div class="model-menu-search">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg>
+                  <input class="model-search-input" id="model-search" type="text" role="combobox" aria-controls="model-list" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search models" aria-label="Search models" />
+                </div>
+                <p class="model-menu-note" id="model-menu-note" hidden></p>
+                <div class="model-list" id="model-list" role="listbox" aria-label="Models"></div>
+                <div class="model-menu-foot">
+                  <button type="button" class="btn-ghost btn-inline" id="model-menu-manage">Connect a model…</button>
+                  <span class="model-menu-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd></span>
+                </div>
+              </div>
+            </div>
             <div class="composer-actions">
-              <button type="button" class="btn btn-voice" id="voice-btn" title="Start continuous voice co-pilot mode">
+              <button type="button" class="btn btn-voice" id="voice-btn" title="Start voice mode: the microphone stays on">
                 <svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3M8 22h8"/></svg>
                 <span id="voice-btn-label">Voice</span>
               </button>
@@ -378,106 +394,157 @@
   </dialog>
 
   <!-- Settings -->
-  <dialog class="modal-dialog modal-wide" id="settings-dialog" aria-labelledby="settings-title">
-    <div class="dialog-head">
-      <h2 id="settings-title">Settings</h2>
-      <button type="button" class="btn-ghost" id="settings-close-btn" aria-label="Close settings">Close</button>
+  <dialog class="modal-dialog modal-wide settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-head settings-head">
+      <div class="head-text">
+        <h2 id="settings-title">Settings</h2>
+        <p class="head-sub">Folder <span class="head-folder" id="settings-folder" translate="no">…</span></p>
+      </div>
+      <button type="button" class="icon-btn" id="settings-close-btn" aria-label="Close settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
     </div>
 
-    <div class="segmented" role="tablist" aria-label="Settings sections">
-      <button type="button" class="seg-btn is-active" role="tab" id="stabbtn-connection" aria-selected="true" aria-controls="stab-connection" data-stab="connection">General</button>
-      <button type="button" class="seg-btn" role="tab" id="stabbtn-safety" aria-selected="false" aria-controls="stab-safety" data-stab="safety">Safety</button>
-      <button type="button" class="seg-btn" role="tab" id="stabbtn-skills" aria-selected="false" aria-controls="stab-skills" data-stab="skills">Skills</button>
-      <button type="button" class="seg-btn" role="tab" id="stabbtn-routines" aria-selected="false" aria-controls="stab-routines" data-stab="routines">Schedules</button>
-    </div>
+    <div class="settings-layout">
+      <div class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+        <button type="button" class="nav-tab is-active" role="tab" id="stabbtn-models" aria-selected="true" aria-controls="stab-models" data-stab="models">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5"/><circle class="nucleus" cx="12" cy="12" r="2.2"/></svg>
+          <span>Models</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-behaviour" aria-selected="false" aria-controls="stab-behaviour" data-stab="behaviour" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+          <span>Behaviour</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-desktop" aria-selected="false" aria-controls="stab-desktop" data-stab="desktop" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+          <span>Desktop</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-safety" aria-selected="false" aria-controls="stab-safety" data-stab="safety" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 7.9-7.5 9.5-4.4-1.6-7.5-4.9-7.5-9.5V6z"/></svg>
+          <span>Safety</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-skills" aria-selected="false" aria-controls="stab-skills" data-stab="skills" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3.5 20.5,8.5 12,13.5 3.5,8.5"/><path d="M3.5 13l8.5 5 8.5-5"/></svg>
+          <span>Skills</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-routines" aria-selected="false" aria-controls="stab-routines" data-stab="routines" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+          <span>Schedules</span>
+        </button>
+      </div>
 
-    <div class="dialog-body">
-      <section class="stab is-active" id="stab-connection" role="tabpanel" aria-labelledby="stabbtn-connection">
-        <form id="config-form" class="stack-form" novalidate>
-          <div>
-            <label class="field-label" for="cfg-api-key"><span translate="no">Gemini</span> API key (kept in memory only, never written to disk)</label>
-            <input class="input" id="cfg-api-key" name="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="Leave blank to keep the current key" />
-            <button type="button" class="btn-ghost" id="cfg-clear-api-key" hidden>Clear saved API key</button>
+      <div class="dialog-body settings-body">
+        <section class="stab is-active" id="stab-models" role="tabpanel" aria-labelledby="stabbtn-models">
+          <header class="stab-head">
+            <h3>Models</h3>
+            <p>Connect the providers you use, then pick the model from the model menu under the message box. Keys stay in memory and are never written to disk.</p>
+          </header>
+          <div class="provider-list" id="provider-list" aria-busy="true">
+            <p class="muted-line">Looking for providers…</p>
           </div>
-          <div class="form-row">
-            <div>
-              <label class="field-label" for="cfg-mode">Replies</label>
-              <select class="input" id="cfg-mode" name="reply_mode">
-                <option value="auto">Auto (API key, then BYOA CLI, else demo)</option>
-                <option value="byoa">BYOA CLI (local subscription)</option>
-                <option value="gemini_api">Always Gemini API key</option>
-                <option value="simulate">Always demo (offline)</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="cfg-budget">Spending limit per task (USD)</label>
-              <input class="input" id="cfg-budget" name="default_budget_usd" type="number" inputmode="decimal" step="0.05" min="0.05" value="1.00" autocomplete="off" />
-            </div>
-          </div>
-          <div class="form-row">
-            <div>
-              <label class="field-label" for="cfg-byoa-preset">BYOA local CLI</label>
-              <select class="input" id="cfg-byoa-preset" name="byoa_preset">
-                <option value="agy">Antigravity (agy) — Google AI Pro</option>
-                <option value="gemini-cli">Gemini CLI (gemini)</option>
-                <option value="claude-code">Claude Code (claude)</option>
-                <option value="codex-cli">Codex CLI (codex)</option>
-                <option value="custom">Custom CLI binary</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="cfg-byoa-bin">Custom binary path (optional)</label>
-              <input class="input" id="cfg-byoa-bin" name="byoa_binary" type="text" autocomplete="off" spellcheck="false" placeholder="Leave blank to use PATH" />
-            </div>
-          </div>
-          <p class="muted-line" id="byoa-detect-status" role="status"></p>
-          <div class="form-row">
-            <div>
-              <label class="field-label" for="cfg-advisor">Advisor (a stronger model for second opinions)</label>
-              <select class="input" id="cfg-advisor" name="advisor">
-                <option value="auto">Automatic: when an agent is stuck or asks</option>
-                <option value="on_demand">Only when an agent asks</option>
-                <option value="off">Off</option>
-              </select>
-            </div>
-            <div>
-              <span class="field-label">Code graph</span>
-              <label class="check-row">
-                <input type="checkbox" id="cfg-codegraph" name="code_graph" />
-                <span>Let agents look up symbols and callers instead of reading whole files</span>
-              </label>
-              <p class="muted-line" id="cfg-codegraph-hint" role="status"></p>
-              <button type="button" class="btn-ghost" id="cfg-codegraph-index" hidden>Index this folder again</button>
-            </div>
-          </div>
-          <div>
-            <label class="field-label" for="cfg-computer-use">Desktop computer use (embedded)</label>
-            <select class="input" id="cfg-computer-use" name="computer_use">
-              <option value="off">Off</option>
-              <option value="observe">Observe only (screenshots, windows, layout)</option>
-              <option value="dry_run">Dry run (observe + simulate clicks &amp; keys safely)</option>
-              <option value="control">Live control (see screen + click, drag, type &amp; hotkeys)</option>
-            </select>
-            <p class="muted-line">Built natively into Valence—no external app install needed. Double-press <kbd translate="no">Esc</kbd> anytime to stop runs and disarm Live control.</p>
-            <label class="check-row">
-              <input type="checkbox" id="cfg-fast-decision" name="fast_decision" checked />
-              <span>Fast command router (instant zero-token shortcuts + Gemini Decision 2)</span>
-            </label>
-          </div>
+          <h4 class="group-title">Local CLIs</h4>
+          <p class="muted-line">They use their own sign-in and plan, and run in this folder.</p>
+          <div class="provider-list" id="cli-list"></div>
           <details class="advanced">
             <summary>Advanced</summary>
-            <label class="field-label" for="cfg-api-endpoint">API endpoint</label>
-            <select class="input" id="cfg-api-endpoint" name="api_mode">
-              <option value="interactions">Interactions API</option>
-              <option value="generate-content">generateContent API</option>
-            </select>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="cfg-byoa-preset">CLI for automatic mode</label>
+                <p class="setting-hint">Answers when no model is chosen and no Gemini key is set.</p>
+              </div>
+              <select class="input" id="cfg-byoa-preset" name="byoa_preset">
+                <option value="agy">Antigravity CLI</option>
+                <option value="gemini-cli">Gemini CLI</option>
+                <option value="claude-code">Claude Code</option>
+                <option value="codex-cli">Codex CLI</option>
+                <option value="custom">Custom CLI</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="cfg-byoa-bin">CLI path</label>
+                <p class="setting-hint">Leave blank to find it on PATH. Required for a custom CLI.</p>
+              </div>
+              <input class="input" id="cfg-byoa-bin" name="byoa_binary" type="text" autocomplete="off" spellcheck="false" placeholder="On PATH" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <label class="setting-label" for="cfg-api-endpoint"><span translate="no">Gemini</span> API</label>
+                <p class="setting-hint">Which Gemini endpoint carries the requests.</p>
+              </div>
+              <select class="input" id="cfg-api-endpoint" name="api_mode">
+                <option value="interactions">Interactions</option>
+                <option value="generate-content">generateContent</option>
+              </select>
+            </div>
           </details>
+        </section>
+
+        <section class="stab" id="stab-behaviour" role="tabpanel" aria-labelledby="stabbtn-behaviour">
+          <header class="stab-head">
+            <h3>Behaviour</h3>
+            <p>How much a task may spend and how agents get help. Changes save as you make them.</p>
+          </header>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-budget">Spending limit per task</label>
+              <p class="setting-hint">In US dollars. A task stops when it reaches this amount.</p>
+            </div>
+            <input class="input setting-num" id="cfg-budget" name="default_budget_usd" type="number" inputmode="decimal" step="0.05" min="0.05" value="1.00" autocomplete="off" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-advisor">Advisor</label>
+              <p class="setting-hint">A stronger model gives a second opinion.</p>
+            </div>
+            <select class="input" id="cfg-advisor" name="advisor">
+              <option value="auto">When an agent is stuck or asks</option>
+              <option value="on_demand">Only when an agent asks</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-codegraph">Code graph</label>
+              <p class="setting-hint" id="cfg-codegraph-hint" role="status">Agents look up symbols and callers instead of reading whole files.</p>
+              <button type="button" class="btn-ghost btn-inline" id="cfg-codegraph-index" hidden>Index this folder again</button>
+            </div>
+            <input type="checkbox" class="switch" id="cfg-codegraph" name="code_graph" role="switch" />
+          </div>
           <p class="field-error" id="config-error" role="alert" hidden></p>
-          <button type="submit" class="btn btn-primary" id="config-save-btn">Save</button>
-        </form>
-      </section>
+        </section>
+
+        <section class="stab" id="stab-desktop" role="tabpanel" aria-labelledby="stabbtn-desktop">
+          <header class="stab-head">
+            <h3>Desktop</h3>
+            <p>Let agents see and use this computer. Built in, nothing to install. Press <kbd translate="no">Esc</kbd> twice at any time to stop all runs and disarm.</p>
+          </header>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-computer-use">Computer use</label>
+              <p class="setting-hint">Dry run shows what would be clicked and typed without doing it.</p>
+            </div>
+            <select class="input" id="cfg-computer-use" name="computer_use">
+              <option value="off">Off</option>
+              <option value="observe">Observe: screenshots and windows</option>
+              <option value="dry_run">Dry run: observe, simulate input</option>
+              <option value="control">Live control: click, type, hotkeys</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-fast-decision">Quick commands</label>
+              <p class="setting-hint">Simple commands such as “open the browser” run at once, without a model call.</p>
+            </div>
+            <input type="checkbox" class="switch" id="cfg-fast-decision" name="fast_decision" role="switch" checked />
+          </div>
+        </section>
 
       <section class="stab" id="stab-safety" role="tabpanel" aria-labelledby="stabbtn-safety">
+        <header class="stab-head">
+          <h3>Safety</h3>
+          <p>What agents may run, and the secrets they may use without ever seeing them.</p>
+        </header>
         <form id="allowlist-form" class="stack-form" novalidate>
           <label class="field-label" for="cfg-allowlist">Commands agents may run (one per line; anything else is refused)</label>
           <textarea class="input mono-input" id="cfg-allowlist" name="exec_allowlist" rows="4" autocomplete="off" spellcheck="false" placeholder="cargo test"></textarea>
@@ -529,7 +596,10 @@
       </section>
 
       <section class="stab" id="stab-skills" role="tabpanel" aria-labelledby="stabbtn-skills">
-        <p class="muted-line">A skill is a short how-to an agent loads when a task needs it. Only its one-line summary is always in the prompt.</p>
+        <header class="stab-head">
+          <h3>Skills</h3>
+          <p>A skill is a short how-to an agent loads when a task needs it. Only its one-line summary is always in the prompt.</p>
+        </header>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -571,8 +641,11 @@
       </section>
 
       <section class="stab" id="stab-routines" role="tabpanel" aria-labelledby="stabbtn-routines">
+        <header class="stab-head">
+          <h3>Schedules</h3>
+          <p>Run a task at set times. Export the schedule for your system scheduler, or try it once now.</p>
+        </header>
         <form id="sidecar-form" class="stack-form" novalidate>
-          <h3>Run a task on a schedule</h3>
           <div class="form-row">
             <div>
               <label class="field-label" for="sc-name">Name</label>
@@ -598,7 +671,8 @@
           </div>
         </form>
         <pre class="output-pre" id="sidecar-output" translate="no">Export a schedule file for your scheduler, or try the task once in demo mode.</pre>
-      </section>
+        </section>
+      </div>
     </div>
   </dialog>
 
@@ -676,13 +750,18 @@
         <div>
           <label class="field-label" for="agent-provider-input">Provider</label>
           <select class="input" id="agent-provider-input" name="agent_provider">
-            <option value="">Same as the chat</option>
-            <option value="gemini-api">Gemini API</option>
-            <option value="agy">Antigravity (agy)</option>
-            <option value="gemini-cli">Gemini CLI (gemini)</option>
-            <option value="claude-code">Claude Code (claude)</option>
-            <option value="codex-cli">Codex CLI (codex)</option>
-            <option value="custom">Custom CLI binary</option>
+            <option value="">Folder's main model</option>
+            <option value="gemini-api">Google Gemini</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="openai">OpenAI</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="ollama">Ollama (local)</option>
+            <option value="compatible">OpenAI-compatible</option>
+            <option value="agy">Antigravity CLI</option>
+            <option value="gemini-cli">Gemini CLI</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="codex-cli">Codex CLI</option>
+            <option value="custom">Custom CLI</option>
           </select>
         </div>
         <div>
@@ -699,7 +778,7 @@
       <div>
         <label class="field-label" for="agent-model-input">Model id (optional)</label>
         <input class="input" id="agent-model-input" name="agent_model" type="text" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Automatic (the tier's model)" />
-        <p class="muted-line">A model set here stays in place when the tier steps up. Cost is then an estimate at the tier's Gemini price.</p>
+        <p class="muted-line">A model set here stays in place when the tier steps up. OpenAI, OpenRouter and compatible providers need one. Cost is an estimate for models Valence has no price for.</p>
       </div>
       <div>
         <label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
@@ -726,7 +805,7 @@
       <button type="button" class="btn-ghost" id="cmdk-close-btn" aria-label="Close quick commands">Close</button>
     </div>
     <label class="sr-only" for="cmdk-input">Filter commands</label>
-    <input class="input" id="cmdk-input" name="cmdk_filter" type="text" autocomplete="off" spellcheck="false" placeholder="Jump to an agent, the map, notes or settings…" />
+    <input class="input" id="cmdk-input" name="cmdk_filter" type="text" role="combobox" aria-controls="cmdk-list" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Jump to an agent, the map, notes or settings…" />
     <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="Commands"></div>
   </dialog>
 

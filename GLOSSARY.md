@@ -46,11 +46,20 @@ The hierarchical chain connecting an individual task back through its parent tas
 ### `Heartbeat`
 A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle.
 
+### `Live Turn`
+A chat turn that is running now. `LiveTurns` knows which chats have one, holds the signal that stops each, keeps the numbered steps each has taken so far, and feeds all of it to the open pages as it happens. The interface calls a step a "step" and the list of them the working row.
+
+### `Local CLI`
+An agent program already installed and signed in on the machine (`agy`, `gemini`, `claude`, `codex`, or a custom binary) that Valence runs as a model backend. It uses its own account and plan, so Valence holds no key for it. Older code and command-line flags call it BYOA.
+
+### `Main Model`
+The model a folder uses for every request that names no provider of its own (`CellConfig.main_model`, a `ModelChoice`). It is picked from the model chip under the message box; the first model connected becomes the main model. It applies only when the engine is automatic: a request that names a provider, or an agent's own Model Choice, wins over it.
+
 ### `MCP Bridge`
 The `mcp` tool. It reaches a configured Model Context Protocol server, a local program over stdio or an endpoint over Streamable HTTP, and lets an agent list and call that server's tools. A local server stays running between calls. Each server needs its own Capability Grant; an HTTP server also needs a grant for its host.
 
 ### `Model Choice`
-An agent's own provider, model id and effort (`ModelChoice`). Each one is optional; what is not set follows the chat's engine and the Element Tier. The choice travels on every request and never enters the Prefix Frame, so agents with different choices still share one Prefix Fingerprint. A pinned model stays in place when the tier escalates.
+An agent's own provider, model id and effort (`ModelChoice`). Each one is optional; what is not set follows the folder's Main Model and the Element Tier. The choice travels on every request and never enters the Prefix Frame, so agents with different choices still share one Prefix Fingerprint. A pinned model stays in place when the tier escalates.
 
 ### `Peer Review`
 One review of a finished answer by a second agent, which replies APPROVE or REVISE with notes. A REVISE verdict gives the first agent exactly one revision.

@@ -15,7 +15,7 @@ Three words: **calm, plain, exact.**
 ## Name and mark
 
 - The name is **Valence**, capital V, never all caps.
-- The mark is three atoms joined by bonds: a team that holds together. It is drawn with 2 px strokes in the accent colour and sits left of the wordmark.
+- The mark is three atoms joined by bonds: a team that holds together. It is drawn with 2 px strokes in the accent colour, with a cyan nucleus, and sits left of the wordmark.
 - Minimum clear space around the mark: the diameter of one atom.
 
 ## Colour
@@ -36,10 +36,12 @@ Three words: **calm, plain, exact.**
 | `--ok` | `#0e7a4d` | `#3cc48a` | Success, savings |
 | `--warn` | `#a85a08` | `#e8a04a` | Drafts, changes asked |
 | `--danger` | `#b92b37` | `#f2727b` | Errors, removal |
+| `--nucleus` (Nucleus cyan) | `#06b6d4` | `#06b6d4` | The dot at the centre of the mark and of each agent icon |
 
 Rules:
 
 - Blue means "you can act on this". Violet means "advice". Do not use violet for anything else.
+- Cyan is the nucleus only. It is too light for text (2.2:1 on its own tint) and never marks a control: every primary button, Send included, is the flat accent.
 - Body text and its background keep a contrast of at least 4.5:1 in both themes. Text on the accent uses `--on-accent`, never a fixed white.
 - Colour never carries meaning alone: a badge has words, a failed step has a label.
 
@@ -64,12 +66,12 @@ Mono is for things a person might copy: paths, commands, model names, hashes. Nu
 
 - Radius: 10 px for tiles and inputs (`--radius`), 14 px for chat bubbles, full for chips and badges.
 - Spacing steps: 4, 8, 12, 16, 24 px.
-- One hairline border instead of shadows. Shadows are reserved for things that float: dialogs and the toast.
+- One hairline border instead of shadows. Shadows are reserved for things that float: dialogs, the model menu and the toast.
 - Motion: 140 to 160 ms ease-out on colour and opacity. Everything respects `prefers-reduced-motion`.
 
 ## Icons
 
-One inline SVG set, 24 x 24, 1.8 px round strokes, no fill. No icon font and no emoji as icons.
+One inline SVG set, 24 x 24, 1.8 px round strokes, no fill except the nucleus dot. No icon font and no emoji as icons. Status marks (done, failed, running) are SVG or CSS too, never text glyphs such as a check mark character.
 
 | Key | Meant for |
 | :--- | :--- |
@@ -86,6 +88,8 @@ One inline SVG set, 24 x 24, 1.8 px round strokes, no fill. No icon font and no 
 | `wrench` | Maintenance |
 | `book` | Documentation |
 | `users` | The team room (reserved) |
+
+Model makers are shown as a monogram tile (`.mark`): one or two letters on the rail colour with a hairline, accent-tinted once the provider is connected. Never a third-party logo.
 
 An agent stores its icon key in `.valence/agents.json`. An unknown or empty key falls back to an icon picked from the agent's id, so every agent always has one. To add an icon, add its path data to `ICONS` in `app.js` and a row here.
 
@@ -104,6 +108,9 @@ Write the way a careful colleague talks.
 | Demo mode | Simulated adapter |
 | Start using (a skill) | Promote from quarantine |
 | Spending limit | Budget ceiling |
+| Local CLI | BYOA, Bring-Your-Own-Agent |
+| Main model | Default provider, Auto backend |
+| Connect a model | Add API key, configure backend |
 
 - Sentence case everywhere: "Add API key", not "Add API Key".
 - Buttons say what happens: "Approve and run", "Remove agent". Never "OK" or "Submit".
@@ -118,5 +125,6 @@ The precise terms still exist in `GLOSSARY.md` and in the code. The interface us
 - Every control is reachable by keyboard and shows a visible focus ring in the accent colour.
 - Dialogs are native `<dialog>` elements with a labelled heading.
 - Tabs use `role="tablist"` with arrow-key movement; panels are labelled by their tab.
-- New chat replies are announced through one polite live region, not by re-reading the whole list.
+- New chat replies are announced through one polite live region, not by re-reading the whole list. The steps of a working agent are shown but not announced; the chat is marked `aria-busy` while it works.
+- On touch screens (`pointer: coarse`) buttons, tabs and chips are at least 44 px tall.
 - The sidebar becomes an overlay below 960 px and the side panel below 1120 px. The layout is checked at 390 px wide.

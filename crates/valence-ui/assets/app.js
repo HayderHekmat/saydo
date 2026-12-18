@@ -4,15 +4,10 @@ const TEAM = "crew";
 const APPROVE_TEXT = "Approved. Carry out the plan.";
 const DECLINED_PREFIX = "Plan declined";
 
-const VALID_REPLY_MODES = new Set(["auto", "byoa", "gemini_api", "simulate"]);
-
+// "simulate" (demo) or "auto". Older saved choices ("byoa", "gemini_api", "live") are now a
+// model picked in the model menu, so they read as "auto".
 function loadReplyMode() {
-  const saved = localStorage.getItem("valence_reply_mode");
-  if (saved === "live") {
-    localStorage.setItem("valence_reply_mode", "auto");
-    return "auto";
-  }
-  return saved && VALID_REPLY_MODES.has(saved) ? saved : "auto";
+  return localStorage.getItem("valence_reply_mode") === "simulate" ? "simulate" : "auto";
 }
 
 const state = {
@@ -20,7 +15,6 @@ const state = {
   activeChannel: TEAM,
   workspaceOpen: false,
   activePanel: "canvas",
-  activeSettingsTab: "connection",
   replyMode: loadReplyMode(),
   apiEndpoint: localStorage.getItem("valence_api_endpoint") || "interactions",
   viz: null,
@@ -34,6 +28,7 @@ const state = {
   // When each busy chat started, which are being stopped, and which were started in another
   // tab or before a reload.
   busySince: new Map(),
+  // The steps each working chat has taken so far: channel id -> steps, oldest first.
   liveProgress: new Map(),
   voiceSpeakFn: null,
   voiceStopFn: null,
@@ -46,13 +41,24 @@ const state = {
   queuedCommands: new Map(),
   stopping: new Set(),
   remote: new Set(),
-  remoteTimer: 0,
-  // The messages on screen, for the Copy and "Edit as new" buttons.
+  // The event stream (see connectLive), and whether it is down right now.
+  liveSource: null,
+  liveSeen: false,
+  offline: false,
+  refreshTimer: 0,
+  chatReloadTimer: 0,
+  // The messages on screen and the chat they belong to, for the Copy and "Edit as new"
+  // buttons and to tell a new message from one that is already shown.
   shown: [],
+  shownChannel: "",
   // Files attached to the message being written, per chat.
   attachments: new Map(),
   editingAgentId: null,
   editingTeamId: null,
+  // `/api/models` as last listed, and the rows of the open model menu.
+  models: null,
+  modelRows: [],
+  modelIndex: 0,
   toastTimer: null,
 };
 
@@ -79,6 +85,21 @@ const ICONS = {
   book: '<path d="M5 4.5h11a2.5 2.5 0 0 1 2.5 2.5v12.5H7.5A2.5 2.5 0 0 1 5 17z"/><path d="M5 17a2.5 2.5 0 0 1 2.5-2.5h11"/><circle class="nucleus" cx="12" cy="9.5" r="1.8"/>',
   users:
     '<circle cx="8.5" cy="8" r="2.7"/><path d="M3 19.5c0-3 2.5-5.3 5.5-5.3s5.5 2.3 5.5 5.3"/><circle class="nucleus" cx="17" cy="8.5" r="2.2"/><path d="M15.5 14c2.8.3 5.5 2.5 5.5 5.5"/>',
+};
+// What each icon stands for, as a tooltip and for screen readers.
+const ICON_LABELS = {
+  compass: "Coordinating",
+  search: "Research",
+  shield: "Verifying",
+  layers: "Architecture",
+  lightbulb: "Advice",
+  eye: "Review",
+  bot: "General",
+  code: "Programming",
+  pen: "Writing",
+  flask: "Testing",
+  wrench: "Maintenance",
+  book: "Documentation",
 };
 // Icons a person can pick for an agent ("users" is reserved for the team room).
 const AGENT_ICONS = Object.keys(ICONS).filter((k) => k !== "users");
@@ -148,6 +169,7 @@ const fmtUsd = new Intl.NumberFormat(localeList, {
   maximumFractionDigits: 6,
 });
 const fmtInt = new Intl.NumberFormat(localeList);
+const fmtSecs = new Intl.NumberFormat(localeList, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtPct = new Intl.NumberFormat(localeList, {
   style: "percent",
   minimumFractionDigits: 0,
@@ -275,10 +297,18 @@ function escapeHtml(str) {
 // Safe, rich Markdown renderer: all text is HTML-escaped first, then fenced code blocks,
 // headings, lists, blockquotes, horizontal rules, inline code, bold, and italic are formatted.
 function formatInlineMarkdown(raw) {
+  // Code spans are set aside first, so nothing inside them is read as emphasis. An asterisk
+  // is emphasis only when it hugs a word: `rm *.tmp *.log` and `2 * 3 * 4` keep theirs.
   return escapeHtml(raw)
-    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    .split(/(`[^`\n]+`)/)
+    .map((part, i) =>
+      i % 2
+        ? `<code>${part.slice(1, -1)}</code>`
+        : part
+            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+            .replace(/(^|[\s(])\*(?=\S)([^*\n]*\S)\*(?![\w*])/g, "$1<em>$2</em>")
+    )
+    .join("");
 }
 
 function renderMarkdownBlocks(raw) {
@@ -382,6 +412,55 @@ function renderText(text) {
   return parts.join("") || `<p class="md-p"></p>`;
 }
 
+// ---- Models: what answers, the model menu under the message box, and Settings > Models ----
+
+const PROVIDER_LABELS = {
+  "gemini-api": "Google Gemini",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  ollama: "Ollama",
+  compatible: "OpenAI-compatible",
+  agy: "Antigravity CLI",
+  "gemini-cli": "Gemini CLI",
+  "claude-code": "Claude Code",
+  "codex-cli": "Codex CLI",
+  custom: "Custom CLI",
+};
+// Short maker name for the chip ("Claude · Auto").
+const PROVIDER_SHORT = { "gemini-api": "Gemini", anthropic: "Claude" };
+// Monogram per maker, drawn in a neutral tile (no third-party logos).
+const PROVIDER_MARKS = {
+  "gemini-api": "G",
+  anthropic: "A",
+  openai: "O",
+  openrouter: "R",
+  ollama: "L",
+  compatible: "C",
+  agy: "G",
+  "gemini-cli": "G",
+  "claude-code": "A",
+  "codex-cli": "O",
+  custom: "›",
+};
+const AUTO_DETAIL = {
+  "gemini-api": "Hydrogen, Carbon or Neon, by task",
+  anthropic: "Haiku, Sonnet or Opus, by task",
+};
+const KEY_HELP = {
+  "gemini-api": "Create a key in Google AI Studio, or start Valence with GEMINI_API_KEY set.",
+  anthropic: "Create a key in the Claude Console, or start Valence with ANTHROPIC_API_KEY set.",
+  openai: "Create a key on the OpenAI platform, or start Valence with OPENAI_API_KEY set.",
+  openrouter: "Create a key on openrouter.ai, or start Valence with OPENROUTER_API_KEY set.",
+  ollama: "Start Ollama on this computer. Change the address only if it runs elsewhere.",
+  compatible: "The base URL of LM Studio, vLLM or a hosted gateway. A key is optional.",
+};
+
+const providerLabel = (id) => PROVIDER_LABELS[id] || id || "";
+const isCliProvider = (id) => ["agy", "gemini-cli", "claude-code", "codex-cli", "custom"].includes(id);
+const markHtml = (id, big = false) =>
+  `<span class="mark${big ? " mark-lg" : ""}" aria-hidden="true">${escapeHtml(PROVIDER_MARKS[id] || "·")}</span>`;
+
 function activeByoaLabel() {
   return (state.app && state.app.config && state.app.config.byoa_preset) || "agy";
 }
@@ -390,16 +469,21 @@ function hasByoaReady() {
   return Boolean(state.app && state.app.byoa_available);
 }
 
+function mainModel() {
+  return (state.app && state.app.config && state.app.config.main_model) || {};
+}
+
+// Something real can answer: a Gemini key, the folder's CLI, a chosen main model, or agents
+// that each bring their own provider.
+function hasLiveModel() {
+  return Boolean(
+    (state.app && state.app.api_key_configured) || hasByoaReady() || mainModel().provider || channelBringsOwnProvider()
+  );
+}
+
 function resolvedBackend() {
-  const hasKey = Boolean(state.app && state.app.api_key_configured);
-  const hasByoa = hasByoaReady();
-  if (state.replyMode === "simulate") return "simulate";
-  if (state.replyMode === "byoa") return "byoa";
-  if (state.replyMode === "gemini_api") return "gemini_api";
-  if (hasKey) return "gemini_api";
-  if (hasByoa) return "byoa";
-  if (channelBringsOwnProvider()) return "auto";
-  return "simulate";
+  if (state.replyMode === "simulate" || !hasLiveModel()) return "simulate";
+  return "auto";
 }
 
 // True when every agent the open chat talks to has its own provider, so neither a key nor the
@@ -413,88 +497,64 @@ function channelBringsOwnProvider() {
   return targets.length > 0 && targets.every((a) => a.provider);
 }
 
-function shouldSimulate() {
-  return resolvedBackend() === "simulate";
+// What the folder answers with when an agent picks nothing itself.
+function currentSelection() {
+  if (resolvedBackend() === "simulate") return { demo: true };
+  const main = mainModel();
+  if (main.provider) return { provider: main.provider, model: main.model || null };
+  if (state.app && state.app.api_key_configured) return { provider: "gemini-api", model: null };
+  if (hasByoaReady()) return { provider: activeByoaLabel(), model: null };
+  return { provider: null, model: null };
 }
 
 function tierModelLabel(tier) {
   if (tier === "hydrogen") return "Gemini 4 Hydrogen";
   if (tier === "carbon") return "Gemini 4 Carbon";
   if (tier === "neon") return "Gemini 4 Neon";
-  return "Gemini 4 Auto";
+  return "Gemini · Auto";
 }
 
-function cliFallbackLabel(provider) {
-  if (provider === "gemini-cli") return "Gemini CLI";
-  if (provider === "claude-code") return "Claude Code";
-  if (provider === "codex-cli") return "Codex CLI";
-  if (provider === "custom") return "Custom CLI";
-  return "Gemini 4 Auto";
+function listedModelLabel(provider, model) {
+  const entry = state.models && state.models.providers.find((p) => p.id === provider);
+  const found = entry && entry.models.find((m) => m.id === model);
+  return found ? found.label : model;
 }
 
+function selectionLabel(sel, tier) {
+  if (sel.demo) return "Demo (offline)";
+  if (!sel.provider) return "No model";
+  if (sel.model) return listedModelLabel(sel.provider, sel.model);
+  if (isCliProvider(sel.provider)) return providerLabel(sel.provider);
+  if (sel.provider === "gemini-api" && tier) return tierModelLabel(tier);
+  return `${PROVIDER_SHORT[sel.provider] || providerLabel(sel.provider)} · Auto`;
+}
+
+// The chip shows what this chat will use: an agent's own model wins over the folder's.
 function activeModelIndicator() {
-  const hasKey = Boolean(state.app && state.app.api_key_configured);
-  const backend = resolvedBackend();
-  if (backend === "simulate") {
-    return {
-      label: "Demo (offline)",
-      title: "Offline demo mode · Click to configure model in Settings",
-      state: "idle",
-    };
+  const folder = currentSelection();
+  if (folder.demo) {
+    return { label: "Demo (offline)", title: "Replies are simulated. Choose a model.", state: "idle" };
   }
-  if (backend === "gemini_api" && !hasKey) {
-    return {
-      label: "API key needed",
-      title: "Add a Gemini API key or switch connection in Settings",
-      state: "warn",
-    };
-  }
-
   const agent = agentById(state.activeChannel);
   const team = agent ? null : teamById(state.activeChannel);
-  const via = agent?.provider || (backend === "gemini_api" ? "gemini-api" : activeByoaLabel());
-  const geminiBacked = via === "agy" || via === "gemini-api" || via === "custom";
-  const viaLabel = via === "gemini-api" ? "Gemini API" : via;
-
-  let label = "Gemini 4 Auto";
-  if (agent) {
-    if (agent.model) {
-      label = agent.model;
-    } else if (geminiBacked) {
-      label = tierModelLabel(agent.default_tier);
-    } else {
-      label = cliFallbackLabel(via);
-    }
-  } else {
-    const members = team ? teamMembers(team) : agents();
-    const firstModel = members[0]?.model;
-    if (members.length && firstModel && members.every((m) => m.model === firstModel)) {
-      label = firstModel;
-    } else if (geminiBacked) {
-      const firstTier = members[0]?.default_tier;
-      label =
-        members.length && firstTier && members.every((m) => m.default_tier === firstTier)
-          ? tierModelLabel(firstTier)
-          : "Gemini 4 Auto";
-    } else {
-      label = cliFallbackLabel(via);
-    }
+  const members = agent ? [agent] : team ? teamMembers(team) : agents();
+  const own = members[0] && members[0].provider ? members[0] : null;
+  const shared = own && members.every((m) => m.provider === own.provider && (m.model || "") === (own.model || ""));
+  const sel = shared ? { provider: own.provider, model: own.model || null } : folder;
+  const tier = members.length && members.every((m) => m.default_tier === members[0].default_tier) ? members[0].default_tier : null;
+  const label = selectionLabel(sel, tier);
+  if (!sel.provider) {
+    return { label, title: "Nothing connected. Choose or connect a model.", state: "warn" };
   }
-
-  const detail =
-    label === "Gemini 4 Auto"
-      ? `${label} (Hydrogen → Carbon → Neon via ${viaLabel})`
-      : `${label} via ${viaLabel}`;
+  const via = providerLabel(sel.provider);
   return {
     label,
-    title: `${detail} · Click to change in Settings`,
+    title: shared ? `${label} via ${via} (set on the agent)` : `${label} via ${via}`,
     state: "live",
   };
 }
 
 function updateModeIndicators() {
-  const hasKey = Boolean(state.app && state.app.api_key_configured);
-  const hasByoa = hasByoaReady();
   const info = activeModelIndicator();
   const dot = document.getElementById("composer-mode-dot");
   dot.className = "mode-dot";
@@ -504,7 +564,9 @@ function updateModeIndicators() {
     dot.classList.add("is-warn");
   }
   const modeBtn = document.getElementById("composer-mode-btn");
-  if (modeBtn) modeBtn.title = info.title;
+  modeBtn.title = info.title;
+  modeBtn.setAttribute("aria-label", `Model, ${info.label}`);
+  document.getElementById("composer-mode-label").textContent = info.label;
   const computerBtn = document.getElementById("computer-status-btn");
   const compMode = (state.app && state.app.config && state.app.config.computer_use) || "off";
   computerBtn.hidden = compMode === "off";
@@ -516,16 +578,307 @@ function updateModeIndicators() {
   } else if (compMode === "control") {
     computerBtn.textContent = "Screen: Control · Disarm";
   }
-  document.getElementById("composer-mode-label").textContent = info.label;
-  const byoaPreset = activeByoaLabel();
-  document.getElementById("stat-api-key").textContent = hasKey
-    ? "Gemini API"
-    : hasByoa
-      ? byoaPreset === "agy" || byoaPreset === "custom"
-        ? `Gemini 4 (${byoaPreset})`
-        : cliFallbackLabel(byoaPreset)
-      : "Demo mode";
-  document.getElementById("setup-banner").classList.toggle("is-hidden", hasKey || hasByoa);
+  const folder = currentSelection();
+  document.getElementById("stat-api-key").textContent = folder.demo ? "Demo mode" : selectionLabel(folder);
+  const anything = hasLiveModel() || ((state.app && state.app.keyed_providers) || []).length > 0;
+  document.getElementById("setup-banner").classList.toggle("is-hidden", anything);
+}
+
+// `/api/models` lists live; the answer is kept until a provider or the folder changes.
+async function loadModels(force = false) {
+  if (!state.models || force) {
+    state.models = await api("/api/models");
+  }
+  return state.models;
+}
+
+function sameSelection(item, sel) {
+  if (item.demo || sel.demo) return Boolean(item.demo && sel.demo);
+  return item.provider === sel.provider && (item.model || null) === (sel.model || null);
+}
+
+// Rows of the model menu, grouped by provider, filtered by every word of `filter`.
+function modelMenuGroups(filter) {
+  const words = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (group, item) => {
+    const hay = `${item.title} ${item.model || ""} ${item.detail || ""} ${group}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  };
+  const sel = currentSelection();
+  const groups = [];
+  const providers = state.models ? state.models.providers.filter((p) => p.connected) : [];
+  for (const p of providers.filter((p) => p.kind !== "cli")) {
+    const items = [];
+    if (p.auto) items.push({ provider: p.id, model: null, title: "Automatic", detail: AUTO_DETAIL[p.id] || "" });
+    for (const m of p.models) {
+      items.push({ provider: p.id, model: m.id, title: m.label, detail: m.label !== m.id ? m.id : "" });
+    }
+    groups.push({ id: p.id, label: p.label, items });
+  }
+  const clis = providers.filter((p) => p.kind === "cli");
+  if (clis.length) {
+    groups.push({
+      id: "cli",
+      label: "Local CLIs",
+      items: clis.map((p) => ({ provider: p.id, model: null, title: p.label, detail: "Its own sign-in and plan" })),
+    });
+  }
+  // A chosen model the provider no longer lists stays on top, so it can still be seen.
+  const all = groups.flatMap((g) => g.items);
+  if (sel.provider && state.models && !all.some((i) => sameSelection(i, sel))) {
+    groups.unshift({
+      id: sel.provider,
+      label: "Chosen",
+      items: [{ provider: sel.provider, model: sel.model, title: selectionLabel(sel), detail: `${providerLabel(sel.provider)} · not listed now` }],
+    });
+  }
+  groups.push({
+    id: "demo",
+    label: "Offline",
+    items: [{ demo: true, title: "Demo (offline)", detail: "Simulated replies, no model" }],
+  });
+  return groups
+    .map((g) => ({ ...g, items: g.items.filter((i) => matches(g.label, i)).map((i) => ({ ...i, chosen: sameSelection(i, sel) })) }))
+    .filter((g) => g.items.length);
+}
+
+function modelMenuOpen() {
+  return !document.getElementById("model-menu").hidden;
+}
+
+function renderModelMenu() {
+  const input = document.getElementById("model-search");
+  const list = document.getElementById("model-list");
+  const groups = modelMenuGroups(input.value);
+  state.modelRows = groups.flatMap((g) => g.items);
+  if (state.modelIndex >= state.modelRows.length) state.modelIndex = 0;
+  let idx = 0;
+  const loading = !state.models;
+  list.innerHTML =
+    groups
+      .map((g, gi) => {
+        const rows = g.items
+          .map((item) => {
+            const i = idx++;
+            return `<div class="model-row${i === state.modelIndex ? " is-active" : ""}" role="option" id="model-opt-${i}" data-model-idx="${i}" aria-selected="${item.chosen}">
+              <span class="row-text"><span class="row-title" translate="no">${escapeHtml(item.title)}</span>${
+                item.detail ? `<span class="row-detail">${escapeHtml(item.detail)}</span>` : ""
+              }</span>
+              <svg class="row-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+            </div>`;
+          })
+          .join("");
+        return `<div class="model-group" role="group" aria-labelledby="model-group-${gi}">
+          <div class="model-group-head" id="model-group-${gi}">${g.id === "demo" || g.id === "cli" ? "" : markHtml(g.id)}<span>${escapeHtml(g.label)}</span></div>${rows}</div>`;
+      })
+      .join("") +
+    (loading ? `<p class="model-menu-empty">Looking for models…</p>` : "") +
+    (!loading && !state.modelRows.length ? `<p class="model-menu-empty">No matching models</p>` : "");
+  if (state.modelRows.length) {
+    input.setAttribute("aria-activedescendant", `model-opt-${state.modelIndex}`);
+    document.getElementById(`model-opt-${state.modelIndex}`)?.scrollIntoView({ block: "nearest" });
+  } else {
+    input.removeAttribute("aria-activedescendant");
+  }
+}
+
+function openModelMenu() {
+  const menu = document.getElementById("model-menu");
+  const input = document.getElementById("model-search");
+  const agent = agentById(state.activeChannel);
+  const note = document.getElementById("model-menu-note");
+  note.hidden = !(agent && agent.provider);
+  if (agent && agent.provider) {
+    note.textContent = `${agent.name} uses its own model. This menu sets the folder's main model.`;
+  }
+  input.value = "";
+  state.modelIndex = Math.max(0, modelMenuGroups("").flatMap((g) => g.items).findIndex((i) => i.chosen));
+  menu.hidden = false;
+  document.getElementById("composer-mode-btn").setAttribute("aria-expanded", "true");
+  renderModelMenu();
+  input.focus();
+  // Show what is known at once, then the live list.
+  loadModels(true)
+    .then(() => {
+      if (modelMenuOpen()) {
+        state.modelIndex = Math.max(0, modelMenuGroups(input.value).flatMap((g) => g.items).findIndex((i) => i.chosen));
+        renderModelMenu();
+        updateModeIndicators();
+      }
+    })
+    .catch((e) => showToast(e.message, true));
+}
+
+function closeModelMenu(returnFocus = true) {
+  if (!modelMenuOpen()) return;
+  document.getElementById("model-menu").hidden = true;
+  document.getElementById("composer-mode-btn").setAttribute("aria-expanded", "false");
+  if (returnFocus) document.getElementById("composer-mode-btn").focus();
+}
+
+async function chooseModel(item) {
+  closeModelMenu();
+  if (item.demo) {
+    state.replyMode = "simulate";
+    localStorage.setItem("valence_reply_mode", "simulate");
+    updateModeIndicators();
+    showToast("Demo mode: replies are simulated");
+    return;
+  }
+  state.replyMode = "auto";
+  localStorage.setItem("valence_reply_mode", "auto");
+  try {
+    renderAppState(await post("/api/models/main", { provider: item.provider, model: item.model || null }));
+    showToast(`Now using ${selectionLabel({ provider: item.provider, model: item.model })}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function providerDetail(p) {
+  if (p.error) return p.error;
+  if (p.kind === "cli") return p.connected ? "Found on this computer" : "Not found on PATH";
+  if (p.connected) {
+    const count = p.models.length;
+    const where = p.kind === "local" && p.base_url ? ` · ${p.base_url}` : "";
+    return `${count} ${count === 1 ? "model" : "models"}${p.has_key ? " · key in memory" : ""}${where}`;
+  }
+  if (p.id === "ollama") return "Not running on this computer";
+  if (p.id === "compatible") return "Add the address of an endpoint";
+  return "Add an API key";
+}
+
+function providerRowHtml(p) {
+  const status = p.error ? "Problem" : p.connected ? "Connected" : p.kind === "local" ? "Not running" : "Not connected";
+  const statusClass = p.error ? "is-warn" : p.connected ? "is-ok" : "";
+  const action = p.kind === "local" ? (p.connected ? "Change address" : "Connect") : p.has_key ? "Change key" : "Connect";
+  const removable = p.has_key || (p.kind === "local" && p.id === "compatible" && p.base_url);
+  const keyField =
+    p.needs_key || p.id === "compatible"
+      ? `<label class="field-label" for="pkey-${p.id}">API key${p.needs_key ? "" : " (optional)"}</label>
+         <input class="input" id="pkey-${p.id}" name="api_key" type="password" autocomplete="off" spellcheck="false" placeholder="${p.has_key ? "Leave blank to keep the current key" : "Paste the key"}" />`
+      : "";
+  const urlField =
+    p.kind === "local"
+      ? `<label class="field-label" for="purl-${p.id}">Address</label>
+         <input class="input" id="purl-${p.id}" name="base_url" type="url" autocomplete="off" spellcheck="false" value="${escapeHtml(p.base_url || "")}" placeholder="http://127.0.0.1:1234/v1" />`
+      : "";
+  return `<div class="provider-row${p.connected ? " is-connected" : ""}" data-provider="${p.id}">
+    ${markHtml(p.id, true)}
+    <div class="provider-main">
+      <div class="provider-name"><span translate="no">${escapeHtml(p.label)}</span><span class="status-pill ${statusClass}">${status}</span></div>
+      <p class="provider-detail${p.error ? " is-error" : ""}">${escapeHtml(providerDetail(p))}</p>
+    </div>
+    <div class="provider-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>
+      ${removable ? `<button type="button" class="btn-ghost btn-sm" data-provider-remove="${p.id}">Disconnect</button>` : ""}
+    </div>
+    <form class="provider-form" id="pform-${p.id}" data-provider-form="${p.id}" novalidate hidden>
+      ${urlField}${keyField}
+      <p class="setting-hint">${escapeHtml(KEY_HELP[p.id] || "")}</p>
+      <p class="field-error" role="alert" hidden></p>
+      <div class="inline-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Check and save</button>
+        <button type="button" class="btn-ghost btn-sm" data-provider-cancel="${p.id}">Cancel</button>
+      </div>
+    </form>
+  </div>`;
+}
+
+function cliRowHtml(p) {
+  return `<div class="provider-row is-compact${p.connected ? " is-connected" : ""}">
+    ${markHtml(p.id, true)}
+    <div class="provider-main">
+      <div class="provider-name"><span translate="no">${escapeHtml(p.label)}</span><span class="status-pill ${p.connected ? "is-ok" : ""}">${p.connected ? "Found" : "Not found"}</span></div>
+    </div>
+  </div>`;
+}
+
+async function renderProviderSettings(force = false) {
+  const list = document.getElementById("provider-list");
+  const clis = document.getElementById("cli-list");
+  list.setAttribute("aria-busy", "true");
+  try {
+    const data = await loadModels(force);
+    list.innerHTML = data.providers.filter((p) => p.kind !== "cli").map(providerRowHtml).join("");
+    clis.innerHTML = data.providers.filter((p) => p.kind === "cli").map(cliRowHtml).join("");
+  } catch (err) {
+    list.innerHTML = `<p class="field-error">${escapeHtml(err.message)}</p>`;
+  } finally {
+    list.setAttribute("aria-busy", "false");
+  }
+}
+
+function toggleProviderForm(id, open) {
+  const form = document.getElementById(`pform-${id}`);
+  const btn = document.querySelector(`[data-provider-open="${id}"]`);
+  if (!form) return;
+  form.hidden = !open;
+  btn?.setAttribute("aria-expanded", String(open));
+  if (open) form.querySelector("input")?.focus();
+  else btn?.focus();
+}
+
+async function connectProvider(id, form) {
+  const error = form.querySelector(".field-error");
+  const key = form.querySelector('[name="api_key"]');
+  const url = form.querySelector('[name="base_url"]');
+  error.hidden = true;
+  const wasDemo = resolvedBackend() === "simulate";
+  const submit = form.querySelector('[type="submit"]');
+  try {
+    await withBusyButton(submit, "Checking…", async () => {
+      const entry = await post("/api/providers", {
+        provider: id,
+        api_key: key && key.value.trim() ? key.value.trim() : null,
+        base_url: url && url.value.trim() ? url.value.trim() : null,
+      });
+      if (key) key.value = "";
+      // The first model connected becomes the folder's model, so the next message uses it.
+      if (wasDemo && !mainModel().provider) {
+        state.replyMode = "auto";
+        localStorage.setItem("valence_reply_mode", "auto");
+        const model = entry.auto ? null : entry.models[0] && entry.models[0].id;
+        renderAppState(await post("/api/models/main", { provider: id, model: model || null }));
+      } else {
+        await refreshState();
+      }
+      await renderProviderSettings(true);
+      const count = entry.models.length;
+      showToast(`${entry.label} connected · ${count} ${count === 1 ? "model" : "models"}`);
+    });
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function disconnectProvider(id) {
+  try {
+    renderAppState(await api(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }));
+    await renderProviderSettings(true);
+    showToast(`${providerLabel(id)} disconnected`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// Behaviour and Desktop settings save as they change.
+async function saveConfig(patch, done = "Saved") {
+  setFieldError("config-error", "");
+  try {
+    const data = await post("/api/config", {
+      default_budget_usd: state.app.config.default_budget_usd,
+      exec_allowlist: state.app.config.exec_allowlist || [],
+      api_key: null,
+      ...patch,
+    });
+    renderAppState(data);
+    showToast(done);
+  } catch (err) {
+    setFieldError("config-error", err.message);
+    showToast(err.message, true);
+  }
 }
 
 function syncUrl(push = false) {
@@ -553,7 +906,14 @@ function isCompactViewport() {
   return window.matchMedia && window.matchMedia("(max-width: 960px)").matches;
 }
 
+// Focus never stays inside something that was just hidden: it goes to the control that
+// brings the thing back.
+function moveFocusOut(container, to) {
+  if (container.contains(document.activeElement)) document.getElementById(to).focus();
+}
+
 function setDesktopSidebarCollapsed(collapsed) {
+  if (collapsed) moveFocusOut(document.getElementById("sidebar"), "mobile-menu-btn");
   document.getElementById("app-shell").classList.toggle("is-sidebar-collapsed", collapsed);
   localStorage.setItem("valence_sidebar_collapsed", collapsed ? "1" : "0");
   if (!isCompactViewport()) {
@@ -562,6 +922,8 @@ function setDesktopSidebarCollapsed(collapsed) {
 }
 
 function setMobileSidebar(open) {
+  const sidebar = document.getElementById("sidebar");
+  if (!open && sidebar.classList.contains("is-open")) moveFocusOut(sidebar, "mobile-menu-btn");
   document.getElementById("sidebar").classList.toggle("is-open", open);
   document.getElementById("drawer-backdrop").classList.toggle("is-open", open);
   document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", String(open));
@@ -573,6 +935,7 @@ function setMobileSidebar(open) {
 function setWorkspaceDrawer(open, panel = state.activePanel, { pushHistory = true } = {}) {
   state.workspaceOpen = open;
   if (panel) state.activePanel = panel;
+  if (!open) moveFocusOut(document.getElementById("workspace-drawer"), "workspace-toggle-btn");
 
   document.getElementById("app-shell").classList.toggle("has-workspace", open);
   document.getElementById("workspace-drawer").hidden = !open;
@@ -607,8 +970,8 @@ async function refreshActiveWorkspacePanel() {
   }
 }
 
-function openSettings(tab = "connection") {
-  state.activeSettingsTab = tab;
+function openSettings(tab = "models") {
+  closeModelMenu(false);
   document.querySelectorAll("[data-stab]").forEach((btn) => {
     const active = btn.dataset.stab === tab;
     btn.classList.toggle("is-active", active);
@@ -621,6 +984,8 @@ function openSettings(tab = "connection") {
 
   if (tab === "skills") {
     loadSkillsTable().catch((e) => showToast(e.message, true));
+  } else if (tab === "models") {
+    renderProviderSettings(true);
   }
   const dlg = document.getElementById("settings-dialog");
   if (!dlg.open) {
@@ -672,23 +1037,23 @@ function renderAppState(data) {
     .join("");
 
   document.getElementById("stat-folder").textContent = shortenFolderName(data.active_cell);
+  document.getElementById("settings-folder").textContent = shortenFolderName(data.active_cell);
+  document.getElementById("settings-folder").title = data.active_cell;
   document.getElementById("stat-ledger").textContent = `${fmtInt.format(data.ledger_entries)} events`;
   updateModeIndicators();
 
-  if (!state.dirtyForms.has("config")) {
-    document.getElementById("cfg-budget").value = data.config.default_budget_usd;
-    document.getElementById("cfg-advisor").value = data.config.advisor || "auto";
-    document.getElementById("cfg-byoa-preset").value = data.config.byoa_preset || "agy";
-    document.getElementById("cfg-byoa-bin").value = data.config.byoa_binary || "";
-    document.getElementById("cfg-codegraph").checked = Boolean(data.code_graph_enabled);
-    document.getElementById("cfg-computer-use").value = data.config.computer_use || "off";
-    document.getElementById("cfg-fast-decision").checked = data.config.fast_decision !== false;
-  }
-  document.getElementById("cfg-clear-api-key").hidden = !data.api_key_configured;
-  const detected = (data.detected_clis || []).filter((c) => c.available);
-  document.getElementById("byoa-detect-status").textContent = detected.length
-    ? `Detected local CLIs: ${detected.map((c) => `${c.binary} (${c.resolved_path || "PATH"})`).join(", ")}`
-    : "No local agent CLI found on PATH. Install agy, gemini, claude, or codex, or set a custom binary path.";
+  // A field being edited keeps what the user typed.
+  const setField = (id, prop, value) => {
+    const el = document.getElementById(id);
+    if (el !== document.activeElement) el[prop] = value;
+  };
+  setField("cfg-budget", "value", data.config.default_budget_usd);
+  setField("cfg-advisor", "value", data.config.advisor || "auto");
+  setField("cfg-byoa-preset", "value", data.config.byoa_preset || "agy");
+  setField("cfg-byoa-bin", "value", data.config.byoa_binary || "");
+  setField("cfg-codegraph", "checked", Boolean(data.code_graph_enabled));
+  setField("cfg-computer-use", "value", data.config.computer_use || "off");
+  setField("cfg-fast-decision", "checked", data.config.fast_decision !== false);
   const graphBox = document.getElementById("cfg-codegraph");
   graphBox.disabled = !data.code_graph_available;
   document.getElementById("cfg-codegraph-hint").textContent = !data.code_graph_available
@@ -750,11 +1115,12 @@ function syncSendButton() {
     btn.textContent = busy ? "Queue" : "Send";
   }
   btn.title = busy ? "Queue this message to run next as soon as the current turn finishes" : "";
+  document.getElementById("chat-messages").setAttribute("aria-busy", String(busy));
 }
 
 function enqueueChannelCommand(
   channel,
-  { text, plan = false, review = false, voiceLang = null, preempt = false } = {}
+  { text, plan = false, review = false, voiceLang = null } = {}
 ) {
   const cleanText = String(text || "").trim();
   if (!cleanText) return;
@@ -767,9 +1133,6 @@ function enqueueChannelCommand(
     voiceLang: voiceLang ?? prev?.voiceLang ?? null,
   });
   syncQueuedBar();
-  if (preempt && state.busy.has(channel) && !state.stopping.has(channel)) {
-    stopTurn(channel);
-  }
 }
 
 function syncRemoteWork() {
@@ -781,6 +1144,7 @@ function syncRemoteWork() {
     state.busy.delete(id);
     state.busySince.delete(id);
     state.stopping.delete(id);
+    state.liveProgress.delete(id);
     reload(id);
     const queued = state.queuedCommands.get(id);
     if (queued) {
@@ -797,13 +1161,91 @@ function syncRemoteWork() {
     if (state.busy.has(id)) continue;
     state.remote.add(id);
     state.busy.set(id, "Working");
-    state.busySince.set(id, Date.now());
+    state.busySince.set(id, state.liveProgress.get(id)?.[0]?.timestamp_ms ?? Date.now());
     reload(id);
   }
   syncSendButton();
   syncQueuedBar();
-  clearTimeout(state.remoteTimer);
-  if (state.remote.size) state.remoteTimer = setTimeout(() => refreshState().catch(() => {}), 2000);
+}
+
+// One stream for the life of the page (GET /api/events): which chats are working, each step
+// they take and each message that is stored. Nothing is polled. The browser reconnects by
+// itself, and every new stream starts with the whole picture.
+function connectLive() {
+  state.liveSource?.close();
+  state.liveSeen = false;
+  state.liveSource = new EventSource("/api/events");
+  state.liveSource.onmessage = (ev) => applyLiveUpdate(JSON.parse(ev.data));
+  state.liveSource.onerror = () => {
+    state.offline = true;
+    renderActivity();
+  };
+}
+
+function applyLiveUpdate(update) {
+  if (!state.app) return;
+  const { channel } = update;
+  const working = new Set(state.app.working || []);
+  if (update.type === "hello") {
+    working.clear();
+    for (const chat of update.working) {
+      working.add(chat.channel);
+      state.liveProgress.set(chat.channel, chat.steps);
+    }
+    state.offline = false;
+    // After a reconnect: catch up on what was stored while the stream was down.
+    if (state.liveSeen) {
+      loadChat(state.activeChannel).catch(() => {});
+      scheduleStateRefresh();
+    }
+    state.liveSeen = true;
+  } else if (update.type === "started") {
+    working.add(channel);
+    state.liveProgress.set(channel, []);
+  } else if (update.type === "step") {
+    const steps = state.liveProgress.get(channel) ?? [];
+    state.liveProgress.set(channel, steps);
+    if (steps.length && steps[steps.length - 1].seq >= update.seq) return;
+    // A draft replaces the agent's previous draft: it holds all the text written so far.
+    if (update.kind === "draft") {
+      const old = steps.findIndex((step) => step.kind === "draft" && step.actor === update.actor);
+      if (old >= 0) steps.splice(old, 1);
+    }
+    steps.push(update);
+    showLiveStep(channel, update);
+    return;
+  } else if (update.type === "message") {
+    // Only the open chat is redrawn, and messages that are stored together (a room's
+    // answers) cost one reload.
+    if (channel === state.activeChannel) {
+      clearTimeout(state.chatReloadTimer);
+      state.chatReloadTimer = setTimeout(() => loadChat(channel).catch(() => {}), 60);
+    }
+    scheduleStateRefresh();
+    return;
+  } else if (update.type === "finished") {
+    working.delete(channel);
+    scheduleStateRefresh();
+  }
+  state.app.working = [...working];
+  syncRemoteWork();
+  renderChannels();
+  renderActivity();
+  // A page that opened while a turn runs: its working row gets the steps taken so far.
+  if (update.type === "hello") renderPending(state.activeChannel);
+}
+
+// One refresh of the sidebar, the waiting plans and the open side panel, shortly after the
+// last change: messages that land together cost one request.
+function scheduleStateRefresh() {
+  clearTimeout(state.refreshTimer);
+  state.refreshTimer = setTimeout(
+    () =>
+      refreshState()
+        .then(refreshActiveWorkspacePanel)
+        .catch((e) => showToast(e.message, true)),
+    300
+  );
 }
 
 function kindLabel(agent) {
@@ -877,7 +1319,10 @@ function renderChannels() {
   if (orphanSubs.length) {
     html += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
   }
+  // The list is rebuilt whenever a chat starts or finishes: keyboard focus stays where it was.
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.channel : null;
   list.innerHTML = html || `<p class="muted-line roster-empty">No chat matches.</p>`;
+  if (focused) list.querySelector(`[data-channel="${CSS.escape(focused)}"]`)?.focus();
 
   list.querySelectorAll("[data-channel]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -920,7 +1365,7 @@ function renderAgentsHierarchy() {
             <div class="agent-card-title">
               <div class="agent-card-name-row">
                 <strong translate="no">${escapeHtml(t.name)}</strong>
-                ${state.busy.has(t.id) ? `<span class="busy-dot" title="Working"></span>` : ""}
+                ${state.busy.has(t.id) ? `<span class="busy-dot" role="img" aria-label="Working" title="Working"></span>` : ""}
               </div>
               <p class="agent-card-role">${escapeHtml(t.description || "Shared multi-agent room")}</p>
             </div>
@@ -987,7 +1432,7 @@ function renderAgentsHierarchy() {
           <div class="agent-card-title">
             <div class="agent-card-name-row">
               <strong translate="no">${escapeHtml(agent.name)}</strong>
-              ${busy ? `<span class="busy-dot" title="Working"></span>` : ""}
+              ${busy ? `<span class="busy-dot" role="img" aria-label="Working" title="Working"></span>` : ""}
               ${isSub ? `<span class="badge badge-sub">Sub-agent</span>` : ""}
               ${kindPill}
             </div>
@@ -1044,7 +1489,11 @@ function renderActivity() {
   const rows = [...teamRows, ...agents().map((a) => ({ id: a.id, name: a.name, agent: a }))].map(
     (row) => ({
       ...row,
-      text: state.busy.has(row.id) ? `${state.busy.get(row.id)}…` : waiting.has(row.id) ? "A plan waits for your approval" : "Idle",
+      text: state.busy.has(row.id)
+        ? latestStep(row.id) || `${state.busy.get(row.id)}…`
+        : waiting.has(row.id)
+          ? "A plan waits for your approval"
+          : "Idle",
       kind: state.busy.has(row.id) ? "busy" : waiting.has(row.id) ? "waiting" : "idle",
     })
   );
@@ -1052,6 +1501,7 @@ function renderActivity() {
   const parts = [];
   if (count("busy")) parts.push(`${count("busy")} working`);
   if (count("waiting")) parts.push(`${count("waiting")} ${count("waiting") === 1 ? "plan needs" : "plans need"} you`);
+  if (state.offline) parts.unshift("Not connected, trying again");
   document.getElementById("activity-summary").textContent = parts.join(" · ") || "Idle";
   document.getElementById("room-activity").classList.toggle("needs-you", count("waiting") > 0);
   const activeTeam = teamById(state.activeChannel);
@@ -1252,15 +1702,31 @@ function diffHtml(diff, sameBytes) {
   return `<details class="receipt-diff"><summary>Exact diff · ${fmtInt.format(changed)} changed ${changed === 1 ? "line" : "lines"}</summary><pre>${body}</pre></details>`;
 }
 
+// "claude-code:claude-opus-5-5" -> "Claude Code · claude-opus-5-5"; a plain id stays as it is.
+function answeredByLabel(modelId) {
+  const at = modelId.indexOf(":");
+  const owner = at > 0 ? modelId.slice(0, at) : "";
+  if (!PROVIDER_LABELS[owner]) return modelId;
+  const model = modelId.slice(at + 1).replace(/^(claude|gemini|codex|agy|custom)-default$/, "");
+  return model ? `${PROVIDER_LABELS[owner]} · ${model}` : PROVIDER_LABELS[owner];
+}
+
 function receiptHtml(m, plan) {
   const summary = [];
   const routeTag = (m.receipts || []).find((r) => r.route)?.route;
+  const models = m.models || [];
   if (routeTag) {
     summary.push(routeTag);
+  } else if (models.length) {
+    summary.push(models.map(answeredByLabel).join(" → "));
   } else if (m.tier_trajectory && m.tier_trajectory.length) {
     summary.push([...new Set(m.tier_trajectory)].join(" → "));
   }
-  if (typeof m.cost_usd === "number") {
+  // A local CLI runs on the user's own plan: no per-call price to show.
+  const onPlan = models.length > 0 && models.every((id) => isCliProvider(id.split(":")[0]));
+  if (onPlan) {
+    summary.push("your plan");
+  } else if (typeof m.cost_usd === "number") {
     summary.push(formatUsd(m.cost_usd));
   }
   if (m.tool_events && m.tool_events.length) {
@@ -1309,7 +1775,7 @@ function receiptHtml(m, plan) {
       return `<li class="receipt-change"><strong>Captured ${escapeHtml(r.label || "screen")}</strong>${dims ? ` (${escapeHtml(dims)})` : ""}${escapeHtml(entry)}<div class="receipt-shot-wrap"><img class="receipt-shot" src="${src}" alt="Desktop capture" loading="lazy" /></div></li>`;
     }
     if (r.kind === "computer") {
-      const dry = r.dry_run ? '<span class="badge badge-plan">DRY-RUN</span> ' : "";
+      const dry = r.dry_run ? '<span class="badge badge-plan">Dry run</span> ' : "";
       return `<li class="receipt-change">${dry}<strong>${escapeHtml(r.summary || r.action || "Desktop action")}</strong>${escapeHtml(entry)}</li>`;
     }
     return "";
@@ -1342,7 +1808,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   const copy = `<button type="button" class="link-btn" data-copy-msg="${escapeHtml(m.id)}">Copy</button>`;
   if (m.sender_kind === "user") {
     return `
-      <div class="msg-row is-user">
+      <div class="msg-row is-user" data-msg="${escapeHtml(m.id)}">
         <div class="msg-bubble">
           <div class="msg-body">${renderText(m.text)}</div>
         </div>
@@ -1390,7 +1856,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   if (badge) roleBadges.push(badge);
 
   return `
-    <div class="msg-row is-agent ${m.mode ? `is-${escapeHtml(m.mode)}` : ""}">
+    <div class="msg-row is-agent ${m.mode ? `is-${escapeHtml(m.mode)}` : ""}" data-msg="${escapeHtml(m.id)}">
       ${avatarHtml(senderProfile)}
       <div class="msg-main">
         <div class="msg-head">
@@ -1414,11 +1880,29 @@ function scrollChatToEnd() {
   scrollEl.scrollTop = scrollEl.scrollHeight;
 }
 
+// True while the person is at the newest line. Live updates follow the chat only then, so
+// reading further up is never interrupted.
+function chatAtEnd() {
+  const scrollEl = document.getElementById("main-content");
+  return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 96;
+}
+
 async function loadChat(channelId) {
   const messages = await api(`/api/chats/${encodeURIComponent(channelId)}`);
   if (channelId !== state.activeChannel) return;
   const container = document.getElementById("chat-messages");
   document.getElementById("clear-chat-btn").hidden = !messages.length;
+  // A refresh of the chat that is already open keeps its place and shows only what is new.
+  const known = state.shownChannel === channelId ? new Set(state.shown.map((m) => m.id)) : null;
+  const follow = !known || chatAtEnd();
+  // A receipt or diff the person has open stays open: "message id/position in the message".
+  const detailsKey = (el) => {
+    const row = el.closest(".msg-row[data-msg]");
+    return row && `${row.dataset.msg}/${[...row.querySelectorAll("details")].indexOf(el)}`;
+  };
+  const opened = known ? new Set([...container.querySelectorAll("details[open]")].map(detailsKey)) : new Set();
+  state.shown = messages;
+  state.shownChannel = channelId;
 
   if (!messages.length && !state.busy.has(channelId)) {
     const ag = agentById(channelId);
@@ -1443,7 +1927,6 @@ async function loadChat(channelId) {
 
   const last = messages[messages.length - 1];
   const plans = planStates(messages);
-  state.shown = messages;
   // An approved plan whose run has not answered yet is in progress.
   if (state.busy.has(channelId)) {
     for (const plan of plans.values()) if (plan.status === "approved") plan.status = "running";
@@ -1465,6 +1948,16 @@ async function loadChat(channelId) {
       (m) => daySeparator(m) + messageHtml(m, m === last && m.sender_kind === "agent", plans.get(m.id), m === answer)
     )
     .join("");
+  // Only what is new slides in. The person's own message was on screen since they sent it.
+  container.querySelectorAll(".msg-row[data-msg]").forEach((row) => {
+    const isNew = !known || (!known.has(row.dataset.msg) && !row.classList.contains("is-user"));
+    row.classList.toggle("is-new", isNew);
+  });
+  if (opened.size) {
+    container.querySelectorAll("details").forEach((el) => {
+      if (opened.has(detailsKey(el))) el.open = true;
+    });
+  }
   container.querySelector("[data-approve-plan]")?.addEventListener("click", () => {
     sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
   });
@@ -1500,7 +1993,7 @@ async function loadChat(channelId) {
     container.querySelector(".msg-actions")?.remove();
     container.insertAdjacentHTML("beforeend", pendingRowHtml(channelId));
   }
-  scrollChatToEnd();
+  if (follow) scrollChatToEnd();
 }
 
 // Opens the skill form filled in from a finished run. It is saved as a draft: an agent only
@@ -1565,49 +2058,198 @@ async function attachFiles(fileList) {
   renderAttachments();
 }
 
-function renderLiveTraceHtml(events) {
-  if (!events || !events.length) return "";
-  return events
-    .slice(-8)
-    .map((ev) => {
-      let cls = "is-thinking";
-      let prefix = "…";
-      if (ev.kind === "thought") {
-        cls = "is-thought";
-        prefix = "Thinking:";
-      } else if (ev.kind === "action") {
-        cls = "is-action";
-        prefix = "→";
-      } else if (ev.kind === "action_done") {
-        cls = ev.ok === false ? "is-fail" : "is-done";
-        prefix = ev.ok === false ? "✗" : "✓";
+// Folds the raw steps of a turn into what the working row shows: the answers that are in, and
+// for each agent its steps so far. A tool call and its result share one line.
+function foldSteps(steps = []) {
+  const answers = [];
+  const lanes = new Map();
+  for (const step of steps) {
+    if (!lanes.has(step.actor)) lanes.set(step.actor, { lines: [], now: "", answered: false, draft: "" });
+    const lane = lanes.get(step.actor);
+    // What the model is writing now; any later step of the agent ends it.
+    lane.draft = step.kind === "draft" ? step.summary : "";
+    if (step.kind === "draft") {
+      lane.now = "";
+    } else if (step.kind === "answer") {
+      answers.push(step);
+      lane.answered = true;
+      lane.now = "";
+    } else if (step.kind === "thinking") {
+      lane.now = step.summary;
+      lane.answered = false;
+    } else if (step.kind === "thought") {
+      lane.lines.push({ state: "thought", text: step.summary });
+    } else if (step.kind === "action") {
+      lane.now = "";
+      lane.lines.push({ state: "run", text: step.summary, at: step.timestamp_ms });
+    } else if (step.kind === "action_done") {
+      const open = lane.lines.findLast((line) => line.state === "run");
+      const done = { state: step.ok === false ? "fail" : "ok", text: step.summary.replace(/ ok$/, "") };
+      if (open) Object.assign(open, done, { ms: step.timestamp_ms - open.at });
+      else lane.lines.push(done);
+    }
+  }
+  return { answers, lanes };
+}
+
+// The latest thing a working chat did, for the activity list.
+function latestStep(channel) {
+  const last = state.liveProgress.get(channel)?.findLast((step) => step.kind !== "answer");
+  if (!last) return "";
+  return last.kind === "draft" ? "Writing…" : last.summary;
+}
+
+const STEP_ICONS = {
+  ok: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  fail: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  thought: '<path d="M5 7h14M5 12h14M5 17h8"/>',
+};
+// Steps of one agent shown at a time; older ones are counted in one line above them.
+const LANE_TAIL = 5;
+
+function stepIcon(kind) {
+  return STEP_ICONS[kind]
+    ? `<svg viewBox="0 0 24 24" aria-hidden="true">${STEP_ICONS[kind]}</svg>`
+    : '<span class="step-dot" aria-hidden="true"></span>';
+}
+
+function lanesHtml(channelId, lanes) {
+  // One agent working in its own chat needs no heading; a room names each of its agents.
+  const solo = lanes.size === 1 && lanes.has(channelId);
+  return [...lanes]
+    .map(([actor, lane]) => {
+      const agent = agentById(actor);
+      const earlier = lane.lines.length - LANE_TAIL;
+      const lines = lane.lines.slice(-LANE_TAIL).map(
+        (line) =>
+          `<li class="step is-${line.state}">${stepIcon(line.state)}<span class="step-text">${escapeHtml(line.text)}</span>${
+            line.ms >= 100 ? `<span class="step-time">${fmtSecs.format(line.ms / 1000)} s</span>` : ""
+          }</li>`
+      );
+      if (earlier > 0) {
+        lines.unshift(
+          `<li class="step is-more"><span></span><span>${fmtInt.format(earlier)} earlier ${earlier === 1 ? "step" : "steps"}</span></li>`
+        );
       }
-      return `<li class="${cls}"><span>${prefix}</span><span>${escapeHtml(ev.summary)}</span></li>`;
+      if (lane.now) {
+        lines.push(`<li class="step is-run">${stepIcon("run")}<span class="step-text">${escapeHtml(lane.now)}</span></li>`);
+      }
+      const head = solo
+        ? ""
+        : `<div class="lane-head">${avatarHtml(agent, "avatar-sm")}<span class="msg-sender" translate="no">${escapeHtml(agent ? agent.name : actor)}</span><span class="lane-state">${lane.answered ? "Answered" : "Working"}</span></div>`;
+      if (!head && !lines.length) return "";
+      return `<div class="live-lane${lane.answered ? " is-answered" : ""}">${head}<ol class="live-steps">${lines.join("")}</ol></div>`;
     })
     .join("");
 }
 
-function pendingRowHtml(channelId) {
+// True once the open chat itself holds this answer (stored after the last request).
+function answerIsStored(answer) {
+  const name = agentById(answer.actor)?.name;
+  const since = state.shown.slice(state.shown.map((m) => m.sender_kind).lastIndexOf("user") + 1);
+  return since.some((m) => m.sender_name === name && m.text === answer.summary);
+}
+
+// An answer that is in while its turn still runs (a review or other agents may follow). The
+// stored message with its receipt takes its place when it lands.
+function liveAnswerHtml(answer) {
+  const agent = agentById(answer.actor);
+  return `<div class="msg-row is-agent is-new" data-answer-seq="${escapeHtml(String(answer.seq))}">
+       ${avatarHtml(agent)}
+       <div class="msg-main">
+         <div class="msg-head"><span class="msg-sender" translate="no">${escapeHtml(agent ? agent.name : answer.actor)}</span><span class="badge">Receipt follows</span></div>
+         <div class="msg-bubble"><div class="msg-body">${renderText(answer.summary)}</div></div>
+       </div>
+     </div>`;
+}
+
+// The text an agent is writing now, shown as it arrives.
+function draftsHtml(lanes) {
+  return [...lanes]
+    .filter(([, lane]) => lane.draft)
+    .map(([actor, lane]) => {
+      const agent = agentById(actor);
+      return `<div class="msg-row is-agent is-draft" data-draft-actor="${escapeHtml(actor)}">
+       ${avatarHtml(agent)}
+       <div class="msg-main">
+         <div class="msg-head"><span class="msg-sender" translate="no">${escapeHtml(agent ? agent.name : actor)}</span><span class="badge">Writing…</span></div>
+         <div class="msg-bubble"><div class="msg-body">${renderText(lane.draft)}</div></div>
+       </div>
+     </div>`;
+    })
+    .join("");
+}
+
+function pendingRowHtml(channelId, isNew = false) {
   const stopping = state.stopping.has(channelId);
-  const traceItems = renderLiveTraceHtml(state.liveProgress.get(channelId));
-  return `<div class="msg-row is-agent is-pending" data-pending="${escapeHtml(channelId)}">
+  const { answers, lanes } = foldSteps(state.liveProgress.get(channelId));
+  const trace = lanesHtml(channelId, lanes);
+  return `<div class="pending-stack" data-pending="${escapeHtml(channelId)}">
+     <div class="pending-stack" data-live-answers>${answers
+       .filter((answer) => !answerIsStored(answer))
+       .map(liveAnswerHtml)
+       .join("")}</div>
+     <div class="pending-stack" data-live-drafts aria-live="off">${draftsHtml(lanes)}</div>
+     <div class="msg-row is-agent is-pending${isNew ? " is-new" : ""}">
        ${avatarHtml(agentById(channelId))}
        <div class="msg-main">
          <div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
          <span class="muted-line" data-pending-text>${escapeHtml(pendingText(channelId))}</span>
          <button type="button" class="link-btn" data-stop-turn ${stopping ? "disabled" : ""}>${stopping ? "Stopping…" : "Stop"}</button></div>
-         <ul class="live-trace" data-live-trace ${traceItems ? "" : "hidden"}>${traceItems}</ul>
+         <div class="live-trace" data-live-trace ${trace ? "" : "hidden"}>${trace}</div>
        </div>
-     </div>`;
+     </div>
+   </div>`;
 }
 
-// What the working row says: the task first, later how long it has been taking.
+// A step arrived for `channel`.
+function showLiveStep(channel, step) {
+  if (step.kind === "thought" && channel === state.activeChannel && !state.remote.has(channel)) {
+    state.voiceSpeakFn?.(step.summary, { isThought: true });
+  }
+  if (document.getElementById("room-activity").open) renderActivity();
+  renderPending(channel);
+}
+
+// Brings the working row of `channel`, when it is on screen, up to date with the steps
+// taken so far. Answers already shown stay in place, so each one slides in once.
+function renderPending(channel) {
+  const row = document.querySelector(`[data-pending="${CSS.escape(channel)}"]`);
+  if (!row) return;
+  const follow = chatAtEnd();
+  const { answers, lanes } = foldSteps(state.liveProgress.get(channel));
+  const box = row.querySelector("[data-live-answers]");
+  const wanted = answers.filter((answer) => !answerIsStored(answer));
+  for (const shown of [...box.children]) {
+    if (!wanted.some((answer) => String(answer.seq) === shown.dataset.answerSeq)) shown.remove();
+  }
+  for (const answer of wanted) {
+    if (!box.querySelector(`[data-answer-seq="${answer.seq}"]`)) box.insertAdjacentHTML("beforeend", liveAnswerHtml(answer));
+  }
+  row.querySelector("[data-live-drafts]").innerHTML = draftsHtml(lanes);
+  const trace = row.querySelector("[data-live-trace]");
+  trace.innerHTML = lanesHtml(channel, lanes);
+  trace.hidden = !trace.innerHTML;
+  row.querySelector("[data-pending-text]").textContent = pendingText(channel);
+  if (follow) scrollChatToEnd();
+}
+
+// What the working row says: who is at work (the task first, in a room how many have
+// answered), later how long it has been taking.
 function pendingText(channelId) {
   const seconds = Math.round((Date.now() - (state.busySince.get(channelId) || Date.now())) / 1000);
+  const lanes = [...foldSteps(state.liveProgress.get(channelId)).lanes];
+  const atWork = lanes.filter(([, lane]) => !lane.answered).map(([actor]) => agentById(actor)?.name ?? actor);
+  const started =
+    lanes.length > 1 && atWork.length === 1
+      ? `${atWork[0]} is working`
+      : lanes.length > atWork.length && atWork.length
+        ? `${fmtInt.format(lanes.length - atWork.length)} of ${fmtInt.format(lanes.length)} answered`
+        : state.busy.get(channelId) || "Working";
   const what = state.stopping.has(channelId)
     ? "Stopping after the current step"
     : seconds < 15
-      ? state.busy.get(channelId) || "Working"
+      ? started
       : seconds < 45
         ? "Still working"
         : "Taking a while. Other chats stay usable";
@@ -1647,7 +2289,8 @@ async function sendMessage(
     voiceLang = state.voiceLangFn?.() ?? null,
   } = {}
 ) {
-  if (state.busy.has(channel)) return;
+  // A chat that is already working takes the message as the next one; it is never dropped.
+  if (state.busy.has(channel)) return enqueueChannelCommand(channel, { text, plan, review, voiceLang });
   const agent = agentById(channel);
   const container = document.getElementById("chat-messages");
   const who = agent ? agent.name : "The team";
@@ -1671,45 +2314,12 @@ async function sendMessage(
     }
     container.insertAdjacentHTML(
       "beforeend",
-      `<div class="msg-row is-user"><div class="msg-bubble"><div class="msg-body">${renderText(text)}</div></div></div>
-     ${pendingRowHtml(channel)}`
+      `<div class="msg-row is-user is-new"><div class="msg-bubble"><div class="msg-body">${renderText(text)}</div></div></div>
+     ${pendingRowHtml(channel, true)}`
     );
     scrollChatToEnd();
     document.getElementById("chat-live").textContent = `${who} is working`;
   }
-
-  let spokenThoughts = 0;
-  let lastTraceCount = 0;
-  const pollProgress = async () => {
-    if (!state.busy.has(channel)) return;
-    try {
-      const data = await api(`/api/chats/${encodeURIComponent(channel)}/progress`);
-      if (!state.busy.has(channel)) return;
-      const events = Array.isArray(data?.events) ? data.events : [];
-      state.liveProgress.set(channel, events);
-      const thoughts = events.filter((e) => e.kind === "thought");
-      if (thoughts.length > spokenThoughts) {
-        spokenThoughts = thoughts.length;
-        if (channel === state.activeChannel) {
-          state.voiceSpeakFn?.(thoughts[thoughts.length - 1].summary, { isThought: true });
-        }
-      }
-      if (channel === state.activeChannel) {
-        const trace = document.querySelector(`[data-pending="${CSS.escape(channel)}"] [data-live-trace]`);
-        if (trace) {
-          trace.innerHTML = renderLiveTraceHtml(events);
-          trace.hidden = events.length === 0;
-          if (events.length > lastTraceCount) {
-            lastTraceCount = events.length;
-            scrollChatToEnd();
-          }
-        }
-      }
-    } catch {
-      // Transient polling errors do not interrupt an active turn.
-    }
-  };
-  const progressTimer = setInterval(pollProgress, 450);
 
   let replyTextToSpeak = "";
   try {
@@ -1742,7 +2352,9 @@ async function sendMessage(
       document.getElementById("chat-live").textContent = `No reply: ${err.message}`;
     }
   } finally {
-    clearInterval(progressTimer);
+    // The server ended the turn before it answered: the chat no longer works, whether or
+    // not the stream has said so yet.
+    if (state.app) state.app.working = (state.app.working || []).filter((id) => id !== channel);
     state.busy.delete(channel);
     state.busySince.delete(channel);
     state.liveProgress.delete(channel);
@@ -1750,7 +2362,11 @@ async function sendMessage(
     syncSendButton();
     renderChannels();
     // The server stores the outcome either way (a failed turn leaves a "No reply" note).
-    await loadChat(channel).catch((e) => showToast(e.message, true));
+    await loadChat(channel).catch((e) => {
+      // The chat could not be read again: at least the working row must not stay behind.
+      document.querySelector(`[data-pending="${CSS.escape(channel)}"]`)?.remove();
+      showToast(e.message, true);
+    });
     syncQueuedBar();
     state.voiceSyncFn?.();
     const queued = state.queuedCommands.get(channel);
@@ -1766,9 +2382,7 @@ async function sendMessage(
     } else if (replyTextToSpeak && channel === state.activeChannel) {
       state.voiceSpeakFn?.(replyTextToSpeak, { isThought: false });
     }
-    refreshState()
-      .then(refreshActiveWorkspacePanel)
-      .catch((e) => showToast(e.message, true));
+    scheduleStateRefresh();
   }
 }
 
@@ -2164,10 +2778,10 @@ function openAgentDialog(agent = null, defaultParentId = null) {
   const chosenIcon = agent ? agentIconKey(agent) : "bot";
   document.getElementById("agent-icon-picker").innerHTML = AGENT_ICONS.map(
     (key) => `
-      <label class="icon-choice" title="${key}">
+      <label class="icon-choice" title="${ICON_LABELS[key]}">
         <input type="radio" name="agent_icon" value="${key}" ${key === chosenIcon ? "checked" : ""} />
         <span class="avatar tone-pick">${iconSvg(key)}</span>
-        <span class="sr-only">${key}</span>
+        <span class="sr-only">${ICON_LABELS[key]}</span>
       </label>`
   ).join("");
 
@@ -2304,7 +2918,10 @@ function buildCommandItems() {
     { label: "Activity map and costs", hint: "Side panel", run: () => setWorkspaceDrawer(true, "map") },
     { label: "Activity log", hint: "Side panel", run: () => setWorkspaceDrawer(true, "activity") },
     { label: "Folder: switch or create", hint: "Folder", run: () => openFolderDialog() },
-    { label: "Settings: API key, budget, advisor", hint: "Settings", run: () => openSettings("connection") },
+    { label: "Choose a model", hint: "Ctrl+Shift+M", run: () => openModelMenu() },
+    { label: "Settings: models and keys", hint: "Settings", run: () => openSettings("models") },
+    { label: "Settings: spending limit and advisor", hint: "Settings", run: () => openSettings("behaviour") },
+    { label: "Settings: desktop control", hint: "Settings", run: () => openSettings("desktop") },
     { label: "Settings: allowed commands and secrets", hint: "Settings", run: () => openSettings("safety") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
     { label: "Settings: schedules", hint: "Settings", run: () => openSettings("routines") },
@@ -2334,14 +2951,18 @@ function renderCommandPalette(query) {
     state.cmdkIndex = 0;
   }
   const list = document.getElementById("cmdk-list");
+  // Focus stays in the filter box; this tells a screen reader which command is picked.
+  const input = document.getElementById("cmdk-input");
   if (!state.cmdkItems.length) {
+    input.removeAttribute("aria-activedescendant");
     list.innerHTML = `<p class="muted-line">Nothing matches.</p>`;
     return;
   }
+  input.setAttribute("aria-activedescendant", `cmdk-opt-${state.cmdkIndex}`);
   list.innerHTML = state.cmdkItems
     .map(
       (item, idx) => `
-      <button type="button" role="option" aria-selected="${idx === state.cmdkIndex}" class="cmdk-item ${idx === state.cmdkIndex ? "is-selected" : ""}" data-cmdk-idx="${idx}">
+      <button type="button" role="option" id="cmdk-opt-${idx}" aria-selected="${idx === state.cmdkIndex}" class="cmdk-item ${idx === state.cmdkIndex ? "is-selected" : ""}" data-cmdk-idx="${idx}">
         <span>${escapeHtml(item.label)}</span>
         <span class="cmdk-hint">${escapeHtml(item.hint)}</span>
       </button>`
@@ -2360,11 +2981,13 @@ function renderCommandPalette(query) {
 
 function wireTablistKeyboard(tablist) {
   const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  const vertical = tablist.getAttribute("aria-orientation") === "vertical";
+  const [back, forward] = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
   tabs.forEach((tab, idx) => {
     tab.addEventListener("keydown", (ev) => {
-      if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+      if (ev.key === forward || ev.key === back) {
         ev.preventDefault();
-        const dir = ev.key === "ArrowRight" ? 1 : -1;
+        const dir = ev.key === forward ? 1 : -1;
         const next = tabs[(idx + dir + tabs.length) % tabs.length];
         next.focus();
         next.click();
@@ -2385,7 +3008,15 @@ async function switchCell(path) {
   const data = await post("/api/cell/select", { path });
   // Another folder has its own settings and notes: unsaved edits belong to the old one.
   state.dirtyForms.clear();
+  state.models = null;
+  // So does everything kept per chat: the same chat id in the new folder is another chat.
+  for (const perChat of [state.busy, state.busySince, state.liveProgress, state.stopping, state.remote, state.queuedCommands, state.attachments]) {
+    perChat.clear();
+  }
+  renderAttachments();
   renderAppState(data);
+  // The stream follows one folder: start it again for this one.
+  connectLive();
   await loadChat(state.activeChannel);
   await refreshActiveWorkspacePanel();
   setFieldError("cell-error", "");
@@ -2432,7 +3063,15 @@ function wireEvents() {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
       ev.preventDefault();
       openCommandPalette();
-    } else if (ev.key === "Escape") {
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "m") {
+      ev.preventDefault();
+      if (modelMenuOpen()) closeModelMenu();
+      else if (!document.querySelector("dialog[open]")) openModelMenu();
+    } else if (ev.key === "Escape" && modelMenuOpen()) {
+      // Closing the model menu is not a press toward the double-Esc stop.
+      ev.preventDefault();
+      closeModelMenu();
+    } else if (ev.key === "Escape" && !ev.repeat) {
       setMobileSidebar(false);
       if (!document.querySelector("dialog[open]")) {
         if (state.voiceSpeaking) {
@@ -2478,14 +3117,62 @@ function wireEvents() {
   on("folder-close-btn", "click", () => document.getElementById("folder-dialog").close());
   on("open-settings-btn", "click", () => {
     setMobileSidebar(false);
-    openSettings("connection");
+    openSettings("models");
   });
-  on("setup-connect-btn", "click", () => {
-    openSettings("connection");
-    document.getElementById("cfg-api-key").focus();
-  });
-  on("composer-mode-btn", "click", () => openSettings("connection"));
+  on("setup-connect-btn", "click", () => openSettings("models"));
   on("settings-close-btn", "click", () => document.getElementById("settings-dialog").close());
+
+  // The model menu: the chip opens it, typing filters, arrows move, Enter picks.
+  on("composer-mode-btn", "click", () => (modelMenuOpen() ? closeModelMenu() : openModelMenu()));
+  on("model-menu-manage", "click", () => openSettings("models"));
+  const modelSearch = document.getElementById("model-search");
+  modelSearch.addEventListener("input", () => {
+    state.modelIndex = 0;
+    renderModelMenu();
+  });
+  modelSearch.addEventListener("keydown", (ev) => {
+    const count = state.modelRows.length;
+    if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && count) {
+      ev.preventDefault();
+      state.modelIndex = (state.modelIndex + (ev.key === "ArrowDown" ? 1 : count - 1)) % count;
+      renderModelMenu();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const item = state.modelRows[state.modelIndex];
+      if (item) chooseModel(item);
+    } else if (ev.key === "Tab") {
+      closeModelMenu(false);
+    }
+  });
+  document.getElementById("model-list").addEventListener("click", (ev) => {
+    const row = ev.target.closest("[data-model-idx]");
+    const item = row && state.modelRows[Number(row.dataset.modelIdx)];
+    if (item) chooseModel(item);
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (modelMenuOpen() && !ev.target.closest(".model-picker")) closeModelMenu(false);
+  });
+
+  // Settings > Models: each provider row opens its own small form.
+  document.getElementById("provider-list").addEventListener("click", (ev) => {
+    const open = ev.target.closest("[data-provider-open]");
+    const cancel = ev.target.closest("[data-provider-cancel]");
+    const remove = ev.target.closest("[data-provider-remove]");
+    if (open) {
+      const form = document.getElementById(`pform-${open.dataset.providerOpen}`);
+      toggleProviderForm(open.dataset.providerOpen, form.hidden);
+    } else if (cancel) {
+      toggleProviderForm(cancel.dataset.providerCancel, false);
+    } else if (remove) {
+      disconnectProvider(remove.dataset.providerRemove);
+    }
+  });
+  document.getElementById("provider-list").addEventListener("submit", (ev) => {
+    const form = ev.target.closest("[data-provider-form]");
+    if (!form) return;
+    ev.preventDefault();
+    connectProvider(form.dataset.providerForm, form);
+  });
 
   document.querySelectorAll('[role="tablist"]').forEach(wireTablistKeyboard);
   document.querySelectorAll("[data-panel]").forEach((btn) => {
@@ -2620,7 +3307,7 @@ function wireEvents() {
     if (mode === "control") {
       triggerComputerKill();
     } else {
-      openSettings("connection");
+      openSettings("desktop");
     }
   });
 
@@ -2629,6 +3316,9 @@ function wireEvents() {
   const voiceLabel = document.getElementById("voice-btn-label");
   const voiceBar = document.getElementById("voice-bar");
   const voiceLiveText = document.getElementById("voice-live-text");
+  // Announced to screen readers. The line above also shows what is being heard, which must
+  // not be read back to the person who is saying it.
+  const voiceStatus = document.getElementById("voice-status");
   const voiceLangSelect = document.getElementById("voice-lang-select");
   const voiceSelect = document.getElementById("voice-select");
   const voiceInterruptBtn = document.getElementById("voice-interrupt-btn");
@@ -3088,6 +3778,7 @@ function wireEvents() {
     }
     if (statusLine !== undefined) {
       voiceLiveText.textContent = statusLine;
+      voiceStatus.textContent = statusLine;
     }
     if (!voiceActive && !working) {
       pushCursorOverlay({ active: false, mode: "idle", listening: false, immediate: true });
@@ -3562,10 +4253,11 @@ function wireEvents() {
         voiceLabel.textContent = "Voice";
       } else {
         voiceLiveText.textContent = "Continuous microphone requires a browser with SpeechRecognition (e.g. Microsoft Edge or Chrome).";
+        voiceStatus.textContent = voiceLiveText.textContent;
         voiceBar.classList.remove("is-hidden");
         voiceBar.classList.add("is-listening");
         voiceBtn.classList.add("is-listening");
-        voiceLabel.textContent = "No Mic";
+        voiceLabel.textContent = "No microphone";
       }
     });
     voiceStopBtn.addEventListener("click", () => {
@@ -3679,8 +4371,7 @@ function wireEvents() {
         plan,
         review,
         voiceLang,
-        preempt: false,
-      });
+        });
       return;
     }
     sendMessage(msg, { plan, review, channel, voiceLang });
@@ -3753,41 +4444,34 @@ function wireEvents() {
     }
   });
 
-  const modeSel = document.getElementById("cfg-mode");
   const endpointSel = document.getElementById("cfg-api-endpoint");
-  modeSel.value = state.replyMode;
   endpointSel.value = state.apiEndpoint;
-  modeSel.addEventListener("change", () => {
-    state.replyMode = modeSel.value;
-    localStorage.setItem("valence_reply_mode", state.replyMode);
-    updateModeIndicators();
-  });
   endpointSel.addEventListener("change", () => {
     state.apiEndpoint = endpointSel.value;
     localStorage.setItem("valence_api_endpoint", state.apiEndpoint);
+    showToast("Saved");
   });
 
-  ["cfg-budget", "cfg-api-key", "cfg-byoa-bin"].forEach((id) =>
-    on(id, "input", () => state.dirtyForms.add("config"))
-  );
-  ["cfg-advisor", "cfg-byoa-preset", "cfg-codegraph", "cfg-computer-use", "cfg-fast-decision"].forEach((id) =>
-    on(id, "change", () => state.dirtyForms.add("config"))
-  );
-  on("cfg-clear-api-key", "click", async (e) => {
-    try {
-      await withBusyButton(e.currentTarget, "Clearing…", async () => {
-        const data = await post("/api/config", {
-          default_budget_usd: state.app.config.default_budget_usd,
-          exec_allowlist: state.app.config.exec_allowlist || [],
-          api_key: "",
-        });
-        document.getElementById("cfg-api-key").value = "";
-        renderAppState(data);
-        showToast("API key cleared");
-      });
-    } catch (err) {
-      showToast(err.message, true);
+  // Behaviour, Desktop and the CLI settings save on change.
+  on("cfg-budget", "change", (e) => {
+    const usd = parseFloat(e.currentTarget.value);
+    if (!Number.isFinite(usd) || usd <= 0) {
+      setFieldError("config-error", "The spending limit must be above $0.", "cfg-budget");
+      return;
     }
+    saveConfig({ default_budget_usd: usd }, "Spending limit saved");
+  });
+  on("cfg-advisor", "change", (e) => saveConfig({ advisor: e.currentTarget.value }));
+  on("cfg-codegraph", "change", (e) => saveConfig({ code_graph: e.currentTarget.checked }));
+  on("cfg-computer-use", "change", (e) => saveConfig({ computer_use: e.currentTarget.value }));
+  on("cfg-fast-decision", "change", (e) => saveConfig({ fast_decision: e.currentTarget.checked }));
+  on("cfg-byoa-preset", "change", async (e) => {
+    await saveConfig({ byoa_preset: e.currentTarget.value });
+    renderProviderSettings(true);
+  });
+  on("cfg-byoa-bin", "change", async (e) => {
+    await saveConfig({ byoa_binary: e.currentTarget.value.trim() });
+    renderProviderSettings(true);
   });
   on("cfg-codegraph-index", "click", async () => {
     try {
@@ -3797,40 +4481,6 @@ function wireEvents() {
     }
   });
   on("cfg-allowlist", "input", () => state.dirtyForms.add("allowlist"));
-
-  on("config-form", "submit", async (e) => {
-    e.preventDefault();
-    const budgetVal = parseFloat(document.getElementById("cfg-budget").value);
-    if (!Number.isFinite(budgetVal) || budgetVal <= 0) {
-      setFieldError("config-error", "The spending limit must be above $0.", "cfg-budget");
-      return;
-    }
-    setFieldError("config-error", "");
-    const rawKey = document.getElementById("cfg-api-key").value;
-    const graphBox = document.getElementById("cfg-codegraph");
-    try {
-      await withBusyButton(document.getElementById("config-save-btn"), "Saving…", async () => {
-        const data = await post("/api/config", {
-          default_budget_usd: budgetVal,
-          // The command list has its own form (Safety): send the saved one, not a draft.
-          exec_allowlist: state.app.config.exec_allowlist || [],
-          api_key: rawKey ? rawKey : null,
-          advisor: document.getElementById("cfg-advisor").value,
-          byoa_preset: document.getElementById("cfg-byoa-preset").value,
-          byoa_binary: document.getElementById("cfg-byoa-bin").value.trim(),
-          code_graph: graphBox.disabled ? null : graphBox.checked,
-          computer_use: document.getElementById("cfg-computer-use").value,
-          fast_decision: document.getElementById("cfg-fast-decision").checked,
-        });
-        document.getElementById("cfg-api-key").value = "";
-        state.dirtyForms.delete("config");
-        renderAppState(data);
-        showToast("Settings saved");
-      });
-    } catch (err) {
-      setFieldError("config-error", err.message, "cfg-budget");
-    }
-  });
 
   on("allowlist-form", "submit", async (e) => {
     e.preventDefault();
@@ -3994,6 +4644,7 @@ function applyRouteFromUrl() {
   try {
     await refreshState();
     applyRouteFromUrl();
+    connectLive();
   } catch (err) {
     showToast(err.message, true);
   }

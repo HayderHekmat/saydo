@@ -92,6 +92,137 @@ pub enum Provider {
     CodexCli,
     /// The Cell's custom CLI binary.
     Custom,
+    /// Anthropic Messages API with the configured key.
+    Anthropic,
+    /// OpenAI Chat Completions API with the configured key.
+    #[serde(rename = "openai")]
+    OpenAi,
+    /// OpenRouter (OpenAI-compatible) with the configured key.
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    /// A local Ollama server (OpenAI-compatible, no key).
+    Ollama,
+    /// Any other OpenAI-compatible endpoint (LM Studio, vLLM, a hosted gateway).
+    Compatible,
+}
+
+impl Provider {
+    /// Every provider, in the order the model menu lists them.
+    pub const ALL: [Self; 11] = [
+        Self::GeminiApi,
+        Self::Anthropic,
+        Self::OpenAi,
+        Self::OpenRouter,
+        Self::Ollama,
+        Self::Compatible,
+        Self::Agy,
+        Self::GeminiCli,
+        Self::ClaudeCode,
+        Self::CodexCli,
+        Self::Custom,
+    ];
+
+    /// Name shown in the UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::GeminiApi => "Google Gemini",
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+            Self::OpenRouter => "OpenRouter",
+            Self::Ollama => "Ollama",
+            Self::Compatible => "OpenAI-compatible",
+            Self::Agy => "Antigravity CLI",
+            Self::GeminiCli => "Gemini CLI",
+            Self::ClaudeCode => "Claude Code",
+            Self::CodexCli => "Codex CLI",
+            Self::Custom => "Custom CLI",
+        }
+    }
+
+    /// Id used on the wire (`gemini-api`, `claude-code`, ...), same as serde.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::GeminiApi => "gemini-api",
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenRouter => "openrouter",
+            Self::Ollama => "ollama",
+            Self::Compatible => "compatible",
+            Self::Agy => "agy",
+            Self::GeminiCli => "gemini-cli",
+            Self::ClaudeCode => "claude-code",
+            Self::CodexCli => "codex-cli",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// A local CLI that signs in on its own; Valence holds no key for it.
+    #[must_use]
+    pub const fn is_cli(self) -> bool {
+        matches!(
+            self,
+            Self::Agy | Self::GeminiCli | Self::ClaudeCode | Self::CodexCli | Self::Custom
+        )
+    }
+
+    /// Model used at each tier when the choice names no model. `None` means the provider has
+    /// no ladder: the user must pick a model.
+    #[must_use]
+    pub const fn tier_model(self, tier: ElementTier) -> Option<&'static str> {
+        match (self, tier) {
+            (Self::GeminiApi, tier) => Some(tier.model_id()),
+            (Self::Anthropic, ElementTier::Hydrogen) => Some("claude-haiku-5-5"),
+            (Self::Anthropic, ElementTier::Carbon) => Some("claude-sonnet-5-5"),
+            (Self::Anthropic, ElementTier::Neon) => Some("claude-opus-5-5"),
+            _ => None,
+        }
+    }
+}
+
+/// Price of one call of `model_id`. Gemini tier models and models without a known price use
+/// the tier's rates, so the spending limit never runs blind. A local Ollama model and a model
+/// behind a local CLI (`claude-code:...`, which runs on the user's plan) are free.
+// ponytail: fixed table of the current Claude models; unknown hosted models are charged at the
+// tier's Gemini rates as an estimate. Read prices from the provider's model list if that matters.
+#[must_use]
+pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
+    // Anthropic: cache reads cost a tenth of the input price.
+    let claude = |input: f64, output: f64| CostRates {
+        input_per_million: input,
+        cached_input_per_million: input * 0.1,
+        output_per_million: output,
+    };
+    let id = model_id.rsplit('/').next().unwrap_or(model_id);
+    // Ollama runs on this machine; a local CLI (`claude-code:...`) runs on the user's plan.
+    let free = model_id.split_once(':').is_some_and(|(owner, _)| {
+        owner == "ollama" || Provider::ALL.iter().any(|p| p.is_cli() && p.id() == owner)
+    });
+    if free {
+        return CostRates {
+            input_per_million: 0.0,
+            cached_input_per_million: 0.0,
+            output_per_million: 0.0,
+        };
+    }
+    match id {
+        m if m.starts_with("claude-haiku-5-5") => claude(0.10, 0.50),
+        m if m.starts_with("claude-sonnet-5") => claude(2.00, 10.00),
+        m if m.starts_with("claude-opus-5-5") => claude(4.00, 20.00),
+        m if m.starts_with("claude-opus-5") || m.starts_with("claude-opus-4") => {
+            claude(5.00, 25.00)
+        }
+        m if m.starts_with("claude-fable-5-2") || m.starts_with("claude-mythos-5-2") => {
+            claude(8.00, 40.00)
+        }
+        m if m.starts_with("claude-fable-5") || m.starts_with("claude-mythos-5") => {
+            claude(10.00, 50.00)
+        }
+        m if m.starts_with("claude-sonnet-4") => claude(3.00, 15.00),
+        m if m.starts_with("claude-haiku-4") => claude(1.00, 5.00),
+        _ => tier.default_rates(),
+    }
 }
 
 /// An agent's own choice of backend, model and effort. Every `None` keeps the automatic
@@ -306,6 +437,28 @@ impl TaskSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_clis_and_ollama_are_free_and_claude_has_its_price() {
+        let tier = ElementTier::Hydrogen;
+        for free in [
+            "claude-code:claude-haiku-5-5",
+            "agy:gemini-4-hydrogen-low",
+            "ollama:qwen3:30b",
+        ] {
+            assert_eq!(
+                rates_for_model(free, tier).output_per_million,
+                0.0,
+                "{free}"
+            );
+        }
+        assert_eq!(
+            rates_for_model("claude-sonnet-5-5", tier).output_per_million,
+            10.0
+        );
+        // An OpenRouter id with a colon is not a CLI.
+        assert!(rates_for_model("vendor/model:free", tier).output_per_million > 0.0);
+    }
 
     #[test]
     fn cached_tokens_receive_95_percent_discount() {

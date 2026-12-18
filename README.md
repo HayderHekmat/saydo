@@ -22,13 +22,13 @@ Valence is a local program with a browser UI. It is not a hosted service, and it
 - **You can check what happened.** Every reply has a receipt: the model used, the cost, each step, the exit code of each command, and for each file written its SHA-256 before and after with the exact diff. The same records go into a hash-chained log that you can verify.
 - **The bill stays small and bounded.** A task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
 - **Safe defaults.** Agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up remote access.
-- **You stay in control while it runs.** **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run.
+- **You watch it work and stay in control.** Each step an agent takes shows up the moment it happens: what it is thinking about, each tool call and whether it worked, and its answer as soon as it has one. **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run, and the reloaded page shows the steps taken so far.
 - **Small and inspectable.** One Rust binary with the UI inside it. No Node, no Docker, no database, no unsafe code (`#![forbid(unsafe_code)]`).
-- **Try it without an account, or use your local subscription CLI.** Without an API key or local CLI the UI runs in demo mode with scripted replies. If you have Antigravity (`agy`), `gemini`, `claude`, or `codex` installed locally (e.g., on a Google AI Pro plan), Valence auto-detects it as a Bring-Your-Own-Agent (BYOA) CLI backend.
+- **Use the model you already have.** Gemini, Claude (Anthropic API), OpenAI, OpenRouter, a local Ollama, any OpenAI-compatible endpoint (LM Studio, vLLM), or a local CLI you already sign in to (`agy`, `gemini`, `claude`, `codex`). The model chip under the message box lists every model you have connected; Gemini is the most efficient choice, because Valence's prompt caching and tier ladder are tuned for it. Without any model the UI runs in demo mode with scripted replies.
 
 ### When it is not the right choice
 
-- You need direct cloud APIs for providers other than Gemini without going through a local BYOA CLI. Valence talks directly to Gemini 4 APIs, or invokes a local BYOA CLI (`agy`, `gemini`, `claude`, `codex`, or custom).
+- You need a provider that speaks neither the Gemini, Anthropic nor OpenAI chat API and has no local CLI.
 - You want a desktop or mobile app with an installer. Valence runs in the browser and is built from source.
 - You want ready-made connections to mail, calendars or chat tools. Valence has files, commands and MCP servers that you list in a config file.
 - Several people need their own accounts. Remote access is one shared token.
@@ -40,7 +40,7 @@ The limits are listed in full under [Known limits](#known-limits).
 You need:
 
 - **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
-- A **Gemini API key** *or* a local BYOA agent CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`) for live answers. Demo mode works without either.
+- For live answers, one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`). Demo mode works without any of them.
 - Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
 
 Valence is developed and tested on Windows 11. Linux and macOS are untested.
@@ -73,7 +73,7 @@ The program is then at `target\release\valence-cli.exe`. There is nothing else t
 
    *The receipt in this picture shows sample data. The demo agent writes no file.*
 
-4. **Connect live execution** under **Settings**, General: either paste a Gemini API key (kept in memory only, or set `GEMINI_API_KEY` before starting Valence), or pick **BYOA CLI (local subscription)** if `agy`, `gemini`, `claude`, or `codex` is installed on your machine. In **Auto** mode, Valence uses your API key if set, else your configured local BYOA CLI (such as `agy` on Google AI Pro), else Demo mode.
+4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. Valence checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Valence. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
 
 5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
 
@@ -85,14 +85,15 @@ The program is then at `target\release\valence-cli.exe`. There is nothing else t
 | :--- | :--- |
 | Give one agent a task | Pick it in the sidebar and type |
 | See the plan before anything changes | Tick **Plan first**. The agent looks around read-only and proposes steps. The plan card shows its revision, its owner and whether it still waits. Press **Approve and run**, **Edit plan** (you say what to change and get a new revision) or **Decline** |
-| See who is working and what waits for you | **Room activity**, the line under the top bar. A chat with a plan waiting is marked **Needs you** in the sidebar |
+| See who is working and what waits for you | **Room activity**, the line under the top bar. Open it to see the latest step of each working chat. A chat with a plan waiting is marked **Needs you** in the sidebar |
+| Watch an agent work | The working row under your message lists its steps as they happen: a thought, each tool call with a mark for done or failed and how long it took. In the team room every agent has its own list and is marked **Answered** when it is done. An answer appears as soon as it exists, marked **Receipt follows**, while a second opinion or the other agents are still running |
 | Get a second opinion on an answer | Tick **Second opinion**. An advisor reviews the answer; if it asks for changes, the co-worker revises once |
 | Ask several agents at once | Open the **Team room** and mention them with `@name`, or `@all`. They see the earlier room messages. **Plan first** works there too, and **Second opinion** gives one review of the whole round |
 | Work in two chats at once | Just switch chats: each chat waits for its own reply, and a dot marks the ones still working |
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and icon |
 | Give an agent its own provider, model or effort | In the same dialog: **Provider** (Gemini API or one of the local CLIs), **Model id** and **Effort**. Each one left on automatic follows the chat's engine and the tier. See [Provider, model and effort per agent](#provider-model-and-effort-per-agent) |
-| Let agents work on your desktop | Settings, General, **Desktop computer use (embedded)**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
-| Let agents look up code structure | Settings, General, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
+| Let agents work on your desktop | Settings, Desktop, **Computer use**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
+| Let agents look up code structure | Settings, Behaviour, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
 | See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after and the exact diff, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
@@ -142,7 +143,7 @@ Every agent can pin three things. Whatever is left on automatic behaves as befor
 
 | Setting | Automatic | Pinned |
 | :--- | :--- | :--- |
-| Provider | The chat's engine: the Gemini API with a key, else the folder's BYOA CLI | `gemini-api`, `agy`, `gemini-cli`, `claude-code`, `codex-cli` or `custom`. It wins over the chat's engine, except in demo mode |
+| Provider | The folder's main model (chosen from the model chip) | `gemini-api`, `anthropic`, `openai`, `openrouter`, `ollama`, `compatible`, `agy`, `gemini-cli`, `claude-code`, `codex-cli` or `custom`. It wins over the main model, except in demo mode. Providers other than Gemini and Anthropic need an exact model id |
 | Model id | The tier's Gemini 4 model, which changes when the tier steps up | Sent as given. It stays in place when the tier steps up; the tier still drives the steering notes and the advisor |
 | Effort | Follows the tier: low, medium, high | `low`, `medium`, `high` or `extra` on every turn |
 
@@ -167,7 +168,7 @@ With **Desktop computer use** configured in Settings, agents can call the `compu
 ## Command line
 
 ```powershell
-# One task, with automatic model choice (add --simulate to run offline, or --byoa agy for local BYOA CLI)
+# One task, with automatic model choice (add --simulate to run offline, or --byoa agy for a local CLI)
 cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --simulate
 cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --byoa agy --tier hydrogen
 
@@ -232,7 +233,7 @@ Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each 
 crates/
 ├── valence-core/          # tiers, budgets, the hash-chained ledger
 ├── valence-sentinel/      # permissions, path jail, secret vault, output scrubbing
-├── valence-gemini/        # stable prompt prefix, Gemini API & BYOA CLI adapters, scripted mock adapter
+├── valence-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
 ├── valence-tools/         # fs, shell, memory, skill, mcp tools; skill templates
 ├── valence-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
 ├── valence-ui/            # axum server and the embedded web UI
@@ -266,6 +267,9 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
 - The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `valence.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
 - Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
+- Steps and whole answers arrive live, but an answer is not shown word by word while the model writes it: the model adapters return a reply in one piece.
+- The live view needs one open connection per browser tab (server-sent events). Browsers allow about six connections to one address over plain HTTP, so with many tabs open, or five chats working in one tab, further requests wait.
+- The desktop shortcuts of the fast command router are not covered by the automated tests: they need a real desktop in Live control or Dry run with a live backend.
 - Stop does not cut off a tool call that has started, an advisor consult or a second-opinion review: it takes effect when that one step ends. A model call cut off by Stop may still be billed by the provider, and its cost is not in the receipt.
 - The diff in a receipt is one block from the first changed line to the last, at most 200 lines. Two edits far apart in one write show the lines between them as removed and added again.
 - Attached files stay in `uploads/` until you delete them; removing a file from a message does not delete it. Names are reduced to ASCII letters, digits, `.`, `-` and `_`.

@@ -188,10 +188,12 @@ pub fn build_visualization_snapshot(
                     .and_then(|v| serde_json::from_value::<TokenUsage>(v.clone()).ok())
                     .unwrap_or_default();
 
-                let rates = tier.default_rates();
+                let model_id = entry.payload["model_id"].as_str().unwrap_or_default();
+                let rates = valence_core::rates_for_model(model_id, tier);
                 let cost = usage.cost_usd(rates);
                 let cached = usage.cached_input_tokens.min(usage.input_tokens);
-                let saved = (cached as f64 / 1_000_000.0) * rates.input_per_million * 0.95;
+                let saved = (cached as f64 / 1_000_000.0)
+                    * (rates.input_per_million - rates.cached_input_per_million);
 
                 total_input = total_input.saturating_add(usage.input_tokens);
                 total_cached = total_cached.saturating_add(cached);

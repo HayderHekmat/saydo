@@ -1,5 +1,6 @@
 use crate::adapter::{ModelAdapter, ModelAdapterFuture};
 use crate::error::ProviderError;
+use crate::stream::DraftWriter;
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
@@ -339,11 +340,16 @@ impl ByoaPreset {
         }
     }
 
-    /// The CLI preset behind `provider` (`None` for the Gemini HTTP API).
+    /// The CLI preset behind `provider` (`None` for the HTTP APIs).
     #[must_use]
     pub const fn from_provider(provider: Provider) -> Option<Self> {
         match provider {
-            Provider::GeminiApi => None,
+            Provider::GeminiApi
+            | Provider::Anthropic
+            | Provider::OpenAi
+            | Provider::OpenRouter
+            | Provider::Ollama
+            | Provider::Compatible => None,
             Provider::Agy => Some(Self::Agy),
             Provider::GeminiCli => Some(Self::GeminiCli),
             Provider::ClaudeCode => Some(Self::ClaudeCode),
@@ -575,7 +581,17 @@ impl ByoaCliAdapter {
                 ByoaPreset::Agy | ByoaPreset::Custom => {
                     Some(agy_model_id(request.tier, request.thinking_level).to_owned())
                 }
-                ByoaPreset::GeminiCli | ByoaPreset::ClaudeCode | ByoaPreset::CodexCli => None,
+                // Claude Code loads no user settings (see `build_args`), so the tier picks
+                // the model, as on the Anthropic API.
+                ByoaPreset::ClaudeCode => Some(
+                    match request.tier {
+                        ElementTier::Hydrogen => "haiku",
+                        ElementTier::Carbon => "sonnet",
+                        ElementTier::Neon => "opus",
+                    }
+                    .to_owned(),
+                ),
+                ByoaPreset::GeminiCli | ByoaPreset::CodexCli => None,
             })
     }
 
@@ -628,12 +644,29 @@ impl ByoaCliAdapter {
                 args
             }
             ByoaPreset::ClaudeCode => {
-                let mut args = vec![
-                    "-p".to_owned(),
-                    prompt.to_owned(),
-                    "--output-format".to_owned(),
-                    "json".to_owned(),
-                ];
+                // The prompt goes in on stdin. Valence brings its own tools and instructions,
+                // so the CLI loads none of the user's settings, hooks, plugins, MCP servers,
+                // skills or CLAUDE.md, and keeps only `Read` for screenshots: about 700 input
+                // tokens and 2 s per call instead of 56 000 tokens and 10 s.
+                let mut args: Vec<String> = [
+                    "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--include-partial-messages",
+                    "--setting-sources",
+                    "",
+                    "--strict-mcp-config",
+                    "--tools",
+                    "Read",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
+                    "--system-prompt",
+                    CLAUDE_CODE_SYSTEM,
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
                 args.extend(model_flag());
                 if let Some(level) = effort {
                     args.extend(["--effort".to_owned(), level.to_owned()]);
@@ -680,6 +713,29 @@ impl ByoaCliAdapter {
 impl ModelAdapter for ByoaCliAdapter {
     fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
         Box::pin(async move {
+            // The CLI runs on the user's own plan: the tag marks the model as not billed per
+            // call (see `rates_for_model`) and names the CLI in the receipt.
+            let mut response = self.generate_untagged(request).await?;
+            response.model_id = format!(
+                "{}:{}",
+                self.config.preset.provider().id(),
+                response.model_id
+            );
+            Ok(response)
+        })
+    }
+}
+
+/// Short system prompt for Claude Code; the real instructions travel in the prompt.
+const CLAUDE_CODE_SYSTEM: &str = "You are the model behind one Valence agent. Follow the \
+[SYSTEM] section and the [VALENCE_TOOL_PROTOCOL] of the message exactly.";
+
+impl ByoaCliAdapter {
+    async fn generate_untagged(
+        &self,
+        request: &ModelRequest,
+    ) -> Result<ModelResponse, ProviderError> {
+        {
             let exe = self.resolve_executable()?;
             let exe_label = exe.display().to_string();
             // Reported to the ledger: what was passed, or that the CLI chose for itself.
@@ -711,6 +767,12 @@ impl ModelAdapter for ByoaCliAdapter {
                 cmd.current_dir(dir);
             }
 
+            if self.config.preset == ByoaPreset::ClaudeCode {
+                return self
+                    .generate_claude_stream(cmd, &exe_label, &model_id, &prompt)
+                    .await;
+            }
+
             let output = timeout(Duration::from_secs(self.config.timeout_secs), cmd.output())
                 .await
                 .map_err(|_| ProviderError::CliTimeout {
@@ -739,11 +801,95 @@ impl ModelAdapter for ByoaCliAdapter {
             }
 
             parse_byoa_output(self.config.preset, &model_id, &stdout)
-        })
+        }
     }
-}
 
-impl ByoaCliAdapter {
+    /// Runs `claude -p` with the prompt on stdin and passes its text on as it is written
+    /// (`stream-json` with partial messages). The last `result` line is the answer.
+    async fn generate_claude_stream(
+        &self,
+        mut cmd: Command,
+        exe_label: &str,
+        model_id: &str,
+        prompt: &str,
+    ) -> Result<ModelResponse, ProviderError> {
+        let fail = |reason: String| ProviderError::CliFailed {
+            binary: exe_label.to_owned(),
+            reason,
+        };
+        cmd.stdin(Stdio::piped()).kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| fail(e.to_string()))?;
+        let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(fail("could not open the CLI's pipes".to_owned()));
+        };
+        // Read stderr alongside, so a full pipe never blocks the CLI.
+        let stderr_task = tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text).await;
+            text
+        });
+        let run = async {
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|e| fail(e.to_string()))?;
+            drop(stdin);
+            let mut lines = BufReader::new(stdout).lines();
+            let mut draft = DraftWriter::current();
+            let mut result = None;
+            while let Some(line) = lines.next_line().await.map_err(|e| fail(e.to_string()))? {
+                let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                match event.get("type").and_then(Value::as_str) {
+                    Some("stream_event") => {
+                        let delta = event.pointer("/event/delta");
+                        if delta.and_then(|d| d.get("type")).and_then(Value::as_str)
+                            == Some("text_delta")
+                            && let Some(text) =
+                                delta.and_then(|d| d.get("text")).and_then(Value::as_str)
+                        {
+                            draft.push(text);
+                        }
+                    }
+                    Some("result") => result = Some(event),
+                    _ => {}
+                }
+            }
+            let status = child.wait().await.map_err(|e| fail(e.to_string()))?;
+            Ok::<_, ProviderError>((status, result))
+        };
+        let (status, result) = timeout(Duration::from_secs(self.config.timeout_secs), run)
+            .await
+            .map_err(|_| ProviderError::CliTimeout {
+                binary: exe_label.to_owned(),
+                timeout_secs: self.config.timeout_secs,
+            })??;
+        let stderr_text = stderr_task.await.unwrap_or_default();
+        let Some(result) = result.filter(|_| status.success()) else {
+            let code = status.code().unwrap_or(-1);
+            return Err(fail(format!("exit code {code}: {}", stderr_text.trim())));
+        };
+        if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+            let detail = result.get("result").and_then(Value::as_str).unwrap_or("");
+            return Err(fail(detail.to_owned()));
+        }
+        // The model that answered, when the CLI says so.
+        let answered_by = result
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .and_then(|models| {
+                models
+                    .iter()
+                    .max_by_key(|(_, use_)| use_.get("outputTokens").and_then(Value::as_u64))
+                    .map(|(id, _)| id.clone())
+            })
+            .unwrap_or_else(|| model_id.to_owned());
+        parse_byoa_output(self.config.preset, &answered_by, &result.to_string())
+    }
+
     async fn generate_agy_stream(
         &self,
         exe: &Path,
@@ -1049,7 +1195,7 @@ pub fn parse_byoa_output(
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return Err(ProviderError::Decode(
-            "BYOA CLI produced empty stdout".to_owned(),
+            "the local CLI printed nothing".to_owned(),
         ));
     }
 
@@ -1224,6 +1370,20 @@ fn parse_cli_usage(meta: Option<&Value>) -> TokenUsage {
     let Some(m) = meta else {
         return TokenUsage::default();
     };
+    // Anthropic (Claude Code) counts cache reads and writes apart from `input_tokens`.
+    let cache_read = m.get("cache_read_input_tokens").and_then(Value::as_u64);
+    let cache_write = m.get("cache_creation_input_tokens").and_then(Value::as_u64);
+    if cache_read.is_some() || cache_write.is_some() {
+        let read = cache_read.unwrap_or(0);
+        return TokenUsage {
+            input_tokens: m.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+                + read
+                + cache_write.unwrap_or(0),
+            cached_input_tokens: read,
+            output_tokens: m.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+            thinking_tokens: 0,
+        };
+    }
     TokenUsage {
         input_tokens: m
             .get("input_tokens")
@@ -1295,14 +1455,19 @@ mod tests {
         };
         let auto = ModelChoice::default;
 
-        assert_eq!(
-            args(ByoaPreset::ClaudeCode, auto()),
-            "-p hi --output-format json"
+        // Claude Code: prompt on stdin, none of the user's settings, only `Read`; the tier
+        // picks the model unless one is pinned.
+        let lean = "-p --output-format stream-json --verbose --include-partial-messages \
+                    --setting-sources  --strict-mcp-config --tools Read --disable-slash-commands \
+                    --no-session-persistence --system-prompt";
+        let claude_auto = args(ByoaPreset::ClaudeCode, auto());
+        assert!(claude_auto.starts_with(lean), "{claude_auto}");
+        assert!(claude_auto.ends_with(" --model sonnet"), "{claude_auto}");
+        assert!(
+            !claude_auto.split(' ').any(|arg| arg == "hi"),
+            "the prompt goes on stdin"
         );
-        assert_eq!(
-            args(ByoaPreset::ClaudeCode, pinned()),
-            "-p hi --output-format json --model opus --effort xhigh"
-        );
+        assert!(args(ByoaPreset::ClaudeCode, pinned()).ends_with(" --model opus --effort xhigh"));
         assert_eq!(args(ByoaPreset::CodexCli, auto()), "exec hi");
         assert_eq!(
             args(ByoaPreset::CodexCli, pinned()),
@@ -1331,9 +1496,9 @@ mod tests {
             custom.build_args(&request(auto()), "hi"),
             ["-m=gemini-4-carbon-medium", "-e=medium", "hi"]
         );
-        // Only agy's own model id is reported when nothing was pinned for another CLI.
-        let claude = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::ClaudeCode));
-        assert_eq!(claude.cli_model(&request(auto())), None);
+        // Nothing pinned: Codex keeps its own default model.
+        let codex = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::CodexCli));
+        assert_eq!(codex.cli_model(&request(auto())), None);
     }
 
     #[test]
