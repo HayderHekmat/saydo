@@ -205,6 +205,49 @@ kbd {
   grid-template-columns: 248px minmax(0, 1fr) 400px;
 }
 
+.app-shell.is-sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app-shell.is-sidebar-collapsed.has-workspace {
+  grid-template-columns: minmax(0, 1fr) 400px;
+}
+
+.app-shell.is-sidebar-collapsed .sidebar {
+  display: none;
+}
+
+.sidebar-toggle-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.sidebar-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.sidebar-open-btn {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.app-shell.is-sidebar-collapsed .sidebar-open-btn {
+  display: inline-flex;
+}
+
 .drawer-backdrop {
   display: none;
 }
@@ -2183,6 +2226,10 @@ select.input option {
     grid-template-columns: 248px minmax(0, 1fr);
   }
 
+  .app-shell.is-sidebar-collapsed.has-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .workspace-drawer {
     position: fixed;
     inset: 0 0 0 auto;
@@ -2219,7 +2266,8 @@ select.input option {
     display: flex;
   }
 
-  .mobile-only {
+  .mobile-only,
+  .sidebar-open-btn {
     display: inline-flex;
   }
 

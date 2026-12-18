@@ -29,7 +29,9 @@
             <button type="button" class="btn-ghost" id="cmdk-open-btn" aria-label="Open quick commands">
               <kbd translate="no">Ctrl&nbsp;K</kbd>
             </button>
-            <button type="button" class="btn-ghost mobile-only" id="sidebar-close-btn" aria-label="Close team menu">Close</button>
+            <button type="button" class="btn-ghost sidebar-close-btn" id="sidebar-close-btn" title="Hide menu" aria-label="Close team menu">
+              <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+            </button>
           </div>
         </div>
 
@@ -70,7 +72,10 @@
     <div class="center-stage">
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" class="btn-ghost mobile-only" id="mobile-menu-btn" aria-label="Open team menu" aria-expanded="false" aria-controls="sidebar">Menu</button>
+          <button type="button" class="btn-ghost sidebar-open-btn" id="mobile-menu-btn" title="Show menu" aria-label="Open team menu" aria-expanded="false" aria-controls="sidebar">
+            <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m13 9 3 3-3 3"/></svg>
+            <span>Menu</span>
+          </button>
           <button type="button" class="bot-pill" id="bot-pill-btn" aria-label="Edit this agent">
             <span id="bot-pill-avatar"></span>
             <span class="bot-pill-text">
