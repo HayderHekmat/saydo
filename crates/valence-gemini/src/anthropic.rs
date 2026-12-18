@@ -106,7 +106,7 @@ impl AnthropicAdapter {
                 payload["tool_choice"] = json!({"type": "none"});
             }
         }
-        if is_modern(model) {
+        if valence_core::claude_takes_effort(model) {
             let effort = match request.thinking_level {
                 // `xhigh` arrived with Claude Opus 4.7.
                 ThinkingLevel::Extra if model.contains("-4-6") => "high",
@@ -281,19 +281,6 @@ fn messages(request: &ModelRequest) -> Vec<Value> {
         .collect()
 }
 
-/// Claude 4.6 and later take `output_config.effort`; older models reject it.
-fn is_modern(model: &str) -> bool {
-    let numbers: Vec<u32> = model
-        .split(['-', '.', '@'])
-        .filter_map(|part| part.parse().ok())
-        .collect();
-    match numbers.as_slice() {
-        [major, ..] if *major >= 5 => true,
-        [4, minor, ..] => (6..100).contains(minor),
-        _ => false,
-    }
-}
-
 /// Models that decline some requests by policy; the API then retries on a fallback model.
 fn wants_fallback(model: &str) -> bool {
     [
@@ -407,8 +394,16 @@ mod tests {
 
     #[test]
     fn only_current_models_get_effort() {
-        assert!(is_modern("claude-opus-5-5") && is_modern("claude-sonnet-4-6"));
-        assert!(!is_modern("claude-sonnet-4-5-20250929") && !is_modern("claude-sonnet-4-20250514"));
-        assert!(!is_modern("claude-3-5-haiku-20241022"));
+        assert!(
+            valence_core::claude_takes_effort("claude-opus-5-5")
+                && valence_core::claude_takes_effort("claude-sonnet-4-6")
+        );
+        assert!(
+            !valence_core::claude_takes_effort("claude-sonnet-4-5-20250929")
+                && !valence_core::claude_takes_effort("claude-sonnet-4-20250514")
+        );
+        assert!(!valence_core::claude_takes_effort(
+            "claude-3-5-haiku-20241022"
+        ));
     }
 }

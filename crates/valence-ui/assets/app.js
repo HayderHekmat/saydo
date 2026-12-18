@@ -542,7 +542,8 @@ function activeModelIndicator() {
   const shared = own && members.every((m) => m.provider === own.provider && (m.model || "") === (own.model || ""));
   const sel = shared ? { provider: own.provider, model: own.model || null } : folder;
   const tier = members.length && members.every((m) => m.default_tier === members[0].default_tier) ? members[0].default_tier : null;
-  const label = selectionLabel(sel, tier);
+  const effort = menuScope().effort;
+  const label = selectionLabel(sel, tier) + (effort ? ` · ${EFFORT_LABELS[effort]}` : "");
   if (!sel.provider) {
     return { label, title: "Nothing connected. Choose or connect a model.", state: "warn" };
   }
@@ -584,6 +585,75 @@ function updateModeIndicators() {
   document.getElementById("setup-banner").classList.toggle("is-hidden", anything);
 }
 
+const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", extra: "Extra high" };
+
+// Who the model menu sets: the agent whose chat is open, else the folder's main model. An
+// agent that names no provider follows the folder (rakazo: the default is saved as none).
+function menuScope() {
+  const agent = agentById(state.activeChannel);
+  if (agent) {
+    return {
+      agent,
+      sel: agent.provider ? { provider: agent.provider, model: agent.model || null } : { follow: true },
+      effort: agent.effort || null,
+    };
+  }
+  return { agent: null, sel: currentSelection(), effort: mainModel().effort || null };
+}
+
+// Effort levels the model of `sel` takes, lowest first (from `/api/models`).
+function effortLevels(sel) {
+  const target = sel.follow ? currentSelection() : sel;
+  if (target.demo || !state.models) return [];
+  const entry = state.models.providers.find((p) => p.id === (target.provider || "gemini-api"));
+  if (!entry) return [];
+  const row = target.model && entry.models.find((m) => m.id === target.model);
+  return row ? row.efforts : entry.efforts;
+}
+
+// Saves a model and effort for the menu's scope. An effort the new model cannot take is dropped.
+async function saveScopeChoice(sel, effort) {
+  const scope = menuScope();
+  const keep = effort && effortLevels(sel).includes(effort) ? effort : null;
+  const choice = sel.follow ? { provider: null, model: null, effort: keep } : { provider: sel.provider, model: sel.model || null, effort: keep };
+  if (scope.agent) {
+    state.app.agents = await post(`/api/agents/${encodeURIComponent(scope.agent.id)}/model`, choice);
+  } else {
+    renderAppState(await post("/api/models/main", choice));
+  }
+  updateModeIndicators();
+  return keep;
+}
+
+async function pickEffort(level) {
+  const scope = menuScope();
+  try {
+    await saveScopeChoice(scope.sel, level);
+    // An open menu shows the level itself; a toast there would cover the control.
+    if (modelMenuOpen()) {
+      renderModelMenu();
+      return;
+    }
+    const who = scope.agent ? scope.agent.name : "Folder";
+    showToast(`${who} effort: ${level ? EFFORT_LABELS[level] : "model default"}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// Ctrl+Shift+E: the next effort level, after the last one back to the model default.
+function cycleEffort() {
+  const scope = menuScope();
+  if (scope.sel.demo) return;
+  const levels = effortLevels(scope.sel);
+  if (!levels.length) {
+    showToast("This model has no effort setting");
+    return;
+  }
+  const order = [null, ...levels];
+  pickEffort(order[(order.indexOf(scope.effort) + 1) % order.length]);
+}
+
 // `/api/models` lists live; the answer is kept until a provider or the folder changes.
 async function loadModels(force = false) {
   if (!state.models || force) {
@@ -594,6 +664,7 @@ async function loadModels(force = false) {
 
 function sameSelection(item, sel) {
   if (item.demo || sel.demo) return Boolean(item.demo && sel.demo);
+  if (item.follow || sel.follow) return Boolean(item.follow && sel.follow);
   return item.provider === sel.provider && (item.model || null) === (sel.model || null);
 }
 
@@ -604,8 +675,16 @@ function modelMenuGroups(filter) {
     const hay = `${item.title} ${item.model || ""} ${item.detail || ""} ${group}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   };
-  const sel = currentSelection();
+  const scope = menuScope();
+  const sel = scope.sel;
   const groups = [];
+  if (scope.agent) {
+    groups.push({
+      id: "default",
+      label: "Default",
+      items: [{ follow: true, title: "Folder's main model", detail: selectionLabel(currentSelection()) }],
+    });
+  }
   const providers = state.models ? state.models.providers.filter((p) => p.connected) : [];
   for (const p of providers.filter((p) => p.kind !== "cli")) {
     const items = [];
@@ -625,18 +704,20 @@ function modelMenuGroups(filter) {
   }
   // A chosen model the provider no longer lists stays on top, so it can still be seen.
   const all = groups.flatMap((g) => g.items);
-  if (sel.provider && state.models && !all.some((i) => sameSelection(i, sel))) {
+  if (!sel.follow && sel.provider && state.models && !all.some((i) => sameSelection(i, sel))) {
     groups.unshift({
       id: sel.provider,
       label: "Chosen",
       items: [{ provider: sel.provider, model: sel.model, title: selectionLabel(sel), detail: `${providerLabel(sel.provider)} · not listed now` }],
     });
   }
-  groups.push({
-    id: "demo",
-    label: "Offline",
-    items: [{ demo: true, title: "Demo (offline)", detail: "Simulated replies, no model" }],
-  });
+  if (!scope.agent) {
+    groups.push({
+      id: "demo",
+      label: "Offline",
+      items: [{ demo: true, title: "Demo (offline)", detail: "Simulated replies, no model" }],
+    });
+  }
   return groups
     .map((g) => ({ ...g, items: g.items.filter((i) => matches(g.label, i)).map((i) => ({ ...i, chosen: sameSelection(i, sel) })) }))
     .filter((g) => g.items.length);
@@ -669,11 +750,12 @@ function renderModelMenu() {
           })
           .join("");
         return `<div class="model-group" role="group" aria-labelledby="model-group-${gi}">
-          <div class="model-group-head" id="model-group-${gi}">${g.id === "demo" || g.id === "cli" ? "" : markHtml(g.id)}<span>${escapeHtml(g.label)}</span></div>${rows}</div>`;
+          <div class="model-group-head" id="model-group-${gi}">${["demo", "cli", "default"].includes(g.id) ? "" : markHtml(g.id)}<span>${escapeHtml(g.label)}</span></div>${rows}</div>`;
       })
       .join("") +
     (loading ? `<p class="model-menu-empty">Looking for models…</p>` : "") +
     (!loading && !state.modelRows.length ? `<p class="model-menu-empty">No matching models</p>` : "");
+  renderEffortChoices();
   if (state.modelRows.length) {
     input.setAttribute("aria-activedescendant", `model-opt-${state.modelIndex}`);
     document.getElementById(`model-opt-${state.modelIndex}`)?.scrollIntoView({ block: "nearest" });
@@ -682,15 +764,33 @@ function renderModelMenu() {
   }
 }
 
+// The effort levels of the chosen model, as one row of buttons under the list.
+function renderEffortChoices() {
+  const box = document.getElementById("model-effort");
+  const scope = menuScope();
+  const levels = scope.sel.demo ? [] : effortLevels(scope.sel);
+  box.hidden = !levels.length;
+  if (!levels.length) return;
+  const option = (level, title) =>
+    `<button type="button" class="effort-opt" role="radio" aria-checked="${scope.effort === level}" data-effort="${level || ""}">${title}</button>`;
+  box.innerHTML = `<span class="effort-label" id="model-effort-label">Effort</span>
+    <div class="effort-seg" role="radiogroup" aria-labelledby="model-effort-label">${option(null, "Default")}${levels
+      .map((level) => option(level, EFFORT_LABELS[level]))
+      .join("")}</div>`;
+}
+
 function openModelMenu() {
   const menu = document.getElementById("model-menu");
   const input = document.getElementById("model-search");
   const agent = agentById(state.activeChannel);
   const note = document.getElementById("model-menu-note");
-  note.hidden = !(agent && agent.provider);
-  if (agent && agent.provider) {
-    note.textContent = `${agent.name} uses its own model. This menu sets the folder's main model.`;
-  }
+  // A leftover info toast would sit over the effort control; the menu shows the same state.
+  const toast = document.getElementById("toast");
+  if (!toast.classList.contains("is-error")) toast.classList.remove("is-visible");
+  note.hidden = false;
+  note.textContent = agent
+    ? `For ${agent.name} only. Other agents keep their own choice.`
+    : "The folder's main model. Agents with their own model keep it.";
   input.value = "";
   state.modelIndex = Math.max(0, modelMenuGroups("").flatMap((g) => g.items).findIndex((i) => i.chosen));
   menu.hidden = false;
@@ -727,9 +827,11 @@ async function chooseModel(item) {
   }
   state.replyMode = "auto";
   localStorage.setItem("valence_reply_mode", "auto");
+  const scope = menuScope();
   try {
-    renderAppState(await post("/api/models/main", { provider: item.provider, model: item.model || null }));
-    showToast(`Now using ${selectionLabel({ provider: item.provider, model: item.model })}`);
+    await saveScopeChoice(item, scope.effort);
+    const name = item.follow ? "the folder's main model" : selectionLabel({ provider: item.provider, model: item.model });
+    showToast(scope.agent ? `${scope.agent.name} now uses ${name}` : `Now using ${name}`);
   } catch (err) {
     showToast(err.message, true);
   }
@@ -2796,8 +2898,45 @@ function openAgentDialog(agent = null, defaultParentId = null) {
     document.getElementById("agent-budget-input").value = agent.budget_usd;
     form.elements.agent_kind.value = agent.kind || "coworker";
   }
+  syncAgentModelFields();
+  loadModels()
+    .then(syncAgentModelFields)
+    .catch(() => {});
   document.getElementById("agent-dialog").showModal();
   document.getElementById("agent-name-input").focus();
+}
+
+// Provider, model and effort move together: the models the provider lists are offered (any id
+// can still be typed), and only the efforts that model takes can be picked.
+function syncAgentModelFields() {
+  const providerSel = document.getElementById("agent-provider-input");
+  const modelInput = document.getElementById("agent-model-input");
+  const effortSel = document.getElementById("agent-effort-input");
+  const providers = state.models ? state.models.providers : [];
+  for (const opt of providerSel.options) {
+    opt.dataset.label ??= opt.textContent;
+    const entry = providers.find((p) => p.id === opt.value);
+    opt.textContent = entry && !entry.connected ? `${opt.dataset.label} · not connected` : opt.dataset.label;
+  }
+  const entry = providers.find((p) => p.id === providerSel.value);
+  document.getElementById("agent-model-options").innerHTML = (entry ? entry.models : [])
+    .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`)
+    .join("");
+  const provider = providerSel.value;
+  modelInput.placeholder = !provider
+    ? "Follows the folder's main model"
+    : entry && entry.auto
+      ? "Automatic: picked by task"
+      : isCliProvider(provider)
+        ? "The CLI's own default"
+        : "Required: pick or type a model id";
+  const row = entry && entry.models.find((m) => m.id === modelInput.value.trim());
+  const levels = !provider || !entry ? ["low", "medium", "high", "extra"] : row ? row.efforts : entry.efforts;
+  for (const opt of effortSel.options) {
+    opt.disabled = Boolean(opt.value) && !levels.includes(opt.value);
+  }
+  if (effortSel.selectedOptions[0]?.disabled) effortSel.value = "";
+  effortSel.disabled = levels.length === 0;
 }
 
 async function saveAgent() {
@@ -2919,6 +3058,7 @@ function buildCommandItems() {
     { label: "Activity log", hint: "Side panel", run: () => setWorkspaceDrawer(true, "activity") },
     { label: "Folder: switch or create", hint: "Folder", run: () => openFolderDialog() },
     { label: "Choose a model", hint: "Ctrl+Shift+M", run: () => openModelMenu() },
+    { label: "Next effort level", hint: "Ctrl+Shift+E", run: () => cycleEffort() },
     { label: "Settings: models and keys", hint: "Settings", run: () => openSettings("models") },
     { label: "Settings: spending limit and advisor", hint: "Settings", run: () => openSettings("behaviour") },
     { label: "Settings: desktop control", hint: "Settings", run: () => openSettings("desktop") },
@@ -3067,6 +3207,9 @@ function wireEvents() {
       ev.preventDefault();
       if (modelMenuOpen()) closeModelMenu();
       else if (!document.querySelector("dialog[open]")) openModelMenu();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e" && !document.querySelector("dialog[open]")) {
+      ev.preventDefault();
+      cycleEffort();
     } else if (ev.key === "Escape" && modelMenuOpen()) {
       // Closing the model menu is not a press toward the double-Esc stop.
       ev.preventDefault();
@@ -3140,9 +3283,13 @@ function wireEvents() {
       ev.preventDefault();
       const item = state.modelRows[state.modelIndex];
       if (item) chooseModel(item);
-    } else if (ev.key === "Tab") {
+    } else if (ev.key === "Tab" && document.getElementById("model-effort").hidden) {
       closeModelMenu(false);
     }
+  });
+  document.getElementById("model-effort").addEventListener("click", (ev) => {
+    const opt = ev.target.closest("[data-effort]");
+    if (opt) pickEffort(opt.dataset.effort || null);
   });
   document.getElementById("model-list").addEventListener("click", (ev) => {
     const row = ev.target.closest("[data-model-idx]");
@@ -3236,6 +3383,8 @@ function wireEvents() {
     if (team) openTeamDialog(team);
   });
   on("agent-cancel-btn", "click", () => document.getElementById("agent-dialog").close());
+  on("agent-provider-input", "change", syncAgentModelFields);
+  on("agent-model-input", "input", syncAgentModelFields);
   on("agent-form", "submit", (e) => {
     e.preventDefault();
     saveAgent();

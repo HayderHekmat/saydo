@@ -250,6 +250,19 @@ kbd {
   display: inline-flex;
 }
 
+/* The sidebar holds the logo; with the sidebar closed, its reopen button carries it. */
+.topbar-wordmark {
+  display: inline-flex;
+  align-items: center;
+  font-size: 1.05rem;
+}
+
+.topbar-wordmark .brand-mark {
+  width: 20px;
+  height: 20px;
+  vertical-align: 0;
+}
+
 .drawer-backdrop {
   display: none;
 }
@@ -2272,6 +2285,7 @@ select.input option {
   }
 
   .bot-pill-role,
+  .topbar-wordmark-text,
   .wide-only {
     display: none;
   }
@@ -2931,6 +2945,62 @@ select.input option {
   color: var(--muted);
 }
 
+/* Effort of the chosen model: one segmented row under the list. */
+.model-effort {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.model-effort[hidden] {
+  display: none;
+}
+
+.effort-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.effort-seg {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.effort-opt {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.effort-opt:hover {
+  color: var(--ink);
+}
+
+.effort-opt[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
 .model-menu-foot {
   display: flex;
   align-items: center;
@@ -3440,6 +3510,7 @@ select.input option {
   .mode-link,
   .model-row,
   .nav-tab,
+  .effort-opt,
   .icon-btn {
     min-height: 44px;
   }

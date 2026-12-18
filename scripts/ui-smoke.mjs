@@ -6,10 +6,12 @@
 //   cargo run -p valence-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
 //   node scripts/ui-smoke.mjs "<path to chrome>" http://127.0.0.1:8791 ./tmp-smoke-out
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const [chrome, base, outDir, mode] = process.argv.slice(2);
+// A fresh browser profile each run: a reply mode left in localStorage would change the results.
+rmSync(`${outDir}/profile`, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 const port = 9333;
 const proc = spawn(chrome, [
@@ -261,6 +263,15 @@ run: try {
   await sleep(600);
   // An agent with its own provider is not a demo chat, even with no key and no Cell CLI.
   check("own provider saved and its chat leaves demo mode", await evaluate(`state.app.agents.find((a) => a.name === "Risk Owl").provider === "claude-code" && resolvedBackend() !== "simulate"`));
+  // In an agent's chat the model menu sets that agent only, effort included.
+  await click("#composer-mode-btn");
+  await sleep(1200);
+  check("agent chat menu starts with the folder's main model", await evaluate(`document.querySelector(".model-row .row-title")?.textContent === "Folder's main model" && document.getElementById("model-menu-note").textContent.startsWith("For Risk Owl")`));
+  await evaluate(`document.querySelector('#model-effort .effort-opt[data-effort="high"]')?.click()`);
+  await sleep(800);
+  check("effort picked in an agent's chat is saved to that agent only", await evaluate(`state.app.agents.find((a) => a.name === "Risk Owl").effort === "high" && !mainModel().effort`));
+  await evaluate(`document.getElementById("model-search").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await sleep(200);
   await click("#bot-pill-btn");
   await click("#agent-delete-btn");
   await sleep(200);

@@ -74,7 +74,14 @@
         <div class="topbar-left">
           <button type="button" class="btn-ghost sidebar-open-btn" id="mobile-menu-btn" title="Show menu" aria-label="Open team menu" aria-expanded="false" aria-controls="sidebar">
             <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m13 9 3 3-3 3"/></svg>
-            <span>Menu</span>
+            <span class="wordmark topbar-wordmark" translate="no">
+              <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
+                <path class="brand-mark-arms" d="M34 40H78L118 144V200L102 216L34 40Z" />
+                <path class="brand-mark-arms" d="M222 40H178L138 144V200L154 216L222 40Z" />
+                <circle class="brand-mark-nucleus" cx="128" cy="70" r="22" />
+              </svg>
+              <span class="topbar-wordmark-text">Valence</span>
+            </span>
           </button>
           <button type="button" class="bot-pill" id="bot-pill-btn" aria-label="Edit this agent">
             <span id="bot-pill-avatar"></span>
@@ -183,9 +190,10 @@
                 </div>
                 <p class="model-menu-note" id="model-menu-note" hidden></p>
                 <div class="model-list" id="model-list" role="listbox" aria-label="Models"></div>
+                <div class="model-effort" id="model-effort" hidden></div>
                 <div class="model-menu-foot">
                   <button type="button" class="btn-ghost btn-inline" id="model-menu-manage">Connect a model…</button>
-                  <span class="model-menu-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd></span>
+                  <span class="model-menu-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd> · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd> effort</span>
                 </div>
               </div>
             </div>
@@ -767,7 +775,7 @@
         <div>
           <label class="field-label" for="agent-effort-input">Effort</label>
           <select class="input" id="agent-effort-input" name="agent_effort">
-            <option value="">Automatic (follows the tier)</option>
+            <option value="">Model default</option>
             <option value="low">Low</option>
             <option value="medium">Medium</option>
             <option value="high">High</option>
@@ -776,9 +784,10 @@
         </div>
       </div>
       <div>
-        <label class="field-label" for="agent-model-input">Model id (optional)</label>
-        <input class="input" id="agent-model-input" name="agent_model" type="text" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Automatic (the tier's model)" />
-        <p class="muted-line">A model set here stays in place when the tier steps up. OpenAI, OpenRouter and compatible providers need one. Cost is an estimate for models Valence has no price for.</p>
+        <label class="field-label" for="agent-model-input">Model</label>
+        <input class="input" id="agent-model-input" name="agent_model" type="text" list="agent-model-options" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Follows the folder's main model" />
+        <datalist id="agent-model-options"></datalist>
+        <p class="muted-line">Pick one of the provider's models or type an id. A model set here stays when the task gets harder. Effort lists only the levels this model takes. You can also change all three from the model chip in this agent's chat.</p>
       </div>
       <div>
         <label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
