@@ -291,7 +291,7 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
 - Changes to agents and teams are serialized inside one running program. Two Valence programs on the same folder can still overwrite each other's change.
-- A worker that crashes during `fork` fails the whole fork and the other workers' results are lost.
+- A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
 
 ## Checks
 

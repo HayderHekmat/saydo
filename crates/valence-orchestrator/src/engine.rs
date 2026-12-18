@@ -995,8 +995,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         }
 
         let mut collected = Vec::new();
+        // A worker that crashed is reported only after the others' spend and events are kept.
+        let mut crashed = None;
         while let Some(joined) = join_set.join_next().await {
-            collected.push(joined.map_err(|e| OrchestratorError::WorkerJoin(e.to_string()))?);
+            match joined {
+                Ok(done) => collected.push(done),
+                Err(e) => crashed = Some(OrchestratorError::WorkerJoin(e.to_string())),
+            }
         }
         collected.sort_by_key(|item| item.0);
 
@@ -1050,6 +1055,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 shared_prefix_verified = false;
             }
             worker_outcomes.push(outcome);
+        }
+        if let Some(err) = crashed {
+            return Err(err);
         }
 
         if let Some(err) = budget_trip {

@@ -100,10 +100,11 @@ fn parse_field(
                 expr: full_expr.to_owned(),
                 reason: format!("invalid step `{raw}`"),
             })?;
-        if step == 0 || step > max {
+        let span = max - min + 1;
+        if step == 0 || step > span {
             return Err(OrchestratorError::InvalidCron {
                 expr: full_expr.to_owned(),
-                reason: format!("step must be between 1 and {max}"),
+                reason: format!("step must be between 1 and {span}"),
             });
         }
         return Ok(CronField::Step {
@@ -314,8 +315,9 @@ mod tests {
         let mondays = CronExpr::parse("0 9 * * 1").unwrap();
         assert!(mondays.matches(at(7, 9, 0)) && !mondays.matches(at(1, 9, 0)));
 
-        // A step that can never be reached twice is a typo, not a schedule.
+        // A step larger than the field is a typo, not a schedule.
         assert!(CronExpr::parse("*/100 * * * *").is_err());
+        assert!(CronExpr::parse("0 */24 * * *").is_ok());
     }
 
     #[tokio::test]
