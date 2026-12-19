@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use valence_core::{ElementTier, TokenUsage};
+pub use valence_core::ThinkingLevel;
+use valence_core::{ElementTier, ModelChoice, TokenUsage};
 
 /// Gemini 4 HTTP API mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -10,17 +11,6 @@ pub enum GeminiApiMode {
     Interactions,
     /// Legacy/stateless `generateContent` endpoint (`POST /v1beta/models/{model}:generateContent`).
     GenerateContent,
-}
-
-/// Thinking effort hint mapped cleanly to Gemini 4 reasoning levels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ThinkingLevel {
-    Low,
-    #[default]
-    Medium,
-    High,
-    Extra,
 }
 
 /// Conversation message role.
@@ -66,6 +56,15 @@ pub struct ToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// Local image file attached to a tool result (e.g., captured desktop screenshot PNG).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    /// Host path to the image file inside the Cell's `.valence/screenshots/` directory.
+    pub path: std::path::PathBuf,
+    /// MIME type (e.g., `"image/png"`).
+    pub mime_type: String,
+}
+
 /// Scrubbed result returned from executing a `ToolCall`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResult {
@@ -77,6 +76,9 @@ pub struct ToolResult {
     pub ok: bool,
     /// Scrubbed output text (never contains raw secrets).
     pub output: String,
+    /// Optional images captured by the tool (e.g., desktop screenshots) for multimodal inspection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 /// Single message inside a compiled prompt.
@@ -131,6 +133,25 @@ pub struct ModelRequest {
     pub messages: Vec<Message>,
     /// Stage-2 hydrated tool schemas exposed on this turn.
     pub hydrated_tools: Vec<ToolSchema>,
+    /// The model must answer in text on this turn. The schemas are still sent, so the request
+    /// starts with the same bytes as every other turn of the task.
+    #[serde(default)]
+    pub tools_disabled: bool,
+    /// What the agent pinned. `thinking_level` already holds a pinned effort; adapters read
+    /// `provider` and `model` here, and whether the effort was pinned at all.
+    #[serde(default)]
+    pub choice: ModelChoice,
+}
+
+impl ModelRequest {
+    /// The pinned model id, else the tier's Gemini 4 model id.
+    #[must_use]
+    pub fn model_id(&self) -> &str {
+        self.choice
+            .model
+            .as_deref()
+            .unwrap_or_else(|| self.tier.model_id())
+    }
 }
 
 /// Normalized response returned from a `ModelAdapter`.

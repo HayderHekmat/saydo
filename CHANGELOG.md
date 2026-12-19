@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to Valence are listed here. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change behaviour.
+
+Each release on GitHub has a Windows build attached: `valence-cli.exe`, a zip with the same program plus `LICENSE` and `NOTICE.md`, and `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them on GitHub's Windows runner when a `v*` tag is pushed, and takes the release notes from the matching section below.
+
+## How to make a release
+
+1. Add a section `## [x.y.z] - YYYY-MM-DD` at the top of this file, and set `version` in `[workspace.package]` of `Cargo.toml` to the same number.
+2. Merge that change to `main`.
+3. Tag the merge commit and push the tag:
+
+   ```powershell
+   git tag -a vX.Y.Z -m "Valence vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
+
+## [0.1.0] - 2026-12-19
+
+First release, with a prebuilt Windows program.
+
+### Agents and teams
+- A team of agents in one folder: co-workers that read, write and run allowed commands, advisors that only read, and a team room where several agents answer one request side by side.
+- **Plan first**: agents look around read-only and propose a plan; nothing changes until you approve it. **Second opinion** has an advisor review an answer.
+- Agents and teams can be created, edited and removed from the UI, and by the agents themselves through the `agents` and `teams` tools.
+
+### Models
+- Eleven backends, mixed per agent: the Gemini API, Anthropic, OpenAI, OpenRouter, Ollama, OpenAI-compatible servers, and the local CLIs `agy`, `gemini`, `claude`, `codex` or a custom one. Model and effort can be pinned per agent.
+- Cheapest model first, an advisor consult instead of escalation, a stable prompt prefix for caching, and a spending limit checked before every model call.
+
+### Voice and desktop
+- A hands-free voice agent: auto-send after a pause, spoken replies, barge-in, a wake word and a cursor orb.
+- Desktop computer use in three steps of trust (Observe, Dry run, Live control), quick commands such as "pause the video", double `Esc` to disarm, and an input lease so several agents never mix their mouse and keyboard input.
+
+### Proof and safety
+- A receipt for every reply (model, cost, steps, exit codes, SHA-256 before and after and the exact diff of each file written) and a hash-chained activity log you can verify.
+- A path jail around the folder, a command allow list, secrets kept out of the model with `{{SECRET:name}}`, and write protection on the agents' own rules.
+- Security CI: `cargo audit` and `gitleaks` on every push and every week, with the results written into the README.
+
+### Integrations
+- MCP servers (ready-made apps or your own), ready-made skills and **Save as skill**, routines on a schedule, and the code graph through `codebase-memory-mcp`.
+
+### UI
+- The Valence Instrument design, with a menu split into Chats, Tools and Cell views, live steps, Stop, a message queue and an activity map.

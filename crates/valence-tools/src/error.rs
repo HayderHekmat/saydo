@@ -29,6 +29,10 @@ pub enum ToolError {
     #[error("tool JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// Desktop input was cut between steps (Stop, hold limit) or never got the input lease.
+    #[error("desktop input cut: {0}")]
+    InputCut(String),
+
     /// Subprocess timed out.
     #[error("shell command timed out after {0}s")]
     Timeout(u64),

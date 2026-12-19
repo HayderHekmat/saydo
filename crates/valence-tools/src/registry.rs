@@ -6,10 +6,10 @@ use crate::skill_tool::SkillTool;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use valence_gemini::{ToolCall, ToolDescriptor, ToolResult, ToolSchema};
+use valence_gemini::{ImageAttachment, ToolCall, ToolDescriptor, ToolResult, ToolSchema};
 use valence_sentinel::Sentinel;
 
 /// Boxed future alias for async tool execution.
@@ -22,6 +22,13 @@ pub struct ToolOutput {
     pub ok: bool,
     /// Human- and model-readable output body.
     pub content: String,
+    /// Facts about what the action did (file hashes, an exit code) for the ledger and the
+    /// operator. The model never sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<serde_json::Value>,
+    /// Optional captured image files returned to multimodal model adapters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 impl ToolOutput {
@@ -31,6 +38,8 @@ impl ToolOutput {
         Self {
             ok: true,
             content: content.into(),
+            receipt: None,
+            images: Vec::new(),
         }
     }
 
@@ -40,7 +49,26 @@ impl ToolOutput {
         Self {
             ok: false,
             content: content.into(),
+            receipt: None,
+            images: Vec::new(),
         }
+    }
+
+    /// Attaches the receipt of the action.
+    #[must_use]
+    pub fn with_receipt(mut self, receipt: serde_json::Value) -> Self {
+        self.receipt = Some(receipt);
+        self
+    }
+
+    /// Attaches an image file for multimodal inspection.
+    #[must_use]
+    pub fn with_image(mut self, path: impl Into<PathBuf>, mime_type: impl Into<String>) -> Self {
+        self.images.push(ImageAttachment {
+            path: path.into(),
+            mime_type: mime_type.into(),
+        });
+        self
     }
 }
 
@@ -119,20 +147,51 @@ impl ToolRegistry {
         call: &ToolCall,
         sentinel: &Sentinel,
     ) -> Result<ToolResult, ToolError> {
+        Ok(self.dispatch_with_receipt(call, sentinel).await?.0)
+    }
+
+    /// Like `dispatch`, and also returns the tool's receipt (scrubbed like the output).
+    pub async fn dispatch_with_receipt(
+        &self,
+        call: &ToolCall,
+        sentinel: &Sentinel,
+    ) -> Result<(ToolResult, Option<serde_json::Value>), ToolError> {
         let tool = self
             .tools
             .get(&call.name)
             .ok_or_else(|| ToolError::UnknownTool(call.name.clone()))?;
 
-        match tool.execute(call.arguments.clone(), sentinel).await {
-            Ok(out) => Ok(ToolResult {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                ok: out.ok,
-                output: sentinel.scrub_observation(&out.content),
-            }),
-            Err(err) => Err(err),
+        let out = tool.execute(call.arguments.clone(), sentinel).await?;
+        let receipt = out.receipt.map(|mut receipt| {
+            scrub_strings(&mut receipt, sentinel);
+            receipt
+        });
+        let result = ToolResult {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            ok: out.ok,
+            output: sentinel.scrub_observation(&out.content),
+            images: out.images,
+        };
+        Ok((result, receipt))
+    }
+}
+
+/// Scrubs every string in a receipt the way tool output is scrubbed.
+fn scrub_strings(value: &mut serde_json::Value, sentinel: &Sentinel) {
+    match value {
+        serde_json::Value::String(text) => *text = sentinel.scrub_observation(text),
+        serde_json::Value::Array(items) => {
+            items
+                .iter_mut()
+                .for_each(|item| scrub_strings(item, sentinel));
         }
+        serde_json::Value::Object(fields) => {
+            fields
+                .values_mut()
+                .for_each(|field| scrub_strings(field, sentinel));
+        }
+        _ => {}
     }
 }
 

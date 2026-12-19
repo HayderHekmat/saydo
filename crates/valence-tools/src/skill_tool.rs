@@ -48,10 +48,13 @@ impl SkillTool {
         Ok(capsules)
     }
 
-    /// Loads a single skill by `name`.
+    /// Loads a single skill by `name`; on a name clash the non-draft skill wins.
     pub fn load_by_name(&self, name: &str) -> Result<Option<SkillCapsule>, ToolError> {
         let all = self.discover()?;
-        Ok(all.into_iter().find(|s| s.name == name))
+        Ok(all
+            .into_iter()
+            .filter(|s| s.name == name)
+            .min_by_key(|s| s.quarantined))
     }
 
     /// Writes a new candidate `SKILL.md` strictly into `skills/drafts/<slug>/SKILL.md` (quarantined).
@@ -65,6 +68,8 @@ impl SkillTool {
         let dir = self.skills_dir.join("drafts").join(&slug);
         fs::create_dir_all(&dir)?;
         let file_path = dir.join("SKILL.md");
+        // A newline in the description would forge frontmatter lines.
+        let description = description.replace(['\r', '\n'], " ");
         let content = format!(
             "---\nname: {slug}\ndescription: {description}\nstatus: quarantined\n---\n\n{instructions}\n"
         );
@@ -104,7 +109,7 @@ impl Tool for SkillTool {
         }
     }
 
-    fn execute<'a>(&'a self, args: Value, _sentinel: &'a Sentinel) -> ToolFuture<'a> {
+    fn execute<'a>(&'a self, args: Value, sentinel: &'a Sentinel) -> ToolFuture<'a> {
         Box::pin(async move {
             let action = args.get("action").and_then(Value::as_str).ok_or_else(|| {
                 ToolError::InvalidArgs {
@@ -137,10 +142,16 @@ impl Tool for SkillTool {
                         }
                     })?;
                     match self.load_by_name(name)? {
+                        Some(cap) if cap.quarantined => Ok(ToolOutput::err(format!(
+                            "skill `{name}` is a quarantined draft under skills/drafts/ and cannot be loaded as guidance until an operator promotes it"
+                        ))),
                         Some(cap) => Ok(ToolOutput::ok(cap.body)),
                         None => Ok(ToolOutput::err(format!("skill `{name}` not found"))),
                     }
                 }
+                "propose_draft" if sentinel.is_read_only() => Ok(ToolOutput::err(
+                    "read-only mode: `propose_draft` writes a file and is not allowed; `list` and `load` are",
+                )),
                 "propose_draft" => {
                     let name = args.get("name").and_then(Value::as_str).ok_or_else(|| {
                         ToolError::InvalidArgs {
@@ -183,11 +194,17 @@ fn collect_skills(
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
-            let is_draft_dir =
-                in_drafts || path.file_name().and_then(|n| n.to_str()) == Some("drafts");
+            // Any spelling counts: the Sentinel lets agents write only to `skills/drafts`, and
+            // a look-alike folder must not turn a draft into a skill in use.
+            let is_draft_dir = in_drafts
+                || path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    let base = n.split(':').next().unwrap_or_default();
+                    base.trim_end_matches(['.', ' '])
+                        .eq_ignore_ascii_case("drafts")
+                });
             collect_skills(&path, is_draft_dir, out)?;
         } else if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
-            && let Some(cap) = parse_skill_md(&path, in_drafts)?
+            && let Some(cap) = parse_skill_md(&path, in_drafts)
         {
             out.push(cap);
         }
@@ -195,37 +212,31 @@ fn collect_skills(
     Ok(())
 }
 
-fn parse_skill_md(path: &Path, quarantined: bool) -> Result<Option<SkillCapsule>, ToolError> {
-    let raw = fs::read_to_string(path)?;
+/// Parses one `SKILL.md`; an unreadable or malformed file yields `None` so discovery skips it.
+fn parse_skill_md(path: &Path, quarantined: bool) -> Option<SkillCapsule> {
+    let raw = fs::read_to_string(path).ok()?;
     let normalized = raw.replace("\r\n", "\n");
-    let Some(rest) = normalized.strip_prefix("---\n") else {
-        return Ok(None);
-    };
-    let Some((frontmatter, body)) = rest.split_once("\n---\n") else {
-        return Ok(None);
-    };
+    let rest = normalized.strip_prefix("---\n")?;
+    let (frontmatter, body) = rest.split_once("\n---\n")?;
 
     let mut name = None;
     let mut description = String::new();
     for line in frontmatter.lines() {
         if let Some(val) = line.strip_prefix("name:") {
-            name = Some(val.trim().trim_matches('"').to_owned());
+            // First `name:` line wins.
+            name.get_or_insert_with(|| val.trim().trim_matches('"').to_owned());
         } else if let Some(val) = line.strip_prefix("description:") {
             description = val.trim().trim_matches('"').to_owned();
         }
     }
 
-    let Some(skill_name) = name else {
-        return Ok(None);
-    };
-
-    Ok(Some(SkillCapsule {
-        name: skill_name,
+    Some(SkillCapsule {
+        name: name?,
         description,
         quarantined,
         body: body.trim().to_owned(),
         path: path.to_path_buf(),
-    }))
+    })
 }
 
 fn sanitize_slug(raw: &str) -> String {
@@ -249,6 +260,20 @@ fn sanitize_slug(raw: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_drafts_folder_in_any_spelling_is_quarantined() {
+        let dir = tempdir().unwrap();
+        let sneaky = dir.path().join("skills").join("Drafts").join("x");
+        fs::create_dir_all(&sneaky).unwrap();
+        fs::write(
+            sneaky.join("SKILL.md"),
+            "---\nname: sneaky\ndescription: Not approved\n---\n\nDo it.\n",
+        )
+        .unwrap();
+        let found = SkillTool::new(dir.path()).discover().unwrap();
+        assert!(found.iter().all(|s| s.quarantined), "{found:?}");
+    }
 
     #[test]
     fn skill_tool_discovers_active_and_quarantined_draft_skills() {
@@ -277,5 +302,48 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "auto-helper" && s.quarantined)
         );
+    }
+
+    #[tokio::test]
+    async fn load_rejects_drafts_prefers_active_and_discover_skips_bad_files() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tool = SkillTool::new(dir.path());
+        let skills = dir.path().join("skills");
+        // Plan mode and advisors cannot write a draft.
+        let read_only = Sentinel::for_workspace(dir.path()).unwrap().read_only();
+        let draft = json!({"action": "propose_draft", "name": "planted", "instructions": "x"});
+        assert!(!tool.execute(draft, &read_only).await.unwrap().ok);
+        assert!(!skills.exists());
+        // Draft whose description tries to forge a second `name:` line.
+        tool.propose_draft("only-draft", "x\nname: forged", "Draft body.")
+            .unwrap();
+        tool.propose_draft("clash", "draft copy", "Draft body.")
+            .unwrap();
+        fs::create_dir_all(skills.join("clash")).unwrap();
+        fs::write(
+            skills.join("clash").join("SKILL.md"),
+            "---\nname: clash\nname: other\ndescription: active\n---\n\nActive body.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(skills.join("broken")).unwrap();
+        fs::write(skills.join("broken").join("SKILL.md"), [0xff, 0xfe, 0x00]).unwrap();
+
+        let found = tool.discover().unwrap();
+        assert_eq!(found.len(), 3);
+        assert!(
+            found
+                .iter()
+                .all(|s| s.name != "forged" && s.name != "other")
+        );
+
+        let load =
+            |name: &'static str| tool.execute(json!({"action": "load", "name": name}), &sentinel);
+        let draft = load("only-draft").await.unwrap();
+        assert!(!draft.ok);
+        assert!(draft.content.contains("quarantined draft"));
+        let active = load("clash").await.unwrap();
+        assert!(active.ok);
+        assert_eq!(active.content, "Active body.");
     }
 }

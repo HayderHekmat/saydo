@@ -1,0 +1,123 @@
+# Security checks: known-vulnerable dependencies and committed secrets.
+# Both jobs work on a private repository without GitHub Advanced Security.
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays 05:00 UTC: new advisories appear without any commit.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Dependency advisories (cargo audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      crates: ${{ steps.counts.outputs.crates }}
+      vulnerabilities: ${{ steps.counts.outputs.vulnerabilities }}
+      warnings: ${{ steps.counts.outputs.warnings }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      # The counts for the README table. This step never fails; the next one does.
+      - name: Count findings
+        id: counts
+        run: |
+          cargo audit --json > audit.json || true
+          echo "crates=$(jq '.lockfile."dependency-count"' audit.json)" >> "$GITHUB_OUTPUT"
+          echo "vulnerabilities=$(jq '.vulnerabilities.count' audit.json)" >> "$GITHUB_OUTPUT"
+          echo "warnings=$(jq '[.warnings[] | length] | add // 0' audit.json)" >> "$GITHUB_OUTPUT"
+      # Checks Cargo.lock against the RustSec advisory database. Fails on a vulnerability;
+      # unmaintained and yanked crates are listed as warnings.
+      - name: Audit Cargo.lock
+        run: cargo audit
+
+  secrets:
+    name: Committed secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # On a pull request the action lists the PR's commits through the API.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: a secret removed in a later commit is still in the repository.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No pull-request comments, so the token stays read-only.
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
+  # Writes the results into the README table between the security-results markers.
+  # Default branch only, never for pull requests. A push made with GITHUB_TOKEN does not
+  # start another workflow run, so this cannot loop.
+  readme:
+    name: Update README results
+    needs: [audit, secrets]
+    if: always() && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Write results
+        env:
+          AUDIT_RESULT: ${{ needs.audit.result }}
+          CRATES: ${{ needs.audit.outputs.crates }}
+          VULNS: ${{ needs.audit.outputs.vulnerabilities }}
+          WARNINGS: ${{ needs.audit.outputs.warnings }}
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'EOF'
+          import datetime, os, re
+          e = os.environ
+          def n(count, word):
+              return f"{count} {word}" + ("" if count == "1" else "s")
+          if e["AUDIT_RESULT"] == "success":
+              audit = f"Pass: no known vulnerabilities in {e['CRATES']} crates ({n(e['WARNINGS'], 'allowed warning')})"
+          elif e["VULNS"] not in ("", "0"):
+              audit = f"Fail: {e['VULNS']} known vulnerabilit{'y' if e['VULNS'] == '1' else 'ies'} in {e['CRATES']} crates"
+          else:
+              audit = "Did not finish, see the run"
+          secrets = {"success": "Pass: no secrets in the git history", "failure": "Fail: a secret was found"}.get(
+              e["SECRETS_RESULT"], "Did not finish, see the run")
+          day = datetime.date.today().isoformat()
+          block = (
+              "<!-- security-results:start -->\n"
+              "| Check | Result |\n| :--- | :--- |\n"
+              f"| Dependency advisories (`cargo audit`) | {audit} |\n"
+              f"| Committed secrets (`gitleaks`) | {secrets} |\n\n"
+              f"Last checked {day} on the default branch ([run]({e['RUN_URL']})).\n"
+              "<!-- security-results:end -->"
+          )
+          text = open("README.md", encoding="utf-8").read()
+          new = re.sub(r"<!-- security-results:start -->.*?<!-- security-results:end -->", lambda _: block, text, flags=re.S)
+          open("README.md", "w", encoding="utf-8").write(new)
+          EOF
+      - name: Commit if changed
+        run: |
+          git diff --quiet README.md && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update security results in README" README.md
+          git pull --rebase
+          git push

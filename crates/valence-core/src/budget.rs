@@ -30,6 +30,8 @@ pub struct BudgetSnapshot {
     pub remaining_usd: f64,
     /// Total tokens consumed so far.
     pub total_tokens: u64,
+    /// Remaining tokens before tripping.
+    pub remaining_tokens: u64,
     /// Per-actor USD breakdown.
     pub per_actor_usd: BTreeMap<String, f64>,
 }
@@ -101,9 +103,21 @@ impl BudgetBreaker {
         tier: ElementTier,
         usage: &TokenUsage,
     ) -> Result<BudgetSnapshot, CoreError> {
-        let turn_usd = usage.cost_usd(tier.default_rates());
-        let turn_tokens = usage.total_tokens();
+        self.record_cost(
+            actor,
+            usage.cost_usd(tier.default_rates()),
+            usage.total_tokens(),
+        )
+    }
 
+    /// Records an already-priced spend (e.g. a worker whose turns ran on several tiers)
+    /// and verifies ceilings were not breached.
+    pub fn record_cost(
+        &mut self,
+        actor: &str,
+        turn_usd: f64,
+        turn_tokens: u64,
+    ) -> Result<BudgetSnapshot, CoreError> {
         self.total_usd += turn_usd;
         self.total_tokens = self.total_tokens.saturating_add(turn_tokens);
 
@@ -149,6 +163,10 @@ impl BudgetBreaker {
             total_usd: self.total_usd,
             remaining_usd: (self.global_limit.max_usd - self.total_usd).max(0.0),
             total_tokens: self.total_tokens,
+            remaining_tokens: self
+                .global_limit
+                .max_total_tokens
+                .saturating_sub(self.total_tokens),
             per_actor_usd: self.per_actor_usd.clone(),
         }
     }
