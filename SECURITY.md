@@ -4,7 +4,9 @@ Valence runs AI agents that read files, write files, run commands and can contro
 
 ## Supported versions
 
-Valence has no releases yet. Security fixes go to the `main` branch only. Please check that a problem still exists on the latest `main` before you report it.
+Security fixes go to the `main` branch and into the next release. Only the latest release on the [Releases page](https://github.com/HayderHekmat/valence/releases) is supported; older releases get no fixes. Please check that a problem still exists in the latest release or on the latest `main` before you report it.
+
+Each release lists the SHA-256 of its files in `SHA256SUMS.txt`. The files are built by the [Release workflow](.github/workflows/release.yml) on GitHub's runners, not on a developer's machine. The program is not code-signed yet.
 
 ## Report a vulnerability
 

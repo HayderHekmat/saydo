@@ -32,7 +32,7 @@ Valence is an agent harness written in Rust that works with any of the [supporte
 
 The agents work in one folder that you choose, for example a code repository. Everything Valence stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
 
-Valence is a local program with a browser UI. It is not a hosted service, and it is not a desktop app with an installer: you build it from source and it serves the UI on `127.0.0.1`.
+Valence is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/valence/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
 The menu on the left has three views. **Chats** lists the teams and agents, **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the server address and the model in use.
 
@@ -177,7 +177,7 @@ Gemini is the most efficient choice, because Valence's prompt caching and tier l
 ### When Valence is not the right choice
 
 - You need a provider that speaks neither the Gemini, Anthropic nor OpenAI chat API and has no local CLI.
-- You want a desktop or mobile app with an installer. Valence runs in the browser and is built from source.
+- You want a desktop or mobile app with an installer, or a prebuilt program for Linux or macOS. Valence runs in the browser; releases have a Windows program only.
 - You want ready-made connections to mail, calendars or chat tools. Valence connects to MCP servers that need no sign-in or take a token, but not yet to those that sign in through the browser (OAuth).
 - Several people need their own accounts. Remote access is one shared token.
 
@@ -187,13 +187,30 @@ The limits are listed in full under [Known limits](#known-limits).
 
 ## Install
 
-You need:
-
-- **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
-- For live answers, one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`). Demo mode works without any of them.
-- Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
-
 Valence is developed and tested on Windows 11. Linux and macOS are untested.
+
+For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`). Demo mode works without any of them. Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
+
+### Download the Windows program
+
+1. Open the [latest release](https://github.com/HayderHekmat/valence/releases/latest) and download `valence-cli.exe`. The zip next to it holds the same program with `LICENSE` and `NOTICE.md`.
+2. Optional: check the file against `SHA256SUMS.txt` from the same release.
+
+   ```powershell
+   (Get-FileHash .\valence-cli.exe -Algorithm SHA256).Hash.ToLower()
+   ```
+
+3. Start it from a terminal in the download folder (see [Quick start](#quick-start)):
+
+   ```powershell
+   .\valence-cli.exe ui --dir C:\path\to\your-project
+   ```
+
+The program is one file with the UI inside it. There is nothing else to install. It is not code-signed yet, so Windows SmartScreen may warn on first start: choose **More info**, then **Run anyway**, after you have checked the hash.
+
+### Build from source
+
+You need **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
 
 ```powershell
 git clone https://github.com/HayderHekmat/valence
@@ -201,17 +218,19 @@ cd valence
 cargo build --release -p valence-cli
 ```
 
-The program is then at `target\release\valence-cli.exe`. There is nothing else to install.
+The program is then at `target\release\valence-cli.exe`.
+
+Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes how a release is made.
 
 ## Quick start
 
 1. **Start it** and name the folder the agents should work in. The folder is created if it does not exist.
 
    ```powershell
-   .\target\release\valence-cli.exe ui --dir C:\path\to\your-project
+   .\valence-cli.exe ui --dir C:\path\to\your-project
    ```
 
-   The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Valence. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p valence-cli` does the same with a `valence-cell` folder.
+   Use the path where the program is: the download folder, or `.\target\release\valence-cli.exe` after a build from source. The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Valence. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p valence-cli` does the same with a `valence-cell` folder.
 
 2. **Look around in demo mode.** Pick **Verifier** in the sidebar, tick **Plan first**, type a request and press **Send**. You get a plan card.
 
