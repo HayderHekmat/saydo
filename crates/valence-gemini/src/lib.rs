@@ -17,8 +17,8 @@ pub mod types;
 pub use adapter::{Gemini4Adapter, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture};
 pub use anthropic::AnthropicAdapter;
 pub use byoa::{
-    ByoaCliAdapter, ByoaConfig, ByoaPreset, DetectedCli, agy_model_id, detect_available_clis,
-    prewarm_agy_worker, resolve_binary,
+    ByoaCliAdapter, ByoaConfig, ByoaPreset, CliModel, DetectedCli, agy_model_id,
+    detect_available_clis, list_claude_models, prewarm_agy_worker, resolve_binary,
 };
 pub use catalog::ListedModel;
 pub use decision::{DesktopRouteDecision, GeminiDecisionClient};

@@ -3960,3 +3960,163 @@ select.input option {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* Agent configuration dialog: sectioned form beside a preview of what Save writes. */
+.modal-dialog.agent-config {
+	width: min(980px, calc(100vw - 24px));
+	padding: 0;
+	background: var(--bg);
+}
+
+.agent-config-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 300px;
+	grid-template-areas:
+		"head head"
+		"main side"
+		"foot foot";
+}
+
+.agent-config-head {
+	grid-area: head;
+	margin: 0;
+	padding: 14px 20px;
+	border-bottom: 1px solid var(--border);
+}
+
+.agent-config-title {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.config-badge {
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: var(--text-sm);
+	font-weight: 600;
+	background: var(--warn-tint);
+	color: var(--on-warn-tint);
+}
+
+.config-badge.is-advisor {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+
+.agent-config-main {
+	grid-area: main;
+	padding: 18px 20px;
+	gap: 14px;
+	min-width: 0;
+}
+
+.config-card {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 16px;
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	background: var(--surface);
+}
+
+.config-card-title {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-body);
+	font-weight: 600;
+}
+
+.config-card .muted-line {
+	margin: 2px 0 0;
+}
+
+.agent-model-custom {
+	margin-top: 6px;
+}
+
+.effort-segmented {
+	align-self: flex-start;
+}
+
+.seg-choice {
+	position: relative;
+}
+
+.seg-choice input {
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.seg-choice span {
+	display: inline-block;
+	padding: 5px 14px;
+	border-radius: 999px;
+	font-size: var(--text-sm);
+	font-weight: 600;
+	color: var(--muted);
+	cursor: pointer;
+}
+
+.seg-choice input:checked + span {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+
+.seg-choice input:focus-visible + span {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+.seg-choice input:disabled + span {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+.agent-config-side {
+	grid-area: side;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 18px 16px;
+	border-left: 1px solid var(--border);
+	background: var(--rail);
+	min-width: 0;
+}
+
+.config-side-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.config-preview {
+	max-height: none;
+	color: var(--muted);
+	line-height: 1.6;
+}
+
+.agent-config-foot {
+	grid-area: foot;
+	position: sticky;
+	bottom: 0;
+	background: var(--bg);
+	padding: 12px 20px;
+	border-top: 1px solid var(--border);
+}
+
+@media (max-width: 760px) {
+	.agent-config-grid {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas: "head" "main" "side" "foot";
+	}
+
+	.agent-config-side {
+		border-left: none;
+		border-top: 1px solid var(--border);
+	}
+}

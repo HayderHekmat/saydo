@@ -117,7 +117,8 @@ pub const STOPPED_ANSWER: &str = "Stopped by you. Steps that finished before the
 
 /// Lets a person stop a running task. Clones share one signal; a new signal never fires on its
 /// own. A stop takes effect between steps and during a model call. A tool call that has started
-/// always finishes and is logged, so the ledger and the receipts stay complete.
+/// finishes and is logged, so the ledger and the receipts stay complete; desktop input is the
+/// exception: it is cut between its steps and during a `wait`, and the cut call is logged.
 #[derive(Debug, Clone)]
 pub struct StopSignal(Arc<tokio::sync::watch::Sender<bool>>);
 
@@ -137,6 +138,12 @@ impl StopSignal {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         *self.0.borrow()
+    }
+
+    /// A receiver that reads `true` once `stop` is called; readable from blocking threads.
+    #[must_use]
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.subscribe()
     }
 
     /// Resolves once `stop` is called.
@@ -839,7 +846,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         call: &ToolCall,
         receipts: &mut Vec<Value>,
     ) -> Result<ToolResult, OrchestratorError> {
-        let dispatched = self.tools.dispatch_with_receipt(call, &self.sentinel).await;
+        let dispatched = valence_tools::with_input_stop(
+            self.stop.watch(),
+            self.tools.dispatch_with_receipt(call, &self.sentinel),
+        )
+        .await;
         let mut receipt = None;
         let (kind, ok, output, images) = match dispatched {
             Ok((result, made)) => {
@@ -1881,6 +1892,56 @@ mod tests {
             .unwrap();
         assert_eq!(again.status, TaskStatus::Stopped);
         assert_eq!(*adapter.calls.borrow(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stop_cuts_desktop_input_that_has_started() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+        let mut tools = ToolRegistry::new();
+        // Live mode; a lone `wait` sends no input, so the test never touches the desktop.
+        tools.register(valence_tools::ComputerTool::new(dir.path(), false));
+        let frame = mk_frame(&tools);
+        let wait = json!({"action": "wait", "ms": 5_000});
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply("", vec![call("1", "computer", wait)]),
+            reply("never reached", Vec::new()),
+        ]));
+        let stop = StopSignal::default();
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_stop(stop.clone());
+
+        let press_stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            stop.stop();
+        };
+        let started = std::time::Instant::now();
+        let task = TaskSpec::new("t-cut", "Wait on the desktop");
+        let (outcome, ()) = tokio::join!(orch.run_task(&task), press_stop);
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(outcome.unwrap().status, TaskStatus::Stopped);
+        let cut = orch
+            .ledger()
+            .entries()
+            .iter()
+            .find(|e| e.kind == EventKind::ToolExecuted)
+            .unwrap();
+        assert_eq!(cut.payload["ok"], false);
+        assert!(
+            cut.payload["output"]
+                .as_str()
+                .unwrap()
+                .contains("desktop input cut: stopped")
+        );
     }
 
     fn has_event(orch: &Orchestrator<MockScriptedAdapter>, wanted: &EventKind) -> bool {

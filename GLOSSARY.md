@@ -90,6 +90,9 @@ A share of a task's budget held back, in USD and in tokens, for its last turn, w
 ### `Desktop Computer Use`
 Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Valence with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns and an instant double-Esc disarm switch.
 
+### `Input Lease`
+The one right to send mouse and keyboard input to the desktop. A control command, or a whole `sequence`, holds it while it runs; agents working at the same time queue for it, and the receipt shows how long they waited (`input_wait_ms`). Stop or a 25 s hold limit cuts a command before its next step. Screenshots and non-desktop tools never wait for it. See ADR 0010.
+
 ### `Sentinel Policy`
 The deny-by-default host authority governing a Cell. It mediates every filesystem, process, network, and credential boundary before execution and scrubs sensitive material from every returning observation.
 

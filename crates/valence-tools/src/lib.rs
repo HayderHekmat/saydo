@@ -16,7 +16,7 @@ pub mod shell_tool;
 pub mod skill_tool;
 pub mod templates;
 
-pub use computer_tool::{ComputerTool, DesktopSnapshotMeta};
+pub use computer_tool::{ComputerTool, DesktopSnapshotMeta, with_input_stop};
 pub use cursor_overlay::{
     CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,
 };
