@@ -433,6 +433,81 @@ run: try {
   await sleep(800);
   check("removing the server deletes its token", await evaluate(`!${fakeServer} && !state.app.secrets.some((s) => s.handle === "mcp_fake") && !document.getElementById("mcp-empty").hidden`));
   mcp.close();
+
+  // Routines: create with the picker, edit, pause, run now, remove.
+  await click("#stabbtn-routines");
+  await sleep(500);
+  check("Routines starts empty and names the time zone", await evaluate(`!document.getElementById("rt-empty").hidden && /local time \\(UTC/.test(document.getElementById("rt-zone").textContent)`));
+  await click("#rt-add-btn");
+  await evaluate(`(() => {
+    const f = document.getElementById("rt-form");
+    f.rt_name.value = "Morning check";
+    f.rt_target.value = "verifier";
+    f.rt_task.value = "Check that the activity log is intact.";
+    f.rt_when.value = "custom";
+    f.rt_cron.value = "0 25 * * *";
+    f.dispatchEvent(new Event("change"));
+  })()`);
+  await sleep(700);
+  check("a bad custom schedule is explained", await evaluate(`/out of bounds/.test(document.getElementById("rt-preview").textContent)`));
+  await evaluate(`(() => {
+    const f = document.getElementById("rt-form");
+    f.rt_when.value = "weekly";
+    f.rt_day.value = "1";
+    f.rt_time.value = "08:30";
+    f.dispatchEvent(new Event("change"));
+  })()`);
+  await sleep(700);
+  check(
+    "the picker previews in words with the next times",
+    await evaluate(`/^Every Monday at 08:30 · next: .+, .+, .+/.test(document.getElementById("rt-preview").textContent)
+      && document.getElementById("rt-cron").closest("[data-rt-when]").hidden`)
+  );
+  await evaluate(`document.getElementById("rt-form").requestSubmit()`);
+  await sleep(800);
+  check(
+    "the routine is listed with its schedule, chat and next time",
+    await evaluate(`(() => {
+      const row = document.querySelector("#rt-list .provider-row");
+      return row && row.textContent.includes("Every Monday at 08:30") && row.textContent.includes("Verifier")
+        && row.textContent.includes("Next:") && row.querySelector(".status-pill").textContent === "On"
+        && document.getElementById("rt-empty").hidden;
+    })()`)
+  );
+  await click("[data-rt-edit]");
+  check(
+    "editing puts the schedule back into the picker",
+    await evaluate(`(() => { const f = document.getElementById("rt-form");
+      return f.rt_when.value === "weekly" && f.rt_day.value === "1" && f.rt_time.value === "08:30" && f.rt_name.value === "Morning check"; })()`)
+  );
+  await click("#rt-cancel-btn");
+  await evaluate(`(() => { const t = document.querySelector("[data-rt-toggle]"); t.checked = false; t.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await sleep(600);
+  check("switching a routine off pauses it", await evaluate(`document.querySelector("#rt-list .status-pill").textContent === "Paused" && state.app && routinesData.routines[0].enabled === false`));
+  // No model and no CLI, so Run now fails fast and says why; the folder's CLI comes back after.
+  const cliBefore = await evaluate(`JSON.stringify({ p: state.app.config.byoa_preset, b: state.app.config.byoa_binary || "" })`);
+  await evaluate(`saveConfig({ byoa_preset: "custom", byoa_binary: "no-such-valence-smoke-cli" })`);
+  await sleep(500);
+  await click("[data-rt-run]");
+  await sleep(2500);
+  check(
+    "Run now sends the task to the chat and records the failed run",
+    await evaluate(`(async () => {
+      const chat = await api("/api/chats/verifier");
+      const msgs = chat.messages || chat;
+      const sent = msgs.some((m) => m.sender_name === "Routine · Morning check" && m.text.includes("activity log"));
+      return sent && routinesData.routines[0].runs[0].status === "failed"
+        && document.querySelector("#rt-list .rt-runs").textContent.includes("Run now");
+    })()`)
+  );
+  await shot("4d_routines");
+  const cli = JSON.parse(cliBefore);
+  await evaluate(`saveConfig({ byoa_preset: ${JSON.stringify(cli.p)}, byoa_binary: ${JSON.stringify(cli.b)} })`);
+  await sleep(400);
+  await click("[data-rt-remove]");
+  await click("#confirm-ok-btn");
+  await sleep(600);
+  check("removing the routine empties the list", await evaluate(`!document.getElementById("rt-empty").hidden && routinesData.routines.length === 0`));
   await click("#settings-close-btn");
 
   // Side panels, dark theme, team room.

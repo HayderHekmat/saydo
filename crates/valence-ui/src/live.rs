@@ -10,6 +10,7 @@ use crate::state::{ChatMessage, append_chat_message};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::broadcast;
 use valence_orchestrator::{LiveProgressEvent, ProgressSink, StopSignal};
@@ -55,6 +56,12 @@ pub enum LiveUpdate {
     Message { channel: String },
     /// The turn in `channel` ended.
     Finished { channel: String },
+    /// A Routine Run into `channel` ended.
+    Routine {
+        channel: String,
+        name: String,
+        ok: bool,
+    },
 }
 
 /// An update and the Cell it belongs to.
@@ -72,6 +79,9 @@ struct Turn {
 pub struct LiveTurns {
     turns: Arc<Mutex<HashMap<TurnKey, Turn>>>,
     feed: broadcast::Sender<(PathBuf, LiveUpdate)>,
+    /// How many emergency stops there have been, so a message still waiting for its chat
+    /// when one comes can tell.
+    stops: Arc<AtomicU64>,
 }
 
 impl Default for LiveTurns {
@@ -79,6 +89,7 @@ impl Default for LiveTurns {
         Self {
             turns: Arc::default(),
             feed: broadcast::channel(FEED_DEPTH).0,
+            stops: Arc::default(),
         }
     }
 }
@@ -165,11 +176,19 @@ impl LiveTurns {
     /// Asks every running turn, in every Cell, to stop (the emergency switch: the desktop an
     /// agent may be driving belongs to the whole machine). Returns how many.
     pub fn stop_all(&self) -> usize {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         let turns = self.turns();
         for turn in turns.values() {
             turn.stop.stop();
         }
         turns.len()
+    }
+
+    /// Changes with every emergency stop: a message that sees another value after waiting
+    /// for its chat must not start.
+    #[must_use]
+    pub fn stop_count(&self) -> u64 {
+        self.stops.load(Ordering::SeqCst)
     }
 
     /// The chats of `cell` with a turn running now, sorted.
@@ -191,6 +210,18 @@ impl LiveTurns {
             cell,
             LiveUpdate::Message {
                 channel: channel.to_owned(),
+            },
+        );
+    }
+
+    /// Tells the open pages that a Routine Run into `channel` ended.
+    pub fn routine_finished(&self, cell: &Path, channel: &str, name: &str, ok: bool) {
+        self.publish(
+            cell,
+            LiveUpdate::Routine {
+                channel: channel.to_owned(),
+                name: name.to_owned(),
+                ok,
             },
         );
     }

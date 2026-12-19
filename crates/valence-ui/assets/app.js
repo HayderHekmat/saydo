@@ -1245,6 +1245,215 @@ async function saveMcpReadOnly(form) {
   showToast(`Saved · ${read_only_tools.length} read-only`);
 }
 
+// Settings > Routines. The server keeps the times in this computer's local time; the picker
+// writes and reads the cron forms it offers, and anything else stays Custom.
+let routinesData = { zone: "", routines: [] };
+let routineEditing = null;
+let routinePreviewTimer = null;
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+const routineById = (id) => routinesData.routines.find((r) => r.id === id);
+const pad2 = (n) => String(n).padStart(2, "0");
+
+function cronFromPicker(form) {
+  const [h, m] = (form.rt_time.value || "09:00").split(":").map(Number);
+  switch (form.rt_when.value) {
+    case "every15":
+      return "*/15 * * * *";
+    case "every30":
+      return "*/30 * * * *";
+    case "hourly":
+      return "0 * * * *";
+    case "daily":
+      return `${m} ${h} * * *`;
+    case "weekdays":
+      return `${m} ${h} * * 1-5`;
+    case "weekly":
+      return `${m} ${h} * * ${form.rt_day.value}`;
+    default:
+      return form.rt_cron.value.trim();
+  }
+}
+
+function pickerFromCron(cron) {
+  const fixed = { "*/15 * * * *": "every15", "*/30 * * * *": "every30", "0 * * * *": "hourly" }[cron];
+  if (fixed) return { when: fixed };
+  const at = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(cron);
+  if (!at || Number(at[1]) > 59 || Number(at[2]) > 23) return { when: "custom" };
+  const time = `${pad2(at[2])}:${pad2(at[1])}`;
+  if (at[3] === "*") return { when: "daily", time };
+  if (at[3] === "1-5") return { when: "weekdays", time };
+  return { when: "weekly", time, day: at[3] };
+}
+
+function describeCron(cron) {
+  const p = pickerFromCron(cron);
+  return {
+    every15: "Every 15 minutes",
+    every30: "Every 30 minutes",
+    hourly: "Every hour",
+    daily: `Every day at ${p.time}`,
+    weekdays: `Weekdays at ${p.time}`,
+    weekly: `Every ${DAY_NAMES[Number(p.day)]} at ${p.time}`,
+    custom: `Custom: ${cron}`,
+  }[p.when];
+}
+
+// Local times from the server carry no zone; the browser reads them as local, which is the
+// same clock when the page runs on this computer.
+const fmtRoutineTime = (iso) =>
+  new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function chatName(id) {
+  const team = ((state.app && state.app.teams) || []).find((t) => t.id === id);
+  return team ? team.name : agentById(id)?.name || id;
+}
+
+const RUN_LABEL = { running: "Running…", done: "Done", failed: "Failed", missed: "Missed" };
+
+function routineRunHtml(run, target) {
+  const when = fmtRoutineTime(run.due || run.started_at);
+  const cost = run.cost_usd ? ` · $${run.cost_usd.toFixed(3)}` : "";
+  const note = run.note ? ` · ${escapeHtml(run.note)}` : "";
+  const cls = run.status === "failed" || run.status === "missed" ? " is-warn" : run.status === "done" ? " is-ok" : "";
+  const link = run.status === "missed" ? "" : ` · <button type="button" class="link-btn" data-rt-open="${escapeHtml(target)}">Open chat</button>`;
+  return `<li><span class="status-pill${cls}">${RUN_LABEL[run.status]}</span> ${escapeHtml(when)}${run.due ? "" : " · Run now"}${cost}${note}${link}</li>`;
+}
+
+function routineRowHtml(r) {
+  const id = escapeHtml(r.id);
+  const name = escapeHtml(r.name);
+  const running = r.runs[0] && r.runs[0].status === "running";
+  const [status, cls] = running ? ["Running", "is-ok"] : r.enabled ? ["On", "is-ok"] : ["Paused", r.paused_reason ? "is-warn" : ""];
+  const line = r.paused_reason || (r.enabled && r.next[0] ? `Next: ${fmtRoutineTime(r.next[0])}` : "");
+  return `<div class="provider-row${r.enabled ? " is-connected" : ""}">
+    <span class="mark mark-lg" aria-hidden="true">${escapeHtml(r.name[0].toUpperCase())}</span>
+    <div class="provider-main">
+      <div class="provider-name"><span>${name}</span><span class="status-pill ${cls}">${status}</span></div>
+      <p class="provider-detail">${escapeHtml(describeCron(r.cron))} · <button type="button" class="link-btn" data-rt-open="${escapeHtml(r.target)}">${escapeHtml(chatName(r.target))}</button></p>
+      ${line ? `<p class="provider-detail${r.paused_reason ? " is-error" : ""}">${escapeHtml(line)}</p>` : ""}
+    </div>
+    <div class="provider-actions">
+      <input type="checkbox" class="switch" role="switch" data-rt-toggle="${id}"${r.enabled ? " checked" : ""} aria-label="${name} on" />
+      <button type="button" class="btn btn-secondary btn-sm" data-rt-run="${id}" aria-label="Run ${name} now"${running ? " disabled" : ""}>Run now</button>
+      <button type="button" class="btn-ghost btn-sm" data-rt-edit="${id}" aria-label="Edit ${name}">Edit</button>
+      <button type="button" class="btn-ghost btn-sm" data-rt-remove="${id}" aria-label="Remove ${name}">Remove</button>
+    </div>
+    ${
+      r.runs.length
+        ? `<details class="mcp-tools"><summary>Last runs (${r.runs.length})</summary><ul class="rt-runs">${r.runs.map((run) => routineRunHtml(run, r.target)).join("")}</ul></details>`
+        : ""
+    }
+  </div>`;
+}
+
+function renderRoutines(data) {
+  if (data) routinesData = data;
+  document.getElementById("rt-zone").textContent = `Times are this computer's local time (${routinesData.zone}).`;
+  document.getElementById("rt-list").innerHTML = routinesData.routines.map(routineRowHtml).join("");
+  document.getElementById("rt-empty").hidden = routinesData.routines.length > 0;
+}
+
+async function loadRoutines() {
+  renderRoutines(await api("/api/routines"));
+}
+
+function syncRoutineForm() {
+  const form = document.getElementById("rt-form");
+  const when = form.rt_when.value;
+  form.querySelectorAll("[data-rt-when]").forEach((el) => (el.hidden = !el.dataset.rtWhen.split(" ").includes(when)));
+  const cron = cronFromPicker(form);
+  const preview = document.getElementById("rt-preview");
+  clearTimeout(routinePreviewTimer);
+  if (!cron) {
+    preview.textContent = "Write five fields: minute hour day month weekday.";
+    return;
+  }
+  routinePreviewTimer = setTimeout(async () => {
+    try {
+      const { next } = await post("/api/routines/preview", { cron });
+      preview.textContent = `${describeCron(cron)} · next: ${next.map(fmtRoutineTime).join(", ") || "not within a year"}`;
+    } catch (err) {
+      preview.textContent = err.message;
+    }
+  }, 200);
+}
+
+function openRoutineForm(routine = null) {
+  const form = document.getElementById("rt-form");
+  form.reset();
+  setFieldError("rt-error", "");
+  routineEditing = routine;
+  const agents = ((state.app && state.app.agents) || []).filter((a) => !a.parent_id);
+  const teams = (state.app && state.app.teams) || [];
+  const option = (x) => `<option value="${escapeHtml(x.id)}">${escapeHtml(x.name)}</option>`;
+  form.rt_target.innerHTML =
+    `<optgroup label="Agents">${agents.map(option).join("")}</optgroup>` +
+    (teams.length ? `<optgroup label="Teams">${teams.map(option).join("")}</optgroup>` : "");
+  if (routine) {
+    const picked = pickerFromCron(routine.cron);
+    form.rt_name.value = routine.name;
+    form.rt_target.value = routine.target;
+    form.rt_task.value = routine.task;
+    form.rt_when.value = picked.when;
+    if (picked.time) form.rt_time.value = picked.time;
+    if (picked.day) form.rt_day.value = picked.day;
+    form.rt_cron.value = picked.when === "custom" ? routine.cron : "";
+    form.rt_budget.value = routine.budget_usd || "";
+  } else if (agents.some((a) => a.id === state.activeChannel) || teams.some((t) => t.id === state.activeChannel)) {
+    form.rt_target.value = state.activeChannel;
+  }
+  syncRoutineForm();
+  form.hidden = false;
+  document.getElementById("rt-add-btn").setAttribute("aria-expanded", "true");
+  form.scrollIntoView({ block: "nearest" });
+  form.rt_name.focus();
+}
+
+function closeRoutineForm() {
+  document.getElementById("rt-form").hidden = true;
+  routineEditing = null;
+  const btn = document.getElementById("rt-add-btn");
+  btn.setAttribute("aria-expanded", "false");
+  btn.focus();
+}
+
+async function saveRoutine() {
+  const form = document.getElementById("rt-form");
+  setFieldError("rt-error", "");
+  const cron = cronFromPicker(form);
+  if (!form.rt_name.value.trim()) return setFieldError("rt-error", "Give the routine a name.", "rt-name");
+  if (!form.rt_target.value) return setFieldError("rt-error", "Pick who does it.", "rt-target");
+  if (!form.rt_task.value.trim()) return setFieldError("rt-error", "Say what the routine should do.", "rt-task");
+  if (!cron) return setFieldError("rt-error", "Write the custom schedule.", "rt-cron");
+  const budget = form.rt_budget.value.trim();
+  try {
+    await withBusyButton(document.getElementById("rt-save-btn"), "Saving…", async () => {
+      renderRoutines(
+        await post("/api/routines", {
+          id: routineEditing ? routineEditing.id : "",
+          name: form.rt_name.value.trim(),
+          target: form.rt_target.value,
+          task: form.rt_task.value.trim(),
+          cron,
+          enabled: routineEditing ? routineEditing.enabled : true,
+          budget_usd: budget ? Number(budget) : null,
+        })
+      );
+      closeRoutineForm();
+      showToast("Routine saved");
+    });
+  } catch (err) {
+    setFieldError("rt-error", err.message);
+  }
+}
+
+async function runRoutineNow(id) {
+  renderRoutines(await post(`/api/routines/${encodeURIComponent(id)}/run`, {}));
+  const routine = routineById(id);
+  showToast(`${routine.name} sent to ${chatName(routine.target)}`);
+}
+
 // Behaviour and Desktop settings save as they change.
 async function saveConfig(patch, done = "Saved") {
   setFieldError("config-error", "");
@@ -1373,6 +1582,8 @@ function openSettings(tab = "models") {
     renderProviderSettings(true);
   } else if (tab === "integrations") {
     renderMcpSettings(true);
+  } else if (tab === "routines") {
+    loadRoutines().catch((e) => showToast(e.message, true));
   }
   const dlg = document.getElementById("settings-dialog");
   if (!dlg.open) {
@@ -1614,6 +1825,12 @@ function applyLiveUpdate(update) {
   } else if (update.type === "finished") {
     working.delete(channel);
     scheduleStateRefresh();
+  } else if (update.type === "routine") {
+    showToast(`Routine ${update.name} ${update.ok ? "finished in" : "failed in"} ${chatName(channel)}`, !update.ok);
+    if (document.getElementById("stab-routines").classList.contains("is-active")) {
+      loadRoutines().catch(() => {});
+    }
+    return;
   }
   state.app.working = [...working];
   syncRemoteWork();
@@ -2200,7 +2417,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
         <div class="msg-bubble">
           <div class="msg-body">${renderText(m.text)}</div>
         </div>
-        <div class="msg-head"><span>You</span><span>${time}</span>
+        <div class="msg-head"><span>${escapeHtml(m.sender_name || "You")}</span><span>${time}</span>
           <span class="msg-tools">${copy}<button type="button" class="link-btn" data-edit-new="${escapeHtml(m.id)}" title="Put this message back in the box to change and send again">Edit as new</button></span>
         </div>
       </div>`;
@@ -3375,7 +3592,7 @@ function buildCommandItems() {
     { label: "Settings: desktop control", hint: "Settings", run: () => openSettings("desktop") },
     { label: "Settings: allowed commands and secrets", hint: "Settings", run: () => openSettings("safety") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
-    { label: "Settings: schedules", hint: "Settings", run: () => openSettings("routines") },
+    { label: "Settings: routines", hint: "Settings", run: () => openSettings("routines") },
     {
       label: state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
       hint: "Theme",
@@ -5088,46 +5305,48 @@ function wireEvents() {
     }
   });
 
-  on("sidecar-form", "submit", async (e) => {
-    e.preventDefault();
-    const cronEl = document.getElementById("sc-cron");
-    if (!cronEl.value.trim()) {
-      setFieldError("sidecar-error", "Enter a schedule with five fields.", "sc-cron");
-      return;
-    }
-    setFieldError("sidecar-error", "");
-    try {
-      await withBusyButton(document.getElementById("sidecar-gen-btn"), "Exporting…", async () => {
-        const bp = await post("/api/heartbeat/sidecar", {
-          display_name: document.getElementById("sc-name").value,
-          timezone: document.getElementById("sc-tz").value,
-          cron: cronEl.value,
-          prompt: document.getElementById("sc-prompt").value,
-        });
-        document.getElementById("sidecar-output").textContent = JSON.stringify(bp, null, 2);
-        showToast("Schedule file ready below");
+  // Settings > Routines.
+  on("rt-add-btn", "click", () => (document.getElementById("rt-form").hidden ? openRoutineForm() : closeRoutineForm()));
+  on("rt-cancel-btn", "click", closeRoutineForm);
+  on("rt-form", "change", syncRoutineForm);
+  on("rt-cron", "input", syncRoutineForm);
+  on("rt-form", "submit", (ev) => {
+    ev.preventDefault();
+    saveRoutine();
+  });
+  on("rt-list", "click", (ev) => {
+    const run = ev.target.closest("[data-rt-run]");
+    const edit = ev.target.closest("[data-rt-edit]");
+    const remove = ev.target.closest("[data-rt-remove]");
+    const open = ev.target.closest("[data-rt-open]");
+    if (run) {
+      withBusyButton(run, "Starting…", () => runRoutineNow(run.dataset.rtRun)).catch((e) => showToast(e.message, true));
+    } else if (edit) {
+      openRoutineForm(routineById(edit.dataset.rtEdit));
+    } else if (remove) {
+      const routine = routineById(remove.dataset.rtRemove);
+      openConfirmDialog(`Remove ${routine.name}?`, "It stops running, and its run history is deleted. The chat keeps its messages.", "Remove routine", async () => {
+        renderRoutines(await api(`/api/routines/${encodeURIComponent(routine.id)}`, { method: "DELETE" }));
+        showToast(`Removed ${routine.name}`);
       });
-    } catch (err) {
-      setFieldError("sidecar-error", err.message, "sc-cron");
+    } else if (open) {
+      document.getElementById("settings-dialog").close();
+      selectChannel(open.dataset.rtOpen);
     }
   });
-
-  on("heartbeat-tick-btn", "click", async (e) => {
-    setFieldError("sidecar-error", "");
-    try {
-      await withBusyButton(e.currentTarget, "Running…", async () => {
-        const rep = await post("/api/heartbeat/tick", {
-          cron: document.getElementById("sc-cron").value,
-          prompt: document.getElementById("sc-prompt").value,
-          simulate: true,
-        });
-        document.getElementById("sidecar-output").textContent = JSON.stringify(rep, null, 2);
-        await refreshState();
-        showToast("Ran the task once in demo mode");
+  on("rt-list", "change", (ev) => {
+    const toggle = ev.target.closest("[data-rt-toggle]");
+    if (!toggle) return;
+    const routine = routineById(toggle.dataset.rtToggle);
+    post("/api/routines", { ...routine, enabled: toggle.checked })
+      .then((data) => {
+        renderRoutines(data);
+        showToast(`${routine.name} ${toggle.checked ? "is on" : "is paused"}`);
+      })
+      .catch((e) => {
+        toggle.checked = !toggle.checked;
+        showToast(e.message, true);
       });
-    } catch (err) {
-      setFieldError("sidecar-error", err.message, "sc-cron");
-    }
   });
 }
 

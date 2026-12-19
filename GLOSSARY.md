@@ -44,7 +44,18 @@ An append-only, cryptographically hash-chained sequence of domain events recordi
 The hierarchical chain connecting an individual task back through its parent task, parent goal, and overarching mission so every worker understands why its bounded action exists.
 
 ### `Heartbeat`
-A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle.
+A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle. It is the clock that starts due Routines; people never see the word.
+
+### `Routine`
+A saved task of one folder, with its Schedule and the agent or team that does it. Each time it is due, the task arrives in that chat as a scheduled message.
+_Avoid_: schedule (for the whole thing), job, automation, sidecar
+
+### `Schedule`
+The *when* of a Routine: the times it falls due, in this computer's local time.
+_Avoid_: cron (that is one way to write a Schedule, not the thing itself)
+
+### `Routine Run`
+One time a Routine fell due: started, finished, failed, or missed because Valence was not running or the previous Run still waited for the chat.
 
 ### `Live Turn`
 A chat turn that is running now. `LiveTurns` knows which chats have one, holds the signal that stops each, keeps the numbered steps each has taken so far, and feeds all of it to the open pages as it happens. The interface calls a step a "step" and the list of them the working row.

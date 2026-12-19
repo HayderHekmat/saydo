@@ -8,6 +8,7 @@
 pub mod agent_tool;
 pub mod error;
 pub mod live;
+pub mod routines;
 pub mod server;
 pub mod state;
 pub mod viz;

@@ -3592,8 +3592,29 @@ select.input option {
   gap: 8px;
 }
 
-.mcp-toolbar .input {
+.mcp-toolbar .input,
+.mcp-toolbar .muted-line {
   flex: 1 1 200px;
+}
+
+.mcp-toolbar .muted-line {
+  margin: 0;
+  align-self: center;
+}
+
+#stab-routines > .muted-line {
+  margin: -8px 0 0;
+}
+
+.rt-runs {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 #stab-integrations > .muted-line {
