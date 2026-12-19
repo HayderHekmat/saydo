@@ -254,7 +254,10 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+                // xcap logs an ERROR for every window whose process Windows will not let it
+                // read (system and elevated processes). The window is still listed, only its
+                // app name is missing, so those lines are noise. RUST_LOG=xcap=error shows them.
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,xcap=off")),
         )
         .init();
 
