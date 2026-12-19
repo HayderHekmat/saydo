@@ -45,3 +45,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Fonts: Space Grotesk, Space Mono
+
+The web UI bundles the Latin subsets of two fonts in `crates/valence-ui/assets/fonts/`, taken
+from the Fontsource npm packages (`@fontsource-variable/space-grotesk` 5.3.1 and
+`@fontsource/space-mono` 5.3.1). They are served by the UI
+server itself, so nothing is loaded from the network.
+
+Licence: SIL Open Font License, Version 1.1. The full text and copyright lines are in
+`crates/valence-ui/assets/fonts/OFL.txt`.
+
+- Space Grotesk: Copyright 2020 The Space Grotesk Project Authors
+- Space Mono: Copyright 2016 The Space Mono Project Authors

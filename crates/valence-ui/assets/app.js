@@ -194,15 +194,15 @@ function getThemePalette() {
   const styles = getComputedStyle(document.documentElement);
   const pick = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
   return {
-    ink: pick("--ink", "#141a26"),
-    muted: pick("--muted", "#556070"),
-    border: pick("--border", "#dfe3ec"),
+    ink: pick("--ink", "#1a1c1c"),
+    muted: pick("--muted", "#52434a"),
+    border: pick("--border", "#d6c1c9"),
     surface: pick("--surface", "#ffffff"),
-    bg: pick("--bg", "#f6f7fb"),
-    accent: pick("--accent", "#2f5bd8"),
-    ok: pick("--ok", "#0e7a4d"),
-    warn: pick("--warn", "#a85a08"),
-    danger: pick("--danger", "#b92b37"),
+    bg: pick("--bg", "#faf9f8"),
+    accent: pick("--accent", "#4f0739"),
+    ok: pick("--ok", "#1f510a"),
+    warn: pick("--warn", "#9b4500"),
+    danger: pick("--danger", "#ba1a1a"),
     neon: pick("--neon", "#6a45d6"),
   };
 }
@@ -213,7 +213,7 @@ function applyTheme(theme) {
   localStorage.setItem("valence_theme", state.theme);
   document
     .getElementById("theme-color-meta")
-    .setAttribute("content", state.theme === "dark" ? "#0f131b" : "#f6f7fb");
+    .setAttribute("content", state.theme === "dark" ? "#121413" : "#faf9f8");
   const btn = document.getElementById("theme-toggle-btn");
   btn.textContent = state.theme === "dark" ? "Light" : "Dark";
   btn.setAttribute("aria-label", state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode");
@@ -519,7 +519,8 @@ function tierModelLabel(tier) {
 function listedModelLabel(provider, model) {
   const entry = state.models && state.models.providers.find((p) => p.id === provider);
   const found = entry && entry.models.find((m) => m.id === model);
-  return found ? found.label : model;
+	const label = found ? found.label : model;
+	return isCliProvider(provider) ? `${providerLabel(provider)} · ${label}` : label;
 }
 
 function selectionLabel(sel, tier) {
@@ -574,6 +575,7 @@ function updateModeIndicators() {
   const compMode = (state.app && state.app.config && state.app.config.computer_use) || "off";
   computerBtn.hidden = compMode === "off";
   computerBtn.classList.toggle("is-control", compMode === "control");
+	computerBtn.classList.toggle("is-dry", compMode === "dry_run");
   if (compMode === "observe") {
     computerBtn.textContent = "Screen: Observe";
   } else if (compMode === "dry_run") {
@@ -696,7 +698,17 @@ function modelMenuGroups(filter) {
     }
     groups.push({ id: p.id, label: p.label, items });
   }
-  const clis = providers.filter((p) => p.kind === "cli");
+	for (const p of providers.filter((p) => p.kind === "cli" && p.models.length)) {
+		groups.push({
+			id: "cli",
+			label: p.label,
+			items: [
+				{ provider: p.id, model: null, title: "Automatic", detail: "Picks the model by task size · its own sign-in" },
+				...p.models.map((m) => ({ provider: p.id, model: m.id, title: m.label, detail: "" })),
+			],
+		});
+	}
+	const clis = providers.filter((p) => p.kind === "cli" && !p.models.length);
   if (clis.length) {
     groups.push({
       id: "cli",
@@ -2439,7 +2451,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
         <div class="msg-actions">
           <button type="button" class="btn btn-primary" data-approve-plan>Approve and run</button>
           <button type="button" class="btn btn-secondary" data-edit-plan>Edit plan</button>
-          <button type="button" class="btn btn-secondary" data-decline-plan>Decline</button>
+          <button type="button" class="btn btn-danger" data-decline-plan>Decline</button>
         </div>`;
     }
   } else if (m.mode === "review") {

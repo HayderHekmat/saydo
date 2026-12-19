@@ -51,6 +51,21 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
 const VALENCE_LOGO_SVG: &str = include_str!("../assets/valence-logo.svg");
+/// Bundled fonts (SIL OFL 1.1, see NOTICE.md), so the UI never loads anything from the network.
+const FONTS: [(&str, &[u8]); 3] = [
+    (
+        "space-grotesk.woff2",
+        include_bytes!("../assets/fonts/space-grotesk.woff2"),
+    ),
+    (
+        "space-mono-400.woff2",
+        include_bytes!("../assets/fonts/space-mono-400.woff2"),
+    ),
+    (
+        "space-mono-700.woff2",
+        include_bytes!("../assets/fonts/space-mono-700.woff2"),
+    ),
+];
 
 /// Newest ledger entries returned by `GET /api/ledger`.
 const LEDGER_PAGE: usize = 500;
@@ -82,6 +97,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/valence-logo.svg", get(serve_logo))
         .route("/assets/app.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
+        .route("/assets/fonts/{name}", get(serve_font))
         .route("/api/state", get(get_state))
         .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
@@ -383,6 +399,23 @@ async fn serve_favicon() -> impl IntoResponse {
         )],
         FAVICON_SVG,
     )
+}
+
+async fn serve_font(AxumPath(name): AxumPath<String>) -> Response {
+    match FONTS.iter().find(|(file, _)| *file == name) {
+        Some((_, bytes)) => (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("font/woff2")),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=31536000, immutable"),
+                ),
+            ],
+            *bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn serve_logo() -> impl IntoResponse {
@@ -738,6 +771,17 @@ async fn provider_entry(
             .then_some(config.byoa_binary.as_deref())
             .flatten();
         entry.connected = resolve_binary(preset, binary).is_some();
+        entry.models = provider
+            .cli_models()
+            .iter()
+            .map(|(id, label)| ModelRow {
+                efforts: provider.effort_levels(Some(id)),
+                model: ListedModel {
+                    id: (*id).to_owned(),
+                    label: (*label).to_owned(),
+                },
+            })
+            .collect();
         return entry;
     }
     if matches!(provider, Provider::Ollama | Provider::Compatible) {
@@ -3485,6 +3529,22 @@ mod tests {
             .await
             .unwrap();
         assert!(html.contains("Valence"));
+
+        // Bundled fonts are served locally; an unknown name is not found.
+        let font = client
+            .get(format!("{base}/assets/fonts/space-grotesk.woff2"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(font.status(), 200);
+        assert_eq!(font.headers()["content-type"], "font/woff2");
+        assert!(font.bytes().await.unwrap().starts_with(b"wOF2"));
+        let missing = client
+            .get(format!("{base}/assets/fonts/other.woff2"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 404);
 
         // 2. Cell switch auto-initializes without CLI `init`
         let cell2 = dir.path().join("cell-two");
