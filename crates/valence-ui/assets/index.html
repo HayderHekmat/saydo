@@ -23,7 +23,10 @@
               <path class="brand-mark-arms" d="M222 40H178L138 144V200L154 216L222 40Z" />
               <circle class="brand-mark-nucleus" cx="128" cy="70" r="22" />
             </svg>
-            Valence
+						<span class="brand-copy">
+							<span>Valence</span>
+							<span class="brand-folder" id="stat-folder-path" translate="no">…</span>
+						</span>
           </span>
           <div class="brand-actions">
             <button type="button" class="btn-ghost" id="cmdk-open-btn" aria-label="Open quick commands">
@@ -35,6 +38,15 @@
           </div>
         </div>
 
+				<div class="sb-seg" role="tablist" aria-label="Menu view">
+					<button type="button" class="sb-seg-tab is-active" role="tab" id="sbtab-chats" aria-selected="true" aria-controls="sb-chats" data-sb-panel="sb-chats">Chats</button>
+					<button type="button" class="sb-seg-tab" role="tab" id="sbtab-tools" aria-selected="false" aria-controls="sb-tools" data-sb-panel="sb-tools" tabindex="-1">Tools</button>
+					<button type="button" class="sb-seg-tab" role="tab" id="sbtab-cell" aria-selected="false" aria-controls="sb-cell" data-sb-panel="sb-cell" tabindex="-1">Cell</button>
+				</div>
+			</div>
+
+			<!-- Chats: teams and agents -->
+			<div class="sb-panel sb-panel-chats" id="sb-chats" role="tabpanel" aria-labelledby="sbtab-chats">
         <div class="roster-head">
           <span class="section-label">Teams &amp; agents</span>
           <div class="inline-actions">
@@ -44,28 +56,49 @@
         </div>
         <label class="sr-only" for="channel-filter">Filter chats</label>
         <input class="input roster-filter" id="channel-filter" type="search" placeholder="Filter chats" autocomplete="off" />
+				<nav class="roster-list" id="channel-list" aria-label="Agents"></nav>
       </div>
 
-      <nav class="roster-list" id="channel-list" aria-label="Agents"></nav>
-
-      <div class="sidebar-foot">
-        <button type="button" class="foot-link" id="open-folder-settings-btn" title="Switch or create the folder the agents work in">
-          <span class="foot-label">Folder</span>
-          <span class="foot-meta" id="stat-folder" translate="no">…</span>
+			<!-- Tools: routines, MCP, agents, activity -->
+			<div class="sb-panel" id="sb-tools" role="tabpanel" aria-labelledby="sbtab-tools" hidden>
+				<button type="button" class="sb-card" id="open-routines-btn">
+					<span class="foot-label">Routines</span>
+					<span class="foot-meta">Schedule</span>
+				</button>
+				<button type="button" class="sb-card" id="open-mcp-btn">
+					<span class="foot-label">MCP servers</span>
+					<span class="foot-meta" id="stat-mcp">0 servers</span>
         </button>
-        <button type="button" class="foot-link" id="open-agents-btn" title="Inspect Team agents and nested sub-agents">
+				<button type="button" class="sb-card" id="open-agents-btn" title="Inspect Team agents and nested sub-agents">
           <span class="foot-label">Agents &amp; sub-agents</span>
           <span class="foot-meta" id="stat-agents">0</span>
         </button>
-        <button type="button" class="foot-link" id="open-map-btn">
+				<button type="button" class="sb-card" id="open-map-btn">
           <span class="foot-label">Activity map</span>
           <span class="foot-meta" id="stat-ledger">0 events</span>
         </button>
-        <button type="button" class="foot-link" id="open-settings-btn">
-          <span class="foot-label">Settings</span>
-          <span class="foot-meta" id="stat-api-key">Demo mode</span>
+			</div>
+
+			<!-- Cell: folder, safety, settings -->
+			<div class="sb-panel" id="sb-cell" role="tabpanel" aria-labelledby="sbtab-cell" hidden>
+				<button type="button" class="sb-card" id="open-folder-settings-btn" title="Switch or create the folder the agents work in">
+					<span class="foot-label">Folder</span>
+					<span class="foot-meta" id="stat-folder" translate="no">…</span>
+				</button>
+				<button type="button" class="sb-card" id="open-safety-btn">
+					<span class="foot-label">Allowed prefixes</span>
+					<span class="foot-meta" id="stat-allowlist">0 rules</span>
+				</button>
+				<button type="button" class="sb-card" id="open-settings-btn">
+					<span class="foot-label">Agent settings</span>
+					<span class="foot-meta sb-meta-accent">Configure</span>
         </button>
       </div>
+
+			<footer class="sb-status">
+				<span class="sb-status-host" id="stat-host" translate="no"></span>
+				<span class="sb-status-pill" id="stat-api-key">Demo mode</span>
+			</footer>
     </aside>
 
     <!-- Center: the conversation -->
