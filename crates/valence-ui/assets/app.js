@@ -3122,19 +3122,12 @@ function renderTopologySvg(viz) {
 
   const nodesSvg = Array.from(positions.values())
     .map(({ x, y, w, h, node }) => {
-      const stroke =
-        node.errors > 0
-          ? pal.danger
-          : node.id === "tier:neon"
-            ? pal.neon
-            : node.category === "sentinel"
-              ? pal.warn
-              : pal.accent;
+      const stroke = node.errors > 0 ? pal.danger : node.category === "sentinel" ? pal.warn : pal.accent;
       const fill = node.hits > 0 ? pal.surface : pal.bg;
       return `
         <g class="topo-node" tabindex="0" role="button" aria-label="${escapeHtml(`${node.label}: ${node.detail}`)}" data-node-id="${escapeHtml(node.id)}">
           <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />
-          <text x="${x + 8}" y="${y + 18}" font-size="13" font-weight="600" fill="${pal.ink}">${escapeHtml(node.label.slice(0, 15))}</text>
+          <text x="${x + 8}" y="${y + 18}" font-size="11.5" font-weight="600" fill="${pal.ink}">${escapeHtml(node.label.slice(0, 18))}</text>
           <text x="${x + 8}" y="${y + 34}" font-size="11" fill="${pal.muted}">${fmtInt.format(node.hits)} · ${formatUsd(node.cost_usd)}</text>
         </g>`;
     })
