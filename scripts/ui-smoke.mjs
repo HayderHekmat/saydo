@@ -171,8 +171,13 @@ run: try {
   check("Edit plan asks for a new revision", await evaluate(`document.getElementById("chat-input").value.startsWith("Change the plan") && document.getElementById("opt-plan").checked`));
   await evaluate(`document.getElementById("chat-input").value = ""; document.getElementById("opt-plan").checked = false`);
   await evaluate(`document.getElementById("opt-review").checked = true`);
+  await evaluate(`document.querySelector(".is-plan details.receipt").open = true`);
   await click("[data-approve-plan]");
   await sleep(3000);
+  check(
+    "the plan's open receipt stays open when the plan folds",
+    await evaluate(`document.querySelector(".is-plan details.receipt").open && !document.querySelector(".is-plan .plan-fold").open`)
+  );
   check("approve with second opinion adds answer and review", await evaluate(`document.querySelectorAll(".msg-row").length === 5 && Boolean(document.querySelector(".is-review"))`));
   check("approve button gone after approval", await evaluate(`!document.querySelector("[data-approve-plan]")`));
   check(
@@ -413,7 +418,8 @@ run: try {
     await evaluate(`Boolean(document.querySelector(".msg-system.is-note"))
       && !document.querySelector("[data-approve-plan]")
       && document.querySelector(".is-plan .badge").textContent === "Declined"
-      && state.app.plans_waiting.length === 0`)
+      && state.app.plans_waiting.length === 0
+      && !document.querySelector(".is-plan .plan-fold").open`)
   );
   await evaluate(`document.getElementById("room-activity").open = true`);
   await shot("5a_declined");
@@ -437,6 +443,33 @@ run: try {
       && !document.querySelector("[data-approve-plan]")`)
   );
   await evaluate(`document.getElementById("opt-review").checked = false`);
+  check(
+    "with the side panel open the message box keeps its options, model and Send on one row",
+    await evaluate(`(() => {
+      // A long model name must shorten, not push the buttons onto a new row.
+      const label = document.getElementById("composer-mode-label");
+      const before = label.textContent;
+      label.textContent = "Gemini 3.1 Pro Preview with a very long name";
+      const mid = (sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return r.top + r.height / 2; };
+      const ok = state.workspaceOpen && Math.abs(mid("#attach-btn") - mid("#chat-send-btn")) < 6 && Math.abs(mid("#composer-mode-btn") - mid("#chat-send-btn")) < 6
+        && label.scrollWidth > label.clientWidth;
+      label.textContent = before;
+      return ok;
+    })()`)
+  );
+  await evaluate(`document.getElementById("main-content").scrollTop = 0`);
+  await sleep(200);
+  await shot("5c_jump_latest");
+  check(
+    "Jump to latest shows only while reading further up",
+    await evaluate(`(async () => {
+      const btn = document.getElementById("jump-latest-btn");
+      const shown = !btn.hidden;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 900));
+      return shown && btn.hidden && chatAtEnd();
+    })()`)
+  );
   await shot("5b_team_plan");
 
   // A chat that waits for its reply does not block another chat.
@@ -449,7 +482,7 @@ run: try {
   check("the waiting chat finished", await evaluate(`state.busy.size === 0 && !document.querySelector(".busy-dot")`));
 
   // A receipt the person has open stays open when a reply lands, in another chat or in its own.
-  const receiptOpen = `document.querySelector("#chat-messages .msg-row[data-msg] details").open`;
+  const receiptOpen = `document.querySelector("#chat-messages .msg-row[data-msg] details.receipt").open`;
   await evaluate(`selectChannel("verifier")`);
   await sleep(500);
   await evaluate(`(${receiptOpen} = true, sendMessage("two", { channel: "researcher" }))`);
@@ -458,6 +491,20 @@ run: try {
   await evaluate(`sendMessage("three")`);
   await sleep(2500);
   check("a reply in its own chat leaves an open receipt open", await evaluate(`${receiptOpen} && state.busy.size === 0`));
+
+  // Voice reads a reply once: from the live answer step, not again when the reply returns.
+  check(
+    "voice reads the reply once, before the chat reloads",
+    await evaluate(`(async () => {
+      const real = state.voiceSpeakFn;
+      const spoken = [];
+      // Recorded with whether the turn was still running: the live answer comes before the end.
+      state.voiceSpeakFn = (text, opts) => { if (!opts?.isThought) spoken.push([text, state.busy.has(state.activeChannel)]); };
+      await sendMessage("four");
+      state.voiceSpeakFn = real;
+      return spoken.length === 1 && spoken[0][0].length > 0 && spoken[0][1];
+    })()`)
+  );
 
   // Narrow layout, with the side panel closed so the chat itself is measured.
   await evaluate(`setWorkspaceDrawer(false)`);
@@ -501,7 +548,11 @@ run: try {
   await click("#theme-toggle-btn");
   await click("#mobile-menu-btn");
   await sleep(300);
+  check("the open menu makes the chat behind it inert", await evaluate(`document.querySelector(".center-stage").inert`));
   await shot("7_mobile_menu");
+  await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await sleep(200);
+  check("Esc closes the menu, frees the chat and returns focus to the menu button", await evaluate(`!document.querySelector(".center-stage").inert && document.activeElement.id === "mobile-menu-btn"`));
 } catch (err) {
   errors.push(`driver: ${err.message}`);
 } finally {

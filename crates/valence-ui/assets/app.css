@@ -521,20 +521,26 @@ kbd {
   white-space: nowrap;
 }
 
+/* One line between the top bar and the chat: the button stays beside the text, never under it. */
 .setup-bar {
   background: var(--accent-tint);
   border-bottom: 1px solid var(--border);
-  padding: 8px 20px;
+  padding: 6px 20px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
 }
 
 .setup-text {
+  min-width: 0;
   font-size: var(--text-sm);
   color: var(--ink);
+}
+
+.setup-bar .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .chat-scroll {
@@ -919,6 +925,34 @@ kbd {
   color: var(--ink);
 }
 
+/* The dashed accent border means "this needs you". A decided plan loses it and folds. */
+.msg-row.is-plan .msg-bubble:has(.plan-fold) {
+  border-style: solid;
+  border-color: var(--border);
+}
+
+.msg-row.is-plan .msg-bubble:has(.plan-fold:not([open])) .plan-head {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.plan-fold summary {
+  cursor: pointer;
+  width: fit-content;
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.plan-fold summary:hover {
+  color: var(--ink);
+}
+
+.plan-fold[open] summary {
+  margin-bottom: 6px;
+}
+
 .link-btn {
   border: 0;
   background: none;
@@ -1178,9 +1212,14 @@ button.check-chip:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* One line: a pill that wraps looks broken. The model and cost come first, so they stay. */
 .receipt summary {
   cursor: pointer;
   width: fit-content;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid var(--border);
   background: var(--surface);
   border-radius: 999px;
@@ -1205,8 +1244,58 @@ button.check-chip:hover {
 
 /* Minimal Floating Composer */
 .composer-dock {
+  position: relative;
   padding: 8px 20px max(16px, env(safe-area-inset-bottom));
   flex-shrink: 0;
+}
+
+/* Floats over the end of the chat, so it takes a shadow like the other floating things. */
+.jump-latest {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+  animation: jump-in 160ms var(--ease);
+  transition: border-color 140ms var(--ease);
+}
+
+.jump-latest:hover {
+  border-color: var(--accent);
+}
+
+.jump-latest[hidden] {
+  display: none;
+}
+
+.jump-latest svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes jump-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .composer-box {
@@ -1311,7 +1400,7 @@ button.check-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 /* Right Collapsible Workspace Drawer */
@@ -2062,7 +2151,7 @@ select.input option {
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 3px 10px 3px 8px;
+  padding: 3px 9px 3px 7px;
   cursor: pointer;
   user-select: none;
 }
@@ -2189,10 +2278,11 @@ select.input option {
 }
 
 /* Toast: floats above everything, clears itself. */
+/* --dock-height is the message box's real height, set from app.js, so a toast never covers it. */
 .toast {
   position: fixed;
   left: 50%;
-  bottom: max(104px, env(safe-area-inset-bottom));
+  bottom: max(calc(var(--dock-height, 96px) + 8px), env(safe-area-inset-bottom));
   transform: translate(-50%, 12px);
   z-index: 200;
   max-width: min(520px, calc(100vw - 24px));
@@ -2341,11 +2431,52 @@ select.input option {
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
 }
 
+/* Model, voice and send: one group at the end of the row. When the row is too narrow the
+   whole group wraps under the options and stays at the end, never split or left-aligned. */
+/* The small basis keeps the group on the options' row when it can fit at all; a long model
+   name then shortens with an ellipsis instead of pushing the group onto a new row. */
 .composer-actions {
+  flex: 1 1 160px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-actions .model-picker {
+  flex: 0 1 auto;
+}
+
+.composer-actions .mode-link {
+  max-width: min(200px, 100%);
+}
+
+.composer-actions .mode-label {
+  min-width: 0;
+}
+
+.composer-actions .btn-voice,
+.composer-actions .btn-primary {
   flex-shrink: 0;
+}
+
+/* An idle voice button is the microphone alone; its name stays for screen readers and the
+   tooltip. Armed and listening show their word, because that is state a person must see. */
+.btn-voice:not(.is-armed):not(.is-listening) {
+  width: 36px;
+  padding: 0;
+}
+
+.btn-voice:not(.is-armed):not(.is-listening) #voice-btn-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 
 .composer-actions .btn-primary {
@@ -3515,8 +3646,14 @@ select.input option {
     min-height: 44px;
   }
 
-  .icon-btn {
+  .icon-btn,
+  .jump-latest {
     min-width: 44px;
+    min-height: 44px;
+  }
+
+  .btn-voice:not(.is-armed):not(.is-listening) {
+    width: 44px;
   }
 
   .model-menu-keys {

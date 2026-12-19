@@ -101,8 +101,8 @@
       </header>
 
       <div class="setup-bar is-hidden" id="setup-banner">
-        <p class="setup-text">Replies are simulated until you connect a model: <span translate="no">Gemini</span>, Claude, OpenAI, a local Ollama or a CLI you already use.</p>
-        <button type="button" class="btn btn-secondary" id="setup-connect-btn">Connect a model</button>
+        <p class="setup-text" title="Gemini, Claude, OpenAI, a local Ollama or a CLI you already use">Demo mode: replies are simulated until you connect a model.</p>
+        <button type="button" class="btn btn-secondary btn-sm" id="setup-connect-btn">Connect a model</button>
       </div>
 
       <details class="activity-bar" id="room-activity">
@@ -120,6 +120,10 @@
       <p class="sr-only" id="chat-live" role="status" aria-live="polite"></p>
 
       <footer class="composer-dock">
+        <button type="button" class="jump-latest" id="jump-latest-btn" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+          Jump to latest
+        </button>
         <form class="composer-box" id="chat-form" novalidate>
           <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
           <div class="attach-strip is-hidden" id="attach-strip" aria-label="Attached files"></div>
@@ -177,27 +181,28 @@
               <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here.">Attach</button>
               <input type="file" id="attach-input" multiple hidden />
             </div>
-            <div class="model-picker">
-              <button type="button" class="mode-link" id="composer-mode-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-menu" aria-label="Model, Demo (offline)">
-                <span class="mode-dot" id="composer-mode-dot" aria-hidden="true"></span>
-                <span class="mode-label" id="composer-mode-label">Demo (offline)</span>
-                <svg class="mode-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
-              </button>
-              <div class="model-menu" id="model-menu" role="dialog" aria-label="Choose a model" hidden>
-                <div class="model-menu-search">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg>
-                  <input class="model-search-input" id="model-search" type="text" role="combobox" aria-controls="model-list" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search models" aria-label="Search models" />
-                </div>
-                <p class="model-menu-note" id="model-menu-note" hidden></p>
-                <div class="model-list" id="model-list" role="listbox" aria-label="Models"></div>
-                <div class="model-effort" id="model-effort" hidden></div>
-                <div class="model-menu-foot">
-                  <button type="button" class="btn-ghost btn-inline" id="model-menu-manage">Connect a model…</button>
-                  <span class="model-menu-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd> · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd> effort</span>
+            <!-- Model, voice and send stay together: when the row is too narrow they wrap as one group. -->
+            <div class="composer-actions">
+              <div class="model-picker">
+                <button type="button" class="mode-link" id="composer-mode-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-menu" aria-label="Model, Demo (offline)">
+                  <span class="mode-dot" id="composer-mode-dot" aria-hidden="true"></span>
+                  <span class="mode-label" id="composer-mode-label">Demo (offline)</span>
+                  <svg class="mode-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </button>
+                <div class="model-menu" id="model-menu" role="dialog" aria-label="Choose a model" hidden>
+                  <div class="model-menu-search">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg>
+                    <input class="model-search-input" id="model-search" type="text" role="combobox" aria-controls="model-list" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search models" aria-label="Search models" />
+                  </div>
+                  <p class="model-menu-note" id="model-menu-note" hidden></p>
+                  <div class="model-list" id="model-list" role="listbox" aria-label="Models"></div>
+                  <div class="model-effort" id="model-effort" hidden></div>
+                  <div class="model-menu-foot">
+                    <button type="button" class="btn-ghost btn-inline" id="model-menu-manage">Connect a model…</button>
+                    <span class="model-menu-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd> · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd> effort</span>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div class="composer-actions">
               <button type="button" class="btn btn-voice" id="voice-btn" title="Start voice mode: the microphone stays on">
                 <svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3M8 22h8"/></svg>
                 <span id="voice-btn-label">Voice</span>

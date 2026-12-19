@@ -31,6 +31,8 @@ const state = {
   // The steps each working chat has taken so far: channel id -> steps, oldest first.
   liveProgress: new Map(),
   voiceSpeakFn: null,
+  // Chats whose running turn has already been read aloud.
+  voiceSpoke: new Set(),
   voiceStopFn: null,
   voiceSyncFn: null,
   voiceInterruptFn: null,
@@ -1025,6 +1027,9 @@ function setDesktopSidebarCollapsed(collapsed) {
 
 function setMobileSidebar(open) {
   const sidebar = document.getElementById("sidebar");
+  // While the drawer is open the chat behind it takes no focus and no clicks. It is released
+  // first on close, so focus can go back to the menu button inside it.
+  document.querySelector(".center-stage").inert = open;
   if (!open && sidebar.classList.contains("is-open")) moveFocusOut(sidebar, "mobile-menu-btn");
   document.getElementById("sidebar").classList.toggle("is-open", open);
   document.getElementById("drawer-backdrop").classList.toggle("is-open", open);
@@ -1923,10 +1928,14 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   let badge = "";
   let actions = "";
   let planHead = "";
+  let body = `<div class="msg-body">${renderText(m.text)}</div>`;
   if (m.mode === "plan" && plan) {
     const [tone, label] = PLAN_STATUS[plan.status];
     badge = `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
     planHead = `<div class="plan-head"><strong>Plan · Revision ${fmtInt.format(plan.revision)}</strong><span translate="no">Owner: ${escapeHtml(m.sender_name)}</span></div>`;
+    // A decided plan folds to its head and badge, so a long session stays readable. The steps
+    // stay one click away.
+    if (plan.status !== "waiting") body = `<details class="plan-fold"><summary>Show the plan</summary>${body}</details>`;
     if (isLastAgentMessage) {
       actions = `
         <div class="msg-actions">
@@ -1969,7 +1978,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
         </div>
         <div class="msg-bubble">
           ${planHead}
-          <div class="msg-body">${renderText(m.text)}</div>
+          ${body}
         </div>
         ${receiptHtml(m, plan)}
         ${actions}
@@ -1989,6 +1998,11 @@ function chatAtEnd() {
   return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 96;
 }
 
+// "Jump to latest" shows only while the person reads further up.
+function syncJumpLatest() {
+  document.getElementById("jump-latest-btn").hidden = chatAtEnd();
+}
+
 async function loadChat(channelId) {
   const messages = await api(`/api/chats/${encodeURIComponent(channelId)}`);
   if (channelId !== state.activeChannel) return;
@@ -1997,10 +2011,12 @@ async function loadChat(channelId) {
   // A refresh of the chat that is already open keeps its place and shows only what is new.
   const known = state.shownChannel === channelId ? new Set(state.shown.map((m) => m.id)) : null;
   const follow = !known || chatAtEnd();
-  // A receipt or diff the person has open stays open: "message id/position in the message".
+  // A receipt or diff the person has open stays open: "message id/kind/position among that kind".
+  // The kind matters: a plan that is decided gains a fold ahead of its receipt.
   const detailsKey = (el) => {
     const row = el.closest(".msg-row[data-msg]");
-    return row && `${row.dataset.msg}/${[...row.querySelectorAll("details")].indexOf(el)}`;
+    const same = [...row?.querySelectorAll("details") || []].filter((d) => d.className === el.className);
+    return row && `${row.dataset.msg}/${el.className}/${same.indexOf(el)}`;
   };
   const opened = known ? new Set([...container.querySelectorAll("details[open]")].map(detailsKey)) : new Set();
   state.shown = messages;
@@ -2309,6 +2325,15 @@ function showLiveStep(channel, step) {
   if (step.kind === "thought" && channel === state.activeChannel && !state.remote.has(channel)) {
     state.voiceSpeakFn?.(step.summary, { isThought: true });
   }
+  // Voice speaks the first answer of a turn the moment it exists. A review, the activity log
+  // and the reload of the chat still follow, but nobody has to wait for them to hear it.
+  // Only the chat's own agent counts (in a team room: any of its agents), never a forked
+  // worker or a reviewer ("id/advisor"), whose answer is not the reply.
+  const replier = agentById(channel) ? step.actor === channel : Boolean(agentById(step.actor));
+  if (step.kind === "answer" && replier && channel === state.activeChannel && !state.remote.has(channel) && !state.voiceSpoke.has(channel)) {
+    state.voiceSpoke.add(channel);
+    state.voiceSpeakFn?.(step.summary, { isThought: false });
+  }
   if (document.getElementById("room-activity").open) renderActivity();
   renderPending(channel);
 }
@@ -2400,6 +2425,7 @@ async function sendMessage(
   state.busy.set(channel, `${who} is ${plan ? "planning" : "working"}`);
   state.busySince.set(channel, Date.now());
   state.liveProgress.set(channel, []);
+  state.voiceSpoke.delete(channel);
   syncSendButton();
   syncQueuedBar();
   state.voiceSyncFn?.();
@@ -2463,6 +2489,12 @@ async function sendMessage(
     state.stopping.delete(channel);
     syncSendButton();
     renderChannels();
+    // A reply the live stream did not deliver (a desktop shortcut, a dropped stream) is read
+    // out now, before the chat reloads. A queued message goes first instead.
+    const spoke = state.voiceSpoke.delete(channel);
+    if (!spoke && replyTextToSpeak && channel === state.activeChannel && !state.queuedCommands.has(channel)) {
+      state.voiceSpeakFn?.(replyTextToSpeak, { isThought: false });
+    }
     // The server stores the outcome either way (a failed turn leaves a "No reply" note).
     await loadChat(channel).catch((e) => {
       // The chat could not be read again: at least the working row must not stay behind.
@@ -2481,8 +2513,6 @@ async function sendMessage(
         channel,
         voiceLang: queued.voiceLang,
       });
-    } else if (replyTextToSpeak && channel === state.activeChannel) {
-      state.voiceSpeakFn?.(replyTextToSpeak, { isThought: false });
     }
     scheduleStateRefresh();
   }
@@ -3240,6 +3270,22 @@ function wireEvents() {
     else setDesktopSidebarCollapsed(true);
   });
   on("drawer-backdrop", "click", () => setMobileSidebar(false));
+  // A drawer left open while the window widens would keep the chat inert.
+  matchMedia("(max-width: 960px)").addEventListener("change", () => {
+    if (document.getElementById("sidebar").classList.contains("is-open")) setMobileSidebar(false);
+  });
+
+  const chatScroll = document.getElementById("main-content");
+  chatScroll.addEventListener("scroll", syncJumpLatest, { passive: true });
+  // New messages below the fold do not scroll the chat, so its growth is watched too.
+  new ResizeObserver(syncJumpLatest).observe(document.getElementById("chat-messages"));
+  on("jump-latest-btn", "click", () => {
+    const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  });
+  // The toast sits just above the message box, whatever its height.
+  const dock = document.querySelector(".composer-dock");
+  new ResizeObserver(() => document.documentElement.style.setProperty("--dock-height", `${dock.offsetHeight}px`)).observe(dock);
 
   on("workspace-toggle-btn", "click", () => setWorkspaceDrawer(!state.workspaceOpen, state.activePanel));
   on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
@@ -4215,12 +4261,15 @@ function wireEvents() {
     ]).has(last);
   };
 
+  // How long to wait after the last words before sending. A final result means the browser
+  // already heard the pause, so it needs little extra; words still being recognised and a
+  // sentence that ends on "and", "the"... get more room.
   const computeSilenceDelayMs = (preview, hasInterim) => {
     if (!hasInterim && isQuickVoiceCommand(preview)) return 360;
-    if (endsWithContinuationWord(preview)) return 1850;
+    if (endsWithContinuationWord(preview)) return 1600;
+    if (hasInterim) return 1200;
     const wordCount = normalizeTokens(preview).split(" ").filter(Boolean).length;
-    if (wordCount >= 6 || hasInterim) return 1450;
-    return 800;
+    return wordCount >= 6 ? 750 : 600;
   };
 
   const flushVoiceDraft = (fromEnd = false) => {
