@@ -15,59 +15,70 @@ Three words: **calm, plain, exact.**
 ## Name and mark
 
 - The name is **Valence**, capital V, never all caps.
-- The mark is three atoms joined by bonds: a team that holds together. It is drawn with 2 px strokes in the accent colour, with a cyan nucleus, and sits left of the wordmark.
+- The mark is three atoms joined by bonds: a team that holds together. It is drawn with 2 px strokes in the accent colour (Plum), with a cyan nucleus, and sits left of the wordmark.
 - Minimum clear space around the mark: the diameter of one atom.
 
 ## Colour
 
 | Token | Light | Dark | Use |
 | :--- | :--- | :--- | :--- |
-| `--bg` | `#f6f7fb` | `#0f131b` | Page |
-| `--surface` | `#ffffff` | `#171c26` | Cards, bubbles, dialogs |
-| `--rail` | `#eef0f6` | `#121722` | Sidebar |
-| `--border` | `#dfe3ec` | `#2a3342` | Hairlines |
-| `--ink` | `#141a26` | `#edf1f7` | Text |
-| `--muted` | `#556070` | `#9aa6b8` | Secondary text |
-| `--accent` (Bond blue) | `#2f5bd8` | `#7aa2ff` | Primary action, selection, focus ring |
-| `--on-accent` | `#ffffff` | `#0b1220` | Text on the accent |
-| `--accent-tint` | `#ecf1fe` | `#1a2743` | Your own messages, selected chips |
-| `--neon` (Advisor violet) | `#6a45d6` | `#b29bff` | Advisors and second opinions only |
-| `--neon-tint` | `#f1ecfd` | `#241d40` | Review bubbles, advisor badge |
-| `--ok` | `#0e7a4d` | `#3cc48a` | Success, savings |
-| `--warn` | `#a85a08` | `#e8a04a` | Drafts, changes asked |
-| `--danger` | `#b92b37` | `#f2727b` | Errors, removal |
+| `--bg` | `#faf9f8` | `#0d0d0f` | Page |
+| `--surface` | `#ffffff` | `#18181c` | Cards, bubbles, dialogs |
+| `--rail` | `#f4f3f2` | `#111114` | Sidebar |
+| `--border` | `#d6c1c9` | `#26262c` | Hairlines |
+| `--ink` | `#1a1c1c` | `#f4f4f6` | Text |
+| `--muted` | `#52434a` | `#a1a1aa` | Secondary text |
+| `--accent` (Plum / violet) | `#4f0739` | `#c4b5fd` | Links, selection text, focus ring |
+| `--on-accent` | `#ffffff` | `#1e0b45` | Text on the accent |
+| `--accent-tint` | `#f3dde5` | `#2e1f4d` | Checked chips, receipt pills |
+| `--neon` (Advisor violet) | `#6a45d6` | `#c4b5fd` | Advisors and second opinions only |
+| `--neon-tint` | `#f1ecfd` | `#2e1f4d` | Review bubbles, advisor badge |
+| `--ok` (Forest green) | `#1f510a` | `#4ade80` | Verified results, passing checks, savings |
+| `--warn` (Ochre gold) | `#9b4500` | `#fb923c` | Pending plans, drafts, dry-run, changes asked |
+| `--danger` (Crimson) | `#ba1a1a` | `#f87171` | Errors, failed commands, removal |
+| `--on-danger` | `#ffffff` | `#450a0a` | Text on the danger fill |
+| `--accent-fill` / `--on-accent-fill` | `#4f0739` / `#ffffff` | `#f4f4f6` / `#111114` | Primary buttons ("Approve and run"): plum in light, near-white in dark |
+| `--brand` / `--on-brand` | `#4f0739` / `#ffffff` | `#6d28d9` / `#ffffff` | Logo tile and Send |
+| `--selected` | `#f3dde5` | `#202026` | The open chat in the sidebar, the open side-panel tab |
+| `--control` | `#ffffff` | `#202026` | Chips, secondary buttons, the message box |
+| `--ok-tint` / `--on-ok-tint` | `#cdffb1` / `#0f3900` | `#0e2e24` / `#4ade80` | "Answered", "Pass", connected |
+| `--warn-tint` / `--on-warn-tint` | `#ffdbca` / `#532200` | `#3b1d12` / `#fb923c` | "Needs you", plan waiting, "Screen: Dry run" |
+| `--danger-tint` / `--on-danger-tint` | `#ffdad6` / `#93000a` | `#3b1419` / `#f87171` | "Decline" and other destructive buttons |
+| `--bubble-user` / `--on-bubble-user` | `#ffffff` / `#1a1c1c` | `#6d28d9` / `#ffffff` | Your own message: a plain card in light, a filled bubble in dark |
 | `--nucleus` (Nucleus cyan) | `#06b6d4` | `#06b6d4` | The dot at the centre of the mark and of each agent icon |
 
 Rules:
 
-- Blue means "you can act on this". Violet means "advice". Do not use violet for anything else.
+- Dark mode follows the "Team room (Smooth Dark)" mockup: zinc surfaces in three steps (page `#0d0d0f`, rails `#111114`, cards `#18181c`, controls `#202026`), a violet brand, near-white primary buttons and pill-shaped buttons (`--radius-btn`). Light mode keeps plum and 8 px buttons.
+- Plum (violet in dark) means "you can act on this". Ochre means "pending: a plan, a draft or a dry run waits for you". Green means "verified: a receipt or a passing check". Violet means "advice". Crimson means "failed or destructive". Do not use violet for anything else.
 - Cyan is the nucleus only. It is too light for text (2.2:1 on its own tint) and never marks a control: every primary button, Send included, is the flat accent.
 - Body text and its background keep a contrast of at least 4.5:1 in both themes. Text on the accent uses `--on-accent`, never a fixed white.
 - Colour never carries meaning alone: a badge has words, a failed step has a label.
 
-Agent avatars take one of six tones from the agent's id (blue, teal, amber, rose, green, slate), mixed at 16 % into the surface for the tile and at 78 % into the ink for the icon. Advisors always use the violet and a round tile.
+Agent avatars take one of six tones from the agent's id (plum, teal, ochre, rose, green, slate), mixed at 16 % into the surface for the tile and at 78 % into the ink for the icon. Advisors always use the violet and a round tile. In dark mode tiles are solid (orange, emerald, violet, teal, rose, zinc) with a white icon; advisors take a zinc round tile.
 
 ## Typography
 
-System fonts only, so the UI works offline and loads nothing.
+Nothing is downloaded, so the UI works offline. The Latin subsets of the two faces are bundled in `crates/valence-ui/assets/fonts/` (SIL OFL 1.1, see `NOTICE.md`) and served by the UI server at `/assets/fonts/`. The system stack after each name is the fallback.
 
-- Sans: `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`
-- Mono: `ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace`
+- Sans, for headings and text alike, as in the mockups: `"Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`
+- Mono: `"Space Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace`
 
 | Role | Size | Weight |
 | :--- | :--- | :--- |
-| Section title | 17 px (`--text-lg`) | 600 |
-| Body | 15 px (`--text-body`), line height 1.55 | 400 |
+| Section title | 18 px (`--text-lg`), Space Grotesk | 600 |
+| Body | 14 px (`--text-body`), line height 1.55 | 400 |
 | Label, meta | 13 px (`--text-sm`) | 400 to 600 |
+| Mono (paths, hashes, costs, exit codes) | 12 px | 400 |
 
 Mono is for things a person might copy: paths, commands, model names, hashes. Numbers in tables and receipts use tabular figures.
 
 ## Shape and space
 
-- Radius: 10 px for tiles and inputs (`--radius`), 14 px for chat bubbles, full for chips and badges.
+- Radius: 8 px for tiles and inputs (`--radius`), 14 px for chat bubbles, full for chips and badges.
 - Spacing steps: 4, 8, 12, 16, 24 px.
 - One hairline border instead of shadows. Shadows are reserved for things that float: dialogs, the model menu, the toast and the "Jump to latest" button.
-- Motion: 140 to 160 ms ease-out on colour and opacity. Everything respects `prefers-reduced-motion`.
+- Motion: state changes (colour, opacity, press) 100 ms ease-out. Surfaces entering (messages, the jump button, menus) 220 ms. Leaving, 150 ms. Loops only where they show work in progress (typing, voice level). Everything respects `prefers-reduced-motion`.
 
 ## Icons
 

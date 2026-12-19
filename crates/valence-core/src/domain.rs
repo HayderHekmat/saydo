@@ -189,6 +189,17 @@ impl Provider {
         }
     }
 
+    /// Models a local CLI takes by name (`--model`), as (id, label), largest first. Empty: the
+    /// CLI offers no list and picks its own model.
+    #[must_use]
+    pub const fn cli_models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            // Aliases `claude --model` resolves to the newest model of each family.
+            Self::ClaudeCode => &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
+            _ => &[],
+        }
+    }
+
     /// A local CLI that signs in on its own; Valence holds no key for it.
     #[must_use]
     pub const fn is_cli(self) -> bool {
