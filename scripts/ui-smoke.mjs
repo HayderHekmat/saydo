@@ -328,6 +328,111 @@ run: try {
   await sleep(900);
   check("skill templates listed", await evaluate(`document.querySelectorAll(".template-item").length === 6`));
   await shot("4_skills");
+
+  // Integrations: a fake MCP server on this machine that wants a bearer token.
+  const { createServer } = await import("node:http");
+  const authSeen = [];
+  const mcp = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      authSeen.push(req.headers.authorization || "");
+      if (req.headers.authorization !== "Bearer smoke-token") return res.writeHead(401).end();
+      const msg = JSON.parse(body || "{}");
+      if (msg.id === undefined) return res.writeHead(202).end();
+      const result =
+        msg.method === "initialize"
+          ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } }
+          : { tools: [
+              { name: "lookup", description: "Looks things up. More.", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } },
+              { name: "write_note", description: "Writes a note.", inputSchema: { type: "object" } },
+            ] };
+      res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "smoke" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+    });
+  });
+  await new Promise((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+  const mcpUrl = `http://127.0.0.1:${mcp.address().port}/mcp`;
+  const fakeServer = `state.app.config.mcp_servers.find((s) => s.name === "fake")`;
+  await click("#stabbtn-integrations");
+  await sleep(400);
+  check("Integrations lists the apps and no servers yet", await evaluate(`document.querySelectorAll("#mcp-catalog .provider-row").length >= 9 && !document.getElementById("mcp-empty").hidden`));
+  await evaluate(`(() => { const s = document.getElementById("mcp-search"); s.value = "hugging"; s.dispatchEvent(new Event("input")); })()`);
+  check("app search filters the list", await evaluate(`document.querySelectorAll("#mcp-catalog .provider-row").length === 1`));
+  await evaluate(`(() => { const s = document.getElementById("mcp-search"); s.value = ""; s.dispatchEvent(new Event("input")); })()`);
+  await click("#mcp-add-btn");
+  await evaluate(`(() => {
+    const f = document.getElementById("mcp-form");
+    f.mcp_name.value = "fake";
+    f.mcp_url.value = ${JSON.stringify(mcpUrl)};
+    f.mcp_auth.value = "bearer";
+    f.dispatchEvent(new Event("change"));
+    f.mcp_token.value = "smoke-token";
+    f.requestSubmit();
+  })()`);
+  await sleep(2500);
+  check(
+    "custom server is added, tested and lists its tools",
+    await evaluate(`document.querySelector("#mcp-server-list .status-pill")?.textContent === "Working"
+      && document.querySelectorAll("#mcp-server-list .mcp-tools[open] input[type=checkbox]").length === 2`)
+  );
+  check(
+    "the token stays in the vault: config names it, the page never shows it",
+    await evaluate(`${fakeServer}.headers.Authorization === "Bearer {{SECRET:mcp_fake}}"
+      && !JSON.stringify(state.app).includes("smoke-token") && !document.body.innerHTML.includes("smoke-token")`)
+  );
+  check("the server's read-only hint is shown but not ticked", await evaluate(`document.querySelector("#mcp-server-list .mcp-tools em") !== null && document.querySelectorAll("#mcp-server-list .mcp-tools input:checked").length === 0`));
+  await evaluate(`document.querySelector('#mcp-server-list .mcp-tools input[value="lookup"]').checked = true`);
+  await evaluate(`document.querySelector("#mcp-server-list [data-mcp-tools]").requestSubmit()`);
+  await sleep(800);
+  check("read-only tools are saved", await evaluate(`JSON.stringify(${fakeServer}.read_only_tools) === '["lookup"]'`));
+  await shot("4b_integrations");
+  await send("Emulation.setDeviceMetricsOverride", { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+  await evaluate(`document.getElementById("mcp-server-list").scrollIntoView()`);
+  check(
+    "server row actions fit a narrow window",
+    await evaluate(`[...document.querySelectorAll("#mcp-server-list .provider-actions button")].every((b) => {
+      const r = b.getBoundingClientRect(), d = document.querySelector("#settings-dialog .settings-body").getBoundingClientRect();
+      return r.right <= d.right + 1 && r.left >= d.left - 1;
+    })`)
+  );
+  await shot("4c_integrations_narrow");
+  await send("Emulation.clearDeviceMetricsOverride");
+  await sleep(300);
+  await click('[data-mcp-edit="fake"]');
+  check("editing keeps the name and the current token", await evaluate(`document.getElementById("mcp-name").readOnly && document.getElementById("mcp-token").placeholder.startsWith("Leave blank")`));
+  await evaluate(`document.getElementById("mcp-form").requestSubmit()`);
+  await sleep(2000);
+  check(
+    "saving without a new token still signs in and keeps read-only tools",
+    authSeen.at(-1) === "Bearer smoke-token" && (await evaluate(`document.querySelector("#mcp-server-list .status-pill")?.textContent === "Working" && ${fakeServer}.read_only_tools.length === 1`))
+  );
+  await click('[data-mcp-edit="fake"]');
+  await evaluate(`(() => {
+    const f = document.getElementById("mcp-form");
+    f.mcp_url.value = ${JSON.stringify(mcpUrl.replace("127.0.0.1", "localhost"))};
+    f.requestSubmit();
+  })()`);
+  await sleep(800);
+  check("a kept token is not sent to a new host", await evaluate(`/another host/.test(document.getElementById("mcp-error").textContent) && ${fakeServer}.url === ${JSON.stringify(mcpUrl)}`));
+  await click("#mcp-cancel-btn");
+  // After a restart the vault is empty again.
+  await evaluate(`api("/api/secrets/mcp_fake", { method: "DELETE" }).then(renderAppState)`);
+  check(
+    "a lost token shows Token needed",
+    await evaluate(`document.querySelector("#mcp-server-list .status-pill").textContent === "Token needed"
+      && document.querySelector('[data-mcp-edit="fake"]').textContent === "Add token"`)
+  );
+  await click('[data-mcp-edit="fake"]');
+  await evaluate(`(() => { const f = document.getElementById("mcp-form"); f.mcp_token.value = "smoke-token"; f.requestSubmit(); })()`);
+  await sleep(2000);
+  check("entering the token again makes it work", await evaluate(`document.querySelector("#mcp-server-list .status-pill").textContent === "Working"`));
+  await click('[data-mcp-remove="fake"]');
+  await click("#confirm-ok-btn");
+  await sleep(800);
+  check("removing the server deletes its token", await evaluate(`!${fakeServer} && !state.app.secrets.some((s) => s.handle === "mcp_fake") && !document.getElementById("mcp-empty").hidden`));
+  mcp.close();
   await click("#settings-close-btn");
 
   // Side panels, dark theme, team room.
