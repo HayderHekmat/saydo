@@ -1647,6 +1647,13 @@ function renderAppState(data) {
     .join("");
 
   document.getElementById("stat-folder").textContent = shortenFolderName(data.active_cell);
+	document.getElementById("stat-folder-path").textContent = shortenFolderName(data.active_cell);
+	document.getElementById("stat-folder-path").title = data.active_cell;
+	const prefixes = (data.config.exec_allowlist || []).length;
+	document.getElementById("stat-allowlist").textContent = `${prefixes} ${prefixes === 1 ? "rule" : "rules"}`;
+	const servers = mcpServers().length;
+	document.getElementById("stat-mcp").textContent = `${servers} ${servers === 1 ? "server" : "servers"}`;
+	document.getElementById("stat-mcp").classList.toggle("sb-meta-ok", servers > 0);
   document.getElementById("settings-folder").textContent = shortenFolderName(data.active_cell);
   document.getElementById("settings-folder").title = data.active_cell;
   document.getElementById("stat-ledger").textContent = `${fmtInt.format(data.ledger_entries)} events`;
@@ -3868,6 +3875,34 @@ function wireEvents() {
     setMobileSidebar(false);
     openSettings("models");
   });
+	for (const [id, tab] of [["open-routines-btn", "routines"], ["open-mcp-btn", "integrations"], ["open-safety-btn", "safety"]]) {
+		on(id, "click", () => {
+			setMobileSidebar(false);
+			openSettings(tab);
+		});
+	}
+	document.getElementById("stat-host").textContent = location.host;
+	// Menu switcher: Chats | Tools | Cell. Arrow keys move between tabs.
+	const sbTabs = [...document.querySelectorAll("[data-sb-panel]")];
+	const showSbPanel = (tab) => {
+		for (const t of sbTabs) {
+			const active = t === tab;
+			t.classList.toggle("is-active", active);
+			t.setAttribute("aria-selected", String(active));
+			t.tabIndex = active ? 0 : -1;
+			document.getElementById(t.dataset.sbPanel).hidden = !active;
+		}
+	};
+	sbTabs.forEach((tab, i) => {
+		tab.addEventListener("click", () => showSbPanel(tab));
+		tab.addEventListener("keydown", (e) => {
+			const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+			if (!step) return;
+			const next = sbTabs[(i + step + sbTabs.length) % sbTabs.length];
+			showSbPanel(next);
+			next.focus();
+		});
+	});
   on("setup-connect-btn", "click", () => openSettings("models"));
   on("settings-close-btn", "click", () => document.getElementById("settings-dialog").close());
 
