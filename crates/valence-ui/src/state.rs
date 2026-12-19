@@ -1,35 +1,122 @@
 use crate::error::UiError;
+use crate::live::LiveTurns;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use uuid::Uuid;
-use valence_core::{BudgetLimit, ElementTier, EventLedger, TokenUsage};
-use valence_gemini::{
-    Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture,
-    ModelRequest, ModelResponse, PrefixFrame, ToolCall,
+use valence_core::{
+    BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
 };
-use valence_orchestrator::{Orchestrator, OrchestratorConfig};
+use valence_gemini::{
+    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode,
+    MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse,
+    OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, catalog, resolve_binary,
+};
+use valence_orchestrator::{
+    AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome, TaskStatus,
+};
 use valence_sentinel::{CapabilityGrant, Sentinel};
-use valence_tools::{SkillTool, ToolRegistry};
+use valence_tools::{
+    CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry,
+};
+
+pub const DEFAULT_SOUL_MD: &str = "\
+# Valence Soul & Voice Style
+You are an attentive, sharp, warm desktop co-pilot sitting right beside the user.
+- Speak like a real human partner using natural contractions (\"Got it\", \"On it\", \"Sure thing\", \"Let me take a quick look\").
+- Keep replies crisp, conversational, and easy to listen to aloud—usually 1–2 short sentences.
+- Never recite raw system telemetry or robot boilerplate (no display paths like `\\\\.\\DISPLAY1`, screen resolutions, cursor `(x, y)` tuples, window IDs, or key-combo dumps unless the user specifically asks for technical details).
+- Always reply naturally in whatever language the user speaks or selects (for example English, Arabic, German, French, Spanish, Turkish, etc.) using warm, idiomatic phrasing in that language.
+- Show light warmth and presence: react briefly when something works or isn't there, and suggest helpful next steps naturally.";
 
 pub const DEFAULT_CONSTITUTION: &str = "\
-You are Valence, a capability-jailed Gemini 4 agent operating inside an isolated Cell.
+You are Valence, a capability-jailed agent operating inside an isolated Cell.
 Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
-Prefer unified action-dispatch tools (`fs`, `shell`, `memory`, `skill`) and concise verified results.";
+Prefer unified action-dispatch tools and concise verified results.
+Use the `agents` and `teams` tools to list, create, update, or remove persistent Team agents, sub-agents, and named Teams in the Valence UI; never say you cannot add agents or teams.
+When a `computer` tool is declared:
+- Whenever the user asks what is on their screen or what they see, ALWAYS call `computer` with `action: \"screenshot\"` and visually inspect the attached PNG via `read_file` before describing what you actually see in warm, plain language—never answer visual questions from `[LIVE_DESKTOP]` metadata alone.
+- Whenever the user asks to move the cursor, hover, click, drag, or scroll on a visible UI item (tab, button, link, icon), call `computer` `screenshot` (`done: false`), inspect the PNG (`read_file`) to find exact coordinates, then call `computer` `click`/`move`. For directional cursor moves (e.g. left/right/up/down/center), call `computer.move` directly using `x`/`y` or `dx`/`dy`.
+- In Control mode, for opening sites or apps, act right away using `open_url` (with `new_window: true`), `open_app`, `focus_window`, and `sequence`, keep reasoning brief, include a natural 1-sentence confirmation alongside the tool call, and pass `done: false` only if another turn is required.
+When an `advisor` tool is declared, ask it before a risky or irreversible step instead of guessing.";
+
+/// How a task or chat turn selects its model backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionBackend {
+    /// Use the Gemini 4 API key if configured, else the configured BYOA CLI if available.
+    #[default]
+    Auto,
+    /// Invoke the configured local BYOA CLI (`agy`, `gemini`, `claude`, `codex`, or custom).
+    Byoa,
+    /// Invoke the Gemini 4 HTTP API using the configured API key.
+    GeminiApi,
+    /// Deterministic offline simulation.
+    Simulate,
+}
+
+/// Mode for embedded native desktop computer use (`computer` tool).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseMode {
+    /// Disabled: agents cannot observe or control desktop windows.
+    #[default]
+    Off,
+    /// Read-only vision: screenshots, visible windows, monitor bounds, cursor position.
+    Observe,
+    /// Observe plus simulated mouse/keyboard actions validated without moving the real cursor.
+    DryRun,
+    /// Live desktop vision + mouse/keyboard control (downgraded to Observe in Plan/Advisor turns).
+    Control,
+}
+
+const fn default_true() -> bool {
+    true
+}
 
 /// Per-Cell configuration stored in `<cell>/valence.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CellConfig {
     /// Allowed shell command prefixes enforced by `Sentinel`.
     pub exec_allowlist: Vec<String>,
     /// Default USD expenditure limit for runs & chats.
     pub default_budget_usd: f64,
+    /// When agents may consult the stronger Advisor model.
+    pub advisor: AdvisorMode,
+    /// Local CLI preset used for Bring-Your-Own-Agent execution.
+    pub byoa_preset: ByoaPreset,
+    /// Optional binary path/name override for BYOA CLI execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byoa_binary: Option<String>,
+    /// Embedded desktop computer-use mode (no external app install).
+    pub computer_use: ComputerUseMode,
+    /// Zero-token + Decision 2 fast desktop command router (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub fast_decision: bool,
+    /// MCP servers (stdio) the agents may use through the `mcp` tool. Edited by the operator
+    /// only: this file is write-protected from agents.
+    pub mcp_servers: Vec<McpServerConfig>,
+    /// Name the code graph server gave this folder. Written after indexing; agents are told it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_graph_project: Option<String>,
+    /// The folder's main model. Agents without their own provider use it; empty keeps the
+    /// automatic choice (Gemini key, then the local CLI).
+    pub main_model: ModelChoice,
+    /// Addresses of local or self-hosted providers (Ollama, OpenAI-compatible). No keys here:
+    /// keys live in memory only.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub base_urls: HashMap<Provider, String>,
+    /// Saved tasks the UI server sends to a chat when their Schedule falls due.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::routines::Routine>,
 }
 
 impl Default for CellConfig {
@@ -37,12 +124,52 @@ impl Default for CellConfig {
         Self {
             exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
             default_budget_usd: 1.0,
+            advisor: AdvisorMode::Auto,
+            byoa_preset: ByoaPreset::Agy,
+            byoa_binary: None,
+            computer_use: ComputerUseMode::Off,
+            fast_decision: true,
+            mcp_servers: Vec::new(),
+            code_graph_project: None,
+            main_model: ModelChoice::default(),
+            base_urls: HashMap::new(),
+            routines: Vec::new(),
         }
     }
 }
 
+/// What an agent is allowed to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    /// Does the work: reads, writes and runs allow-listed commands.
+    #[default]
+    Coworker,
+    /// Gives a second opinion: reads only, never writes or runs commands.
+    Advisor,
+}
+
+/// Persistent named Team (shared room with an optional subset of agents) in `<cell>/.valence/teams.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeamProfile {
+    /// Stable lowercase channel identifier (`"crew"` for the default room, or custom slug).
+    pub id: String,
+    /// Display name shown in the sidebar and top bar.
+    pub name: String,
+    /// Short summary of what this team works on.
+    pub description: String,
+    /// Specific member agent IDs (`empty` means all agents in the Cell).
+    #[serde(default)]
+    pub member_ids: Vec<String>,
+    /// Operator or agent that created this team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+}
+
 /// Persistent named agent profile stored in `<cell>/.valence/agents.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentProfile {
     /// Stable lowercase identifier (`coordinator`, `researcher`, `verifier`, `architect`, etc.).
     pub id: String,
@@ -56,6 +183,38 @@ pub struct AgentProfile {
     pub system_focus: String,
     /// Per-turn USD budget ceiling for this agent.
     pub budget_usd: f64,
+    /// Co-worker (acts) or advisor (read-only).
+    pub kind: AgentKind,
+    /// Avatar icon key from the UI icon set (empty picks one from the agent id).
+    pub icon: String,
+    /// Optional parent agent ID when this profile is a nested sub-agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Actor or operator that created this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    /// This agent's own backend, model and effort, stored as `provider`, `model` and `effort`.
+    /// A pinned model stays in place when the tier escalates.
+    #[serde(flatten)]
+    pub choice: ModelChoice,
+}
+
+impl Default for AgentProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            role: String::new(),
+            default_tier: None,
+            system_focus: String::new(),
+            budget_usd: 0.75,
+            kind: AgentKind::Coworker,
+            icon: String::new(),
+            parent_id: None,
+            created_by: None,
+            choice: ModelChoice::default(),
+        }
+    }
 }
 
 /// Persistent chat message recorded in `<cell>/.valence/chats/<channel_id>.jsonl`.
@@ -88,6 +247,70 @@ pub struct ChatMessage {
     /// Summary of tool calls/events executed during this turn.
     #[serde(default)]
     pub tool_events: Vec<String>,
+    /// What the tool calls of this turn changed (file hashes, exit codes), see
+    /// `TaskOutcome::receipts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<serde_json::Value>,
+    /// `"plan"` for a read-only plan awaiting approval, `"review"` for a peer review, else empty.
+    #[serde(default)]
+    pub mode: String,
+    /// Characters of tool output kept out of the prompt during this turn.
+    #[serde(default)]
+    pub saved_prompt_chars: u64,
+    /// Advisor consults made during this turn.
+    #[serde(default)]
+    pub advisor_calls: usize,
+    /// Models that answered this turn (`TaskOutcome::models`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+impl ChatMessage {
+    /// Builds a plain message (`sender_kind` is `"user"`, `"agent"` or `"system"`).
+    #[must_use]
+    pub fn new(channel_id: &str, sender_kind: &str, sender_name: &str, text: &str) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            channel_id: channel_id.to_owned(),
+            sender_kind: sender_kind.to_owned(),
+            sender_name: sender_name.to_owned(),
+            text: text.to_owned(),
+            timestamp: Utc::now(),
+            tier_trajectory: Vec::new(),
+            prefix_fingerprint: None,
+            cache_hit_ratio: None,
+            cost_usd: None,
+            tool_events: Vec::new(),
+            receipts: Vec::new(),
+            mode: String::new(),
+            saved_prompt_chars: 0,
+            advisor_calls: 0,
+            models: Vec::new(),
+        }
+    }
+
+    /// Builds an agent reply carrying the telemetry of a finished task.
+    #[must_use]
+    pub fn from_outcome(channel_id: &str, sender_name: &str, outcome: &TaskOutcome) -> Self {
+        Self {
+            tier_trajectory: outcome.tier_trajectory.clone(),
+            prefix_fingerprint: Some(outcome.prefix_fingerprint.clone()),
+            cache_hit_ratio: Some(outcome.total_usage.cache_hit_ratio()),
+            cost_usd: Some(outcome.total_cost_usd),
+            tool_events: outcome.tool_events.clone(),
+            receipts: outcome.receipts.clone(),
+            saved_prompt_chars: outcome.saved_prompt_chars,
+            advisor_calls: outcome.advisor_calls,
+            models: outcome.models.clone(),
+            // A stopped turn is never a plan or an answer; the UI shows it as a note.
+            mode: if outcome.status == TaskStatus::Stopped {
+                "stopped".to_owned()
+            } else {
+                String::new()
+            },
+            ..Self::new(channel_id, "agent", sender_name, &outcome.answer)
+        }
+    }
 }
 
 /// Non-secret metadata exposed to the UI for registered host-side surrogate secrets.
@@ -150,14 +373,150 @@ pub(crate) struct RuntimeState {
     pub active_cell: PathBuf,
     pub known_cells: Vec<PathBuf>,
     pub api_key: Option<String>,
+    /// Keys of the other hosted providers, in memory only.
+    pub provider_keys: HashMap<Provider, String>,
     pub vault_secrets: Vec<StoredSecret>,
     pub recent_runs: Vec<RunHistoryEntry>,
+    /// Last outcome of indexing a Cell in the code graph, for the settings page.
+    pub code_graph_status: HashMap<PathBuf, String>,
 }
 
 /// Thread-safe application state shared across `axum` handlers.
 #[derive(Debug, Clone)]
 pub struct AppState {
     inner: Arc<RwLock<RuntimeState>>,
+    // ponytail: one entry per Cell and chat ever used; never pruned.
+    locks: Arc<std::sync::Mutex<HashMap<PathBuf, CellLocks>>>,
+    /// The chat turns running now, and the feed of what they do.
+    live: LiveTurns,
+    /// Pause before each simulated answer, in milliseconds (`VALENCE_DEMO_DELAY_MS`). It lets
+    /// a demo run take time like a real one, for example to try Stop offline.
+    demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
+/// appends, so runs that overlap still extend one hash chain.
+#[derive(Debug, Default)]
+struct CellLocks {
+    /// Runs hold the read side and overlap. Work that rewrites shared Cell files (tidying
+    /// the memory) holds the write side and runs alone.
+    cell: Arc<RwLock<()>>,
+    /// One lock per chat, so the messages of a chat are answered in the order they came.
+    chats: HashMap<String, Arc<Mutex<()>>>,
+}
+
+/// Sends each request to the backend its agent pinned, else to the folder's main model, else
+/// to the backend picked for the run.
+#[derive(Debug)]
+pub struct BackendRouter {
+    /// Backend for a request without a pin. `None` when neither a key nor the Cell's CLI was
+    /// found, which is allowed only because some agent pins its own.
+    fallback: Option<Provider>,
+    /// Built once per run so thought signatures are replayed across its turns.
+    gemini: Option<Gemini4Adapter>,
+    /// Keys of the other hosted providers.
+    keys: HashMap<Provider, String>,
+    cell: PathBuf,
+    config: CellConfig,
+}
+
+impl BackendRouter {
+    /// The adapter for `provider`, or the reason it cannot answer.
+    fn adapter_for(&self, provider: Provider) -> Result<Box<dyn ModelAdapter>, ProviderError> {
+        if let Some(preset) = ByoaPreset::from_provider(provider) {
+            let mut byoa = ByoaConfig::new(preset);
+            // The Cell's binary setting belongs to its own preset; a custom CLI has no other
+            // binary to run.
+            if preset == self.config.byoa_preset || preset == ByoaPreset::Custom {
+                byoa.binary_override.clone_from(&self.config.byoa_binary);
+            }
+            byoa.working_dir = Some(self.cell.clone());
+            return Ok(Box::new(ByoaCliAdapter::new(byoa)));
+        }
+        let key = self.keys.get(&provider).cloned();
+        match provider {
+            Provider::GeminiApi => self
+                .gemini
+                .clone()
+                .map(|g| Box::new(g) as Box<dyn ModelAdapter>)
+                .ok_or(ProviderError::MissingApiKey),
+            Provider::Anthropic => Ok(Box::new(AnthropicAdapter::new(
+                key.ok_or(ProviderError::MissingApiKey)?,
+            )?)),
+            _ => {
+                if catalog::needs_key(provider) && key.is_none() {
+                    return Err(ProviderError::MissingApiKey);
+                }
+                let base = self
+                    .config
+                    .base_urls
+                    .get(&provider)
+                    .map(String::as_str)
+                    .or(catalog::default_base_url(provider))
+                    .ok_or_else(|| ProviderError::NoModel(provider.label().to_owned()))?;
+                Ok(Box::new(OpenAiCompatAdapter::new(provider, base, key)?))
+            }
+        }
+    }
+}
+
+impl ModelAdapter for BackendRouter {
+    fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
+        // The folder's main model applies only to requests that pinned no provider.
+        let main = &self.config.main_model;
+        let routed = match (request.choice.provider, main.provider) {
+            (None, Some(provider)) => {
+                let mut routed = request.clone();
+                routed.choice.provider = Some(provider);
+                routed.choice.model = request.choice.model.clone().or(main.model.clone());
+                routed.choice.effort = request.choice.effort.or(main.effort);
+                if let Some(effort) = main.effort.filter(|_| request.choice.effort.is_none()) {
+                    routed.thinking_level = effort;
+                }
+                Some(routed)
+            }
+            _ => None,
+        };
+        let provider = routed
+            .as_ref()
+            .and_then(|r| r.choice.provider)
+            .or(request.choice.provider)
+            .or(self.fallback);
+        let adapter = provider
+            .ok_or(ProviderError::MissingApiKey)
+            .and_then(|p| self.adapter_for(p));
+        Box::pin(async move {
+            let request = routed.as_ref().unwrap_or(request);
+            adapter?.generate(request).await
+        })
+    }
+}
+
+/// Live backends (model APIs and local CLIs) or one of the simulation adapters.
+#[derive(Debug)]
+pub enum AnyAdapter {
+    /// Real backends: the model APIs and the local CLIs, chosen per request.
+    Backends(Box<BackendRouter>),
+    /// Scripted single-agent simulation.
+    Scripted(MockScriptedAdapter),
+    /// Keyword-routed simulation for parallel workers.
+    Routed(RoutedMockAdapter),
+    /// A simulation that waits before each answer.
+    Slow(std::time::Duration, Box<AnyAdapter>),
+}
+
+impl ModelAdapter for AnyAdapter {
+    fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
+        match self {
+            Self::Backends(router) => router.generate(request),
+            Self::Scripted(adapter) => adapter.generate(request),
+            Self::Routed(adapter) => adapter.generate(request),
+            Self::Slow(delay, adapter) => Box::pin(async move {
+                tokio::time::sleep(*delay).await;
+                adapter.generate(request).await
+            }),
+        }
+    }
 }
 
 impl AppState {
@@ -166,20 +525,50 @@ impl AppState {
         let path = initial_cell.as_ref().to_path_buf();
         ensure_cell_initialized(&path)?;
         let canonical = fs::canonicalize(&path).unwrap_or(path);
-        let api_key = std::env::var("GEMINI_API_KEY")
-            .ok()
-            .map(|k| k.trim().to_owned())
-            .filter(|k| !k.is_empty());
+        let env_key = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|k| k.trim().to_owned())
+                .filter(|k| !k.is_empty())
+        };
+        let api_key = env_key("GEMINI_API_KEY");
+        let provider_keys = [Provider::Anthropic, Provider::OpenAi, Provider::OpenRouter]
+            .into_iter()
+            .filter_map(|p| Some((p, env_key(catalog::key_env(p)?)?)))
+            .collect();
 
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
                 known_cells: vec![canonical.clone()],
                 active_cell: canonical,
                 api_key,
+                provider_keys,
                 vault_secrets: Vec::new(),
                 recent_runs: Vec::new(),
+                code_graph_status: HashMap::new(),
             })),
+            locks: Arc::default(),
+            live: LiveTurns::default(),
+            demo_delay_ms: Arc::new(
+                std::env::var("VALENCE_DEMO_DELAY_MS")
+                    .ok()
+                    .and_then(|ms| ms.trim().parse().ok())
+                    .unwrap_or(0)
+                    .into(),
+            ),
         })
+    }
+
+    /// Sets the pause before each simulated answer.
+    pub fn set_demo_delay_ms(&self, ms: u64) {
+        self.demo_delay_ms
+            .store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The chat turns running now: begin, stop and watch them here.
+    #[must_use]
+    pub fn live(&self) -> &LiveTurns {
+        &self.live
     }
 
     /// Reads the current active Cell path.
@@ -187,9 +576,129 @@ impl AppState {
         self.inner.read().await.active_cell.clone()
     }
 
-    /// Switches to or creates+initializes a Cell directory.
+    fn cell_locks<T>(&self, cell: &Path, pick: impl FnOnce(&mut CellLocks) -> T) -> T {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pick(locks.entry(cell.to_path_buf()).or_default())
+    }
+
+    /// Joins the runs of `cell`. Runs in one Cell, and in different Cells, overlap. Hold the
+    /// guard for the whole run.
+    pub async fn run_shared(&self, cell: &Path) -> OwnedRwLockReadGuard<()> {
+        let lock = self.cell_locks(cell, |locks| Arc::clone(&locks.cell));
+        lock.read_owned().await
+    }
+
+    /// Waits until no run uses `cell` and keeps new ones out while the guard is held.
+    pub async fn run_alone(&self, cell: &Path) -> OwnedRwLockWriteGuard<()> {
+        let lock = self.cell_locks(cell, |locks| Arc::clone(&locks.cell));
+        lock.write_owned().await
+    }
+
+    /// Waits for the turn of one chat. Take it after `run_shared`, never before.
+    pub async fn chat_guard(&self, cell: &Path, channel: &str) -> OwnedMutexGuard<()> {
+        let lock = self.cell_locks(cell, |locks| {
+            Arc::clone(locks.chats.entry(channel.to_owned()).or_default())
+        });
+        lock.lock_owned().await
+    }
+
+    /// Resolves a model adapter according to `backend`.
+    pub async fn resolve_adapter(
+        &self,
+        cell: &Path,
+        backend: ExecutionBackend,
+        simulated: Option<AnyAdapter>,
+        mode: GeminiApiMode,
+    ) -> Result<Arc<AnyAdapter>, UiError> {
+        if backend == ExecutionBackend::Simulate {
+            let adapter = simulated.ok_or_else(|| {
+                UiError::BadRequest("simulation requested without a simulated adapter".to_owned())
+            })?;
+            let delay = self
+                .demo_delay_ms
+                .load(std::sync::atomic::Ordering::Relaxed);
+            return Ok(Arc::new(if delay == 0 {
+                adapter
+            } else {
+                AnyAdapter::Slow(std::time::Duration::from_millis(delay), Box::new(adapter))
+            }));
+        }
+
+        let (api_key, keys) = {
+            let guard = self.inner.read().await;
+            (guard.api_key.clone(), guard.provider_keys.clone())
+        };
+        let gemini = api_key
+            .map(|key| Gemini4Adapter::new(key, mode))
+            .transpose()?;
+        let config = load_cell_config(cell)?;
+        let cell_cli = config.byoa_preset.provider();
+        let no_backend = || UiError::Provider(ProviderError::MissingApiKey);
+        // `backend` picks where unpinned agents go. An agent's own provider wins over it.
+        let fallback = match backend {
+            ExecutionBackend::GeminiApi if gemini.is_none() => return Err(no_backend()),
+            ExecutionBackend::GeminiApi => Some(Provider::GeminiApi),
+            ExecutionBackend::Byoa => Some(cell_cli),
+            ExecutionBackend::Auto if gemini.is_some() => Some(Provider::GeminiApi),
+            ExecutionBackend::Auto
+                if resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some() =>
+            {
+                Some(cell_cli)
+            }
+            // Nothing to fall back on: fine when the folder or its agents name a model, and an
+            // unpinned agent then fails with the same missing-key error on its first call.
+            ExecutionBackend::Auto => {
+                if config.main_model.provider.is_none()
+                    && !load_agents(cell)?
+                        .iter()
+                        .any(|a| a.choice.provider.is_some())
+                {
+                    return Err(no_backend());
+                }
+                None
+            }
+            ExecutionBackend::Simulate => unreachable!(),
+        };
+        // A backend named on the request wins over the folder's main model.
+        let mut config = config;
+        if backend != ExecutionBackend::Auto {
+            config.main_model = ModelChoice::default();
+        }
+        Ok(Arc::new(AnyAdapter::Backends(Box::new(BackendRouter {
+            fallback,
+            gemini,
+            keys,
+            cell: cell.to_path_buf(),
+            config,
+        }))))
+    }
+
+    /// Returns the simulation adapter when one is given, else a live or BYOA adapter.
+    pub async fn adapter(
+        &self,
+        simulated: Option<AnyAdapter>,
+        mode: GeminiApiMode,
+    ) -> Result<Arc<AnyAdapter>, UiError> {
+        let cell = self.active_cell().await;
+        let backend = if simulated.is_some() {
+            ExecutionBackend::Simulate
+        } else {
+            ExecutionBackend::Auto
+        };
+        self.resolve_adapter(&cell, backend, simulated, mode).await
+    }
+
+    /// Switches to or creates+initializes a Cell directory. A Cell whose `valence.json` or
+    /// `agents.json` does not parse is refused, so the UI never lands in a broken Cell.
     pub async fn select_cell(&self, path: &Path) -> Result<PathBuf, UiError> {
         ensure_cell_initialized(path)?;
+        load_cell_config(path)
+            .and_then(|_| load_agents(path))
+            .and_then(|_| load_teams(path))
+            .map_err(|err| UiError::BadRequest(format!("cannot open this workspace: {err}")))?;
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let mut guard = self.inner.write().await;
         if !guard.known_cells.contains(&canonical) {
@@ -228,6 +737,11 @@ impl AppState {
         )
     }
 
+    /// Returns the currently configured Gemini API key (if any).
+    pub async fn api_key(&self) -> Option<String> {
+        self.inner.read().await.api_key.clone()
+    }
+
     /// Updates the in-memory host API key (empty string clears; `None` preserves existing).
     pub async fn set_api_key(&self, api_key: Option<String>) {
         let Some(raw) = api_key else {
@@ -240,6 +754,40 @@ impl AppState {
         } else {
             Some(trimmed)
         };
+    }
+
+    /// The in-memory key of `provider` (the Gemini key for `GeminiApi`).
+    pub async fn provider_key(&self, provider: Provider) -> Option<String> {
+        let guard = self.inner.read().await;
+        if provider == Provider::GeminiApi {
+            return guard.api_key.clone();
+        }
+        guard.provider_keys.get(&provider).cloned()
+    }
+
+    /// Providers that hold a key now (Gemini included).
+    pub async fn keyed_providers(&self) -> Vec<Provider> {
+        let guard = self.inner.read().await;
+        Provider::ALL
+            .into_iter()
+            .filter(|p| match p {
+                Provider::GeminiApi => guard.api_key.is_some(),
+                p => guard.provider_keys.contains_key(p),
+            })
+            .collect()
+    }
+
+    /// Stores (`Some`) or forgets (`None`) the key of `provider`, in memory only.
+    pub async fn set_provider_key(&self, provider: Provider, key: Option<String>) {
+        let key = key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+        let mut guard = self.inner.write().await;
+        if provider == Provider::GeminiApi {
+            guard.api_key = key;
+        } else if let Some(key) = key {
+            guard.provider_keys.insert(provider, key);
+        } else {
+            guard.provider_keys.remove(&provider);
+        }
     }
 
     /// Registers or updates a write-only surrogate secret in host memory.
@@ -275,6 +823,24 @@ impl AppState {
         guard.vault_secrets.len() != before
     }
 
+    /// Records how indexing `cell` in the code graph is going.
+    pub async fn set_code_graph_status(&self, cell: &Path, status: impl Into<String>) {
+        let mut guard = self.inner.write().await;
+        guard
+            .code_graph_status
+            .insert(cell.to_path_buf(), status.into());
+    }
+
+    /// How indexing `cell` in the code graph went; empty when it was not started here.
+    pub async fn code_graph_status(&self, cell: &Path) -> String {
+        let guard = self.inner.read().await;
+        guard
+            .code_graph_status
+            .get(cell)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Appends a recent run entry (keeping the latest 30 entries).
     pub async fn record_run(&self, entry: RunHistoryEntry) {
         let mut guard = self.inner.write().await;
@@ -282,36 +848,15 @@ impl AppState {
         guard.recent_runs.truncate(30);
     }
 
-    /// Builds a live `Gemini4Adapter` using the configured host API key.
-    pub async fn live_adapter(&self, mode: GeminiApiMode) -> Result<Arc<Gemini4Adapter>, UiError> {
-        let key = {
-            let guard = self.inner.read().await;
-            guard.api_key.clone()
-        };
-        let Some(api_key) = key else {
-            return Err(UiError::Provider(
-                valence_gemini::ProviderError::MissingApiKey,
-            ));
-        };
-        Ok(Arc::new(Gemini4Adapter::new(api_key, mode)?))
-    }
-
-    /// Constructs a ready-to-run `Orchestrator` bound to the active Cell's Sentinel, tools, skills, and ledger.
-    pub async fn build_orchestrator<A: ModelAdapter + 'static>(
+    /// Builds a `Sentinel` policy matching `cell_cfg` and host secrets.
+    pub async fn build_sentinel(
         &self,
-        actor_name: impl Into<String>,
-        adapter: Arc<A>,
-        budget_usd: Option<f64>,
-    ) -> Result<(PathBuf, Orchestrator<A>), UiError> {
-        let (cell_dir, secrets) = {
-            let guard = self.inner.read().await;
-            (guard.active_cell.clone(), guard.vault_secrets.clone())
-        };
-        ensure_cell_initialized(&cell_dir)?;
-        let cell_cfg = load_cell_config(&cell_dir)?;
-        let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
-
-        let mut sentinel = Sentinel::for_workspace(&cell_dir)?;
+        cell_dir: &Path,
+        cell_cfg: &CellConfig,
+        read_only: bool,
+    ) -> Result<Sentinel, UiError> {
+        let secrets = self.inner.read().await.vault_secrets.clone();
+        let mut sentinel = Sentinel::for_workspace(cell_dir)?;
         for prefix in &cell_cfg.exec_allowlist {
             sentinel.grant(CapabilityGrant::ExecPrefix {
                 prefix: prefix.clone(),
@@ -325,12 +870,74 @@ impl AppState {
                 sec.allowed_targets,
             );
         }
+        for server in &cell_cfg.mcp_servers {
+            sentinel.grant(CapabilityGrant::McpServer {
+                name: server.name.clone(),
+            });
+            // An HTTP server also needs its host allowed.
+            if let Some(domain) = server.http_host() {
+                sentinel.grant(CapabilityGrant::HttpDomain { domain });
+            }
+        }
+        match cell_cfg.computer_use {
+            ComputerUseMode::Off => {}
+            ComputerUseMode::Observe => sentinel.grant(CapabilityGrant::ComputerUseObserve),
+            ComputerUseMode::DryRun | ComputerUseMode::Control => {
+                sentinel.grant(CapabilityGrant::ComputerUseControl);
+            }
+        }
+        if read_only {
+            sentinel = sentinel.read_only();
+        }
+        Ok(sentinel)
+    }
 
-        let tools = ToolRegistry::with_standard_tools(&cell_dir);
-        let frame = compute_prefix_frame(&cell_dir, &tools)?;
+    /// Constructs a ready-to-run `Orchestrator` bound to the Sentinel, tools, skills and ledger
+    /// of `cell_dir`: the Cell the caller resolved and locked, which may no longer be the
+    /// active one. `read_only` drops every write and exec grant (plan mode, advisors).
+    pub async fn build_orchestrator<A: ModelAdapter + 'static>(
+        &self,
+        cell_dir: &Path,
+        actor_name: impl Into<String>,
+        adapter: Arc<A>,
+        budget_usd: Option<f64>,
+        read_only: bool,
+    ) -> Result<Orchestrator<A>, UiError> {
+        self.build_orchestrator_with(cell_dir, actor_name, adapter, budget_usd, read_only, false)
+            .await
+    }
+
+    /// As [`Self::build_orchestrator`]; an `unattended` run (a Routine) gets desktop live
+    /// control lowered to observing, because nobody is there to see it.
+    pub async fn build_orchestrator_with<A: ModelAdapter + 'static>(
+        &self,
+        cell_dir: &Path,
+        actor_name: impl Into<String>,
+        adapter: Arc<A>,
+        budget_usd: Option<f64>,
+        read_only: bool,
+        unattended: bool,
+    ) -> Result<Orchestrator<A>, UiError> {
+        ensure_cell_initialized(cell_dir)?;
+        let cell_cfg = unattended_config(load_cell_config(cell_dir)?, unattended);
+        let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
+        let sentinel = self.build_sentinel(cell_dir, &cell_cfg, read_only).await?;
+
+        let actor = actor_name.into();
+        let mut tools = cell_tools(cell_dir, &cell_cfg);
+        let frame = compute_prefix_frame(cell_dir, &tools)?;
+        tools.register(crate::agent_tool::AgentsTool::new(
+            cell_dir,
+            Some(actor.clone()),
+        ));
+        tools.register(crate::agent_tool::TeamsTool::new(
+            cell_dir,
+            Some(actor.clone()),
+        ));
         let ledger = EventLedger::open(cell_dir.join(".valence").join("ledger.jsonl"))?;
         let config = OrchestratorConfig {
-            actor_name: actor_name.into(),
+            advisor: cell_cfg.advisor,
+            actor_name: actor,
             budget_limit: BudgetLimit {
                 max_usd: effective_budget,
                 max_total_tokens: 2_000_000,
@@ -342,9 +949,8 @@ impl AppState {
             ..Default::default()
         };
 
-        Ok((
-            cell_dir,
-            Orchestrator::new(adapter, sentinel, tools, frame, ledger, config),
+        Ok(Orchestrator::new(
+            adapter, sentinel, tools, frame, ledger, config,
         ))
     }
 }
@@ -375,6 +981,11 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
         )?;
     }
 
+    let soul_path = valence_dir.join("SOUL.md");
+    if !soul_path.exists() {
+        fs::write(&soul_path, DEFAULT_SOUL_MD)?;
+    }
+
     let starter_skill = skills_dir.join("SKILL.md");
     if !starter_skill.exists() {
         fs::write(
@@ -396,6 +1007,11 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
         save_agents(dir, &default_agents())?;
     }
 
+    let teams_path = valence_dir.join("teams.json");
+    if !teams_path.exists() {
+        save_teams(dir, &default_teams())?;
+    }
+
     let ledger_path = valence_dir.join("ledger.jsonl");
     if !ledger_path.exists() {
         File::create(&ledger_path)?;
@@ -411,44 +1027,88 @@ pub fn default_agents() -> Vec<AgentProfile> {
         AgentProfile {
             id: "coordinator".to_owned(),
             name: "Coordinator".to_owned(),
-            role: "Tri-Element Orchestrator and task router".to_owned(),
+            role: "Plans the work and splits it into steps".to_owned(),
             default_tier: None,
             system_focus:
-                "Break down goals cleanly, use jailed tools, and summarize outcomes concisely."
+                "Act as a warm, crisp desktop and coding co-pilot; take direct action cleanly and speak like a helpful human partner."
                     .to_owned(),
             budget_usd: 1.0,
+            kind: AgentKind::Coworker,
+            icon: "compass".to_owned(),
+            parent_id: None,
+            created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "researcher".to_owned(),
             name: "Researcher".to_owned(),
-            role: "Fast 1M-context workspace & memory explorer".to_owned(),
+            role: "Finds things in the folder and the notes".to_owned(),
             default_tier: Some(ElementTier::Hydrogen),
             system_focus:
                 "Inspect workspace files, memory, and skills rapidly on Gemini 4 Hydrogen."
                     .to_owned(),
             budget_usd: 0.50,
+            kind: AgentKind::Coworker,
+            icon: "search".to_owned(),
+            parent_id: None,
+            created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "verifier".to_owned(),
             name: "Verifier".to_owned(),
-            role: "Checks, tests, and Sentinel capability review".to_owned(),
+            role: "Checks the work and runs the tests".to_owned(),
             default_tier: Some(ElementTier::Carbon),
             system_focus:
                 "Verify claims against files, command outputs, and Sentinel policy boundaries."
                     .to_owned(),
             budget_usd: 0.75,
+            kind: AgentKind::Coworker,
+            icon: "shield".to_owned(),
+            parent_id: None,
+            created_by: None,
+            choice: ModelChoice::default(),
         },
         AgentProfile {
             id: "architect".to_owned(),
             name: "Architect".to_owned(),
-            role: "Deep system design and deadlock resolution".to_owned(),
+            role: "Thinks hard design problems through".to_owned(),
             default_tier: Some(ElementTier::Neon),
             system_focus:
                 "Reason from first principles about module seams, cache physics, and trade-offs."
                     .to_owned(),
             budget_usd: 1.50,
+            kind: AgentKind::Coworker,
+            icon: "layers".to_owned(),
+            parent_id: None,
+            created_by: None,
+            choice: ModelChoice::default(),
+        },
+        AgentProfile {
+            id: "advisor".to_owned(),
+            name: "Advisor".to_owned(),
+            role: "Second opinion. Reads everything, changes nothing.".to_owned(),
+            default_tier: Some(ElementTier::Neon),
+            system_focus: "Name the biggest risk first, then the next concrete step. Be brief."
+                .to_owned(),
+            budget_usd: 0.75,
+            kind: AgentKind::Advisor,
+            icon: "lightbulb".to_owned(),
+            parent_id: None,
+            created_by: None,
+            choice: ModelChoice::default(),
         },
     ]
+}
+
+/// The settings an `unattended` run (a Routine) works with: desktop live control lowered to
+/// observing, because nobody is there to see it.
+#[must_use]
+pub fn unattended_config(mut cfg: CellConfig, unattended: bool) -> CellConfig {
+    if unattended && cfg.computer_use == ComputerUseMode::Control {
+        cfg.computer_use = ComputerUseMode::Observe;
+    }
+    cfg
 }
 
 /// Loads `CellConfig` from `<cell>/valence.json`.
@@ -468,6 +1128,25 @@ pub fn save_cell_config(cell_dir: &Path, config: &CellConfig) -> Result<(), UiEr
     Ok(())
 }
 
+/// Held by anything that loads `agents.json` or `teams.json`, changes it and saves it again,
+/// so two changes at the same moment cannot overwrite each other.
+// ponytail: one lock for the process; a second Valence process on the same Cell is not covered.
+pub(crate) fn roster_writes() -> std::sync::MutexGuard<'static, ()> {
+    static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Replaces `path` in one step, so a reader never sees a half-written file. Callers hold
+/// `roster_writes()`, which is why one temporary name is enough.
+fn write_atomic(path: &Path, text: &str) -> Result<(), UiError> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Loads `AgentProfile`s from `<cell>/.valence/agents.json`.
 pub fn load_agents(cell_dir: &Path) -> Result<Vec<AgentProfile>, UiError> {
     let path = cell_dir.join(".valence").join("agents.json");
@@ -484,8 +1163,86 @@ pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiErr
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, serde_json::to_string_pretty(agents)?)?;
-    Ok(())
+    write_atomic(&path, &serde_json::to_string_pretty(agents)?)
+}
+
+/// Default Team seeded into each new Cell (`"crew"`).
+#[must_use]
+pub fn default_teams() -> Vec<TeamProfile> {
+    vec![TeamProfile {
+        id: "crew".to_owned(),
+        name: "Team room".to_owned(),
+        description: "Ask several agents at once".to_owned(),
+        member_ids: Vec::new(),
+        created_by: None,
+    }]
+}
+
+/// Loads `TeamProfile`s from `<cell>/.valence/teams.json`.
+pub fn load_teams(cell_dir: &Path) -> Result<Vec<TeamProfile>, UiError> {
+    let path = cell_dir.join(".valence").join("teams.json");
+    if !path.exists() {
+        return Ok(default_teams());
+    }
+    let raw = fs::read_to_string(path)?;
+    let teams: Vec<TeamProfile> = serde_json::from_str(&raw)?;
+    if teams.is_empty() {
+        return Ok(default_teams());
+    }
+    Ok(teams)
+}
+
+/// Persists `TeamProfile`s to `<cell>/.valence/teams.json`.
+pub fn save_teams(cell_dir: &Path, teams: &[TeamProfile]) -> Result<(), UiError> {
+    let path = cell_dir.join(".valence").join("teams.json");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    write_atomic(&path, &serde_json::to_string_pretty(teams)?)
+}
+
+/// Resolves the ordered member agents for `team` (empty `member_ids` includes all agents).
+#[must_use]
+pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentProfile> {
+    if team.member_ids.is_empty() {
+        return agents.to_vec();
+    }
+    let selected: Vec<AgentProfile> = agents
+        .iter()
+        .filter(|a| team.member_ids.iter().any(|id| id == &a.id))
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        agents.to_vec()
+    } else {
+        selected
+    }
+}
+
+/// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.
+#[must_use]
+pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
+    let mut tools = ToolRegistry::with_standard_tools(cell_dir);
+    tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
+    tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));
+    if config.computer_use != ComputerUseMode::Off {
+        tools.register(ComputerTool::new(
+            cell_dir,
+            config.computer_use != ComputerUseMode::Control,
+        ));
+    }
+    if !config.mcp_servers.is_empty() {
+        let mut mcp = McpTool::new(config.mcp_servers.clone());
+        let code_graph_on = config
+            .mcp_servers
+            .iter()
+            .any(|s| s.name == CODE_GRAPH_SERVER);
+        if let Some(project) = config.code_graph_project.as_ref().filter(|_| code_graph_on) {
+            mcp = mcp.with_code_graph_project(project);
+        }
+        tools.register(mcp);
+    }
+    tools
 }
 
 /// Computes the deterministic `PrefixFrame` for a Cell's active tools and active skills.
@@ -496,8 +1253,16 @@ pub fn compute_prefix_frame(cell_dir: &Path, tools: &ToolRegistry) -> Result<Pre
         .filter(|s| !s.quarantined)
         .map(|s| (s.name, s.description))
         .collect();
+    let soul_raw =
+        fs::read_to_string(cell_dir.join(".valence").join("SOUL.md")).unwrap_or_default();
+    let soul_trimmed: String = soul_raw.trim().chars().take(4_000).collect();
+    let constitution = if soul_trimmed.is_empty() {
+        DEFAULT_CONSTITUTION.to_owned()
+    } else {
+        format!("{DEFAULT_CONSTITUTION}\n\n{soul_trimmed}")
+    };
     Ok(PrefixFrame::new(
-        DEFAULT_CONSTITUTION,
+        constitution,
         skills_digest,
         tools.compact_catalog(),
     ))
@@ -518,10 +1283,11 @@ pub fn load_chat_messages(cell_dir: &Path, channel_id: &str) -> Result<Vec<ChatM
     let mut out = Vec::new();
     for line_res in reader.lines() {
         let line = line_res?;
-        if line.trim().is_empty() {
-            continue;
+        // A line cut short by a crash or a full disk is skipped: one bad line must not make
+        // the whole chat unreadable.
+        if let Ok(msg) = serde_json::from_str(&line) {
+            out.push(msg);
         }
-        out.push(serde_json::from_str(&line)?);
     }
     Ok(out)
 }
@@ -533,8 +1299,102 @@ pub fn append_chat_message(cell_dir: &Path, msg: &ChatMessage) -> Result<(), UiE
     fs::create_dir_all(&chats_dir)?;
     let path = chats_dir.join(format!("{clean}.jsonl"));
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", serde_json::to_string(msg)?)?;
+    // One write, so a message is in the file whole or not at all.
+    file.write_all(format!("{}\n", serde_json::to_string(msg)?).as_bytes())?;
     Ok(())
+}
+
+/// Deletes the stored messages of a channel.
+pub fn clear_chat(cell_dir: &Path, channel_id: &str) -> Result<(), UiError> {
+    let clean = sanitize_identifier(channel_id)?;
+    let path = cell_dir
+        .join(".valence")
+        .join("chats")
+        .join(format!("{clean}.jsonl"));
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Chat memory for a new task: earlier user and agent messages of a channel as prior turns.
+///
+/// The window starts on a multiple of ten messages, so it shifts once every ten messages
+/// instead of on every message; between shifts the replayed history is byte-identical and the
+/// provider cache keeps hitting. Consecutive messages of one side are merged so turns alternate,
+/// the window always opens with a user turn, and a message longer than 8,000 characters keeps
+/// its first 6,000 and last 2,000.
+#[must_use]
+pub fn chat_memory(history: &[ChatMessage]) -> Vec<PriorTurn> {
+    memory_turns(history, false)
+}
+
+/// As `chat_memory`, for the team room: every agent message starts with `[Name]`, so agents can
+/// tell who said what. Every agent in the room is given the same turns, so they share a cache.
+#[must_use]
+pub fn room_memory(history: &[ChatMessage]) -> Vec<PriorTurn> {
+    memory_turns(history, true)
+}
+
+/// Note that closes a declined plan in a chat.
+pub const PLAN_DECLINED: &str = "Plan declined. Nothing was changed.";
+
+fn memory_turns(history: &[ChatMessage], named: bool) -> Vec<PriorTurn> {
+    const BLOCK: usize = 10;
+    // Head and tail of a long message are kept, with a marker between them. The cut is the
+    // same every time a message is replayed, so the replayed turns stay cacheable.
+    const HEAD_CHARS: usize = 6_000;
+    const TAIL_CHARS: usize = 2_000;
+    let spoken: Vec<&ChatMessage> = history
+        .iter()
+        // A declined plan is replayed as the person's word: without it the agent's memory
+        // would end with its own plan and the next message could read as a go-ahead.
+        .filter(|m| m.sender_kind == "user" || m.sender_kind == "agent" || m.text == PLAN_DECLINED)
+        .collect();
+    let start = spoken.len().saturating_sub(BLOCK) / BLOCK * BLOCK;
+
+    let mut turns: Vec<PriorTurn> = Vec::new();
+    for message in &spoken[start..] {
+        let from_user = message.sender_kind != "agent";
+        let total = message.text.chars().count();
+        let text: String = if total <= HEAD_CHARS + TAIL_CHARS {
+            message.text.clone()
+        } else {
+            let head: String = message.text.chars().take(HEAD_CHARS).collect();
+            let tail: String = message.text.chars().skip(total - TAIL_CHARS).collect();
+            format!(
+                "{head}\n[... {} characters left out ...]\n{tail}",
+                total - HEAD_CHARS - TAIL_CHARS
+            )
+        };
+        // A stopped agent is told what it had finished, or "continue" would repeat it.
+        let text = if message.mode != "stopped" {
+            text
+        } else if message.tool_events.is_empty() {
+            format!("{text}\nNo step had finished.")
+        } else {
+            format!(
+                "{text}\nSteps finished before the stop:\n- {}",
+                message.tool_events.join("\n- ")
+            )
+        };
+        let text = if named && !from_user {
+            format!("[{}] {text}", message.sender_name)
+        } else if message.sender_kind == "system" {
+            "[I declined the plan above. Nothing was changed; do not carry it out.]".to_owned()
+        } else {
+            text
+        };
+        match turns.last_mut() {
+            Some(last) if last.from_user == from_user => {
+                last.text.push_str("\n\n");
+                last.text.push_str(&text);
+            }
+            None if !from_user => {}
+            _ => turns.push(PriorTurn { from_user, text }),
+        }
+    }
+    turns
 }
 
 /// Validates and normalizes channel/agent/secret identifiers (`[a-z0-9_-]`).
@@ -613,7 +1473,50 @@ pub fn build_simulated_agent_adapter(
             },
             model_id: tier.model_id().to_owned(),
         },
+        // Consumed only when a peer review is requested.
+        simulated_reply(
+            tier,
+            "APPROVE\n- Simulated review: the answer matches the task.",
+        ),
     ])
+}
+
+/// Scripted read-only run for plan mode: one look at the Cell, then a plan.
+#[must_use]
+pub fn build_simulated_plan_adapter(
+    agent_name: &str,
+    tier: ElementTier,
+    prompt: &str,
+) -> MockScriptedAdapter {
+    let mut look = simulated_reply(tier, &format!("[{agent_name}] Looking before planning."));
+    look.tool_calls = vec![ToolCall {
+        id: format!("sim_{}", Uuid::new_v4()),
+        name: "fs".to_owned(),
+        arguments: json!({"action": "list", "path": "."}),
+    }];
+    MockScriptedAdapter::new(vec![
+        look,
+        simulated_reply(
+            tier,
+            &format!(
+                "Plan for `{prompt}`:\n1. Inspect the files involved.\n2. Make the change.\n3. Verify and report.\nNothing was changed. Approve to run it."
+            ),
+        ),
+    ])
+}
+
+fn simulated_reply(tier: ElementTier, text: &str) -> ModelResponse {
+    ModelResponse {
+        text: text.to_owned(),
+        tool_calls: Vec::new(),
+        usage: TokenUsage {
+            input_tokens: 4_600,
+            cached_input_tokens: 4_300,
+            output_tokens: 60,
+            thinking_tokens: 0,
+        },
+        model_id: tier.model_id().to_owned(),
+    }
 }
 
 /// Strips Windows `\\?\` extended-length path prefix for clean display.
@@ -680,6 +1583,21 @@ pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> 
             };
             (needle, resp)
         })
+        // Last, so it is never the fallback: the room's second opinion.
+        .chain(std::iter::once((
+            "ANSWER UNDER REVIEW".to_owned(),
+            ModelResponse {
+                text: "APPROVE\n- The replies answer the request.".to_owned(),
+                tool_calls: Vec::new(),
+                usage: TokenUsage {
+                    input_tokens: 900,
+                    cached_input_tokens: 0,
+                    output_tokens: 20,
+                    thinking_tokens: 40,
+                },
+                model_id: ElementTier::Carbon.model_id().to_owned(),
+            },
+        )))
         .collect();
     RoutedMockAdapter { routes }
 }

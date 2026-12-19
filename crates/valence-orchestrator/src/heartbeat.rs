@@ -19,7 +19,11 @@ pub struct CronExpr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CronField {
     Any,
-    Step(u32),
+    /// `*/every`, counted from the field's first value (`start`).
+    Step {
+        start: u32,
+        every: u32,
+    },
     Values(Vec<u32>),
 }
 
@@ -43,14 +47,25 @@ impl CronExpr {
         })
     }
 
-    /// Returns `true` when `dt` (truncated to minute precision) matches all 5 cron fields.
+    /// Returns `true` when `dt` (truncated to minute precision) matches the expression. As in
+    /// cron, when day of month and day of week are both given (neither starts with `*`),
+    /// matching either one is enough. `dt` is read in its own clock: pass a local time to
+    /// match local wall-clock times.
     #[must_use]
-    pub fn matches(&self, dt: DateTime<Utc>) -> bool {
+    pub fn matches(&self, dt: impl Datelike + Timelike) -> bool {
         self.minute.matches(dt.minute())
             && self.hour.matches(dt.hour())
-            && self.dom.matches(dt.day())
             && self.month.matches(dt.month())
-            && self.dow.matches(dt.weekday().num_days_from_sunday())
+            && match (&self.dom, &self.dow) {
+                (CronField::Values(_), CronField::Values(_)) => {
+                    self.dom.matches(dt.day())
+                        || self.dow.matches(dt.weekday().num_days_from_sunday())
+                }
+                _ => {
+                    self.dom.matches(dt.day())
+                        && self.dow.matches(dt.weekday().num_days_from_sunday())
+                }
+            }
     }
 
     /// Original cron expression text.
@@ -64,7 +79,7 @@ impl CronField {
     fn matches(&self, value: u32) -> bool {
         match self {
             Self::Any => true,
-            Self::Step(step) => *step > 0 && value.is_multiple_of(*step),
+            Self::Step { start, every } => value.saturating_sub(*start).is_multiple_of(*every),
             Self::Values(vals) => vals.contains(&value),
         }
     }
@@ -86,13 +101,17 @@ fn parse_field(
                 expr: full_expr.to_owned(),
                 reason: format!("invalid step `{raw}`"),
             })?;
-        if step == 0 {
+        let span = max - min + 1;
+        if step == 0 || step > span {
             return Err(OrchestratorError::InvalidCron {
                 expr: full_expr.to_owned(),
-                reason: "step cannot be zero".to_owned(),
+                reason: format!("step must be between 1 and {span}"),
             });
         }
-        return Ok(CronField::Step(step));
+        return Ok(CronField::Step {
+            start: min,
+            every: step,
+        });
     }
 
     let mut values = Vec::new();
@@ -154,6 +173,9 @@ pub struct HeartbeatReport {
     pub skipped_idle: usize,
     /// Identifiers of tasks executed during this tick.
     pub executed_ids: Vec<String>,
+    /// One `"<task id>: <error>"` line per due task that failed during this tick.
+    #[serde(default)]
+    pub failures: Vec<String>,
 }
 
 /// Zero-idle scheduler waking the orchestrator strictly when a cron task is due.
@@ -175,6 +197,8 @@ impl HeartbeatScheduler {
     }
 
     /// Evaluates due tasks at `now`. Idle tasks consume zero model calls or tokens.
+    /// A failing task is reported in `failures` and does not stop the remaining due tasks;
+    /// it counts as run for this minute, so it is not retried until its next cron match.
     pub async fn tick<A: ModelAdapter + 'static>(
         &mut self,
         now: DateTime<Utc>,
@@ -183,6 +207,7 @@ impl HeartbeatScheduler {
         let minute_epoch = now.timestamp().div_euclid(60);
         let mut skipped_idle = 0;
         let mut executed_ids = Vec::new();
+        let mut failures = Vec::new();
 
         for task in &mut self.tasks {
             let already_ran = task.last_run_minute == Some(minute_epoch);
@@ -191,14 +216,17 @@ impl HeartbeatScheduler {
                 continue;
             }
             let spec = TaskSpec::new(format!("hb-{}", task.id), task.prompt.clone());
-            orchestrator.run_task(&spec).await?;
             task.last_run_minute = Some(minute_epoch);
-            executed_ids.push(task.id.clone());
+            match orchestrator.run_task(&spec).await {
+                Ok(_) => executed_ids.push(task.id.clone()),
+                Err(e) => failures.push(format!("{}: {e}", task.id)),
+            }
         }
 
         Ok(HeartbeatReport {
             skipped_idle,
             executed_ids,
+            failures,
         })
     }
 }
@@ -263,6 +291,36 @@ mod tests {
     use valence_sentinel::Sentinel;
     use valence_tools::ToolRegistry;
 
+    #[test]
+    fn steps_count_from_the_field_start_and_two_day_fields_are_alternatives() {
+        let at = |day, hour, minute| {
+            Utc.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .unwrap()
+        };
+
+        let quarter_hours = CronExpr::parse("*/15 * * * *").unwrap();
+        assert!(quarter_hours.matches(at(3, 7, 0)) && quarter_hours.matches(at(3, 7, 45)));
+        assert!(!quarter_hours.matches(at(3, 7, 10)));
+
+        // Days start at 1: every second day is the 1st, 3rd, 5th...
+        let every_other_day = CronExpr::parse("0 0 */2 * *").unwrap();
+        assert!(every_other_day.matches(at(1, 0, 0)) && every_other_day.matches(at(31, 0, 0)));
+        assert!(!every_other_day.matches(at(2, 0, 0)));
+
+        // Day of month and day of week both given: either one is enough, as in cron.
+        // 1 December 2026 is a Tuesday, the 7th a Monday.
+        let first_or_monday = CronExpr::parse("0 9 1 * 1").unwrap();
+        assert!(first_or_monday.matches(at(1, 9, 0)) && first_or_monday.matches(at(7, 9, 0)));
+        assert!(!first_or_monday.matches(at(8, 9, 0)));
+        // With only one of them given, the other still has to hold.
+        let mondays = CronExpr::parse("0 9 * * 1").unwrap();
+        assert!(mondays.matches(at(7, 9, 0)) && !mondays.matches(at(1, 9, 0)));
+
+        // A step larger than the field is a typo, not a schedule.
+        assert!(CronExpr::parse("*/100 * * * *").is_err());
+        assert!(CronExpr::parse("0 */24 * * *").is_ok());
+    }
+
     #[tokio::test]
     async fn heartbeat_burns_zero_tokens_when_idle_and_wakes_when_due() {
         let dir = tempdir().unwrap();
@@ -305,6 +363,47 @@ mod tests {
         let r2 = scheduler.tick(due_time, &mut orch).await.unwrap();
         assert_eq!(r2.executed_ids, vec!["audit"]);
         assert_eq!(adapter.recorded_requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_reports_failed_task_and_continues_with_the_rest() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("Valence", Vec::new(), tools.compact_catalog());
+        // Empty script: every model call fails.
+        let adapter = Arc::new(MockScriptedAdapter::new(Vec::new()));
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            Default::default(),
+        );
+
+        let mut scheduler = HeartbeatScheduler::new();
+        for id in ["first", "second"] {
+            scheduler.add_task(HeartbeatTask {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                cron: CronExpr::parse("* * * * *").unwrap(),
+                prompt: "Run audit".to_owned(),
+                last_run_minute: None,
+            });
+        }
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap();
+        let report = scheduler.tick(now, &mut orch).await.unwrap();
+        assert!(report.executed_ids.is_empty());
+        assert_eq!(report.failures.len(), 2, "{:?}", report.failures);
+        assert!(report.failures[1].starts_with("second: "));
+
+        // Same minute again: the failed tasks are not retried.
+        let calls = adapter.recorded_requests().len();
+        let again = scheduler.tick(now, &mut orch).await.unwrap();
+        assert_eq!(again.skipped_idle, 2);
+        assert_eq!(adapter.recorded_requests().len(), calls);
     }
 
     #[test]

@@ -7,6 +7,9 @@ Canonical domain language for Valence. Terms defined here carry one strict meani
 ### `Adapter Seam`
 The boundary separating agent orchestration from external model providers. Any model backend that fulfills the seam's request-and-response contract is interchangeable without altering orchestration, security, or ledger logic.
 
+### `Advisor`
+Two related things with one purpose, a second opinion from a stronger model without moving the whole task to it. As a **consult**, a working agent asks one short question through the `advisor` pseudo-tool and gets one compact answer; consults are capped per task and charged to their own budget line. As an **agent kind**, an advisor is a team member that only reads and reviews, and never changes files.
+
 ### `Budget Breaker`
 A hard expenditure circuit breaker enforcing maximum dollar and total-token ceilings both per individual worker and across an entire task tree. It trips before a model invocation can exceed its ceiling.
 
@@ -15,6 +18,15 @@ An explicit, least-privilege authorization allowing a specific action within bou
 
 ### `Cell`
 An isolated execution workspace governed by one policy boundary, one persistent memory store, one skill library, and one append-only event ledger.
+
+### `Code Graph`
+A structural index of the code in a Cell (symbols, callers, dependencies) served by an external MCP server. Agents query it instead of reading whole files. It is off until the operator switches it on.
+
+### `Context Compaction`
+Dropping old tool output from the conversation once it grows past a threshold, while keeping the most recent messages and every decision the model made. No model call is spent on it.
+
+### `Co-worker`
+The default agent kind: it reads, writes and runs allowed commands to carry out a task.
 
 ### `Dream Cycle`
 An offline consolidation pass over recorded episodic observations that deduplicates entries, promotes recurring patterns into durable long-term memory, and synthesizes candidate skill drafts into quarantine without burning model-turn tokens during active execution.
@@ -32,7 +44,39 @@ An append-only, cryptographically hash-chained sequence of domain events recordi
 The hierarchical chain connecting an individual task back through its parent task, parent goal, and overarching mission so every worker understands why its bounded action exists.
 
 ### `Heartbeat`
-A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle.
+A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle. It is the clock that starts due Routines; people never see the word.
+
+### `Routine`
+A saved task of one folder, with its Schedule and the agent or team that does it. Each time it is due, the task arrives in that chat as a scheduled message.
+_Avoid_: schedule (for the whole thing), job, automation, sidecar
+
+### `Schedule`
+The *when* of a Routine: the times it falls due, in this computer's local time.
+_Avoid_: cron (that is one way to write a Schedule, not the thing itself)
+
+### `Routine Run`
+One time a Routine fell due: started, finished, failed, or missed because Valence was not running or the previous Run still waited for the chat.
+
+### `Live Turn`
+A chat turn that is running now. `LiveTurns` knows which chats have one, holds the signal that stops each, keeps the numbered steps each has taken so far, and feeds all of it to the open pages as it happens. The interface calls a step a "step" and the list of them the working row.
+
+### `Local CLI`
+An agent program already installed and signed in on the machine (`agy`, `gemini`, `claude`, `codex`, or a custom binary) that Valence runs as a model backend. It uses its own account and plan, so Valence holds no key for it. Older code and command-line flags call it BYOA.
+
+### `Main Model`
+The model a folder uses for every request that names no provider of its own (`CellConfig.main_model`, a `ModelChoice`). It is picked from the model chip under the message box; the first model connected becomes the main model. It applies only when the engine is automatic: a request that names a provider, or an agent's own Model Choice, wins over it.
+
+### `MCP Bridge`
+The `mcp` tool. It reaches a configured Model Context Protocol server, a local program over stdio or an endpoint over Streamable HTTP, and lets an agent list and call that server's tools. A local server stays running between calls. Each server needs its own Capability Grant; an HTTP server also needs a grant for its host.
+
+### `Model Choice`
+An agent's own provider, model id and effort (`ModelChoice`). Each one is optional; what is not set follows the folder's Main Model and the Element Tier. The choice travels on every request and never enters the Prefix Frame, so agents with different choices still share one Prefix Fingerprint. A pinned model stays in place when the tier escalates.
+
+### `Peer Review`
+One review of a finished answer by a second agent, which replies APPROVE or REVISE with notes. A REVISE verdict gives the first agent exactly one revision.
+
+### `Plan Mode`
+A turn run under a read-only Sentinel Policy: the agent may inspect the Cell but cannot write files or run commands. Its reply is a plan that waits for the operator's approval.
 
 ### `Prefix Fingerprint`
 A deterministic cryptographic digest uniquely identifying a compiled static prompt prefix. Two requests or workers sharing the same fingerprint are guaranteed to share an identical leading token prefix.
@@ -40,11 +84,23 @@ A deterministic cryptographic digest uniquely identifying a compiled static prom
 ### `Prefix Frame`
 The immutable, canonically ordered leading region of every prompt—composed of constitutional instructions, loaded skill summaries, and the compact tool index—explicitly separated from conversation turns, steering directives, and volatile runtime telemetry.
 
+### `Reserved Final Answer`
+A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
+
+### `Desktop Computer Use`
+Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Valence with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns and an instant double-Esc disarm switch.
+
+### `Input Lease`
+The one right to send mouse and keyboard input to the desktop. A control command, or a whole `sequence`, holds it while it runs; agents working at the same time queue for it, and the receipt shows how long they waited (`input_wait_ms`). Stop or a 25 s hold limit cuts a command before its next step. Screenshots and non-desktop tools never wait for it. See ADR 0010.
+
 ### `Sentinel Policy`
 The deny-by-default host authority governing a Cell. It mediates every filesystem, process, network, and credential boundary before execution and scrubs sensitive material from every returning observation.
 
 ### `Skill Capsule`
 A self-contained, portable capability specification carrying metadata and procedural instructions. Newly auto-drafted capsules enter quarantine until explicitly reviewed and promoted.
+
+### `Skill Template`
+A ready-made Skill Capsule shipped inside the binary. The operator installs it by name, so it skips quarantine.
 
 ### `Surrogate Handle`
 An opaque placeholder token exposed to the model in place of a real credential. The host resolves it solely at an authorized execution boundary and never permits the underlying secret value to enter prompt context or observations.

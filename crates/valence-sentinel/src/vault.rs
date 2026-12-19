@@ -1,4 +1,5 @@
 use crate::error::SentinelError;
+use crate::policy::{command_has_prefix, host_matches_domain};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -42,7 +43,9 @@ impl SecretVault {
     }
 
     /// Registers a secret under `handle`, restricted to `allowed_tools` and `allowed_targets`.
-    /// Empty `allowed_targets` denies all target resolution (fail-closed).
+    /// Empty `allowed_targets` denies all target resolution (fail-closed), and so does an empty
+    /// entry. For the `shell` tool a target is a command prefix (whole leading tokens, like
+    /// `ExecPrefix`); for every other tool it is a host (exact or `.suffix`, like `HttpDomain`).
     pub fn register(
         &mut self,
         handle: impl Into<String>,
@@ -95,11 +98,14 @@ impl SecretVault {
                 });
             }
 
-            if !entry
-                .allowed_targets
-                .iter()
-                .any(|allowed| target.contains(allowed))
-            {
+            // Shell targets are commands (whole leading tokens); every other target is a host.
+            if !entry.allowed_targets.iter().any(|allowed| {
+                if tool == "shell" {
+                    command_has_prefix(target, allowed)
+                } else {
+                    host_matches_domain(target, allowed)
+                }
+            }) {
                 return Err(SentinelError::SecretDenied {
                     handle: handle.to_owned(),
                     reason: format!("target `{target}` is not authorized for this secret"),
@@ -117,7 +123,10 @@ impl SecretVault {
     #[must_use]
     pub fn scrub(&self, observation: &str) -> String {
         let mut sanitized = observation.to_owned();
-        for (handle, entry) in &self.entries {
+        // Longest first: a secret that is a prefix of another must not eat the longer one's head.
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.value.len()));
+        for (handle, entry) in entries {
             if !entry.value.is_empty() && sanitized.contains(&entry.value) {
                 sanitized = sanitized.replace(&entry.value, &format!("[REDACTED:{handle}]"));
             }
@@ -137,7 +146,7 @@ mod tests {
             "api_token",
             "sk-super-secret-999",
             vec!["shell".to_owned()],
-            vec!["api.example.com".to_owned()],
+            vec!["curl -H".to_owned()],
         );
 
         let resolved = vault
@@ -163,5 +172,45 @@ mod tests {
         let scrubbed = vault.scrub("leaked token: sk-super-secret-999 in logs");
         assert!(!scrubbed.contains("sk-super-secret-999"));
         assert!(scrubbed.contains("[REDACTED:api_token]"));
+    }
+
+    #[test]
+    fn secret_targets_match_command_prefix_or_host_not_substring() {
+        let mut vault = SecretVault::new();
+        vault.register(
+            "tok",
+            "s3cret",
+            vec!["shell".to_owned(), "http".to_owned()],
+            vec![
+                String::new(),
+                "gh api".to_owned(),
+                "api.example.com".to_owned(),
+            ],
+        );
+        let resolve = |tool: &str, target: &str| {
+            vault
+                .resolve_placeholders(tool, target, "{{SECRET:tok}}")
+                .is_ok()
+        };
+
+        assert!(resolve("shell", "gh api user"));
+        assert!(!resolve("shell", "gh apix user"));
+        assert!(!resolve("shell", "echo gh api"));
+        assert!(resolve("http", "api.example.com"));
+        assert!(resolve("http", "v2.API.example.com"));
+        assert!(!resolve("http", "api.example.com.evil.net"));
+        assert!(!resolve("http", "evilapi.example.com"));
+    }
+
+    #[test]
+    fn scrub_replaces_longer_secret_before_its_prefix() {
+        let mut vault = SecretVault::new();
+        vault.register("a_short", "sk-abc", Vec::new(), Vec::new());
+        vault.register("b_long", "sk-abc-def-123", Vec::new(), Vec::new());
+
+        assert_eq!(
+            vault.scrub("token sk-abc-def-123"),
+            "token [REDACTED:b_long]"
+        );
     }
 }

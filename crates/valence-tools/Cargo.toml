@@ -9,12 +9,18 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+enigo = "0.6"
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+uuid.workspace = true
 valence-gemini = { path = "../valence-gemini" }
 valence-sentinel = { path = "../valence-sentinel" }
+xcap = "0.10"
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }

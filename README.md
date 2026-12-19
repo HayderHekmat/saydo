@@ -1,92 +1,542 @@
-# Valence
+<h1 align="center">
+<img src="crates/valence-ui/assets/valence-logo.svg" alt="Valence logo" width="64" valign="middle" /> Valence
+</h1>
 
-**A native Rust (`#![forbid(unsafe_code)]`) agent harness and Tri-Element Orchestrator engineered specifically for Gemini 4's API physics.**
+<p align="center">
+<a href="https://github.com/HayderHekmat/valence/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/valence/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit and gitleaks" /></a>
+<img src="https://img.shields.io/badge/Rust-2024%20edition-4F46E5?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust, 2024 edition" />
+<img src="https://img.shields.io/badge/unsafe-forbidden-06B6D4?style=flat" alt="No unsafe code: forbid(unsafe_code)" />
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-4F46E5?style=flat" alt="License: Apache-2.0" /></a>
+<img src="https://img.shields.io/badge/tested%20on-Windows%2011-06B6D4?style=flat" alt="Tested on Windows 11" />
+</p>
 
-Gemini 4 introduces frontier reasoning tiers (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`), the stateful Interactions API, 95%-discounted implicit prefix caching, and two-stage Tool Retrieval—yet existing agent harnesses are largely Python/Node loops built around static single-model assumptions.
+<h2 align="center">A team of AI agents that works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did.</h2>
 
-**Valence** synthesizes the strongest architectural primitives from nine reference agent harnesses into one zero-bloat Rust workspace, adding five Alien-Space breakthroughs tailored to Gemini 4.
+<p align="center">
+Valence is a local <b>AI agent harness written in Rust</b>, and a <b>Windows-native voice and desktop agent</b> in the same program. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Talk to it hands-free to create agents and teams, set goals, change an agent's model or effort, and control windows on your desktop. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI or Antigravity</b>. MCP servers, skills and routines are built in.
+</p>
+
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#valence-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
+
+<p align="center">
+<img src="docs/img/demo.gif" alt="Valence in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
+</p>
+
+## What Valence is
+
+Valence is an agent harness written in Rust that works with any of the [supported models and local CLIs](#supported-models-and-local-clis); its prompt caching and tier ladder are tuned for Gemini 4. You start one program, it opens a page in your browser, and you talk to a small team of agents:
+
+- A **co-worker** reads and writes files and runs the commands you have allowed.
+- An **advisor** only reads, and gives a second opinion.
+- The **team room** lets several of them answer one request side by side.
+
+The agents work in one folder that you choose, for example a code repository. Everything Valence stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
+
+Valence is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/valence/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
+
+The menu on the left has three views. **Chats** lists the teams and agents, **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the server address and the model in use.
+
+<p align="center">
+<img src="docs/img/team-room.png" alt="The Valence team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
+</p>
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### Plan first: nothing changes before you agree
+
+With **Plan first** the agent looks around read-only and proposes steps. You approve, edit or decline the plan. Until then it cannot write a file or run a command.
+
+[How plans work →](#what-you-can-do)
+
+</td>
+<td width="50%">
+<img src="docs/img/plan.png" alt="A Valence plan card waiting for approval, with the buttons Approve and run, Edit plan and Decline" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Receipts and a verifiable audit log
+
+Every reply has a receipt: the model used, the cost, each step, the exit code of each command, and for each file written its SHA-256 before and after with the exact diff. The same records go into a hash-chained log that you can verify.
+
+*The receipt in this picture shows sample data. The demo agent writes no file.*
+
+[Safety →](#safety)
+
+</td>
+<td width="50%">
+<img src="docs/img/receipt.png" alt="A Valence receipt showing file hashes before and after, the exact diff and a command's exit code" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Voice agent: talk instead of type
+
+Press **Voice** and the microphone stays on. Speak a request, it is sent after a short pause, and the reply is read aloud in the language you chose. Talk over the reply to change course, say "stop" to end the work, or set a wake word such as "Hey Valence".
+
+[Voice mode →](#voice-mode)
+
+</td>
+<td width="50%" valign="top">
+
+### Desktop computer use
+
+Agents see the screen and can click, type and press hotkeys, in three steps of trust: observe, dry run, live control. Simple commands such as "pause the video" or "open a new tab" run at once as quick commands. Double-press `Esc` to take control back.
+
+[Desktop computer use →](#desktop-computer-use)
+
+</td>
+</tr>
+</table>
+
+**Also in the box:**
+
+- **[A small, bounded bill](#how-valence-keeps-the-bill-down)**: a task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
+- **[Safe defaults](#safety)**: agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up [remote access](#use-it-from-another-machine).
+- **[Live view and Stop](#what-you-can-do)**: each step an agent takes shows up the moment it happens: what it is thinking about, each tool call and whether it worked, and its answer as soon as it has one. **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run, and the reloaded page shows the steps taken so far.
+- **[Team room](#what-you-can-do)**: mention several agents with `@name` or `@all` and they answer one request side by side, each with its own list of steps.
+- **[Second opinion](#what-you-can-do)**: an advisor reviews an answer; if it asks for changes, the co-worker revises once.
+- **[Model and effort per agent](#provider-model-and-effort-per-agent)**: mix backends in one team, for example one agent on Claude Code and one on the Gemini API.
+- **[MCP servers](#mcp-servers)**: ready-made apps (Context7, DeepWiki, Microsoft Learn, GitHub and more) or your own server by URL or as a program.
+- **[Skills and routines](#what-you-can-do)**: ready-made skills (`tdd`, `diagnosing-bugs`, `code-review` and more), **Save as skill** from any answer, and tasks that run on a schedule.
+- **[Message queue](#what-you-can-do)**: type or say the next request while an agent is still working; it runs as soon as the current reply ends.
+- **[Code graph](#what-you-can-do)**: agents look up code structure through `codebase-memory-mcp`.
+- **[Small and inspectable](#architecture)**: one Rust binary with the UI inside it. No Node, no Docker, no database, no unsafe code (`#![forbid(unsafe_code)]`).
 
 ---
 
-## Reference Synthesis Matrix
+## Why Valence
 
-| Reference System | Core Strength Adopted by Valence | How Valence Evolves It |
+Valence does what other coding agents do (read the code, edit files, run commands) and adds the parts that let you hand it real work and check the result.
+
+| | Many agent tools | Valence |
 | :--- | :--- | :--- |
-| **Agent Zero** | Unified action-dispatch tools (`fs`, `shell`, `memory`, `skill`), OS-as-tool execution, recursive subagents | Two-stage tool catalog/schema hydration + Sentinel per-action capability enforcement |
-| **Hermes Agent** | Open-standard `SKILL.md`, `MEMORY.md`/`USER.md`, offline Dreaming consolidation, ShareGPT trajectory export | Deterministic Rust `DreamCycle` promotes patterns and quarantines auto-drafted skills in `skills/drafts/` |
-| **Block Buzz** | Cryptographically signed/hash-chained append-only event stream | Single SHA-256 hash-chained JSONL `EventLedger` uniting durability, tamper detection, replay, and ShareGPT export |
-| **Block Goose** | Modular Rust crate architecture, provider-neutral adapter seam | Deep-module crate boundaries (`valence-core`, `valence-sentinel`, `valence-gemini`, `valence-tools`, `valence-orchestrator`, `valence-cli`) |
-| **Rakazo & OpenMausBot** | Decoupled adapter contracts, isolated agent profiles, cron/webhook triggers | Zero-idle Rust `HeartbeatScheduler` + least-privilege Antigravity `sidecar.json` blueprint exporter |
-| **Paperclip** | Mission → Goal → Task lineage, per-agent USD/token budgets, Heartbeat waking | `GoalLineage` + `BudgetBreaker` circuit breaker checked before every model turn |
-| **Meta Muse** | Host-side Sentinel separating LLM runtime from raw credentials | Safe-Rust `Sentinel` with `{{SECRET:handle}}` surrogate handles, egress substitution, and bidirectional output scrubbing |
-| **xAI GrokBot** | Multi-agent crew on a shared workspace with dynamic model routing | `TriElementRouter` (`Hydrogen → Carbon → Neon → Hydrogen`) + `fork_workers` sharing identical KV-cache prefix fingerprints |
+| **Changes** | Edit files as they go; you review afterwards | **Plan first**: nothing is written or run until you approve the plan |
+| **Proof of what happened** | A chat transcript | A receipt per reply with SHA-256 before and after, the exact diff and exit codes, plus a hash-chained log you can verify with `ledger verify` |
+| **Cost** | One model for the whole task, the bill arrives later | Cheapest model first, a short advisor question instead of escalation, and a spending limit checked before every model call |
+| **Models** | One vendor, or one model per session | Eleven backends, mixed per agent in one team: API keys, Ollama, or the CLI you already pay for (Claude Code, Codex, Gemini CLI, Antigravity) |
+| **Agents** | One agent | Co-workers that act, advisors that only read, a team room where several answer at once, and a second opinion on any answer |
+| **How you work with it** | Text in a terminal or an editor | A browser UI with every step shown live, Stop at any time, a hands-free voice agent and desktop control |
+| **Secrets** | In environment variables the agent can read | `{{SECRET:name}}` placeholders, filled in only for the tool you allowed and scrubbed from the output |
+| **Footprint** | Node, Electron or Docker | One Rust binary, no unsafe code, and plain files in your folder |
 
 ---
 
-## Crate Map
+## Valence, Skydive and Freefall
 
-```text
-valence/
-├── Cargo.toml                     # Rust 2024 workspace (#![forbid(unsafe_code)])
-├── GLOSSARY.md                    # Pure domain vocabulary
-├── docs/
-│   ├── ARCHITECTURE.md            # Alien-Space Ideation, Cache Physics, Threat Model
-│   ├── ROADMAP.md                 # v0.1 → v1.0 phased evolution
-│   └── adr/
-│       ├── 0001-cache-physics-prefix-pinning.md
-│       ├── 0002-sentinel-surrogate-secret-firewall.md
-│       ├── 0003-hash-chained-event-ledger.md
-│       └── 0004-tri-element-escalation-orchestrator.md
-└── crates/
-    ├── valence-core/              # ElementTier, GoalLineage, BudgetBreaker, EventLedger
-    ├── valence-sentinel/          # CapabilityGrants, path jail, SecretVault, scrubber
-    ├── valence-gemini/            # PrefixFrame, PrefixCompiler, Gemini4Adapter, MockScriptedAdapter
-    ├── valence-tools/             # Two-stage ToolRegistry + fs, shell, memory, skill tools
-    ├── valence-orchestrator/      # TriElementRouter, Orchestrator, fork_workers, HeartbeatScheduler
-    ├── valence-ui/                # Embedded axum Web UI: Agent Chats, SVG Topology & Cache Viz
-    └── valence-cli/               # `valence` binary (launches Web UI by default)
-```
+[Skydive](https://www.theneuron.ai/news/openai-skydive-real-time-computer-control/) (OpenAI, in the ChatGPT desktop app) and [Freefall](https://github.com/walidboulanouar/freefall) (open source) are voice agents that see the screen and operate the computer. Valence does the same, runs on Windows today, and adds a team of coding agents with plans, receipts and a sandbox around it.
+
+| | Skydive | Freefall | Valence |
+| :--- | :--- | :--- | :--- |
+| **Platform** | macOS (ChatGPT desktop app); Windows announced | macOS 14 or later; community forks for Windows and Linux | Windows 11, developed and tested there |
+| **Source and price** | Closed; ChatGPT Pro and Business plans | MIT | Apache-2.0, free; you pay only your model provider, or nothing with a local model |
+| **Models** | OpenAI | Several cloud providers and local models | Eleven backends, mixed per agent: API keys, Ollama, or the CLI you already pay for |
+| **Screen input** | A live video feed of the desktop | Screen capture while you hold the talk shortcut | A screenshot when an agent asks for one, nothing streamed |
+| **Several agents at once** | Not described | No concurrency or sandboxing ([ADR 0010](docs/adr/0010-concurrent-desktop-control.md)) | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
+| **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, and a receipt for every step |
+
+**What you can do by voice in Valence.** Everything a typed request can do, because a spoken request goes to the same agents and tools:
+
+- **Create and change agents and teams.** "Add an agent called Risk Owl that spots risks", "make a team with the Researcher and the Verifier". The co-worker calls the `agents` and `teams` tools.
+- **Configure agents.** "Put the Verifier on extra effort" or "use opus for the Researcher" sets the agent's model and effort. Only you can change a provider.
+- **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
+- **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
+
+**Footprint.** One 13.6 MB binary (release build, Windows 11) with the UI inside it. Measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+
+More is coming: see the [roadmap](docs/ROADMAP.md).
 
 ---
 
-## Quickstart (UI-First)
+## Supported models and local CLIs
+
+Use the model you already have. The model chip under the message box lists every model you have connected.
+
+<p>
+<kbd>Gemini API</kbd> &nbsp;
+<kbd>Claude (Anthropic API)</kbd> &nbsp;
+<kbd>OpenAI</kbd> &nbsp;
+<kbd>OpenRouter</kbd> &nbsp;
+<kbd>Ollama</kbd> &nbsp;
+<kbd>OpenAI-compatible (LM Studio, vLLM)</kbd> &nbsp;
+<kbd>Antigravity CLI (<code>agy</code>)</kbd> &nbsp;
+<kbd>Gemini CLI (<code>gemini</code>)</kbd> &nbsp;
+<kbd>Claude Code (<code>claude</code>)</kbd> &nbsp;
+<kbd>Codex CLI (<code>codex</code>)</kbd> &nbsp;
+<kbd>+ a custom CLI</kbd>
+</p>
+
+Gemini is the most efficient choice, because Valence's prompt caching and tier ladder are tuned for it. Without any model the UI runs in demo mode with scripted replies.
+
+### When Valence is not the right choice
+
+- You need a provider that speaks neither the Gemini, Anthropic nor OpenAI chat API and has no local CLI.
+- You want a desktop or mobile app with an installer, or a prebuilt program for Linux or macOS. Valence runs in the browser; releases have a Windows program only.
+- You want ready-made connections to mail, calendars or chat tools. Valence connects to MCP servers that need no sign-in or take a token, but not yet to those that sign in through the browser (OAuth).
+- Several people need their own accounts. Remote access is one shared token.
+
+The limits are listed in full under [Known limits](#known-limits).
+
+---
+
+## Install
+
+Valence is developed and tested on Windows 11. Linux and macOS are untested.
+
+For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`). Demo mode works without any of them. Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
+
+### Download the Windows program
+
+1. Open the [latest release](https://github.com/HayderHekmat/valence/releases/latest) and download `valence-cli.exe`. The zip next to it holds the same program with `LICENSE` and `NOTICE.md`.
+2. Optional: check the file against `SHA256SUMS.txt` from the same release.
+
+   ```powershell
+   (Get-FileHash .\valence-cli.exe -Algorithm SHA256).Hash.ToLower()
+   ```
+
+3. Start it from a terminal in the download folder (see [Quick start](#quick-start)):
+
+   ```powershell
+   .\valence-cli.exe ui --dir C:\path\to\your-project
+   ```
+
+The program is one file with the UI inside it. There is nothing else to install. It is not code-signed yet, so Windows SmartScreen may warn on first start: choose **More info**, then **Run anyway**, after you have checked the hash.
+
+### Build from source
+
+You need **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
 
 ```powershell
-# Launch the interactive Valence Web UI (auto-initializes ./valence-cell and opens browser)
-cargo run -p valence-cli
-
-# Or bind a custom port / Cell directory without auto-opening browser
-cargo run -p valence-cli -- ui --port 8787 --dir ./my-cell --no-open
+git clone https://github.com/HayderHekmat/valence
+cd valence
+cargo build --release -p valence-cli
 ```
 
-From the browser UI you can create or switch Cells, set `GEMINI_API_KEY`, configure Sentinel `exec_allowlist` & write-only surrogate secrets, chat with named agents (`#crew` `@Name` parallel dispatch + 1-on-1 rooms), inspect the live SVG Orchestration Topology & Cache-Physics charts, run Dream cycles, promote quarantined `SKILL.md` drafts, verify/export the SHA-256 `EventLedger`, and generate Antigravity `sidecar.json` automation blueprints.
+The program is then at `target\release\valence-cli.exe`.
 
-### CLI Power Commands
+Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes how a release is made.
+
+## Quick start
+
+1. **Start it** and name the folder the agents should work in. The folder is created if it does not exist.
+
+   ```powershell
+   .\valence-cli.exe ui --dir C:\path\to\your-project
+   ```
+
+   Use the path where the program is: the download folder, or `.\target\release\valence-cli.exe` after a build from source. The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Valence. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p valence-cli` does the same with a `valence-cell` folder.
+
+2. **Look around in demo mode.** Pick **Verifier** in the sidebar, tick **Plan first**, type a request and press **Send**. You get a plan card.
+
+3. **Approve the plan**, then open **Receipt** under the reply. The demo agent writes no file.
+
+4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. Valence checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Valence. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
+
+5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
+
+6. **Give real work.** Type a request to one agent, or open the **Team room** and mention several with `@name`. While an agent works you can press **Stop**. **Attach** copies files into the folder for the agents to read.
+
+## What you can do
+
+| You want to | Do this |
+| :--- | :--- |
+| Give one agent a task | Pick it in the sidebar and type |
+| See the plan before anything changes | Tick **Plan first**. The agent looks around read-only and proposes steps. The plan card shows its revision, its owner and whether it still waits. Press **Approve and run**, **Edit plan** (you say what to change and get a new revision) or **Decline** |
+| See who is working and what waits for you | **Room activity**, the line under the top bar. Open it to see the latest step of each working chat. A chat with a plan waiting is marked **Needs you** in the sidebar |
+| Watch an agent work | The working row under your message lists its steps as they happen: a thought, each tool call with a mark for done or failed and how long it took. In the team room every agent has its own list and is marked **Answered** when it is done. An answer appears as soon as it exists, marked **Receipt follows**, while a second opinion or the other agents are still running |
+| Get a second opinion on an answer | Tick **Second opinion**. An advisor reviews the answer; if it asks for changes, the co-worker revises once |
+| Ask several agents at once | Open the **Team room** and mention them with `@name`, or `@all`. They see the earlier room messages. **Plan first** works there too, and **Second opinion** gives one review of the whole round |
+| Work in two chats at once | Just switch chats: each chat waits for its own reply, and a dot marks the ones still working |
+| Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and icon |
+| Give an agent its own provider, model or effort | Open the agent's chat and click the model chip: the model you pick and the **Effort** level below the list apply to that agent only. **Folder's main model** at the top clears its choice. Ctrl+Shift+E steps through the effort levels. The agent dialog has the same three fields (**Provider**, **Model**, **Effort**). See [Provider, model and effort per agent](#provider-model-and-effort-per-agent) |
+| Let agents work on your desktop | Settings, Desktop, **Computer use**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
+| Talk to an agent | Press **Voice** under the message box. The microphone stays on, requests are sent after a short pause and replies are read aloud. See [Voice mode](#voice-mode) |
+| Send the next request while one runs | Type it and press **Queue**, or say it in voice mode. It waits under **Queued next** and runs when the current reply ends |
+| Let agents look up code structure | Settings, Behaviour, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
+| Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
+| See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after and the exact diff, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
+| Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
+| Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Valence runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Valence is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
+| Remove something an agent noted | Side panel, Notes, **Forget** next to the note |
+| Stop an agent that is working | **Stop** in the working row. The model call in flight is cut off; a tool call that has started finishes first and stays in the log, except desktop input, which stops before its next step. What ran before the stop is kept and shown in the receipt |
+| Give agents a file | **Attach** under the message box, or drop or paste files there. They are copied into `uploads/` in the folder and the message names their paths. Up to 8 files of 5 MB each. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them |
+| Reuse or copy a message | Hover a message: **Copy**, and **Edit as new** on your own messages |
+| Find a chat | **Filter chats** in the sidebar. Each chat shows its last message |
+
+## Provider, model and effort per agent
+
+Every agent can pin three things. Whatever is left on automatic behaves as before.
+
+| Setting | Automatic | Pinned |
+| :--- | :--- | :--- |
+| Provider | The folder's main model (chosen from the model chip) | `gemini-api`, `anthropic`, `openai`, `openrouter`, `ollama`, `compatible`, `agy`, `gemini-cli`, `claude-code`, `codex-cli` or `custom`. It wins over the main model, except in demo mode. Providers other than Gemini and Anthropic need an exact model id |
+| Model id | The tier's Gemini 4 model, which changes when the tier steps up | Sent as given. It stays in place when the tier steps up; the tier still drives the steering notes and the advisor |
+| Effort | Follows the tier: low, medium, high | One of the levels the model takes (see below), on every turn |
+
+- The model chip works on the chat that is open. In an agent's chat it sets that agent; in the team room it sets the folder's main model, which every agent without its own choice follows.
+- Effort is offered only where the model takes it: all four levels for the Gemini API, `agy`, `claude`, `codex`, a custom CLI and Claude 4.6 or later (4.6 models stop at `high`); `low`, `medium` and `high` for OpenRouter and OpenAI reasoning models (o-series, GPT-5 and later); none for other OpenAI models, the `gemini` CLI, Ollama, other compatible endpoints and older Claude models. Saving a level the chosen model cannot take is refused. An agent that pins only an effort follows the folder's model; if that model takes fewer levels, `extra` is sent as `high` and a level it takes none of is left out.
+- An agent with its own provider needs neither a Gemini key nor the folder's CLI, so a team can mix backends: one agent on Claude Code, one on the Gemini API.
+- What each CLI receives: `claude` gets `--model` and `--effort`; `codex` gets `--model` and `-c model_reasoning_effort=`; `gemini` gets `--model` only, it has no effort flag. They get these only when the agent pins them; unpinned, each CLI runs on its own defaults. `agy` always gets a model id, built from tier and effort unless one is pinned.
+- An advisor consult runs on the agent's provider with the advisor tier's model, not the agent's pinned model. A second opinion uses the reviewing agent's own settings.
+- Cost and the spending limit are counted at the tier's Gemini price. With another provider or a pinned model that figure is an estimate, and a CLI that reports no token counts is counted as zero.
+- Agents can set `model` and `effort` on other agents through the `agents` tool. Only you can set a provider: it decides which program runs on your machine.
+- A model id may hold letters, digits and `. _ : / @ - [ ]`. Anything else is refused, since the id becomes a command-line argument.
+
+## Voice mode
+
+Press **Voice** under the message box to talk to the agent in the open chat. The microphone stays on until you press **Stop** in the voice bar.
+
+- **Hands-free.** With **Auto-send** on (the default), a request is sent after a short pause and the microphone keeps listening.
+- **Spoken replies.** With **Speak** on (the default), the reply is read aloud. Pick the voice in the voice bar; voices that match the chosen language come first.
+- **Any language.** Choose the listening language, or leave it on automatic to follow the browser. The agent is told to answer in that language.
+- **Talk over it.** The microphone stays open while the agent speaks or works, and its own voice from the speakers is ignored. Say "stop", "cancel", "wait" or "never mind" to end the speech and the work. Anything else either cuts the speech short and becomes the next request, or, while a reply is still running, waits in the queue (**Queued next**).
+- **Wake word.** Turn on **Wake word** to send only what follows the word you set (`valence` by default, as in "Hey Valence").
+- **Cursor orb.** A marker next to the mouse pointer on your desktop shows that Valence is listening and what it heard, so you can follow along while another window is in front.
+- **Fast first reply.** With the `agy` CLI as the main model, starting voice mode warms up a worker so the first answer does not wait for the CLI to start.
+- **Voice and desktop together.** With computer use on, a spoken "pause the video" or "scroll down" runs as a quick command (see below).
+- **Run the team by voice.** Ask for a new agent or team, a different model or effort for an agent, or a goal with **Plan first** on. See [what you can do by voice](#valence-skydive-and-freefall).
+
+Voice mode needs a browser with speech recognition, such as Microsoft Edge or Google Chrome.
+
+## Desktop computer use
+
+Desktop vision, cursor and keyboard control, and voice conversation are built into Valence. Nothing else needs to be installed.
+
+With **Desktop computer use** configured in Settings, agents can call the `computer` tool:
+
+- **Off:** Disabled (default).
+- **Observe only:** Capture screenshots (`snapshot`, `screenshot`) and inspect monitors/windows/cursor coordinates.
+- **Dry run:** Observe plus validate simulated clicks, drags, typing, and hotkeys without moving the real cursor.
+- **Live control:** Full desktop control (`focus_window`, `move`, `click`, `double_click`, `right_click`, `drag`, `scroll`, `type_text`, `key`, `hotkey`, `sequence`, `wait`). Read-only plan mode and advisors remain restricted to Observe. Double-press `Esc` (or click the **Screen: Control** pill in the top bar) anytime to stop running turns and disarm Live control back to Observe.
+
+**Quick commands** (Settings, Desktop, on by default): in Dry run or Live control, simple requests to one co-worker such as "open a new tab", "pause the video", "mute", "maximize the window" or "scroll down" run at once, without a full agent turn. Valence tries its built-in commands first; when the turn goes to the Gemini API anyway, a one-call intent classifier recognises the rest. Anything it does not recognise, and any request with Plan first or Second opinion, goes to the agent as usual. Quick commands obey Stop and the emergency switch, and a failed one is reported to the agent so it does not repeat the steps.
+
+Several agents can work on the desktop at the same time. Their mouse and keyboard input never interleaves: each command holds the input until it is done, and the receipt shows how long an agent waited for its turn (`input_wait_ms`). See [ADR 0010](docs/adr/0010-concurrent-desktop-control.md).
+
+## How Valence keeps the bill down
+
+- **Cheap model first.** A task starts on Hydrogen, moves to Carbon when it gets stuck or the work is complex, and drops back when things go well again.
+- **Advisor instead of escalation.** With the advisor set to automatic (the default for new folders), a stuck agent asks the strongest model one short question and keeps working on the cheap one. Consults are capped per task.
+- **Stable prompt prefix.** Rules, skill summaries and tool definitions are identical on every turn, so the provider's prefix cache can hit. The final answer turn keeps the tool definitions and switches tool calling off. Parallel workers, and the agents in the team room, share the same prefix.
+- **Less tool output in the prompt.** Long tool results are clipped to head and tail, and old tool output is dropped from the conversation once it grows large. The side panel shows roughly how many tokens that kept out.
+- **Skills load on demand.** Only a one-line summary per skill is always in the prompt.
+- **A final answer is reserved.** Part of each budget, in dollars and in tokens, is held back, so an agent that runs low stops using tools and answers with what it has instead of failing. The reserve grows when single turns are expensive.
+- **Hard limits.** Every agent and every task has a spending limit that is checked before each model call.
+
+## Safety
+
+- Agents work inside one folder. Paths that leave it are refused, including through symlinks.
+- Shell commands must start with a prefix on your allow list. Everything else is refused.
+- Plan mode and advisors are read-only: no file writes, no commands, no changes to the shared memory, and on an MCP server only the tools marked read-only.
+- Agents cannot edit their own rules: `valence.json`, `.valence/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
+- Secrets never reach the model. Agents write `{{SECRET:name}}`; the real value is filled in only for the tool and command you allowed, and is scrubbed from the output.
+- Every model call, tool call and refusal goes into a hash-chained log (`.valence/ledger.jsonl`) that you can verify and export.
+
+### Security CI
+
+The [Security workflow](.github/workflows/security.yml) runs on every push and pull request, every Monday (new advisories appear without any commit), and on demand:
+
+- **Dependency advisories:** `cargo audit` checks `Cargo.lock` against the RustSec advisory database and fails on a known vulnerability. Unmaintained and yanked crates are listed as warnings.
+- **Committed secrets:** `gitleaks` scans the full git history, so a secret removed in a later commit is still found.
+
+After each run on the default branch the workflow writes the results into the table below and commits the change. The badge at the top shows the state of the latest run.
+
+<!-- security-results:start -->
+| Check | Result |
+| :--- | :--- |
+| Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 344 crates (1 allowed warning) |
+| Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
+
+Last checked 2026-12-19 on branch `harness-coworker-advisor` ([run](https://github.com/HayderHekmat/valence/actions/runs/50487509842)).
+<!-- security-results:end -->
+
+## Use it from another machine
+
+The server listens on the local machine only, without a login. Requests from another host or another website are refused.
+
+To reach it from another machine, bind another address and set three things:
 
 ```powershell
-# Run an auto-escalating task (uses GEMINI_API_KEY if set, or --simulate offline)
-cargo run -p valence-cli -- run "Inspect workspace and summarize setup" --dir ./demo-cell --simulate
+$env:VALENCE_UI_ALLOW_REMOTE = "1"
+$env:VALENCE_UI_HOSTS = "box.example"          # names or addresses people will type; not needed when --host is one
+$env:VALENCE_UI_TOKEN = "at-least-16-characters" # leave unset to get a random token printed at start
+cargo run -p valence-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
+```
 
-# Fork parallel Hydrogen workers sharing an identical pinned prefix fingerprint
-cargo run -p valence-cli -- fork "Analyze module A" "Analyze module B" --dir ./demo-cell --simulate
+Open `http://box.example:8787/?token=...` once, or type the token into the login page; the browser keeps the login in a cookie. In the address, characters such as `+` and `&` have to be percent-encoded; the login page does that itself. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
 
-# Verify tamper-evident ledger integrity and export ShareGPT trajectories
+## Command line
+
+```powershell
+# One task, with automatic model choice (add --simulate to run offline, or --byoa agy for a local CLI)
+cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --simulate
+cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --byoa agy --tier hydrogen
+
+# Pin the model and the effort for one run (here on the Claude Code CLI)
+cargo run -p valence-cli -- run "Review src/lib.rs" --dir ./demo-cell --byoa claude-code --model opus --effort high
+
+# Several workers in parallel on one shared prompt prefix
+cargo run -p valence-cli -- fork "Analyse module A" "Analyse module B" --dir ./demo-cell --simulate
+
+# List the ready-made skills, or install one into a folder
+cargo run -p valence-cli -- template
+cargo run -p valence-cli -- template tdd --dir ./demo-cell
+
+# Verify the log, export it as ShareGPT conversations
 cargo run -p valence-cli -- ledger verify --dir ./demo-cell
 cargo run -p valence-cli -- ledger export-sharegpt --dir ./demo-cell --out trajectory.jsonl
 
-# Run offline Dreaming consolidation (promotes repeated facts, drafts quarantined skills)
+# Fold repeated notes into long-term memory and draft skills from them (no model call)
 cargo run -p valence-cli -- dream --dir ./demo-cell
 
-# Export a least-privilege Antigravity scheduled sidecar blueprint (never auto-enabled)
-cargo run -p valence-cli -- heartbeat --export-sidecar daily-valence-audit --tz Europe/Berlin --cron "0 9 * * *" --prompt "Audit Valence ledger and dream memory"
+# Export an Antigravity schedule file for an external scheduler (never enabled automatically).
+# Routines in Settings run inside the UI instead.
+cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/Berlin --cron "0 9 * * *" --prompt "Verify the log and tidy the notes"
 ```
 
----
+## Files in a folder
 
-## Verification Suite
+| Path | What it holds |
+| :--- | :--- |
+| `valence.json` | Allowed commands, default spending limit, advisor mode, MCP servers, routines, the code-graph project name |
+| `.valence/routine-runs.json` | The last runs of each routine |
+| `.valence/agents.json` | The team: name, role, type, model, limit, icon |
+| `.valence/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
+| `.valence/ledger.jsonl` | The hash-chained activity log |
+| `.valence/MEMORY.md`, `USER.md`, `episodes.jsonl` | Shared notes and what agents noted while working |
+| `uploads/` | Files you attached to messages |
+| `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
+
+## MCP servers
+
+MCP servers are managed under **Settings, Integrations**. Pick a ready-made app (Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, or GitHub with a personal access token), or add your own server by URL or as a program to start. Each server is tested once it is saved, which lists its tools, and you tick the tools that only read. A token typed there is held in memory like the other secrets and must be entered again after a restart; the server then shows **Token needed**. Sign-in through a browser (OAuth) is not supported yet, so apps such as Linear, Notion or Sentry cannot be added.
+
+The same servers can also be written into `valence.json` by hand:
+
+```json
+{
+  "mcp_servers": [
+    { "name": "docs", "command": "my-mcp-server", "args": ["--stdio"] },
+    {
+      "name": "tracker",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer {{SECRET:tracker_token}}" },
+      "read_only_tools": ["search_issues"]
+    }
+  ]
+}
+```
+
+Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission.
+
+- A local server (`command`) is started once and kept running between calls. Keep the program outside the folder the agents work in: a server file inside it is not started. On Windows a bare name such as `npx` is also found as `npx.cmd` on PATH.
+- A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret under Settings, Safety with the tool `http` and the server's host as its target.
+- `read_only_tools` names the tools that plan mode and advisors may call.
+
+## Architecture
+
+```text
+crates/
+├── valence-core/          # tiers, budgets, the hash-chained ledger
+├── valence-sentinel/      # permissions, path jail, secret vault, output scrubbing
+├── valence-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
+├── valence-tools/         # fs, shell, memory, skill, mcp tools; skill templates
+├── valence-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
+├── valence-ui/            # axum server and the embedded web UI
+└── valence-cli/           # the `valence-cli` binary
+```
+
+More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLOSSARY.md), decisions in [`docs/adr/`](docs/adr/), brand and UI rules in [`docs/brand-guidelines.md`](docs/brand-guidelines.md), and the feature ideation run in [`docs/ideation/`](docs/ideation/).
+
+## Where the ideas come from
+
+| Source | What Valence takes from it |
+| :--- | :--- |
+| Agent Zero | A few general tools (`fs`, `shell`, `memory`, `skill`) instead of many narrow ones; subagents |
+| Hermes Agent | `SKILL.md`, `MEMORY.md` and `USER.md` files, offline memory consolidation, ShareGPT export |
+| Block Buzz | An append-only, hash-chained event stream |
+| Block Goose | A Rust workspace with a provider-neutral adapter, and MCP as the extension point |
+| Rakazo, OpenMausBot | Agent profiles and scheduled tasks |
+| Paperclip | Mission, goal and task lineage; budgets per agent |
+| Meta Muse | A host-side guard that keeps real credentials away from the model |
+| xAI GrokBot | A crew of agents on one shared workspace with model routing |
+| mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
+| codebase-memory-mcp | The code graph behind the **Code graph** switch |
+
+## Known limits
+
+- The live Gemini path follows the published Interactions and generateContent request shapes, but the normal test run does not call the real API. Demo mode and the scripted adapter are what it covers. One opt-in test sends the answer-turn request to the real API (see [Checks](#checks)).
+- The HTTP transport for MCP servers is tested against a small server inside the test suite. The ready-made apps in Settings, Integrations were each checked by hand to list their tools; the test suite does not reach them.
+- HTTPS uses the certificates the operating system trusts as well as the built-in ones, so a company proxy that inspects TLS works when its root certificate is installed.
+- Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; do not use the UI and the command line on the same folder at the same time.
+- In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
+- The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `valence.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
+- Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
+- Steps and whole answers arrive live, but an answer is not shown word by word while the model writes it: the model adapters return a reply in one piece.
+- The live view needs one open connection per browser tab (server-sent events). Browsers allow about six connections to one address over plain HTTP, so with many tabs open, or five chats working in one tab, further requests wait.
+- Voice mode uses the browser's own speech recognition and speech output. Edge and Chrome may send the recorded speech to their vendor's speech service to turn it into text, and their online voices receive the text they read aloud. Browsers without speech recognition, such as Firefox, cannot use voice mode.
+- The desktop shortcuts of the fast command router are not covered by the automated tests: they need a real desktop in Live control or Dry run with a live backend.
+- Stop does not cut off a tool call that has started, an advisor consult or a second-opinion review: it takes effect when that one step ends. Desktop input is the exception: a `sequence` or `wait` stops before its next step. A model call cut off by Stop may still be billed by the provider, and its cost is not in the receipt.
+- The diff in a receipt is one block from the first changed line to the last, at most 200 lines. Two edits far apart in one write show the lines between them as removed and added again.
+- Attached files stay in `uploads/` until you delete them; removing a file from a message does not delete it. Names are reduced to ASCII letters, digits, `.`, `-` and `_`.
+- The model and effort flags for `claude` were read from its `--help`. Those for `codex` and `gemini` are the documented ones and were not run here, and no pinned call was sent to any real provider by the tests.
+- `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
+- A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
+- The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
+- Changes to agents and teams are serialized inside one running program. Two Valence programs on the same folder can still overwrite each other's change.
+- A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
+
+## Checks
 
 ```powershell
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+Three checks are opt-in because they need something outside the repository:
+
+```powershell
+# Real code-graph round trip (needs codebase-memory-mcp; writes one project to its store and deletes it)
+$env:VALENCE_MCP_E2E = "1"; cargo test -p valence-tools real_code_graph -- --nocapture
+
+# Real Gemini call with the answer-turn request (needs a key, spends a few tokens)
+$env:GEMINI_API_KEY = "..."; $env:VALENCE_GEMINI_E2E = "1"
+cargo test -p valence-orchestrator live_gemini -- --nocapture
+```
+
+The web UI has a browser smoke test that needs Node 22+ and Chrome or Edge, and no npm packages. Start the UI on a fresh folder without an API key, then run it:
+
+```powershell
+cargo run -p valence-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
+node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8791 ./tmp-smoke-out
+```
+
+Stop needs a reply that takes time. `VALENCE_DEMO_DELAY_MS` makes every demo answer wait that long, which also lets you try Stop without an API key. Start a second UI with it on another fresh folder and pass `stop` to run only the Stop checks:
+
+```powershell
+$env:VALENCE_DEMO_DELAY_MS = "6000"
+cargo run -p valence-cli -- ui --port 8792 --dir ./tmp-stop-cell --no-open
+node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8792 ./tmp-stop-out stop
+```
+
+On GitHub, `.github/workflows/security.yml` runs on every push and pull request and once a week: `cargo audit` checks `Cargo.lock` against the RustSec advisory database, and gitleaks scans the whole history for committed secrets. To run the first one locally:
+
+```powershell
+cargo install cargo-audit --locked
+cargo audit
+```
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of filing a public issue.
+
+## License
+
+Valence is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).

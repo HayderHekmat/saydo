@@ -174,3 +174,40 @@ Crucially, every escalation emits a `TierEscalated` event to the `EventLedger` a
 - Explicit `agent_permissions.access_grants` (never `command(*)` or `read_file(/)`)
 
 Valence never modifies `~/.gemini/config/` or auto-enables sidecars; operators inspect and enable the automation explicitly in the Antigravity Automations dashboard.
+
+## 7. The agent loop since v0.2
+
+One turn of `Orchestrator::run_task`, in order:
+
+1. **Budget check.** `BudgetBreaker::check_can_proceed` refuses the turn when the limit is already reached.
+2. **Compaction.** If the conversation is longer than `compact_after_chars`, old tool output is replaced by stubs (`ContextCompacted`). No model call.
+3. **Tools on or off.** Tools are withheld on the last allowed turn, and as soon as only the reserved share of the budget is left (`final_answer_reserve`). The agent is then told to answer with what it has.
+4. **Compile.** `PrefixCompiler` puts the pinned prefix first, then the conversation, then steering, then the volatile suffix. All tool schemas are declared on every turn so the prefix stays cacheable; the answer turn (last turn, or budget down to the reserve) keeps them and switches tool calling off.
+5. **Model call.** Cost is recorded even when the call trips the breaker: a paid answer is kept.
+6. **Tool calls.** Each call passes the Sentinel, runs, and has its output scrubbed and clipped (`max_tool_output_chars`). The pseudo-tool `advisor` is answered by one compact request to the advisor tier instead of a tool.
+7. **Routing.** `TriElementRouter` observes errors, repeated calls and tool variety. In advisor mode `auto`, a pending move to Neon becomes one advisor consult and the loop is held at Carbon.
+
+While it runs, the loop reports each step to a `ProgressSink`: `thinking`, `thought` (text the model wrote next to a tool call), `action`, `action_done` and `answer` (the whole answer, as soon as the task has one). Every step is scrubbed by the Sentinel first. In the UI server the sink belongs to `LiveTurns` (`valence-ui/src/live.rs`), the module that holds the running chat turns: it numbers the steps of a turn, keeps the last 200 for a page that opens late, and publishes them with turn starts, turn ends and stored messages on one feed. `GET /api/events` sends that feed to the browser as server-sent events; nothing is polled. A change is published while the turn table is locked, and a new watcher takes its snapshot under the same lock, so it sees each step exactly once.
+
+Around the loop, the UI server adds chat memory (earlier turns replayed in a block-stable window; in the team room with each reply marked by its author), plan mode (the same loop under `SentinelPolicy::read_only()`, which also narrows MCP servers to their read-only tools), and peer review (one extra call, at most one revision). Decisions: ADR 0005 to 0008.
+
+### Provider, model and effort per agent
+
+`AgentProfile` carries a `ModelChoice` (provider, model id, effort), copied into `TaskSpec::choice` and from there onto every `ModelRequest`. The choice is set after `PrefixCompiler::compile`, so it changes where a request goes and never the prefix.
+
+- **Effort.** A pinned effort replaces the one `TriElementRouter` derives from the tier.
+- **Model.** `ModelRequest::model_id()` returns the pinned id, else the tier's. The router keeps moving the tier (steering, advisor consults, price), but a pinned model is not swapped.
+- **Provider.** The UI server builds one `BackendRouter` per run. It sends a request to the backend its agent pinned, else to the folder's main model (`CellConfig.main_model`, used only when the run's backend is automatic), else to the run's backend (Gemini API with a key, else the Cell's CLI). One orchestrator can therefore serve a team room whose agents use different backends.
+- **Adapters.** `BackendRouter::adapter_for` maps a provider to one of four adapters: `Gemini4Adapter`; `AnthropicAdapter` (Messages API, prompt caching on the system block, adaptive effort on 4.6+ models, server-side fallbacks on the 5.x models); `OpenAiCompatAdapter` (OpenAI, OpenRouter, Ollama and any compatible endpoint); and the local CLI adapter. Gemini and Anthropic have a tier ladder; the others need an exact model id and fail with `ProviderError::NoModel` otherwise.
+- **Catalog.** `valence-gemini::catalog` lists each provider's models for the model menu, normalises a pasted base URL (drops `/chat/completions` and the like, adds `/v1`), refuses link-local and metadata hosts and a key sent over plain HTTP to a public host, and treats 401/403 (Gemini: 400 `API_KEY_INVALID`) as a rejected key. A key is stored, in memory only, after the provider has accepted it.
+- **Drafts.** `Orchestrator::generate_live` wraps each model call in `valence_gemini::with_draft_sink` (a Tokio task-local). An adapter that streams pushes text into a `DraftWriter`, which passes the visible part (text before any `valence_tool` block) on at most every 120 ms; the engine turns it into a `draft` progress step and `LiveTurns` keeps only the latest draft per agent. Only the Claude Code CLI streams today.
+- **Cost.** A local CLI reports its model as `<cli>:<model>` (for example `claude-code:claude-haiku-5-5`); `rates_for_model` treats it as free because it runs on the user's plan. `rates_for_model` prices Claude models from a fixed table and Ollama as free; any other model is estimated at its tier's Gemini rates.
+- **Effort per model.** `Provider::effort_levels(model)` lists the levels a provider and model take (Claude through `claude_takes_effort`). `ModelChoice::validated` refuses any other level, and `/api/models` sends the list with each provider and each listed model so the menu and the agent dialog offer only those. `POST /api/agents/{id}/model` saves one agent's choice from the model menu in its chat; `POST /api/models/main` saves the folder's.
+- **One-shots.** An advisor consult keeps the agent's provider and drops its model and effort; a peer review uses the reviewer's whole choice.
+- **Trust.** The provider decides which local program runs, so only the operator sets it (UI and HTTP API). The `agents` tool sets model and effort and refuses a provider. A model id is validated where it enters, because it becomes a process argument and a URL path segment.
+
+### Desktop computer use
+
+`ComputerTool` in `valence-tools` provides embedded desktop vision and Sentinel-gated mouse/keyboard control directly inside Valence (no external service needed). `Sentinel` enforces `ComputerUseObserve` (screenshots, windows, cursor position) vs `ComputerUseControl` (window focus, smooth cursor glide, clicks, drags, typing, hotkeys, batched sequences), downgrading read-only turns to Observe.
+
+The earlier sections describe the v0.1 design and its first ideation pass. The second ideation run, with its catalogue, scores and critique, is in `docs/ideation/`.

@@ -20,6 +20,8 @@ pub struct TierTransition {
 #[derive(Debug, Clone)]
 pub struct TriElementRouter {
     current: ElementTier,
+    /// Tier the task asked for; de-escalation never drops below it.
+    floor: ElementTier,
     consecutive_errors: usize,
     consecutive_clean: usize,
     recent_signatures: Vec<String>,
@@ -36,6 +38,7 @@ impl TriElementRouter {
         };
         Self {
             current: initial,
+            floor: initial,
             consecutive_errors: 0,
             consecutive_clean: 0,
             recent_signatures: Vec::new(),
@@ -58,6 +61,15 @@ impl TriElementRouter {
         }
     }
 
+    /// Pins the router to `tier` and clears the error streak. Used when an Advisor consult
+    /// stands in for a full escalation, so the cheaper tier keeps driving.
+    pub fn hold_at(&mut self, tier: ElementTier) {
+        self.current = tier.max(self.floor);
+        self.consecutive_errors = 0;
+        self.consecutive_clean = 0;
+        self.recent_signatures.clear();
+    }
+
     /// Updates router counters after a turn completes and returns an optional transition.
     pub fn observe_turn(
         &mut self,
@@ -65,16 +77,16 @@ impl TriElementRouter {
         tool_signature: Option<String>,
         high_schema_complexity: bool,
     ) -> Option<TierTransition> {
+        // A stuck loop is the same call failing twice, or the same call three times in the
+        // last six turns (catches A,B,A,B,A as well as A,A,A). A clean repeated poll is not one.
         let repeated_cycle = if let Some(sig) = tool_signature {
-            let is_repeat = self
-                .recent_signatures
-                .last()
-                .is_some_and(|prev| prev == &sig);
+            let seen = self.recent_signatures.iter().filter(|p| **p == sig).count();
+            let failed_twice = had_errors && self.recent_signatures.last() == Some(&sig);
             self.recent_signatures.push(sig);
             if self.recent_signatures.len() > 6 {
                 self.recent_signatures.remove(0);
             }
-            is_repeat
+            failed_twice || seen >= 2
         } else {
             false
         };
@@ -127,17 +139,20 @@ impl TriElementRouter {
             });
         }
 
-        // De-escalation rule: once stabilized (2 consecutive clean turns), return to fast Hydrogen.
-        if self.current != ElementTier::Hydrogen && self.consecutive_clean >= 2 {
+        // De-escalation rule: once stabilized (2 consecutive clean turns), return to the
+        // task's floor tier (Hydrogen unless the task asked for more).
+        if self.current > self.floor && self.consecutive_clean >= 2 {
             let from = self.current;
-            self.current = ElementTier::Hydrogen;
+            self.current = self.floor;
+            self.recent_signatures.clear();
             return Some(TierTransition {
                 from,
-                to: ElementTier::Hydrogen,
+                to: self.floor,
                 reason: "stabilized_after_two_clean_turns".to_owned(),
-                steering_directive:
-                    "De-escalated back to Gemini 4 Hydrogen for high-throughput execution."
-                        .to_owned(),
+                steering_directive: format!(
+                    "De-escalated back to {} for high-throughput execution.",
+                    self.floor
+                ),
             });
         }
 
@@ -182,5 +197,43 @@ mod tests {
         let t3 = router.observe_turn(false, None, false).unwrap();
         assert_eq!(t3.from, ElementTier::Neon);
         assert_eq!(t3.to, ElementTier::Hydrogen);
+    }
+
+    #[test]
+    fn explicit_tier_is_a_floor_and_clean_polling_does_not_escalate() {
+        let mut task = TaskSpec::new("t2", "Review the design");
+        task.initial_tier = Some(ElementTier::Carbon);
+        let mut router = TriElementRouter::for_task(&task);
+
+        // The same successful call twice is a poll, not a stuck loop.
+        assert!(
+            router
+                .observe_turn(false, Some("fs:list".to_owned()), false)
+                .is_none()
+        );
+        assert!(
+            router
+                .observe_turn(false, Some("fs:list".to_owned()), false)
+                .is_none()
+        );
+        assert_eq!(router.current_tier(), ElementTier::Carbon);
+
+        // The same call failing twice in a row is one.
+        assert!(
+            router
+                .observe_turn(true, Some("shell:x".to_owned()), false)
+                .is_none()
+        );
+        let up = router
+            .observe_turn(true, Some("shell:x".to_owned()), false)
+            .unwrap();
+        assert_eq!(up.to, ElementTier::Neon);
+
+        // Recovery returns to the requested Carbon, never below it.
+        assert!(router.observe_turn(false, None, false).is_none());
+        let down = router.observe_turn(false, None, false).unwrap();
+        assert_eq!(down.to, ElementTier::Carbon);
+        assert!(router.observe_turn(false, None, false).is_none());
+        assert_eq!(router.current_tier(), ElementTier::Carbon);
     }
 }

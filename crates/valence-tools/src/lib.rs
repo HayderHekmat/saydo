@@ -1,19 +1,37 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-//! Unified action-dispatch tool suite (`fs`, `shell`, `memory`, `skill`)
+//! Unified action-dispatch tool suite (`fs`, `shell`, `memory`, `skill`, optional `mcp`)
 //! with Two-Stage Tool Retrieval and mandatory `Sentinel` enforcement.
 
+pub mod computer_tool;
+pub mod cursor_overlay;
 pub mod error;
+pub mod fast_command;
 pub mod fs_tool;
+pub mod mcp_tool;
 pub mod memory_tool;
 pub mod registry;
 pub mod shell_tool;
 pub mod skill_tool;
+pub mod templates;
 
+pub use computer_tool::{ComputerTool, DesktopSnapshotMeta, with_input_stop};
+pub use cursor_overlay::{
+    CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,
+};
 pub use error::ToolError;
+pub use fast_command::{
+    FastDesktopAction, map_decision_intent, match_fast_command, needs_speculative_screenshot,
+    needs_window_context,
+};
 pub use fs_tool::FsTool;
+pub use mcp_tool::{
+    CODE_GRAPH_SERVER, McpServerConfig, McpTool, McpToolInfo, close_mcp_sessions,
+    codebase_memory_preset, index_code_graph, probe_mcp_tools,
+};
 pub use memory_tool::{DreamReport, EpisodeRecord, MemoryTool};
 pub use registry::{Tool, ToolFuture, ToolOutput, ToolRegistry};
 pub use shell_tool::ShellTool;
 pub use skill_tool::{SkillCapsule, SkillTool};
+pub use templates::{SKILL_TEMPLATES, skill_template};

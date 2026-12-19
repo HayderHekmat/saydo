@@ -34,15 +34,32 @@ impl Sentinel {
 
     /// Adds a capability grant dynamically (e.g., during Cell initialization).
     pub fn grant(&mut self, grant: CapabilityGrant) {
-        if let CapabilityGrant::SecretAccess {
-            ref handle,
-            ref allowed_tools,
-            ref allowed_targets,
-        } = grant
-        {
-            let _ = (handle, allowed_tools, allowed_targets);
-        }
         self.policy.add_grant(grant);
+    }
+
+    /// Derives an advise-only `Sentinel` (no writes, no exec) sharing the same secret vault.
+    #[must_use]
+    pub fn read_only(&self) -> Self {
+        Self {
+            policy: self.policy.read_only(),
+            vault: self.vault.clone(),
+        }
+    }
+
+    /// True for a `Sentinel` derived with `read_only()` (plan mode, advisors).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.policy.is_read_only()
+    }
+
+    /// Authorizes a call to an operator-configured MCP server.
+    pub fn authorize_mcp(&self, server: &str) -> Result<(), SentinelError> {
+        self.policy.authorize_mcp(server)
+    }
+
+    /// Authorizes read-only use of an operator-configured MCP server.
+    pub fn authorize_mcp_queries(&self, server: &str) -> Result<(), SentinelError> {
+        self.policy.authorize_mcp_queries(server)
     }
 
     /// Registers a secret into the host-side vault.
@@ -65,6 +82,16 @@ impl Sentinel {
     /// Authorizes a filesystem write within policy bounds and returns the canonicalized path.
     pub fn authorize_path_write(&self, path: impl AsRef<Path>) -> Result<PathBuf, SentinelError> {
         self.policy.authorize_write(path)
+    }
+
+    /// Authorizes read-only desktop observation (`screenshot`, `windows`, etc.).
+    pub fn authorize_computer_observe(&self) -> Result<(), SentinelError> {
+        self.policy.authorize_computer_observe()
+    }
+
+    /// Authorizes active desktop mouse/keyboard input (`click`, `type_text`, `hotkey`, etc.).
+    pub fn authorize_computer_control(&self) -> Result<(), SentinelError> {
+        self.policy.authorize_computer_control()
     }
 
     /// Authorizes shell command execution and resolves any authorized `{{SECRET:...}}` surrogates.

@@ -8,11 +8,11 @@ use valence_core::{ElementTier, EventKind, EventLedger, TokenUsage};
 /// Node inside the live Orchestration Topology SVG graph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GraphNode {
-    /// Stable node identifier (`coordinator`, `tier:hydrogen`, `agent:researcher`, `sentinel`, `tool:fs`, etc.).
+    /// Stable node identifier (`actor:coordinator`, `model:claude-haiku-5-5`, `sentinel`, `tool:fs`, etc.).
     pub id: String,
     /// Short display label.
     pub label: String,
-    /// Category (`"orchestrator"`, `"tier"`, `"actor"`, `"sentinel"`, `"tool"`).
+    /// Category (`"orchestrator"`, `"tier"` (a model), `"actor"`, `"sentinel"`, `"tool"`).
     pub category: String,
     /// Total observed invocations or events.
     pub hits: u64,
@@ -60,10 +60,10 @@ pub struct CachePoint {
     pub estimated_saved_usd: f64,
 }
 
-/// Aggregated metrics per Gemini 4 Element Tier.
+/// Aggregated metrics per model that answered.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TierMetrics {
-    /// Tier name (`gemini-4-hydrogen`, etc.).
+    /// Model id as the provider reported it (`claude-haiku-5-5`, `gemini-4-carbon`, ...).
     pub model_id: String,
     /// Number of model calls.
     pub calls: u64,
@@ -120,7 +120,7 @@ pub struct VisualizationSnapshot {
     pub edges: Vec<GraphEdge>,
     /// Per-turn cache-physics points.
     pub cache_series: Vec<CachePoint>,
-    /// Aggregated tier breakdown.
+    /// Per-model breakdown, only models that were called.
     pub tier_summary: Vec<TierMetrics>,
     /// Causal actor swimlanes.
     pub swimlanes: Vec<ActorLane>,
@@ -135,14 +135,9 @@ pub fn build_visualization_snapshot(
     let ledger = EventLedger::open(cell_dir.join(".valence").join("ledger.jsonl"))?;
     let entries = ledger.entries();
 
-    let mut tier_calls: BTreeMap<ElementTier, (u64, u64, u64, u64, f64, f64)> = BTreeMap::new();
-    for t in [
-        ElementTier::Hydrogen,
-        ElementTier::Carbon,
-        ElementTier::Neon,
-    ] {
-        tier_calls.insert(t, (0, 0, 0, 0, 0.0, 0.0));
-    }
+    // Keyed by the model that answered, not the tier: a tier maps to a different model on
+    // every provider (Claude Code runs Haiku where the Gemini API runs gemini-4-hydrogen).
+    let mut model_calls: BTreeMap<String, ModelStats> = BTreeMap::new();
 
     let mut actor_stats: BTreeMap<String, (u64, u64, f64)> = BTreeMap::new();
     for agent in agents {
@@ -188,10 +183,12 @@ pub fn build_visualization_snapshot(
                     .and_then(|v| serde_json::from_value::<TokenUsage>(v.clone()).ok())
                     .unwrap_or_default();
 
-                let rates = tier.default_rates();
+                let model_id = model_of(&entry.payload, tier);
+                let rates = valence_core::rates_for_model(&model_id, tier);
                 let cost = usage.cost_usd(rates);
                 let cached = usage.cached_input_tokens.min(usage.input_tokens);
-                let saved = (cached as f64 / 1_000_000.0) * rates.input_per_million * 0.95;
+                let saved = (cached as f64 / 1_000_000.0)
+                    * (rates.input_per_million - rates.cached_input_per_million);
 
                 total_input = total_input.saturating_add(usage.input_tokens);
                 total_cached = total_cached.saturating_add(cached);
@@ -199,21 +196,17 @@ pub fn build_visualization_snapshot(
                 total_saved_usd += saved;
                 actor_entry.2 += cost;
 
-                if let Some(stats) = tier_calls.get_mut(&tier) {
-                    stats.0 = stats.0.saturating_add(1);
-                    stats.1 = stats.1.saturating_add(usage.input_tokens);
-                    stats.2 = stats.2.saturating_add(cached);
-                    stats.3 = stats
-                        .3
-                        .saturating_add(usage.output_tokens.saturating_add(usage.thinking_tokens));
-                    stats.4 += cost;
-                    stats.5 += saved;
-                }
+                model_calls
+                    .entry(model_id.clone())
+                    .or_default()
+                    .add(&usage, cost, saved);
 
-                let actor_node = format!("actor:{}", entry.actor);
-                let tier_node = tier_node_id(tier);
                 *edge_counts
-                    .entry((actor_node, tier_node, "route".to_owned()))
+                    .entry((
+                        format!("actor:{}", entry.actor),
+                        model_node_id(&model_id),
+                        "route".to_owned(),
+                    ))
                     .or_insert(0) += 1;
 
                 cache_series.push(CachePoint {
@@ -228,8 +221,7 @@ pub fn build_visualization_snapshot(
                     estimated_saved_usd: saved,
                 });
                 summary = format!(
-                    "{} ({:.0}% cached)",
-                    tier.model_id(),
+                    "{model_id} ({:.0}% cached)",
                     usage.cache_hit_ratio() * 100.0
                 );
             }
@@ -344,6 +336,46 @@ pub fn build_visualization_snapshot(
             EventKind::SteeringInjected => {
                 summary = "Append-only SystemSteering injected".to_owned();
             }
+            EventKind::AdvisorConsulted | EventKind::PeerReviewed => {
+                // One-call consults are not `ModelCalled` events; count their cost here.
+                let cost = entry.payload["cost_usd"].as_f64().unwrap_or(0.0);
+                total_cost_usd += cost;
+                actor_entry.2 += cost;
+                // Entries written before the model was recorded have no `model_id`; they keep
+                // counting toward the total but cannot be placed on a model.
+                if let Some(model_id) = entry.payload["model_id"].as_str().filter(|m| !m.is_empty())
+                {
+                    let usage = entry
+                        .payload
+                        .get("usage")
+                        .and_then(|v| serde_json::from_value::<TokenUsage>(v.clone()).ok())
+                        .unwrap_or_default();
+                    model_calls
+                        .entry(model_id.to_owned())
+                        .or_default()
+                        .add(&usage, cost, 0.0);
+                    *edge_counts
+                        .entry((
+                            format!("actor:{}", entry.actor),
+                            model_node_id(model_id),
+                            "route".to_owned(),
+                        ))
+                        .or_insert(0) += 1;
+                }
+                summary = if matches!(entry.kind, EventKind::AdvisorConsulted) {
+                    let trigger = entry.payload["trigger"].as_str().unwrap_or("requested");
+                    format!("Advisor consulted ({trigger})")
+                } else if entry.payload["approved"].as_bool().unwrap_or(false) {
+                    "Peer review: approved".to_owned()
+                } else {
+                    status = "warn".to_owned();
+                    "Peer review: revision requested".to_owned()
+                };
+            }
+            EventKind::ContextCompacted => {
+                let saved = entry.payload["saved_chars"].as_u64().unwrap_or(0);
+                summary = format!("Dropped {saved} chars of old tool output from the prompt");
+            }
         }
 
         lane.push(SwimlaneEvent {
@@ -377,24 +409,27 @@ pub fn build_visualization_snapshot(
     }
 
     let mut tier_summary = Vec::new();
-    for (tier, (calls, input, cached, output, cost, saved)) in tier_calls {
+    for (model_id, s) in model_calls {
         nodes.push(GraphNode {
-            id: tier_node_id(tier),
-            label: tier.model_id().to_owned(),
+            id: model_node_id(&model_id),
+            label: model_id.clone(),
             category: "tier".to_owned(),
-            hits: calls,
+            hits: s.calls,
             errors: 0,
-            cost_usd: cost,
-            detail: format!("{calls} turns, {cached}/{input} cached input tokens"),
+            cost_usd: s.cost_usd,
+            detail: format!(
+                "{} calls, {}/{} cached input tokens",
+                s.calls, s.cached_tokens, s.input_tokens
+            ),
         });
         tier_summary.push(TierMetrics {
-            model_id: tier.model_id().to_owned(),
-            calls,
-            input_tokens: input,
-            cached_tokens: cached,
-            output_tokens: output,
-            cost_usd: cost,
-            saved_usd: saved,
+            model_id,
+            calls: s.calls,
+            input_tokens: s.input_tokens,
+            cached_tokens: s.cached_tokens,
+            output_tokens: s.output_tokens,
+            cost_usd: s.cost_usd,
+            saved_usd: s.saved_usd,
         });
     }
 
@@ -455,10 +490,119 @@ pub fn build_visualization_snapshot(
     })
 }
 
-fn tier_node_id(tier: ElementTier) -> String {
-    match tier {
-        ElementTier::Hydrogen => "tier:hydrogen".to_owned(),
-        ElementTier::Carbon => "tier:carbon".to_owned(),
-        ElementTier::Neon => "tier:neon".to_owned(),
+/// Running totals for one model.
+#[derive(Default)]
+struct ModelStats {
+    calls: u64,
+    input_tokens: u64,
+    cached_tokens: u64,
+    output_tokens: u64,
+    cost_usd: f64,
+    saved_usd: f64,
+}
+
+impl ModelStats {
+    fn add(&mut self, usage: &TokenUsage, cost: f64, saved: f64) {
+        self.calls = self.calls.saturating_add(1);
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.cached_tokens = self
+            .cached_tokens
+            .saturating_add(usage.cached_input_tokens.min(usage.input_tokens));
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(usage.output_tokens.saturating_add(usage.thinking_tokens));
+        self.cost_usd += cost;
+        self.saved_usd += saved;
+    }
+}
+
+/// The model a `ModelCalled` entry names; entries without one fall back to the tier's
+/// Gemini model, which is what answered before other providers existed.
+fn model_of(payload: &serde_json::Value, tier: ElementTier) -> String {
+    payload["model_id"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .unwrap_or(tier.model_id())
+        .to_owned()
+}
+
+fn model_node_id(model_id: &str) -> String {
+    format!("model:{model_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_map_names_the_model_that_answered_not_the_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger_path = dir.path().join(".valence").join("ledger.jsonl");
+        std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+        let mut ledger = EventLedger::open(&ledger_path).unwrap();
+        let usage = TokenUsage {
+            input_tokens: 1_000,
+            cached_input_tokens: 400,
+            output_tokens: 50,
+            ..TokenUsage::default()
+        };
+        for model in ["claude-haiku-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"] {
+            ledger
+                .append(
+                    "coordinator",
+                    None,
+                    EventKind::ModelCalled,
+                    json!({ "tier": "hydrogen", "model_id": model, "provider": "claude-code", "usage": usage }),
+                )
+                .unwrap();
+        }
+        // An entry from before `model_id` was recorded keeps the tier's Gemini name.
+        ledger
+            .append(
+                "coordinator",
+                None,
+                EventKind::ModelCalled,
+                json!({ "tier": "carbon", "usage": usage }),
+            )
+            .unwrap();
+        ledger
+            .append(
+                "advisor",
+                None,
+                EventKind::AdvisorConsulted,
+                json!({ "tier": "neon", "model_id": "claude-opus-5-5", "usage": usage, "cost_usd": 0.01 }),
+            )
+            .unwrap();
+
+        let viz = build_visualization_snapshot(dir.path(), &[], String::new()).unwrap();
+        let rows: Vec<(&str, u64)> = viz
+            .tier_summary
+            .iter()
+            .map(|r| (r.model_id.as_str(), r.calls))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("claude-haiku-5-5", 2),
+                ("claude-opus-5-5", 1),
+                ("claude-sonnet-5-5", 1),
+                ("gemini-4-carbon", 1),
+            ]
+        );
+        assert!(!rows.iter().any(|(m, _)| *m == "gemini-4-hydrogen"));
+        assert!(viz.edges.iter().any(|e| e.from == "actor:coordinator"
+            && e.to == "model:claude-haiku-5-5"
+            && e.count == 2));
+        assert!(
+            viz.edges
+                .iter()
+                .any(|e| e.from == "actor:advisor" && e.to == "model:claude-opus-5-5")
+        );
+        assert!(
+            viz.nodes
+                .iter()
+                .any(|n| n.id == "model:claude-sonnet-5-5" && n.label == "claude-sonnet-5-5")
+        );
     }
 }
