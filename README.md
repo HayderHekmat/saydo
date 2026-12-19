@@ -30,7 +30,7 @@ Valence is a local program with a browser UI. It is not a hosted service, and it
 
 - You need a provider that speaks neither the Gemini, Anthropic nor OpenAI chat API and has no local CLI.
 - You want a desktop or mobile app with an installer. Valence runs in the browser and is built from source.
-- You want ready-made connections to mail, calendars or chat tools. Valence has files, commands and MCP servers that you list in a config file.
+- You want ready-made connections to mail, calendars or chat tools. Valence connects to MCP servers that need no sign-in or take a token, but not yet to those that sign in through the browser (OAuth).
 - Several people need their own accounts. Remote access is one shared token.
 
 The limits are listed in full under [Known limits](#known-limits).
@@ -207,7 +207,9 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 | `uploads/` | Files you attached to messages |
 | `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
 
-To use an MCP server other than the built-in code-graph preset, add it to `valence.json` by hand:
+MCP servers are managed under **Settings, Integrations**. Pick a ready-made app (Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, or GitHub with a personal access token), or add your own server by URL or as a program to start. Each server is tested once it is saved, which lists its tools, and you tick the tools that only read. A token typed there is held in memory like the other secrets and must be entered again after a restart; the server then shows **Token needed**. Sign-in through a browser (OAuth) is not supported yet, so apps such as Linear, Notion or Sentry cannot be added.
+
+The same servers can also be written into `valence.json` by hand:
 
 ```json
 {
@@ -225,7 +227,7 @@ To use an MCP server other than the built-in code-graph preset, add it to `valen
 
 Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission.
 
-- A local server (`command`) is started once and kept running between calls. Keep the program outside the folder the agents work in: a server file inside it is not started.
+- A local server (`command`) is started once and kept running between calls. Keep the program outside the folder the agents work in: a server file inside it is not started. On Windows a bare name such as `npx` is also found as `npx.cmd` on PATH.
 - A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret under Settings, Safety with the tool `http` and the server's host as its target.
 - `read_only_tools` names the tools that plan mode and advisors may call.
 
@@ -264,7 +266,8 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 ## Known limits
 
 - The live Gemini path follows the published Interactions and generateContent request shapes, but the normal test run does not call the real API. Demo mode and the scripted adapter are what it covers. One opt-in test sends the answer-turn request to the real API (see Checks).
-- The HTTP transport for MCP servers is tested against a small server inside the test suite, not against a third-party server. It reads a whole reply before parsing it, so a server that keeps its event stream open runs into the 30-second limit.
+- The HTTP transport for MCP servers is tested against a small server inside the test suite. The ready-made apps in Settings, Integrations were each checked by hand to list their tools; the test suite does not reach them.
+- HTTPS uses the certificates the operating system trusts as well as the built-in ones, so a company proxy that inspects TLS works when its root certificate is installed.
 - Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; do not use the UI and the command line on the same folder at the same time.
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
 - The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `valence.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.

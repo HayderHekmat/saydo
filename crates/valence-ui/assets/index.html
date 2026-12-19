@@ -424,6 +424,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5"/><circle class="nucleus" cx="12" cy="12" r="2.2"/></svg>
           <span>Models</span>
         </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-integrations" aria-selected="false" aria-controls="stab-integrations" data-stab="integrations" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4"/></svg>
+          <span>Integrations</span>
+        </button>
         <button type="button" class="nav-tab" role="tab" id="stabbtn-behaviour" aria-selected="false" aria-controls="stab-behaviour" data-stab="behaviour" tabindex="-1">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
           <span>Behaviour</span>
@@ -491,6 +495,64 @@
               </select>
             </div>
           </details>
+        </section>
+
+        <section class="stab" id="stab-integrations" role="tabpanel" aria-labelledby="stabbtn-integrations">
+          <header class="stab-head">
+            <h3>Integrations</h3>
+            <p>Connect MCP servers so agents can use their tools. Tokens stay in memory and are never written to disk or shown to the model.</p>
+          </header>
+          <div class="mcp-toolbar">
+            <input class="input" id="mcp-search" type="search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" />
+            <button type="button" class="btn btn-secondary" id="mcp-add-btn" aria-expanded="false" aria-controls="mcp-form">Add custom server</button>
+          </div>
+          <form class="provider-form" id="mcp-form" novalidate hidden>
+            <div>
+              <label class="field-label" for="mcp-name">Server name</label>
+              <input class="input" id="mcp-name" name="mcp_name" type="text" autocomplete="off" spellcheck="false" placeholder="docs" required />
+            </div>
+            <fieldset class="chip-set" id="mcp-kind">
+              <legend class="field-label">Connects to</legend>
+              <label class="check-chip"><input type="radio" name="mcp_kind" value="url" checked /> A remote address</label>
+              <label class="check-chip"><input type="radio" name="mcp_kind" value="command" /> A program on this computer</label>
+            </fieldset>
+            <div data-mcp-kind="url">
+              <label class="field-label" for="mcp-url">Server URL</label>
+              <input class="input" id="mcp-url" name="mcp_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/mcp" />
+            </div>
+            <div data-mcp-kind="command" hidden>
+              <label class="field-label" for="mcp-command">Program</label>
+              <input class="input mono-input" id="mcp-command" name="mcp_command" type="text" autocomplete="off" spellcheck="false" placeholder="npx" />
+              <label class="field-label" for="mcp-args">Arguments (one per line)</label>
+              <textarea class="input mono-input" id="mcp-args" name="mcp_args" rows="2" autocomplete="off" spellcheck="false" placeholder="-y&#10;@playwright/mcp@latest"></textarea>
+            </div>
+            <div data-mcp-kind="url">
+              <label class="field-label" for="mcp-auth">Authentication</label>
+              <select class="input" id="mcp-auth" name="mcp_auth">
+                <option value="none">No authentication</option>
+                <option value="bearer">Bearer token</option>
+                <option value="header">API key header</option>
+              </select>
+            </div>
+            <div data-mcp-auth="header" hidden>
+              <label class="field-label" for="mcp-header">Header name</label>
+              <input class="input" id="mcp-header" name="mcp_header" type="text" autocomplete="off" spellcheck="false" value="x-api-key" />
+            </div>
+            <div data-mcp-auth="token" hidden>
+              <label class="field-label" for="mcp-token" id="mcp-token-label">Token</label>
+              <input class="input" id="mcp-token" name="mcp_token" type="password" autocomplete="off" spellcheck="false" />
+              <a class="setting-hint" id="mcp-token-help" target="_blank" rel="noopener noreferrer" hidden>Create a personal access token</a>
+            </div>
+            <p class="field-error" id="mcp-error" role="alert" hidden></p>
+            <div class="inline-actions">
+              <button type="submit" class="btn btn-primary btn-sm" id="mcp-save-btn">Add and test</button>
+              <button type="button" class="btn-ghost btn-sm" id="mcp-cancel-btn">Cancel</button>
+            </div>
+          </form>
+          <div class="provider-list" id="mcp-catalog"></div>
+          <h4 class="group-title">Your servers</h4>
+          <div class="provider-list" id="mcp-server-list"></div>
+          <p class="muted-line" id="mcp-empty">No servers yet. Add an app above or your own server.</p>
         </section>
 
         <section class="stab" id="stab-behaviour" role="tabpanel" aria-labelledby="stabbtn-behaviour">

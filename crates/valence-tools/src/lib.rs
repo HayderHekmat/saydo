@@ -27,8 +27,8 @@ pub use fast_command::{
 };
 pub use fs_tool::FsTool;
 pub use mcp_tool::{
-    CODE_GRAPH_SERVER, McpServerConfig, McpTool, close_mcp_sessions, codebase_memory_preset,
-    index_code_graph,
+    CODE_GRAPH_SERVER, McpServerConfig, McpTool, McpToolInfo, close_mcp_sessions,
+    codebase_memory_preset, index_code_graph, probe_mcp_tools,
 };
 pub use memory_tool::{DreamReport, EpisodeRecord, MemoryTool};
 pub use registry::{Tool, ToolFuture, ToolOutput, ToolRegistry};

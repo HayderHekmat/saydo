@@ -967,6 +967,284 @@ async function disconnectProvider(id) {
   }
 }
 
+// Settings > Integrations: MCP servers of the active folder. A token typed here goes to the
+// memory-only vault; the folder's config holds only its {{SECRET:mcp_<name>}} placeholder.
+// Apps are remote servers checked to answer without an account, plus GitHub with a token.
+const MCP_PRESETS = [
+  { id: "context7", name: "Context7", url: "https://mcp.context7.com/mcp", desc: "Current docs for libraries and frameworks" },
+  { id: "deepwiki", name: "DeepWiki", url: "https://mcp.deepwiki.com/mcp", desc: "Ask about public GitHub repositories" },
+  { id: "microsoft-learn", name: "Microsoft Learn", url: "https://learn.microsoft.com/api/mcp", desc: "Microsoft and Azure documentation" },
+  { id: "aws-knowledge", name: "AWS Knowledge", url: "https://knowledge-mcp.global.api.aws", desc: "AWS documentation and regional availability" },
+  { id: "cloudflare-docs", name: "Cloudflare Docs", url: "https://docs.mcp.cloudflare.com/mcp", desc: "Cloudflare developer documentation" },
+  { id: "exa", name: "Exa", url: "https://mcp.exa.ai/mcp", desc: "Web search and page reading" },
+  { id: "firecrawl", name: "Firecrawl", url: "https://mcp.firecrawl.dev/mcp", desc: "Scrape and search web pages" },
+  { id: "huggingface", name: "Hugging Face", url: "https://huggingface.co/mcp", desc: "Models, datasets and Spaces" },
+  {
+    id: "github",
+    name: "GitHub",
+    url: "https://api.githubcopilot.com/mcp/",
+    desc: "Repositories, issues and pull requests",
+    auth: "bearer",
+    tokenLabel: "Personal access token",
+    help: "https://github.com/settings/personal-access-tokens",
+  },
+];
+const mcpTests = {};
+let mcpToolsOpen = null;
+let mcpEditing = null;
+let mcpRendered = "";
+let mcpCell = null;
+
+// The code graph is switched under Behaviour, so it is not listed here.
+const mcpServers = () => ((state.app && state.app.config.mcp_servers) || []).filter((s) => s.name !== "codegraph");
+
+function mcpTokenMissing(server) {
+  const have = new Set(((state.app && state.app.secrets) || []).map((s) => s.handle));
+  return Object.values(server.headers || {}).some((v) =>
+    [...String(v).matchAll(/\{\{SECRET:([^}]+)\}\}/g)].some((m) => !have.has(m[1]))
+  );
+}
+
+// The header that carries the token typed into this form, if any.
+function mcpAuthHeader(server) {
+  const placeholder = `{{SECRET:mcp_${server.name}}}`;
+  return Object.keys(server.headers || {}).find((k) => String(server.headers[k]).includes(placeholder));
+}
+
+function mcpToolsHtml(server, tools) {
+  const readOnly = new Set(server.read_only_tools || []);
+  const marked = tools.filter((t) => readOnly.has(t.name)).length;
+  const rows = tools
+    .map(
+      (t) => `<label class="check-row"><input type="checkbox" value="${escapeHtml(t.name)}"${readOnly.has(t.name) ? " checked" : ""} />
+        <span><code translate="no">${escapeHtml(t.name)}</code>${t.summary ? ` · ${escapeHtml(t.summary)}` : ""}${t.read_only_hint ? " · <em>the server says it only reads</em>" : ""}</span></label>`
+    )
+    .join("");
+  return `<details class="mcp-tools"${mcpToolsOpen === server.name ? " open" : ""}>
+    <summary>${tools.length} ${tools.length === 1 ? "tool" : "tools"} · ${marked} marked read-only</summary>
+    <form data-mcp-tools="${escapeHtml(server.name)}">
+      <p>Tick the tools that only read. In plan mode and for advisors, agents may call only these.</p>
+      ${rows}
+      <div class="inline-actions"><button type="submit" class="btn btn-secondary btn-sm">Save read-only tools</button></div>
+    </form>
+  </details>`;
+}
+
+function mcpServerRowHtml(server) {
+  const test = mcpTests[server.name];
+  const missing = mcpTokenMissing(server);
+  const [status, statusClass] = missing
+    ? ["Token needed", "is-warn"]
+    : !test
+      ? ["Not checked", ""]
+      : test.ok
+        ? ["Working", "is-ok"]
+        : ["Not working", "is-warn"];
+  const failed = test && !test.ok;
+  const where = server.url || [server.command, ...(server.args || [])].join(" ");
+  const name = escapeHtml(server.name);
+  return `<div class="provider-row${test && test.ok ? " is-connected" : ""}">
+    <span class="mark mark-lg" aria-hidden="true">${escapeHtml(server.name[0].toUpperCase())}</span>
+    <div class="provider-main">
+      <div class="provider-name"><span translate="no">${name}</span><span class="status-pill ${statusClass}">${status}</span></div>
+      <p class="provider-detail${failed ? " is-error" : ""}">${escapeHtml(failed ? test.error : where)}</p>
+    </div>
+    <div class="provider-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-mcp-test="${name}" aria-label="Test ${name}">Test</button>
+      <button type="button" class="btn-ghost btn-sm" data-mcp-edit="${name}" aria-label="${missing ? "Add token for" : "Edit"} ${name}">${missing ? "Add token" : "Edit"}</button>
+      <button type="button" class="btn-ghost btn-sm" data-mcp-remove="${name}" aria-label="Remove ${name}">Remove</button>
+    </div>
+    ${test && test.ok && test.tools.length ? mcpToolsHtml(server, test.tools) : ""}
+  </div>`;
+}
+
+function renderMcpCatalog() {
+  const query = document.getElementById("mcp-search").value.trim().toLowerCase();
+  const added = new Set(mcpServers().map((s) => s.url));
+  const rows = MCP_PRESETS.filter((p) => !query || `${p.name} ${p.desc}`.toLowerCase().includes(query));
+  document.getElementById("mcp-catalog").innerHTML = rows.length
+    ? rows
+        .map(
+          (p) => `<div class="provider-row is-compact${added.has(p.url) ? " is-connected" : ""}">
+    <span class="mark mark-lg" aria-hidden="true">${escapeHtml(p.name[0])}</span>
+    <div class="provider-main">
+      <div class="provider-name"><span translate="no">${escapeHtml(p.name)}</span>${p.auth ? `<span class="status-pill">Token</span>` : ""}</div>
+      <p class="provider-detail">${escapeHtml(p.desc)}</p>
+    </div>
+    <div class="provider-actions">${
+      added.has(p.url)
+        ? `<span class="status-pill is-ok">Added</span>`
+        : `<button type="button" class="btn btn-secondary btn-sm" data-mcp-preset="${p.id}" aria-label="Add ${escapeHtml(p.name)}">Add</button>`
+    }</div>
+  </div>`
+        )
+        .join("")
+    : `<p class="muted-line">No apps match your search.</p>`;
+}
+
+// Runs on every state refresh; the list is rebuilt only when something it shows changed, so
+// ticks being made in a tool list survive.
+function renderMcpSettings(force = false) {
+  // Test results belong to the folder they were made in.
+  const cell = state.app && state.app.active_cell;
+  if (cell !== mcpCell) {
+    mcpCell = cell;
+    Object.keys(mcpTests).forEach((name) => delete mcpTests[name]);
+    mcpToolsOpen = null;
+  }
+  const servers = mcpServers();
+  const handles = ((state.app && state.app.secrets) || []).map((s) => s.handle);
+  const signature = JSON.stringify([servers, handles, mcpTests, mcpToolsOpen]);
+  if (!force && signature === mcpRendered) return;
+  mcpRendered = signature;
+  document.getElementById("mcp-server-list").innerHTML = servers.map(mcpServerRowHtml).join("");
+  document.getElementById("mcp-empty").hidden = servers.length > 0;
+  renderMcpCatalog();
+}
+
+function syncMcpForm() {
+  const form = document.getElementById("mcp-form");
+  const kind = form.querySelector('[name="mcp_kind"]:checked').value;
+  const auth = kind === "url" ? form.mcp_auth.value : "none";
+  form.querySelectorAll("[data-mcp-kind]").forEach((el) => (el.hidden = el.dataset.mcpKind !== kind));
+  form.querySelector('[data-mcp-auth="header"]').hidden = auth !== "header";
+  form.querySelector('[data-mcp-auth="token"]').hidden = auth === "none";
+}
+
+function openMcpForm(server = null, preset = null) {
+  const form = document.getElementById("mcp-form");
+  form.reset();
+  setFieldError("mcp-error", "");
+  mcpEditing = server;
+  const authHeader = server && mcpAuthHeader(server);
+  const bearer = authHeader && authHeader.toLowerCase() === "authorization" && server.headers[authHeader].startsWith("Bearer ");
+  form.mcp_name.value = server ? server.name : preset ? preset.id : "";
+  form.mcp_name.readOnly = Boolean(server);
+  form.querySelector(`[name="mcp_kind"][value="${server && !server.url ? "command" : "url"}"]`).checked = true;
+  form.mcp_url.value = (server && server.url) || (preset && preset.url) || "";
+  form.mcp_command.value = (server && server.command) || "";
+  form.mcp_args.value = ((server && server.args) || []).join("\n");
+  form.mcp_auth.value = preset ? preset.auth || "none" : !authHeader ? "none" : bearer ? "bearer" : "header";
+  if (authHeader && !bearer) form.mcp_header.value = authHeader;
+  form.mcp_token.placeholder = authHeader && !mcpTokenMissing(server) ? "Leave blank to keep the current token" : "Paste the token";
+  document.getElementById("mcp-token-label").textContent = (preset && preset.tokenLabel) || "Token";
+  const help = document.getElementById("mcp-token-help");
+  help.hidden = !(preset && preset.help);
+  if (preset && preset.help) help.href = preset.help;
+  document.getElementById("mcp-save-btn").textContent = server ? "Save and test" : "Add and test";
+  syncMcpForm();
+  form.hidden = false;
+  document.getElementById("mcp-add-btn").setAttribute("aria-expanded", "true");
+  form.scrollIntoView({ block: "nearest" });
+  // The first visible field still empty, usually the token.
+  [...form.querySelectorAll('input:not([type="radio"]):not([readonly])')]
+    .find((el) => !el.closest("[hidden]") && !el.value)
+    ?.focus();
+}
+
+function closeMcpForm() {
+  document.getElementById("mcp-form").hidden = true;
+  mcpEditing = null;
+  const btn = document.getElementById("mcp-add-btn");
+  btn.setAttribute("aria-expanded", "false");
+  btn.focus();
+}
+
+async function testMcpServer(name) {
+  const result = await post(`/api/mcp/servers/${encodeURIComponent(name)}/test`, {});
+  mcpTests[name] = result;
+  mcpToolsOpen = result.ok ? name : null;
+  renderMcpSettings();
+  const count = result.tools.length;
+  showToast(result.ok ? `${name} is running · ${count} ${count === 1 ? "tool" : "tools"}` : `${name} is not working`, !result.ok);
+}
+
+// Builds the request from the form; returns an error message instead when something is missing.
+function mcpRequestFromForm(form) {
+  const editing = mcpEditing;
+  const name = form.mcp_name.value.trim().toLowerCase();
+  const kind = form.querySelector('[name="mcp_kind"]:checked').value;
+  const auth = kind === "url" ? form.mcp_auth.value : "none";
+  const header = auth === "bearer" ? "Authorization" : form.mcp_header.value.trim();
+  const tokenValue = form.mcp_token.value.trim();
+  if (!name) return ["Add a server name.", "mcp-name"];
+  if (kind === "url" && !/^https?:\/\/\S+$/i.test(form.mcp_url.value.trim())) {
+    return ["Add the server URL, starting with https://.", "mcp-url"];
+  }
+  if (kind === "command" && !form.mcp_command.value.trim()) return ["Add the program to start.", "mcp-command"];
+  if (auth === "header" && !header) return ["Add the header name.", "mcp-header"];
+
+  // The old token header goes; it comes back below only when the token is kept as it is.
+  const headers = kind === "url" ? { ...((editing && editing.headers) || {}) } : {};
+  const oldHeader = editing && mcpAuthHeader(editing);
+  const oldValue = oldHeader && headers[oldHeader];
+  if (oldHeader) delete headers[oldHeader];
+  let token = null;
+  if (auth !== "none" && tokenValue) {
+    token = { header, prefix: auth === "bearer" ? "Bearer " : "", value: tokenValue };
+  } else if (auth !== "none") {
+    const keep = oldHeader && oldHeader.toLowerCase() === header.toLowerCase() && !mcpTokenMissing(editing);
+    if (!keep) return ["Paste the token.", "mcp-token"];
+    headers[oldHeader] = oldValue;
+  }
+  const where =
+    kind === "url"
+      ? { url: form.mcp_url.value.trim() }
+      : {
+          command: form.mcp_command.value.trim(),
+          args: form.mcp_args.value.split("\n").map((a) => a.trim()).filter(Boolean),
+        };
+  return {
+    name,
+    replace: Boolean(editing),
+    ...where,
+    headers,
+    read_only_tools: (editing && editing.read_only_tools) || [],
+    token,
+  };
+}
+
+async function saveMcpServer(form) {
+  setFieldError("mcp-error", "");
+  const body = mcpRequestFromForm(form);
+  if (Array.isArray(body)) {
+    setFieldError("mcp-error", body[0], body[1]);
+    return;
+  }
+  try {
+    await withBusyButton(document.getElementById("mcp-save-btn"), "Testing…", async () => {
+      renderAppState(await post("/api/mcp/servers", body));
+      closeMcpForm();
+      await testMcpServer(body.name);
+    });
+  } catch (err) {
+    setFieldError("mcp-error", err.message);
+  }
+}
+
+async function addMcpPreset(btn) {
+  const preset = MCP_PRESETS.find((p) => p.id === btn.dataset.mcpPreset);
+  if (preset.auth) {
+    openMcpForm(null, preset);
+    return;
+  }
+  try {
+    await withBusyButton(btn, "Adding…", async () => {
+      renderAppState(await post("/api/mcp/servers", { name: preset.id, url: preset.url }));
+      await testMcpServer(preset.id);
+    });
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function saveMcpReadOnly(form) {
+  const server = mcpServers().find((s) => s.name === form.dataset.mcpTools);
+  const read_only_tools = [...form.querySelectorAll("input:checked")].map((input) => input.value);
+  renderAppState(await post("/api/mcp/servers", { ...server, replace: true, read_only_tools }));
+  showToast(`Saved · ${read_only_tools.length} read-only`);
+}
+
 // Behaviour and Desktop settings save as they change.
 async function saveConfig(patch, done = "Saved") {
   setFieldError("config-error", "");
@@ -1093,6 +1371,8 @@ function openSettings(tab = "models") {
     loadSkillsTable().catch((e) => showToast(e.message, true));
   } else if (tab === "models") {
     renderProviderSettings(true);
+  } else if (tab === "integrations") {
+    renderMcpSettings(true);
   }
   const dlg = document.getElementById("settings-dialog");
   if (!dlg.open) {
@@ -1184,6 +1464,7 @@ function renderAppState(data) {
   document.getElementById("viz-advisor").textContent = fmtInt.format(data.advisor_consults || 0);
 
   renderSecretsTable(data.secrets || []);
+  renderMcpSettings();
   const allAgents = agents();
   const subCount = allAgents.filter((a) => Boolean(a.parent_id)).length;
   const topCount = allAgents.length - subCount;
@@ -3365,6 +3646,43 @@ function wireEvents() {
     if (!form) return;
     ev.preventDefault();
     connectProvider(form.dataset.providerForm, form);
+  });
+
+  // Settings > Integrations.
+  on("mcp-add-btn", "click", () => (document.getElementById("mcp-form").hidden ? openMcpForm() : closeMcpForm()));
+  on("mcp-cancel-btn", "click", closeMcpForm);
+  on("mcp-search", "input", renderMcpCatalog);
+  on("mcp-form", "change", syncMcpForm);
+  on("mcp-form", "submit", (ev) => {
+    ev.preventDefault();
+    saveMcpServer(ev.currentTarget);
+  });
+  on("mcp-catalog", "click", (ev) => {
+    const btn = ev.target.closest("[data-mcp-preset]");
+    if (btn) addMcpPreset(btn);
+  });
+  on("mcp-server-list", "click", (ev) => {
+    const test = ev.target.closest("[data-mcp-test]");
+    const edit = ev.target.closest("[data-mcp-edit]");
+    const remove = ev.target.closest("[data-mcp-remove]");
+    if (test) {
+      withBusyButton(test, "Testing…", () => testMcpServer(test.dataset.mcpTest)).catch((e) => showToast(e.message, true));
+    } else if (edit) {
+      openMcpForm(mcpServers().find((s) => s.name === edit.dataset.mcpEdit));
+    } else if (remove) {
+      const name = remove.dataset.mcpRemove;
+      openConfirmDialog(`Remove ${name}?`, "Agents can no longer use its tools, and its token is deleted.", "Remove server", async () => {
+        delete mcpTests[name];
+        renderAppState(await api(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" }));
+        showToast(`Removed ${name}`);
+      });
+    }
+  });
+  on("mcp-server-list", "submit", (ev) => {
+    const form = ev.target.closest("[data-mcp-tools]");
+    if (!form) return;
+    ev.preventDefault();
+    saveMcpReadOnly(form).catch((e) => showToast(e.message, true));
   });
 
   document.querySelectorAll('[role="tablist"]').forEach(wireTablistKeyboard);

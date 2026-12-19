@@ -40,10 +40,10 @@ use valence_orchestrator::{
 };
 use valence_tools::{
     CODE_GRAPH_SERVER, ComputerTool, CursorOverlayEvent, CursorOverlayMode, DreamReport,
-    EpisodeRecord, FastDesktopAction, McpServerConfig, MemoryTool, SKILL_TEMPLATES, SkillCapsule,
-    SkillTool, Tool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
+    EpisodeRecord, FastDesktopAction, McpServerConfig, McpToolInfo, MemoryTool, SKILL_TEMPLATES,
+    SkillCapsule, SkillTool, Tool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
     map_decision_intent, match_fast_command, needs_speculative_screenshot, needs_window_context,
-    skill_template, update_cursor_overlay,
+    probe_mcp_tools, skill_template, update_cursor_overlay,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -92,6 +92,9 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/providers/{provider}", delete(delete_provider))
         .route("/api/secrets", post(post_secret))
         .route("/api/secrets/{handle}", delete(delete_secret))
+        .route("/api/mcp/servers", post(post_mcp_server))
+        .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
+        .route("/api/mcp/servers/{name}/test", post(post_mcp_server_test))
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
         .route("/api/agents/{id}/model", post(post_agent_model))
@@ -979,6 +982,221 @@ async fn delete_secret(
         return Err(UiError::NotFound(format!("secret `{handle}` not found")));
     }
     Ok(Json(build_state_response(&state).await?))
+}
+
+/// An MCP server as the Integrations settings save it.
+#[derive(Debug, Deserialize)]
+struct SaveMcpServerReq {
+    /// Changes the server of the same name; without it an existing name is refused. A
+    /// server is never renamed: its token handle and the agents' notes carry the name.
+    #[serde(default)]
+    replace: bool,
+    #[serde(flatten)]
+    server: McpServerConfig,
+    /// A token typed into the form. It is kept in the vault (memory only), never in
+    /// `valence.json`; the header names it as `{{SECRET:mcp_<name>}}`.
+    #[serde(default)]
+    token: Option<McpTokenReq>,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpTokenReq {
+    /// Header that carries the token, `Authorization` by default.
+    #[serde(default)]
+    header: Option<String>,
+    /// Text before the token, `Bearer ` by default.
+    #[serde(default)]
+    prefix: Option<String>,
+    value: String,
+}
+
+/// The vault handle that holds the token of MCP server `name`.
+fn mcp_secret_handle(name: &str) -> String {
+    format!("mcp_{name}")
+}
+
+/// Checks a server the operator entered. The program itself is not checked here: whether it
+/// exists, and that it is not a file inside the folder, is decided when it is started.
+fn validate_mcp_server(server: &mut McpServerConfig) -> Result<(), UiError> {
+    let bad = |reason: &str| Err(UiError::BadRequest(reason.to_owned()));
+    server.name = sanitize_identifier(&server.name)?;
+    if server.name == CODE_GRAPH_SERVER {
+        return bad("`codegraph` is the built-in code graph; switch it under Behaviour");
+    }
+    server.command = server.command.trim().to_owned();
+    server.args.retain(|a| !a.trim().is_empty());
+    let url = server
+        .url
+        .take()
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty());
+    match (&url, server.command.is_empty()) {
+        (Some(_), false) => return bad("give either a program to start or an address, not both"),
+        (None, true) => return bad("give a program to start or the server's address"),
+        _ => {}
+    }
+    let web = url.as_deref().is_some_and(|u| {
+        let lower = u.to_ascii_lowercase();
+        lower.starts_with("https://") || lower.starts_with("http://")
+    });
+    server.url = url;
+    if server.url.is_some() && (!web || server.http_host().is_none()) {
+        return bad("the address must be a full https:// (or http://) address");
+    }
+    if server.command.contains(['\n', '\r', '\0'])
+        || server.args.iter().any(|a| a.contains(['\n', '\r', '\0']))
+    {
+        return bad("the program and its arguments must be single lines");
+    }
+    for (name, value) in &server.headers {
+        let token_char = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+        if name.is_empty() || !name.chars().all(token_char) {
+            return Err(UiError::BadRequest(format!(
+                "`{name}` is not a valid header name"
+            )));
+        }
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(UiError::BadRequest(format!(
+                "header `{name}` must be one line"
+            )));
+        }
+    }
+    server.read_only_tools.retain(|t| !t.trim().is_empty());
+    Ok(())
+}
+
+/// Adds or changes an MCP server in the active folder's `valence.json`. Only the operator
+/// reaches this API (same-origin and, for remote access, the login token), the same as the
+/// allowed commands that can already be edited here.
+async fn post_mcp_server(
+    State(state): State<AppState>,
+    Json(req): Json<SaveMcpServerReq>,
+) -> Result<Json<StateResponse>, UiError> {
+    let SaveMcpServerReq {
+        replace,
+        mut server,
+        token,
+    } = req;
+    validate_mcp_server(&mut server)?;
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    if !replace && config.mcp_servers.iter().any(|s| s.name == server.name) {
+        return Err(UiError::BadRequest(format!(
+            "a server named `{}` exists already",
+            server.name
+        )));
+    }
+    let handle = mcp_secret_handle(&server.name);
+    let new_token = token.as_ref().is_some_and(|t| !t.value.trim().is_empty());
+    if let Some(token) = token.filter(|_| new_token) {
+        let Some(host) = server.http_host() else {
+            return Err(UiError::BadRequest(
+                "a token is sent as a header, so the server needs an address".to_owned(),
+            ));
+        };
+        let header = token
+            .header
+            .map(|h| h.trim().to_owned())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "Authorization".to_owned());
+        let prefix = token.prefix.unwrap_or_else(|| "Bearer ".to_owned());
+        state
+            .upsert_secret(
+                handle.clone(),
+                token.value.trim().to_owned(),
+                vec!["http".to_owned()],
+                vec![host],
+            )
+            .await?;
+        server
+            .headers
+            .insert(header, format!("{prefix}{{{{SECRET:{handle}}}}}"));
+        validate_mcp_server(&mut server)?;
+    }
+    // A token no header uses any more (the sign-in was switched off) leaves the vault. A kept
+    // token may go only to the host it was entered for.
+    let placeholder = format!("{{{{SECRET:{handle}}}}}");
+    if !server.headers.values().any(|v| v.contains(&placeholder)) {
+        state.delete_secret(&handle).await;
+    } else if !new_token {
+        let old_host = config
+            .mcp_servers
+            .iter()
+            .find(|s| s.name == server.name)
+            .and_then(McpServerConfig::http_host);
+        if old_host != server.http_host() {
+            return Err(UiError::BadRequest(
+                "the address points to another host now; enter the token again".to_owned(),
+            ));
+        }
+    }
+    match config
+        .mcp_servers
+        .iter_mut()
+        .find(|s| s.name == server.name)
+    {
+        Some(slot) => *slot = server,
+        None => config.mcp_servers.push(server),
+    }
+    save_cell_config(&cell, &config)?;
+    close_mcp_sessions();
+    Ok(Json(build_state_response(&state).await?))
+}
+
+async fn delete_mcp_server(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<StateResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let before = config.mcp_servers.len();
+    config.mcp_servers.retain(|s| s.name != name);
+    if config.mcp_servers.len() == before {
+        return Err(UiError::NotFound(format!("mcp server `{name}` not found")));
+    }
+    if name == CODE_GRAPH_SERVER {
+        config.code_graph_project = None;
+    }
+    save_cell_config(&cell, &config)?;
+    close_mcp_sessions();
+    state.delete_secret(&mcp_secret_handle(&name)).await;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+#[derive(Debug, Serialize)]
+struct McpTestResponse {
+    ok: bool,
+    tools: Vec<McpToolInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Connects to a saved server and lists its tools, under the same rules an agent has.
+async fn post_mcp_server_test(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<McpTestResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let config = load_cell_config(&cell)?;
+    let server = config
+        .mcp_servers
+        .iter()
+        .find(|s| s.name == name)
+        .cloned()
+        .ok_or_else(|| UiError::NotFound(format!("mcp server `{name}` not found")))?;
+    let sentinel = state.build_sentinel(&cell, &config, false).await?;
+    Ok(Json(match probe_mcp_tools(&server, &sentinel).await {
+        Ok(tools) => McpTestResponse {
+            ok: true,
+            tools,
+            error: None,
+        },
+        Err(error) => McpTestResponse {
+            ok: false,
+            tools: Vec::new(),
+            error: Some(error),
+        },
+    }))
 }
 
 async fn get_agents(State(state): State<AppState>) -> Result<Json<Vec<AgentProfile>>, UiError> {
@@ -2938,6 +3156,60 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         (format!("http://{addr}"), dir)
+    }
+
+    #[tokio::test]
+    async fn mcp_server_api_keeps_tokens_in_the_vault_and_refuses_duplicates() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let save = |body: serde_json::Value| {
+            client
+                .post(format!("{base}/api/mcp/servers"))
+                .json(&body)
+                .send()
+        };
+        let server = json!({"name": "Docs", "url": "http://127.0.0.1:9/mcp"});
+        let mut with_token = server.clone();
+        with_token["token"] = json!({"header": "x-api-key", "prefix": "", "value": "tok-123"});
+        let state: serde_json::Value = save(with_token).await.unwrap().json().await.unwrap();
+        let text = state.to_string();
+        assert!(!text.contains("tok-123"), "token leaked: {text}");
+        assert_eq!(
+            state["config"]["mcp_servers"][0]["headers"]["x-api-key"],
+            "{{SECRET:mcp_docs}}"
+        );
+        assert!(
+            state["secrets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["handle"] == "mcp_docs")
+        );
+
+        assert_eq!(save(server.clone()).await.unwrap().status(), 400);
+        let mut edit = server.clone();
+        edit["replace"] = json!(true);
+        let state: serde_json::Value = save(edit).await.unwrap().json().await.unwrap();
+        assert!(
+            !state["secrets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["handle"] == "mcp_docs")
+        );
+
+        let test: serde_json::Value = client
+            .post(format!("{base}/api/mcp/servers/docs/test"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(test["ok"], false);
+        let delete = || client.delete(format!("{base}/api/mcp/servers/docs")).send();
+        assert_eq!(delete().await.unwrap().status(), 200);
+        assert_eq!(delete().await.unwrap().status(), 404);
     }
 
     #[tokio::test]

@@ -151,6 +151,29 @@ fn file_inside_workspace<'a>(config: &'a McpServerConfig, root: &Path) -> Option
         })
 }
 
+/// The program to start for `command`. On Windows a bare name such as `npx` is looked up on
+/// PATH as `.exe`, `.cmd` or `.bat`, because `Command` finds only `.exe` files. Relative PATH
+/// entries and entries inside `cwd` are skipped, so this never picks a file the agent can write.
+fn program_path(command: &str, cwd: &Path) -> PathBuf {
+    let bare = Path::new(command);
+    if !cfg!(windows) || bare.extension().is_some() || bare.components().count() != 1 {
+        return bare.to_path_buf();
+    }
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|dir| {
+                    dir.is_absolute() && dir.canonicalize().is_ok_and(|d| !d.starts_with(&cwd))
+                })
+                .flat_map(|dir| {
+                    ["exe", "cmd", "bat"].map(|ext| dir.join(command).with_extension(ext))
+                })
+                .find(|path| path.is_file())
+        })
+        .unwrap_or_else(|| bare.to_path_buf())
+}
+
 /// Default Windows install location of `codebase-memory-mcp` (`None` on other platforms).
 fn local_install_path() -> Option<PathBuf> {
     if !cfg!(windows) {
@@ -246,28 +269,11 @@ impl Tool for McpTool {
                     ))
                 })?;
 
-            let target = if let Some(url) = &config.url {
-                let Some(host) = config.http_host() else {
-                    return Ok(ToolOutput::err(format!(
-                        "mcp server `{server}`: its `url` is not a valid address"
-                    )));
-                };
-                // The host needs an `HttpDomain` grant; header values may name vault secrets.
-                sentinel.authorize_http_with_payload(&host, "")?;
-                let mut headers = Vec::with_capacity(config.headers.len());
-                for (name, value) in &config.headers {
-                    let value = sentinel.authorize_http_with_payload(&host, value)?;
-                    headers.push((name.clone(), value));
+            let target = match target_for(config, sentinel)? {
+                Ok(target) => target,
+                Err(reason) => {
+                    return Ok(ToolOutput::err(format!("mcp server `{server}`{reason}")));
                 }
-                Target::Http { url, headers }
-            } else {
-                let cwd = sentinel.workspace_root();
-                if let Some(part) = file_inside_workspace(config, cwd) {
-                    return Ok(ToolOutput::err(format!(
-                        "mcp server `{server}` was not started: `{part}` is a file inside the agent's folder. Keep server programs outside it."
-                    )));
-                }
-                Target::Stdio { config, cwd }
             };
 
             let limit = Duration::from_secs(EXCHANGE_TIMEOUT_SECS);
@@ -308,6 +314,81 @@ impl Tool for McpTool {
             })
         })
     }
+}
+
+/// How `config` is reached under `sentinel`, with its host and header secrets approved. The
+/// inner `Err` is a reason to report after the server's name (it starts with `:` or a space);
+/// the outer one is a refused permission.
+fn target_for<'a>(
+    config: &'a McpServerConfig,
+    sentinel: &'a Sentinel,
+) -> Result<Result<Target<'a>, String>, ToolError> {
+    if let Some(url) = &config.url {
+        let Some(host) = config.http_host() else {
+            return Ok(Err(": its `url` is not a valid address".to_owned()));
+        };
+        // The host needs an `HttpDomain` grant; header values may name vault secrets.
+        sentinel.authorize_http_with_payload(&host, "")?;
+        let mut headers = Vec::with_capacity(config.headers.len());
+        for (name, value) in &config.headers {
+            let value = sentinel.authorize_http_with_payload(&host, value)?;
+            headers.push((name.clone(), value));
+        }
+        return Ok(Ok(Target::Http { url, headers }));
+    }
+    let cwd = sentinel.workspace_root();
+    if let Some(part) = file_inside_workspace(config, cwd) {
+        return Ok(Err(format!(
+            " was not started: `{part}` is a file inside the agent's folder. Keep server programs outside it."
+        )));
+    }
+    Ok(Ok(Target::Stdio { config, cwd }))
+}
+
+/// One tool of an MCP server, as the operator's settings list it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpToolInfo {
+    pub name: String,
+    /// First sentence of the description, capped.
+    pub summary: String,
+    /// The server marks the tool as only reading (`annotations.readOnlyHint`).
+    pub read_only_hint: bool,
+}
+
+/// Connects to `config` and lists its tools: the operator's connection test. The same rules as
+/// for an agent apply (grant, host, vault secrets, no program inside the folder), so a server
+/// that passes here also works for the agents.
+pub async fn probe_mcp_tools(
+    config: &McpServerConfig,
+    sentinel: &Sentinel,
+) -> Result<Vec<McpToolInfo>, String> {
+    sentinel
+        .authorize_mcp(&config.name)
+        .map_err(|e| e.to_string())?;
+    let target = match target_for(config, sentinel).map_err(|e| e.to_string())? {
+        Ok(target) => target,
+        Err(reason) => return Err(reason.trim_start_matches([':', ' ']).to_owned()),
+    };
+    let result = list_tools(&target, Duration::from_secs(EXCHANGE_TIMEOUT_SECS)).await?;
+    Ok(tool_infos(&result))
+}
+
+fn tool_infos(result: &Value) -> Vec<McpToolInfo> {
+    let tools = result.get("tools").and_then(Value::as_array);
+    tools
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| {
+            Some(McpToolInfo {
+                name: tool.get("name")?.as_str()?.to_owned(),
+                summary: tool_summary(tool),
+                read_only_hint: tool
+                    .pointer("/annotations/readOnlyHint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect()
 }
 
 /// Indexes `cell_dir` in the code graph server `config` and returns the project name the
@@ -457,7 +538,7 @@ struct StdioSession {
 impl StdioSession {
     /// Starts the server and performs the MCP handshake.
     async fn start(config: &McpServerConfig, cwd: &Path) -> Result<Self, Failure> {
-        let mut cmd = Command::new(&config.command);
+        let mut cmd = Command::new(program_path(&config.command, cwd));
         cmd.args(&config.args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -566,7 +647,10 @@ impl HttpSession {
             .and_then(Value::as_str)
             .map(str::to_owned);
         session
-            .post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+            .post(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                None,
+            )
             .await?;
         Ok(session)
     }
@@ -575,26 +659,22 @@ impl HttpSession {
         self.last_id += 1;
         let id = self.last_id;
         let body = self
-            .post(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .post(
+                &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+                Some(id),
+            )
             .await?;
-        // The reply is one JSON message, or an event stream with messages in `data:` lines.
-        body.lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .chain(std::iter::once(body.as_str()))
-            .filter_map(|text| serde_json::from_str::<Value>(text.trim()).ok())
-            .find_map(|message| response_for(&message, id))
-            .unwrap_or_else(|| {
-                Err(Failure::Broken(
-                    "the server's reply holds no response".to_owned(),
-                ))
-            })
+        response_in(&body, id).unwrap_or_else(|| {
+            Err(Failure::Broken(
+                "the server's reply holds no response".to_owned(),
+            ))
+        })
     }
 
-    /// Posts one JSON-RPC message and returns the reply body.
-    // ponytail: the whole reply is read before it is parsed, so a server that keeps its event
-    // stream open runs into the request time limit. Read the stream event by event if a
-    // server needs that.
-    async fn post(&mut self, message: &Value) -> Result<String, Failure> {
+    /// Posts one JSON-RPC message and returns the reply body. With `wait_for`, reading stops as
+    /// soon as the response with that id is in: a server may keep its event stream open after
+    /// it answered.
+    async fn post(&mut self, message: &Value, wait_for: Option<u64>) -> Result<String, Failure> {
         let mut request = self
             .client
             .post(&self.url)
@@ -637,9 +717,31 @@ impl HttpSession {
                     "the reply is larger than {MAX_HTTP_REPLY_BYTES} bytes"
                 )));
             }
+            // An event stream ends each event with an empty line; once the answer's event is
+            // complete the rest of the stream is not needed.
+            if let Some(id) = wait_for
+                && chunk.contains(&b'\n')
+                && response_in(&String::from_utf8_lossy(&body), id).is_some()
+            {
+                break;
+            }
         }
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
+}
+
+/// The response to request `id` in a reply body: one JSON message, or an event stream with
+/// messages in complete `data:` lines. `None` while it is not (yet) there.
+fn response_in(body: &str, id: u64) -> Option<Result<Value, Failure>> {
+    // A `data:` line counts once its newline has arrived; the whole body counts once it parses
+    // as one message.
+    let complete = body.rfind('\n').map_or("", |end| &body[..end]);
+    complete
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .chain(std::iter::once(body))
+        .filter_map(|text| serde_json::from_str::<Value>(text.trim()).ok())
+        .find_map(|message| response_for(&message, id))
 }
 
 /// Sends one request on the server's live session, starting it when there is none. A session
@@ -755,20 +857,29 @@ fn format_tools(result: &Value) -> String {
             .unwrap_or_default();
         // Sorted so the output does not depend on serde_json's map ordering feature.
         arg_names.sort();
-        let description = tool.get("description").and_then(Value::as_str);
-        let first_line = description
-            .unwrap_or("")
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("");
-        let sentence = first_line
-            .split_once(". ")
-            .map_or(first_line, |(head, _)| head);
-        let summary: String = sentence.chars().take(MAX_SUMMARY_CHARS).collect();
-        lines.push(format!("{name}({}): {summary}", arg_names.join(", ")));
+        lines.push(format!(
+            "{name}({}): {}",
+            arg_names.join(", "),
+            tool_summary(tool)
+        ));
     }
     lines.join("\n")
+}
+
+/// The first sentence of a tool's description, capped at `MAX_SUMMARY_CHARS`.
+fn tool_summary(tool: &Value) -> String {
+    let first_line = tool
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("");
+    let sentence = first_line
+        .split_once(". ")
+        .map_or(first_line, |(head, _)| head);
+    sentence.chars().take(MAX_SUMMARY_CHARS).collect()
 }
 
 /// Extracts the concatenated `content[].text` of a `tools/call` result and whether it succeeded
@@ -802,6 +913,26 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
     use valence_sentinel::CapabilityGrant;
+
+    #[test]
+    fn program_path_finds_windows_scripts_on_path_only() {
+        let cwd = tempdir().expect("tempdir");
+        assert_eq!(
+            program_path("bin/server", cwd.path()),
+            PathBuf::from("bin/server")
+        );
+        assert_eq!(
+            program_path("server.exe", cwd.path()),
+            PathBuf::from("server.exe")
+        );
+        if cfg!(windows) {
+            let found = program_path("cmd", cwd.path());
+            assert!(
+                found.is_absolute() && found.ends_with("cmd.exe"),
+                "{found:?}"
+            );
+        }
+    }
 
     #[test]
     fn formats_tool_list_compactly_and_extracts_call_text() {
@@ -1002,16 +1133,27 @@ mod tests {
             let answer = |result: Value| {
                 json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string()
             };
+            if message["method"] == "tools/list" {
+                // An event stream the server keeps open after its answer, as remote servers
+                // may: the client must stop reading once the answer is in.
+                let event = answer(json!({"tools": [
+                    {"name": "echo", "description": "Echoes. More text.", "annotations": {"readOnlyHint": true}}
+                ]}));
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\nevent: message\ndata: {event}\n\n"
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(120)).await;
+                    drop(socket);
+                });
+                continue;
+            }
             let (status, extra, content) = match message["method"].as_str() {
                 Some("initialize") => (
                     "200 OK",
                     "content-type: application/json\r\nmcp-session-id: s-1\r\n",
                     answer(json!({"protocolVersion": "2025-03-26"})),
-                ),
-                Some("tools/list") => (
-                    "200 OK",
-                    "content-type: application/json\r\n",
-                    answer(json!({"tools": [{"name": "echo"}]})),
                 ),
                 Some("tools/call") => (
                     "200 OK",
@@ -1073,15 +1215,28 @@ mod tests {
         let called = tool.execute(call, &sentinel).await.unwrap();
         assert!(called.ok, "{}", called.content);
         assert_eq!(called.content, "over http");
+        // The tool list comes on a stream the server leaves open: read up to the answer only.
+        let started = std::time::Instant::now();
         let listed = tool
             .execute(json!({"action": "tools", "server": "remote"}), &sentinel)
             .await
             .unwrap();
         assert!(listed.content.contains("echo("), "{}", listed.content);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // The settings' connection test sees the same list, with the read-only hint.
+        let probed = probe_mcp_tools(&tool.servers[0], &sentinel).await.unwrap();
+        assert_eq!(
+            probed,
+            vec![McpToolInfo {
+                name: "echo".to_owned(),
+                summary: "Echoes".to_owned(),
+                read_only_hint: true
+            }]
+        );
 
-        // One handshake served both calls: initialize, initialized, tools/call, tools/list.
+        // One handshake served all calls: initialize, initialized, tools/call, tools/list twice.
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         assert!(
             seen.iter()
                 .all(|head| head.contains("authorization: bearer s3cret-value"))

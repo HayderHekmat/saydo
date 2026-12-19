@@ -3571,6 +3571,65 @@ select.input option {
   margin: 0;
 }
 
+/* Integrations: the form and tool lists reuse the provider rows. */
+.chip-set {
+  border: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip-set legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.mcp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mcp-toolbar .input {
+  flex: 1 1 200px;
+}
+
+#stab-integrations > .muted-line {
+  margin: -8px 0 0;
+}
+
+.mcp-tools {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: var(--text-sm);
+}
+
+.mcp-tools summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.mcp-tools form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mcp-tools p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.mcp-tools .check-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 720px) {
   .settings-dialog {
     height: 92vh;
