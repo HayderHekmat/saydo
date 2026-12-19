@@ -220,6 +220,8 @@ struct OneShot {
     text: String,
     usage: TokenUsage,
     cost_usd: f64,
+    /// Model that answered, as reported by the adapter.
+    model_id: String,
 }
 
 /// One short line describing a live progress update during a running task.
@@ -941,6 +943,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             text: response.text,
             usage: response.usage,
             cost_usd,
+            model_id: response.model_id,
         })
     }
 
@@ -992,6 +995,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 "question": question,
                 "advice": shot.text,
                 "brief_chars": brief_chars,
+                "model_id": shot.model_id,
                 "usage": shot.usage,
                 "cost_usd": shot.cost_usd,
             }),
@@ -1042,6 +1046,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             json!({
                 "approved": approved,
                 "notes": shot.text,
+                "model_id": shot.model_id,
                 "usage": shot.usage,
                 "cost_usd": shot.cost_usd,
             }),
