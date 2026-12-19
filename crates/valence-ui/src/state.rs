@@ -114,6 +114,9 @@ pub struct CellConfig {
     /// keys live in memory only.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub base_urls: HashMap<Provider, String>,
+    /// Saved tasks the UI server sends to a chat when their Schedule falls due.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::routines::Routine>,
 }
 
 impl Default for CellConfig {
@@ -130,6 +133,7 @@ impl Default for CellConfig {
             code_graph_project: None,
             main_model: ModelChoice::default(),
             base_urls: HashMap::new(),
+            routines: Vec::new(),
         }
     }
 }
@@ -899,8 +903,23 @@ impl AppState {
         budget_usd: Option<f64>,
         read_only: bool,
     ) -> Result<Orchestrator<A>, UiError> {
+        self.build_orchestrator_with(cell_dir, actor_name, adapter, budget_usd, read_only, false)
+            .await
+    }
+
+    /// As [`Self::build_orchestrator`]; an `unattended` run (a Routine) gets desktop live
+    /// control lowered to observing, because nobody is there to see it.
+    pub async fn build_orchestrator_with<A: ModelAdapter + 'static>(
+        &self,
+        cell_dir: &Path,
+        actor_name: impl Into<String>,
+        adapter: Arc<A>,
+        budget_usd: Option<f64>,
+        read_only: bool,
+        unattended: bool,
+    ) -> Result<Orchestrator<A>, UiError> {
         ensure_cell_initialized(cell_dir)?;
-        let cell_cfg = load_cell_config(cell_dir)?;
+        let cell_cfg = unattended_config(load_cell_config(cell_dir)?, unattended);
         let effective_budget = budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01);
         let sentinel = self.build_sentinel(cell_dir, &cell_cfg, read_only).await?;
 
@@ -1080,6 +1099,16 @@ pub fn default_agents() -> Vec<AgentProfile> {
             choice: ModelChoice::default(),
         },
     ]
+}
+
+/// The settings an `unattended` run (a Routine) works with: desktop live control lowered to
+/// observing, because nobody is there to see it.
+#[must_use]
+pub fn unattended_config(mut cfg: CellConfig, unattended: bool) -> CellConfig {
+    if unattended && cfg.computer_use == ComputerUseMode::Control {
+        cfg.computer_use = ComputerUseMode::Observe;
+    }
+    cfg
 }
 
 /// Loads `CellConfig` from `<cell>/valence.json`.

@@ -1,5 +1,6 @@
 use crate::error::UiError;
 use crate::live::{LiveUpdate, RunningTurn};
+use crate::routines::{self, Routine, RoutineRun, RunStatus};
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
     ExecutionBackend, PLAN_DECLINED, RunHistoryEntry, SecretPublicInfo, TeamProfile,
@@ -34,9 +35,8 @@ use valence_gemini::{
     prewarm_agy_worker, resolve_binary,
 };
 use valence_orchestrator::{
-    AdvisorMode, AntigravitySidecarBlueprint, CronExpr, ForkReport, HeartbeatReport,
-    HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
-    TaskStatus, build_antigravity_sidecar,
+    AdvisorMode, CronExpr, ForkReport, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
+    TaskStatus,
 };
 use valence_tools::{
     CODE_GRAPH_SERVER, ComputerTool, CursorOverlayEvent, CursorOverlayMode, DreamReport,
@@ -122,8 +122,10 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         )
         .route("/api/ledger", get(get_ledger))
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
-        .route("/api/heartbeat/sidecar", post(post_sidecar))
-        .route("/api/heartbeat/tick", post(post_heartbeat_tick))
+        .route("/api/routines", get(get_routines).post(post_routine))
+        .route("/api/routines/preview", post(post_routine_preview))
+        .route("/api/routines/{id}", delete(delete_routine))
+        .route("/api/routines/{id}/run", post(post_routine_run))
         .route("/api/codegraph/index", post(post_code_graph_index))
         .route("/api/screenshots/{name}", get(get_screenshot))
         .route("/api/computer/kill", post(post_computer_kill))
@@ -164,6 +166,7 @@ pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), U
         access
     };
     let state = AppState::initialize(&initial_cell)?;
+    start_heartbeat(state.clone());
     let router = build_router_with(state, access);
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).await?;
@@ -1535,6 +1538,12 @@ struct ChatSendReq {
     /// Optional BCP-47 voice language tag (e.g. `"ar-SA"`, `"de-DE"`). Empty or `"auto"` omits any hint.
     #[serde(default)]
     voice_lang: Option<String>,
+    /// Set by a Routine only, never by a page: nobody watches, so no live desktop control.
+    #[serde(skip)]
+    unattended: bool,
+    /// Who the message is from, when not the person at the keyboard.
+    #[serde(skip)]
+    sender: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1672,10 +1681,12 @@ fn sse_event(update: &LiveUpdate) -> Result<SseEvent, Infallible> {
     Ok(SseEvent::default().data(serde_json::to_string(update).unwrap_or_default()))
 }
 
-async fn live_desktop_context(cell: &Path) -> Option<String> {
+/// The desktop as the agent sees it now; an unattended run (a Routine) only ever observes.
+async fn live_desktop_context(cell: &Path, unattended: bool) -> Option<String> {
     let cfg = load_cell_config(cell).ok()?;
     let mode_tag = match cfg.computer_use {
         ComputerUseMode::Off => return None,
+        ComputerUseMode::Control if unattended => "observe",
         ComputerUseMode::Observe => "observe",
         ComputerUseMode::DryRun => "dry_run",
         ComputerUseMode::Control => "control",
@@ -1740,15 +1751,24 @@ async fn chat_send(
     channel_id: String,
     req: ChatSendReq,
 ) -> Result<Json<ChatSendResp>, UiError> {
+    // The Cell is resolved once: a switch in the UI while this message waits must not move
+    // the run to another folder.
+    let cell = state.active_cell().await;
+    chat_send_in(state, cell, channel_id, req).await
+}
+
+async fn chat_send_in(
+    state: AppState,
+    cell: PathBuf,
+    channel_id: String,
+    req: ChatSendReq,
+) -> Result<Json<ChatSendResp>, UiError> {
     let channel = sanitize_identifier(&channel_id)?;
     let text = req.message.trim().to_owned();
     if text.is_empty() {
         return Err(UiError::BadRequest("message cannot be empty".to_owned()));
     }
-
-    // The Cell is resolved once: a switch in the UI while this message waits must not move
-    // the run to another folder.
-    let cell = state.active_cell().await;
+    let stops = state.live().stop_count();
     let _run = state.run_shared(&cell).await;
     // Resolve the channel before anything is written or locked, so a bad channel leaves no
     // file and no lock behind.
@@ -1758,6 +1778,12 @@ async fn chat_send(
         return Err(UiError::NotFound(format!("chat `{channel}` not found")));
     }
     let _chat = state.chat_guard(&cell, &channel).await;
+    // The emergency stop only reaches running turns; one waiting here must not start after it.
+    if state.live().stop_count() != stops {
+        return Err(UiError::BadRequest(
+            "not sent: the emergency stop was pressed while it waited".to_owned(),
+        ));
+    }
     // Read again now that the turn before this one is over: it may have added an agent this
     // message mentions, or turned one into an advisor.
     let agents = load_agents(&cell)?;
@@ -1768,7 +1794,8 @@ async fn chat_send(
     }
     let turn = state.live().begin(&cell, &channel);
     let history = load_chat_messages(&cell, &channel)?;
-    turn.store(&ChatMessage::new(&channel, "user", "You", &text))?;
+    let sender = req.sender.as_deref().unwrap_or("You");
+    turn.store(&ChatMessage::new(&channel, "user", sender, &text))?;
 
     let sent = if let Some(team) = active_team {
         let roster = team_members(team, &agents);
@@ -2222,6 +2249,7 @@ async fn prompt_extras(
         ([agent], Some(cfg))
             if req.mode != "plan"
                 && !req.review
+                && !req.unattended
                 && agent.kind != AgentKind::Advisor
                 && backend != ExecutionBackend::Simulate
                 && cfg.fast_decision
@@ -2245,7 +2273,9 @@ async fn prompt_extras(
                 FastRouteOutcome::Fallthrough(extra) => extra,
             }
         }
-        None => live_desktop_context(cell).await.unwrap_or_default(),
+        None => live_desktop_context(cell, req.unattended)
+            .await
+            .unwrap_or_default(),
     };
     if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
         extras.push_str(&lang_hint);
@@ -2293,7 +2323,14 @@ async fn send_to_agent(
     let read_only = plan || agent.kind == AgentKind::Advisor;
     let budget = req.budget_usd.or(Some(agent.budget_usd));
     let mut orch = state
-        .build_orchestrator(cell, agent.id.clone(), adapter, budget, read_only)
+        .build_orchestrator_with(
+            cell,
+            agent.id.clone(),
+            adapter,
+            budget,
+            read_only,
+            req.unattended,
+        )
         .await?
         .with_stop(stop.clone())
         .with_progress(turn_ctx.progress_sink());
@@ -2444,7 +2481,14 @@ async fn send_to_team(
         .resolve_adapter(cell, backend, simulated, req.api_mode)
         .await?;
     let mut orch = state
-        .build_orchestrator(cell, "coordinator", adapter, req.budget_usd, false)
+        .build_orchestrator_with(
+            cell,
+            "coordinator",
+            adapter,
+            req.budget_usd,
+            false,
+            req.unattended,
+        )
         .await?
         .with_stop(stop.clone())
         .with_progress(turn.progress_sink());
@@ -2970,29 +3014,284 @@ async fn export_ledger_sharegpt(
     Ok((headers, body))
 }
 
-#[derive(Debug, Deserialize)]
-struct SidecarReq {
-    display_name: String,
-    timezone: String,
-    cron: String,
-    prompt: String,
+/// A Routine as the settings show it: its next three times and its last runs, newest first.
+#[derive(Debug, Serialize)]
+struct RoutineView {
+    #[serde(flatten)]
+    routine: Routine,
+    next: Vec<chrono::NaiveDateTime>,
+    runs: Vec<RoutineRun>,
 }
 
-async fn post_sidecar(
-    Json(req): Json<SidecarReq>,
-) -> Result<Json<AntigravitySidecarBlueprint>, UiError> {
-    let parsed = CronExpr::parse(req.cron.trim())?;
-    let bp = build_antigravity_sidecar(
-        req.display_name.trim(),
-        req.timezone.trim(),
-        parsed.as_str(),
-        req.prompt.trim(),
-        vec![
-            "command(valence ledger verify)".to_owned(),
-            "command(valence dream)".to_owned(),
-        ],
+#[derive(Debug, Serialize)]
+struct RoutinesResponse {
+    /// The zone every time is in: this computer's.
+    zone: String,
+    routines: Vec<RoutineView>,
+}
+
+async fn routines_response(cell: &Path) -> Result<Json<RoutinesResponse>, UiError> {
+    let config = load_cell_config(cell)?;
+    let mut runs = routines::runs_of(cell).await;
+    let now = routines::local_minute();
+    let routines = config
+        .routines
+        .into_iter()
+        .map(|routine| RoutineView {
+            next: CronExpr::parse(&routine.cron)
+                .map(|cron| routines::next_times(&cron, now, 3))
+                .unwrap_or_default(),
+            runs: runs.remove(&routine.id).unwrap_or_default(),
+            routine,
+        })
+        .collect();
+    Ok(Json(RoutinesResponse {
+        zone: routines::zone_label(),
+        routines,
+    }))
+}
+
+async fn get_routines(State(state): State<AppState>) -> Result<Json<RoutinesResponse>, UiError> {
+    routines_response(&state.active_cell().await).await
+}
+
+/// A Routine from the settings; an empty `id` adds a new one.
+#[derive(Debug, Deserialize)]
+struct SaveRoutineReq {
+    #[serde(default)]
+    id: String,
+    name: String,
+    cron: String,
+    target: String,
+    task: String,
+    #[serde(default = "default_on")]
+    enabled: bool,
+    #[serde(default)]
+    budget_usd: Option<f64>,
+}
+
+const fn default_on() -> bool {
+    true
+}
+
+async fn post_routine(
+    State(state): State<AppState>,
+    Json(req): Json<SaveRoutineReq>,
+) -> Result<Json<RoutinesResponse>, UiError> {
+    let bad = |reason: &str| Err(UiError::BadRequest(reason.to_owned()));
+    let name = req.name.trim();
+    let task = req.task.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return bad("give the routine a name of up to 80 characters");
+    }
+    if task.is_empty() {
+        return bad("say what the routine should do");
+    }
+    let cron = CronExpr::parse(req.cron.trim())?;
+    if req.budget_usd.is_some_and(|b| !b.is_finite() || b <= 0.0) {
+        return bad("the spending limit must be a positive amount");
+    }
+    let cell = state.active_cell().await;
+    let target = sanitize_identifier(&req.target)?;
+    if !load_teams(&cell)?.iter().any(|t| t.id == target)
+        && !load_agents(&cell)?
+            .iter()
+            .any(|a| a.id == target && a.parent_id.is_none())
+    {
+        return bad("pick an agent or team that exists in this folder (not a sub-agent)");
+    }
+    let mut config = load_cell_config(&cell)?;
+    let id = if req.id.is_empty() {
+        format!("r-{}", &Uuid::new_v4().simple().to_string()[..8])
+    } else {
+        req.id
+    };
+    let old = config.routines.iter().find(|r| r.id == id);
+    // Switching a paused routine back on clears why it was paused.
+    let paused_reason = old
+        .filter(|_| !req.enabled)
+        .and_then(|r| r.paused_reason.clone());
+    let routine = Routine {
+        id: id.clone(),
+        name: name.to_owned(),
+        cron: cron.as_str().to_owned(),
+        target,
+        task: task.to_owned(),
+        enabled: req.enabled,
+        budget_usd: req.budget_usd,
+        paused_reason,
+    };
+    match config.routines.iter_mut().find(|r| r.id == id) {
+        Some(slot) => *slot = routine,
+        None => config.routines.push(routine),
+    }
+    save_cell_config(&cell, &config)?;
+    routines_response(&cell).await
+}
+
+async fn delete_routine(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutinesResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let before = config.routines.len();
+    config.routines.retain(|r| r.id != id);
+    if config.routines.len() == before {
+        return Err(UiError::NotFound(format!("routine `{id}` not found")));
+    }
+    save_cell_config(&cell, &config)?;
+    routines::forget(&cell, &id).await?;
+    routines_response(&cell).await
+}
+
+async fn post_routine_run(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<RoutinesResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let routine = load_cell_config(&cell)?
+        .routines
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| UiError::NotFound(format!("routine `{id}` not found")))?;
+    let run = routines::start_manual_run(&cell, &id).await?;
+    tokio::spawn(run_routine(state, cell.clone(), routine, run));
+    routines_response(&cell).await
+}
+
+#[derive(Debug, Deserialize)]
+struct RoutinePreviewReq {
+    cron: String,
+}
+
+async fn post_routine_preview(
+    Json(req): Json<RoutinePreviewReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cron = CronExpr::parse(req.cron.trim())?;
+    let next = routines::next_times(&cron, routines::local_minute(), 3);
+    Ok(Json(serde_json::json!({ "next": next })))
+}
+
+/// Starts the Heartbeat: right away (to note what was missed while Valence was closed), then
+/// at the start of every minute, for the active folder.
+pub fn start_heartbeat(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            heartbeat_tick(&state, routines::local_minute()).await;
+            let second = u64::from(chrono::Timelike::second(&chrono::Local::now()));
+            tokio::time::sleep(std::time::Duration::from_secs(61 - second.min(59))).await;
+        }
+    });
+}
+
+async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
+    let cell = state.active_cell().await;
+    let Ok(config) = load_cell_config(&cell) else {
+        return;
+    };
+    match routines::due_runs(&cell, &config.routines, now).await {
+        Ok(starts) => {
+            for (routine, run) in starts {
+                tokio::spawn(run_routine(state.clone(), cell.clone(), routine, run));
+            }
+        }
+        Err(err) => eprintln!("routines of {}: {err}", cell.display()),
+    }
+}
+
+/// One Routine Run: the task goes into the target chat as a scheduled message, the way a
+/// typed one would, then the run is recorded and the open pages are told.
+async fn run_routine(state: AppState, cell: PathBuf, routine: Routine, run: routines::ActiveRun) {
+    let sender = format!("Routine · {}", routine.name);
+    let req = ChatSendReq {
+        message: routine.task.clone(),
+        simulate: false,
+        backend: None,
+        api_mode: GeminiApiMode::default(),
+        budget_usd: routine.budget_usd,
+        mode: String::new(),
+        review: false,
+        voice_lang: None,
+        unattended: true,
+        sender: Some(sender.clone()),
+    };
+    let sent = chat_send_in(state.clone(), cell.clone(), routine.target.clone(), req).await;
+    let (status, cost, note) = match sent {
+        Ok(Json(resp)) => routine_outcome(&resp.messages, &sender),
+        Err(err) => (RunStatus::Failed, None, Some(err.to_string())),
+    };
+    let pause = routines::finish_run(&cell, &routine.id, run.id(), status, cost, note)
+        .await
+        .unwrap_or(false);
+    if pause {
+        let reason = format!("Paused after {} failed runs", routines::FAILURES_TO_PAUSE);
+        pause_routines(&state, &cell, Some(&routine.id), &reason);
+    }
+    state.live().routine_finished(
+        &cell,
+        &routine.target,
+        &routine.name,
+        status == RunStatus::Done,
     );
-    Ok(Json(bp))
+}
+
+/// How a Routine's message went: the replies after its last message from `sender`, up to the
+/// next message from anyone else, give the cost; a stopped reply makes the run Failed.
+fn routine_outcome(
+    messages: &[ChatMessage],
+    sender: &str,
+) -> (RunStatus, Option<f64>, Option<String>) {
+    let Some(start) = messages
+        .iter()
+        .rposition(|m| m.sender_kind == "user" && m.sender_name == sender)
+    else {
+        return (RunStatus::Done, None, None);
+    };
+    let replies: Vec<&ChatMessage> = messages[start + 1..]
+        .iter()
+        .take_while(|m| m.sender_kind != "user")
+        .collect();
+    let cost = replies.iter().filter_map(|m| m.cost_usd).sum();
+    if replies.iter().any(|m| m.mode == "stopped") {
+        (
+            RunStatus::Failed,
+            Some(cost),
+            Some("stopped before it finished".to_owned()),
+        )
+    } else {
+        (RunStatus::Done, Some(cost), None)
+    }
+}
+
+/// Switches Routines off (one, or all of `cell` when `only` is none) and says so in each
+/// one's chat.
+fn pause_routines(state: &AppState, cell: &Path, only: Option<&str>, reason: &str) {
+    let Ok(mut config) = load_cell_config(cell) else {
+        return;
+    };
+    let mut paused = Vec::new();
+    for routine in &mut config.routines {
+        if routine.enabled && only.is_none_or(|id| id == routine.id) {
+            routine.enabled = false;
+            routine.paused_reason = Some(reason.to_owned());
+            paused.push((routine.target.clone(), routine.name.clone()));
+        }
+    }
+    if paused.is_empty() || save_cell_config(cell, &config).is_err() {
+        return;
+    }
+    for (target, name) in paused {
+        let note = ChatMessage::new(
+            &target,
+            "system",
+            "Valence",
+            &format!("Routine “{name}”: {reason}. Switch it on again in Settings, Routines."),
+        );
+        if append_chat_message(cell, &note).is_ok() {
+            state.live().message_stored(cell, &target);
+        }
+    }
 }
 
 async fn get_screenshot(
@@ -3035,6 +3334,8 @@ async fn post_computer_kill(State(state): State<AppState>) -> Result<Json<StateR
         config.computer_use = ComputerUseMode::Observe;
         save_cell_config(&cell, &config)?;
     }
+    // Otherwise the next due Routine would start a minute later.
+    pause_routines(&state, &cell, None, "Paused by the emergency stop");
     Ok(Json(build_state_response(&state).await?))
 }
 
@@ -3095,49 +3396,6 @@ async fn post_voice_warm(
         });
     }
     Ok(Json(serde_json::json!({ "warming": warming })))
-}
-
-#[derive(Debug, Deserialize)]
-struct HeartbeatTickReq {
-    cron: String,
-    prompt: String,
-    #[serde(default)]
-    simulate: bool,
-    #[serde(default)]
-    backend: Option<ExecutionBackend>,
-}
-
-async fn post_heartbeat_tick(
-    State(state): State<AppState>,
-    Json(req): Json<HeartbeatTickReq>,
-) -> Result<Json<HeartbeatReport>, UiError> {
-    let parsed = CronExpr::parse(req.cron.trim())?;
-    let mut scheduler = HeartbeatScheduler::new();
-    scheduler.add_task(HeartbeatTask {
-        id: "ui-check".to_owned(),
-        name: "UI Check".to_owned(),
-        cron: parsed,
-        prompt: req.prompt.trim().to_owned(),
-        last_run_minute: None,
-    });
-
-    let cell = state.active_cell().await;
-    let _run = state.run_shared(&cell).await;
-    let backend = effective_backend(req.backend, req.simulate);
-    let simulated = (backend == ExecutionBackend::Simulate).then(|| {
-        AnyAdapter::Scripted(build_simulated_agent_adapter(
-            "Heartbeat",
-            ElementTier::Hydrogen,
-            req.prompt.trim(),
-        ))
-    });
-    let adapter = state
-        .resolve_adapter(&cell, backend, simulated, GeminiApiMode::Interactions)
-        .await?;
-    let mut orch = state
-        .build_orchestrator(&cell, "heartbeat", adapter, Some(0.25), false)
-        .await?;
-    Ok(Json(scheduler.tick(Utc::now(), &mut orch).await?))
 }
 
 #[cfg(test)]
@@ -3290,7 +3548,16 @@ mod tests {
         assert_eq!(state_json["config"]["byoa_binary"], "custom-gemini");
         assert_eq!(state_json["config"]["computer_use"], "control");
 
-        // Emergency kill switch disarms live computer control back to observe
+        // Emergency kill switch disarms live computer control back to observe, and pauses
+        // the folder's routines so none starts a minute later.
+        client
+            .post(format!("{base}/api/routines"))
+            .json(&json!({ "name": "Nightly", "cron": "0 2 * * *", "target": "verifier", "task": "t" }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
         let killed: serde_json::Value = client
             .post(format!("{base}/api/computer/kill"))
             .json(&json!({}))
@@ -3301,6 +3568,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(killed["config"]["computer_use"], "observe");
+        let nightly = &killed["config"]["routines"][0];
+        assert_eq!(nightly["enabled"], false);
+        assert_eq!(nightly["paused_reason"], "Paused by the emergency stop");
 
         // 4. Create custom agent + 1-on-1 chat + #crew parallel @mention chat
         let agents: serde_json::Value = client
@@ -3478,7 +3748,7 @@ mod tests {
             .unwrap();
         assert_eq!(bad_promote.status(), reqwest::StatusCode::BAD_REQUEST);
 
-        // 7. Ledger verify + ShareGPT export + Sidecar blueprint
+        // 7. Ledger verify + ShareGPT export
         let ledger: serde_json::Value = client
             .get(format!("{base}/api/ledger"))
             .send()
@@ -3498,22 +3768,309 @@ mod tests {
             .await
             .unwrap();
         assert!(sharegpt.contains("conversations"));
+    }
 
-        let sidecar: serde_json::Value = client
-            .post(format!("{base}/api/heartbeat/sidecar"))
-            .json(&json!({
-                "display_name": "Valence Audit",
-                "timezone": "Europe/Berlin",
-                "cron": "0 9 * * *",
-                "prompt": "Audit ledger"
-            }))
+    #[tokio::test]
+    async fn routine_api_validates_lists_next_times_runs_and_removes() {
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let save = |body: serde_json::Value| {
+            client
+                .post(format!("{base}/api/routines"))
+                .json(&body)
+                .send()
+        };
+        let routine = json!({
+            "name": "Daily check", "cron": "0 9 * * 1-5", "target": "verifier",
+            "task": "Check the log", "enabled": true
+        });
+        let mut bad = routine.clone();
+        bad["cron"] = json!("0 25 * * *");
+        assert_eq!(save(bad).await.unwrap().status(), 400);
+        let mut nobody = routine.clone();
+        nobody["target"] = json!("nobody");
+        assert_eq!(save(nobody).await.unwrap().status(), 400);
+        let dir = _dir.path();
+        let mut agents = load_agents(dir).unwrap();
+        let mut helper = agents[0].clone();
+        helper.id = "helper".to_owned();
+        helper.parent_id = Some(agents[0].id.clone());
+        agents.push(helper);
+        save_agents(dir, &agents).unwrap();
+        let mut sub_agent = routine.clone();
+        sub_agent["target"] = json!("helper");
+        assert_eq!(save(sub_agent).await.unwrap().status(), 400);
+
+        let list: serde_json::Value = save(routine).await.unwrap().json().await.unwrap();
+        let saved = &list["routines"][0];
+        let id = saved["id"].as_str().unwrap().to_owned();
+        assert_eq!(saved["next"].as_array().unwrap().len(), 3);
+        assert!(list["zone"].as_str().unwrap().starts_with("UTC"));
+
+        let preview: serde_json::Value = client
+            .post(format!("{base}/api/routines/preview"))
+            .json(&json!({ "cron": "*/15 * * * *" }))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        assert_eq!(sidecar["builtin"], "schedule");
+        assert_eq!(preview["next"].as_array().unwrap().len(), 3);
+
+        // No model and no CLI here, so Run now ends as a failed run with the reason.
+        client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0, "exec_allowlist": [],
+                "byoa_preset": "custom", "byoa_binary": "no-such-valence-test-cli"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let run = client
+            .post(format!("{base}/api/routines/{id}/run"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(run.status(), 200);
+        let started: serde_json::Value = run.json().await.unwrap();
+        assert_ne!(
+            started["routines"][0]["runs"][0]["note"], "Valence stopped before the run finished",
+            "a run just started is never taken for a cut-off one"
+        );
+        let mut last = serde_json::Value::Null;
+        for _ in 0..50 {
+            let list: serde_json::Value = client
+                .get(format!("{base}/api/routines"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            last = list["routines"][0]["runs"][0].clone();
+            if last["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(last["status"], "failed", "{last}");
+
+        let gone = client
+            .delete(format!("{base}/api/routines/{id}"))
+            .send()
+            .await
+            .unwrap();
+        let gone: serde_json::Value = gone.json().await.unwrap();
+        assert!(gone["routines"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_heartbeat_runs_due_routines_and_pauses_after_three_failures() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // A stand-in model endpoint that answers until it is told to fail.
+        let failing = Arc::new(AtomicBool::new(false));
+        let fail = failing.clone();
+        let fake = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "m1"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move || {
+                    let fail = fail.load(Ordering::SeqCst);
+                    async move {
+                        if fail {
+                            return (StatusCode::BAD_REQUEST, "no").into_response();
+                        }
+                        Json(json!({
+                            "model": "m1",
+                            "choices": [{"finish_reason": "stop",
+                                         "message": {"content": "All checked."}}],
+                            "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+                        }))
+                        .into_response()
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fake_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        post_json(
+            &client,
+            format!("{base}/api/providers"),
+            json!({"provider": "compatible", "base_url": format!("http://{fake_addr}/v1")}),
+        )
+        .await;
+        post_json(
+            &client,
+            format!("{base}/api/models/main"),
+            json!({"provider": "compatible", "model": "m1"}),
+        )
+        .await;
+        let list = post_json(
+            &client,
+            format!("{base}/api/routines"),
+            json!({"name": "Every minute", "cron": "* * * * *", "target": "verifier",
+                   "task": "Check the log", "enabled": true}),
+        )
+        .await;
+        let id = list["routines"][0]["id"].as_str().unwrap().to_owned();
+
+        let state = AppState::initialize(dir.path()).unwrap();
+        let cell = state.active_cell().await;
+        let tick = |minute: i64| {
+            let state = state.clone();
+            async move {
+                let now = routines::local_minute() + chrono::Duration::minutes(minute);
+                heartbeat_tick(&state, now).await;
+            }
+        };
+        let latest = || async {
+            for _ in 0..100 {
+                let run = routines::runs_of(&cell).await[&id][0].clone();
+                if run.status != RunStatus::Running {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("the run did not finish");
+        };
+
+        tick(0).await;
+        let done = latest().await;
+        assert_eq!(done.status, RunStatus::Done, "{done:?}");
+        assert!(done.due.is_some(), "a scheduled run keeps its due time");
+        assert!(done.cost_usd.is_some());
+        let chat = load_chat_messages(&cell, "verifier").unwrap();
+        assert!(
+            chat.iter()
+                .any(|m| m.sender_name == "Routine · Every minute" && m.text == "Check the log")
+        );
+
+        // A team target: the room answers the same way.
+        let mut config = load_cell_config(&cell).unwrap();
+        let mut team_routine = config.routines[0].clone();
+        team_routine.id = "r-team".to_owned();
+        team_routine.name = "Room check".to_owned();
+        team_routine.target = "crew".to_owned();
+        team_routine.enabled = false;
+        config.routines.push(team_routine);
+        save_cell_config(&cell, &config).unwrap();
+        post_json(
+            &client,
+            format!("{base}/api/routines/r-team/run"),
+            json!({}),
+        )
+        .await;
+        let mut room_run = None;
+        for _ in 0..200 {
+            let run = routines::runs_of(&cell).await["r-team"][0].clone();
+            if run.status != RunStatus::Running {
+                room_run = Some(run);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let room_run = room_run.expect("the room run finished");
+        assert_eq!(room_run.status, RunStatus::Done, "{room_run:?}");
+        assert!(room_run.cost_usd.is_some());
+
+        failing.store(true, Ordering::SeqCst);
+        for minute in 1..=3 {
+            tick(minute).await;
+            assert_eq!(latest().await.status, RunStatus::Failed);
+        }
+        let routine = load_cell_config(&cell).unwrap().routines.remove(0);
+        assert!(!routine.enabled);
+        assert_eq!(
+            routine.paused_reason.as_deref(),
+            Some("Paused after 3 failed runs")
+        );
+        let chat = load_chat_messages(&cell, "verifier").unwrap();
+        assert!(
+            chat.iter()
+                .any(|m| m.sender_kind == "system" && m.text.contains("Paused after 3 failed runs"))
+        );
+        // Switched off, it no longer runs.
+        tick(4).await;
+        assert_eq!(routines::runs_of(&cell).await[&id].len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_message_waiting_for_its_chat_does_not_start_after_the_emergency_stop() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let cell = state.active_cell().await;
+        let busy = state.chat_guard(&cell, "verifier").await;
+        let req: ChatSendReq = serde_json::from_value(json!({"message": "hi"})).unwrap();
+        let waiting = tokio::spawn(chat_send_in(
+            state.clone(),
+            cell.clone(),
+            "verifier".to_owned(),
+            req,
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        state.live().stop_all();
+        drop(busy);
+        let sent = waiting.await.unwrap();
+        assert!(
+            matches!(&sent, Err(UiError::BadRequest(why)) if why.contains("emergency stop")),
+            "{sent:?}"
+        );
+        assert!(load_chat_messages(&cell, "verifier").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unattended_run_may_only_observe_the_desktop() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let mut cfg = load_cell_config(dir.path()).unwrap();
+        cfg.computer_use = ComputerUseMode::Control;
+        let sentinel = |unattended| {
+            let cfg = crate::state::unattended_config(cfg.clone(), unattended);
+            let state = state.clone();
+            let dir = dir.path().to_path_buf();
+            async move { state.build_sentinel(&dir, &cfg, false).await.unwrap() }
+        };
+        assert!(sentinel(false).await.authorize_computer_control().is_ok());
+        assert!(sentinel(true).await.authorize_computer_control().is_err());
+    }
+
+    #[test]
+    fn a_routine_run_counts_only_its_own_replies() {
+        let msg = |kind: &str, name: &str, cost: Option<f64>, mode: &str| {
+            let mut m = ChatMessage::new("verifier", kind, name, "text");
+            m.cost_usd = cost;
+            m.mode = mode.to_owned();
+            m
+        };
+        let sender = "Routine · Daily";
+        let chat = [
+            msg("user", "You", None, ""),
+            msg("agent", "Verifier", Some(5.0), ""),
+            msg("user", sender, None, ""),
+            msg("agent", "Verifier", Some(0.25), ""),
+            msg("user", "You", None, ""),
+            msg("agent", "Verifier", Some(7.0), ""),
+        ];
+        assert_eq!(
+            routine_outcome(&chat, sender),
+            (RunStatus::Done, Some(0.25), None)
+        );
+        let stopped = [
+            msg("user", sender, None, ""),
+            msg("agent", "Verifier", Some(0.5), "stopped"),
+        ];
+        assert_eq!(routine_outcome(&stopped, sender).0, RunStatus::Failed);
     }
 
     async fn post_json(

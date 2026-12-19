@@ -97,6 +97,7 @@ The program is then at `target\release\valence-cli.exe`. There is nothing else t
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
 | See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after and the exact diff, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
+| Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Valence runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Valence is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
 | Remove something an agent noted | Side panel, Notes, **Forget** next to the note |
 | Stop an agent that is working | **Stop** in the working row. The model call in flight is cut off; a tool call that has started finishes first and stays in the log. What ran before the stop is kept and shown in the receipt |
 | Give agents a file | **Attach** under the message box, or drop or paste files there. They are copied into `uploads/` in the folder and the message names their paths. Up to 8 files of 5 MB each. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them |
@@ -191,7 +192,8 @@ cargo run -p valence-cli -- ledger export-sharegpt --dir ./demo-cell --out traje
 # Fold repeated notes into long-term memory and draft skills from them (no model call)
 cargo run -p valence-cli -- dream --dir ./demo-cell
 
-# Export a schedule file for an external scheduler (never enabled automatically)
+# Export an Antigravity schedule file for an external scheduler (never enabled automatically).
+# Routines in Settings run inside the UI instead.
 cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/Berlin --cron "0 9 * * *" --prompt "Verify the log and tidy the notes"
 ```
 
@@ -199,7 +201,8 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 
 | Path | What it holds |
 | :--- | :--- |
-| `valence.json` | Allowed commands, default spending limit, advisor mode, MCP servers, the code-graph project name |
+| `valence.json` | Allowed commands, default spending limit, advisor mode, MCP servers, routines, the code-graph project name |
+| `.valence/routine-runs.json` | The last runs of each routine |
 | `.valence/agents.json` | The team: name, role, type, model, limit, icon |
 | `.valence/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
 | `.valence/ledger.jsonl` | The hash-chained activity log |

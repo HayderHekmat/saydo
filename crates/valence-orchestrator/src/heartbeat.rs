@@ -49,9 +49,10 @@ impl CronExpr {
 
     /// Returns `true` when `dt` (truncated to minute precision) matches the expression. As in
     /// cron, when day of month and day of week are both given (neither starts with `*`),
-    /// matching either one is enough.
+    /// matching either one is enough. `dt` is read in its own clock: pass a local time to
+    /// match local wall-clock times.
     #[must_use]
-    pub fn matches(&self, dt: DateTime<Utc>) -> bool {
+    pub fn matches(&self, dt: impl Datelike + Timelike) -> bool {
         self.minute.matches(dt.minute())
             && self.hour.matches(dt.hour())
             && self.month.matches(dt.month())

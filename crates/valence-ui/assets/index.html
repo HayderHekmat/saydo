@@ -446,7 +446,7 @@
         </button>
         <button type="button" class="nav-tab" role="tab" id="stabbtn-routines" aria-selected="false" aria-controls="stab-routines" data-stab="routines" tabindex="-1">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
-          <span>Schedules</span>
+          <span>Routines</span>
         </button>
       </div>
 
@@ -717,36 +717,77 @@
 
       <section class="stab" id="stab-routines" role="tabpanel" aria-labelledby="stabbtn-routines">
         <header class="stab-head">
-          <h3>Schedules</h3>
-          <p>Run a task at set times. Export the schedule for your system scheduler, or try it once now.</p>
+          <h3>Routines</h3>
+          <p>A routine sends a task to an agent or team at set times while Valence is running. The reply lands in that chat. A time that passes while Valence is closed is shown as missed, not run late.</p>
         </header>
-        <form id="sidecar-form" class="stack-form" novalidate>
+        <div class="mcp-toolbar">
+          <p class="muted-line" id="rt-zone">Times are this computer's local time.</p>
+          <button type="button" class="btn btn-secondary" id="rt-add-btn" aria-expanded="false" aria-controls="rt-form">New routine</button>
+        </div>
+        <form class="provider-form" id="rt-form" novalidate hidden>
           <div class="form-row">
             <div>
-              <label class="field-label" for="sc-name">Name</label>
-              <input class="input" id="sc-name" name="sidecar_name" type="text" value="Daily check" autocomplete="off" required />
+              <label class="field-label" for="rt-name">Name</label>
+              <input class="input" id="rt-name" name="rt_name" type="text" maxlength="80" autocomplete="off" placeholder="Daily check" required />
             </div>
             <div>
-              <label class="field-label" for="sc-tz">Time zone</label>
-              <input class="input" id="sc-tz" name="sidecar_tz" type="text" value="Europe/Berlin" autocomplete="off" spellcheck="false" required />
+              <label class="field-label" for="rt-target">Who does it</label>
+              <select class="input" id="rt-target" name="rt_target"></select>
             </div>
           </div>
           <div>
-            <label class="field-label" for="sc-cron">When (cron: minute hour day month weekday)</label>
-            <input class="input mono-input" id="sc-cron" name="sidecar_cron" type="text" value="0 9 * * *" autocomplete="off" spellcheck="false" required />
+            <label class="field-label" for="rt-task">Task</label>
+            <textarea class="input" id="rt-task" name="rt_task" rows="3" autocomplete="off" placeholder="Check that the activity log is intact and tidy up the notes." required></textarea>
           </div>
+          <div class="form-row">
+            <div>
+              <label class="field-label" for="rt-when">When</label>
+              <select class="input" id="rt-when" name="rt_when">
+                <option value="every15">Every 15 minutes</option>
+                <option value="every30">Every 30 minutes</option>
+                <option value="hourly">Every hour</option>
+                <option value="daily">Every day</option>
+                <option value="weekdays" selected>Weekdays</option>
+                <option value="weekly">Every week</option>
+                <option value="custom">Custom (cron)</option>
+              </select>
+            </div>
+            <div data-rt-when="weekly">
+              <label class="field-label" for="rt-day">On</label>
+              <select class="input" id="rt-day" name="rt_day">
+                <option value="1">Monday</option>
+                <option value="2">Tuesday</option>
+                <option value="3">Wednesday</option>
+                <option value="4">Thursday</option>
+                <option value="5">Friday</option>
+                <option value="6">Saturday</option>
+                <option value="0">Sunday</option>
+              </select>
+            </div>
+            <div data-rt-when="daily weekdays weekly">
+              <label class="field-label" for="rt-time">At</label>
+              <input class="input" id="rt-time" name="rt_time" type="time" value="09:00" required />
+            </div>
+            <div data-rt-when="custom">
+              <label class="field-label" for="rt-cron">Cron (minute hour day month weekday)</label>
+              <input class="input mono-input" id="rt-cron" name="rt_cron" type="text" autocomplete="off" spellcheck="false" placeholder="0 9 * * 1-5" />
+            </div>
+          </div>
+          <p class="setting-hint" id="rt-preview" role="status"></p>
           <div>
-            <label class="field-label" for="sc-prompt">Task</label>
-            <textarea class="input" id="sc-prompt" name="sidecar_prompt" rows="2" autocomplete="off" required>Check that the activity log is intact and tidy up the notes.</textarea>
+            <label class="field-label" for="rt-budget">Spending limit per run, in US dollars (optional)</label>
+            <input class="input setting-num" id="rt-budget" name="rt_budget" type="number" inputmode="decimal" step="0.05" min="0.05" autocomplete="off" placeholder="Usual" />
           </div>
-          <p class="field-error" id="sidecar-error" role="alert" hidden></p>
+          <p class="setting-hint">Runs alone: no plan approval, no second opinion, and desktop control only observes.</p>
+          <p class="field-error" id="rt-error" role="alert" hidden></p>
           <div class="inline-actions">
-            <button type="submit" class="btn btn-primary" id="sidecar-gen-btn">Export schedule file</button>
-            <button type="button" class="btn btn-secondary" id="heartbeat-tick-btn">Try it now (demo)</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="rt-save-btn">Save routine</button>
+            <button type="button" class="btn-ghost btn-sm" id="rt-cancel-btn">Cancel</button>
           </div>
         </form>
-        <pre class="output-pre" id="sidecar-output" translate="no">Export a schedule file for your scheduler, or try the task once in demo mode.</pre>
-        </section>
+        <div class="provider-list" id="rt-list"></div>
+        <p class="muted-line" id="rt-empty">No routines yet. Create one to have an agent check, report or tidy up at set times.</p>
+      </section>
       </div>
     </div>
   </dialog>
