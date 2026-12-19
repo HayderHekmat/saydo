@@ -13,13 +13,13 @@
 <h2 align="center">A team of AI agents that works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did.</h2>
 
 <p align="center">
-Valence is a local <b>AI agent harness written in Rust</b>. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI or Antigravity</b>. A <b>voice agent</b> you can talk to hands-free, <b>desktop computer use</b>, MCP servers, skills and routines are built in.
+Valence is a local <b>AI agent harness written in Rust</b>, and a <b>Windows-native voice and desktop agent</b> in the same program. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Talk to it hands-free to create agents and teams, set goals, change an agent's model or effort, and control windows on your desktop. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI or Antigravity</b>. MCP servers, skills and routines are built in.
 </p>
 
-<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#valence-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
 
 <p align="center">
-<img src="docs/img/team-room.png" alt="The Valence team room in the browser: the list of agents, the room's opening question and the message box" width="960" />
+<img src="docs/img/demo.gif" alt="Valence in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
 </p>
 
 ## What Valence is
@@ -33,6 +33,12 @@ Valence is an agent harness written in Rust that works with any of the [supporte
 The agents work in one folder that you choose, for example a code repository. Everything Valence stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
 
 Valence is a local program with a browser UI. It is not a hosted service, and it is not a desktop app with an installer: you build it from source and it serves the UI on `127.0.0.1`.
+
+The menu on the left has three views. **Chats** lists the teams and agents, **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the server address and the model in use.
+
+<p align="center">
+<img src="docs/img/team-room.png" alt="The Valence team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
+</p>
 
 ## Features
 
@@ -119,6 +125,32 @@ Valence does what other coding agents do (read the code, edit files, run command
 | **How you work with it** | Text in a terminal or an editor | A browser UI with every step shown live, Stop at any time, a hands-free voice agent and desktop control |
 | **Secrets** | In environment variables the agent can read | `{{SECRET:name}}` placeholders, filled in only for the tool you allowed and scrubbed from the output |
 | **Footprint** | Node, Electron or Docker | One Rust binary, no unsafe code, and plain files in your folder |
+
+---
+
+## Valence, Skydive and Freefall
+
+[Skydive](https://www.theneuron.ai/news/openai-skydive-real-time-computer-control/) (OpenAI, in the ChatGPT desktop app) and [Freefall](https://github.com/walidboulanouar/freefall) (open source) are voice agents that see the screen and operate the computer. Valence does the same, runs on Windows today, and adds a team of coding agents with plans, receipts and a sandbox around it.
+
+| | Skydive | Freefall | Valence |
+| :--- | :--- | :--- | :--- |
+| **Platform** | macOS (ChatGPT desktop app); Windows announced | macOS 14 or later; community forks for Windows and Linux | Windows 11, developed and tested there |
+| **Source and price** | Closed; ChatGPT Pro and Business plans | MIT | Apache-2.0, free; you pay only your model provider, or nothing with a local model |
+| **Models** | OpenAI | Several cloud providers and local models | Eleven backends, mixed per agent: API keys, Ollama, or the CLI you already pay for |
+| **Screen input** | A live video feed of the desktop | Screen capture while you hold the talk shortcut | A screenshot when an agent asks for one, nothing streamed |
+| **Several agents at once** | Not described | No concurrency or sandboxing ([ADR 0010](docs/adr/0010-concurrent-desktop-control.md)) | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
+| **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, and a receipt for every step |
+
+**What you can do by voice in Valence.** Everything a typed request can do, because a spoken request goes to the same agents and tools:
+
+- **Create and change agents and teams.** "Add an agent called Risk Owl that spots risks", "make a team with the Researcher and the Verifier". The co-worker calls the `agents` and `teams` tools.
+- **Configure agents.** "Put the Verifier on extra effort" or "use opus for the Researcher" sets the agent's model and effort. Only you can change a provider.
+- **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
+- **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
+
+**Footprint.** One 13.6 MB binary (release build, Windows 11) with the UI inside it. Measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+
+More is coming: see the [roadmap](docs/ROADMAP.md).
 
 ---
 
@@ -249,6 +281,7 @@ Press **Voice** under the message box to talk to the agent in the open chat. The
 - **Cursor orb.** A marker next to the mouse pointer on your desktop shows that Valence is listening and what it heard, so you can follow along while another window is in front.
 - **Fast first reply.** With the `agy` CLI as the main model, starting voice mode warms up a worker so the first answer does not wait for the CLI to start.
 - **Voice and desktop together.** With computer use on, a spoken "pause the video" or "scroll down" runs as a quick command (see below).
+- **Run the team by voice.** Ask for a new agent or team, a different model or effort for an agent, or a goal with **Plan first** on. See [what you can do by voice](#valence-skydive-and-freefall).
 
 Voice mode needs a browser with speech recognition, such as Microsoft Edge or Google Chrome.
 
@@ -285,6 +318,24 @@ Several agents can work on the desktop at the same time. Their mouse and keyboar
 - Agents cannot edit their own rules: `valence.json`, `.valence/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
 - Secrets never reach the model. Agents write `{{SECRET:name}}`; the real value is filled in only for the tool and command you allowed, and is scrubbed from the output.
 - Every model call, tool call and refusal goes into a hash-chained log (`.valence/ledger.jsonl`) that you can verify and export.
+
+### Security CI
+
+The [Security workflow](.github/workflows/security.yml) runs on every push and pull request, every Monday (new advisories appear without any commit), and on demand:
+
+- **Dependency advisories:** `cargo audit` checks `Cargo.lock` against the RustSec advisory database and fails on a known vulnerability. Unmaintained and yanked crates are listed as warnings.
+- **Committed secrets:** `gitleaks` scans the full git history, so a secret removed in a later commit is still found.
+
+After each run on the default branch the workflow writes the results into the table below and commits the change. The badge at the top shows the state of the latest run.
+
+<!-- security-results:start -->
+| Check | Result |
+| :--- | :--- |
+| Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 344 crates (1 allowed warning) |
+| Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
+
+Last checked 2026-12-19 on branch `harness-coworker-advisor` ([run](https://github.com/HayderHekmat/valence/actions/runs/50487509842)).
+<!-- security-results:end -->
 
 ## Use it from another machine
 
