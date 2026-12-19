@@ -1729,6 +1729,21 @@ function syncSendButton() {
   document.getElementById("chat-messages").setAttribute("aria-busy", String(busy));
 }
 
+// The mic stays open while the agent speaks or works, but only a finished phrase that is not the
+// agent's own voice from the speakers counts. "stop" ends the speech and the turn; other words
+// queue behind a running turn, or cut the speech and become the next command.
+function voiceBargeIn(finals, { busy, isEcho, wakeCommand, isInterrupt }) {
+	const heard = finals
+		.map((p) => String(p || "").trim())
+		.filter((p) => p && !isEcho(p))
+		.map(wakeCommand)
+		.filter(Boolean)
+		.pop();
+	if (!heard) return { action: "ignore" };
+	if (isInterrupt(heard)) return { action: "interrupt" };
+	return { action: busy ? "queue" : "barge", heard };
+}
+
 function enqueueChannelCommand(
   channel,
   { text, plan = false, review = false, voiceLang = null } = {}
@@ -3426,54 +3441,109 @@ function openAgentDialog(agent = null, defaultParentId = null) {
     document.getElementById("agent-focus-input").value = agent.system_focus;
     document.getElementById("agent-tier-input").value = agent.default_tier || "";
     document.getElementById("agent-provider-input").value = agent.provider || "";
-    document.getElementById("agent-model-input").value = agent.model || "";
-    document.getElementById("agent-effort-input").value = agent.effort || "";
     document.getElementById("agent-budget-input").value = agent.budget_usd;
     form.elements.agent_kind.value = agent.kind || "coworker";
+    form.elements.agent_effort.value = agent.effort || "";
   }
+	// The model list is built from the provider, so the saved model is chosen after it exists.
+	state.agentModelWanted = agent ? agent.model || "" : "";
   syncAgentModelFields();
-  loadModels()
-    .then(syncAgentModelFields)
+	// Show what is known at once, then the live list.
+	loadModels(true)
+		.then(() => {
+			state.agentModelWanted = agentModelValue();
+			syncAgentModelFields();
+		})
     .catch(() => {});
   document.getElementById("agent-dialog").showModal();
   document.getElementById("agent-name-input").focus();
 }
 
-// Provider, model and effort move together: the models the provider lists are offered (any id
-// can still be typed), and only the efforts that model takes can be picked.
+const AGENT_MODEL_OTHER = "__other__";
+
+// The model the dialog holds: a listed one, or the id typed under "Other model id".
+function agentModelValue() {
+	const sel = document.getElementById("agent-model-input");
+	return sel.value === AGENT_MODEL_OTHER ? document.getElementById("agent-model-custom").value.trim() : sel.value;
+}
+
+// Provider, model and effort move together: the model list is the provider's own (with no
+// provider, the folder's main provider), any other id can still be typed, and only the efforts
+// that model takes can be picked.
 function syncAgentModelFields() {
   const providerSel = document.getElementById("agent-provider-input");
-  const modelInput = document.getElementById("agent-model-input");
-  const effortSel = document.getElementById("agent-effort-input");
+	const modelSel = document.getElementById("agent-model-input");
+	const custom = document.getElementById("agent-model-custom");
+  const form = document.getElementById("agent-form");
   const providers = state.models ? state.models.providers : [];
   for (const opt of providerSel.options) {
     opt.dataset.label ??= opt.textContent;
     const entry = providers.find((p) => p.id === opt.value);
     opt.textContent = entry && !entry.connected ? `${opt.dataset.label} · not connected` : opt.dataset.label;
   }
-  const entry = providers.find((p) => p.id === providerSel.value);
-  document.getElementById("agent-model-options").innerHTML = (entry ? entry.models : [])
-    .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`)
-    .join("");
   const provider = providerSel.value;
-  modelInput.placeholder = !provider
-    ? "Follows the folder's main model"
+	const entry = providers.find((p) => p.id === (provider || state.models?.main?.provider));
+	const models = entry ? entry.models : [];
+	// Picking "Other model id…" keeps it open with the box empty.
+	const keepOther = state.agentModelWanted == null && modelSel.value === AGENT_MODEL_OTHER;
+	const wanted = state.agentModelWanted ?? agentModelValue();
+	state.agentModelWanted = null;
+	const automatic = !provider
+		? "Folder's main model"
     : entry && entry.auto
       ? "Automatic: picked by task"
       : isCliProvider(provider)
         ? "The CLI's own default"
-        : "Required: pick or type a model id";
-  const row = entry && entry.models.find((m) => m.id === modelInput.value.trim());
-  const levels = !provider || !entry ? ["low", "medium", "high", "extra"] : row ? row.efforts : entry.efforts;
-  for (const opt of effortSel.options) {
-    opt.disabled = Boolean(opt.value) && !levels.includes(opt.value);
-  }
-  if (effortSel.selectedOptions[0]?.disabled) effortSel.value = "";
-  effortSel.disabled = levels.length === 0;
+				: "Pick a model";
+	const listed = models.some((m) => m.id === wanted);
+	modelSel.innerHTML =
+		`<option value="">${escapeHtml(automatic)}</option>` +
+		models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("") +
+		`<option value="${AGENT_MODEL_OTHER}">Other model id…</option>`;
+	modelSel.value = keepOther || (wanted && !listed) ? AGENT_MODEL_OTHER : wanted;
+	if (wanted && !listed) custom.value = wanted;
+	custom.hidden = modelSel.value !== AGENT_MODEL_OTHER;
+	const row = entry && models.find((m) => m.id === agentModelValue());
+	const levels = !entry ? ["low", "medium", "high", "extra"] : row ? row.efforts : entry.efforts;
+	const efforts = [...form.elements.agent_effort];
+	for (const radio of efforts) {
+		radio.disabled = Boolean(radio.value) && !levels.includes(radio.value);
+}
+	if (efforts.find((r) => r.checked)?.disabled) efforts.find((r) => !r.value).checked = true;
+	syncAgentPreview();
+}
+
+// The fields Save sends, read from the dialog.
+function agentPayload() {
+	const form = document.getElementById("agent-form");
+	return {
+        id: state.editingAgentId,
+        name: document.getElementById("agent-name-input").value.trim(),
+        role: document.getElementById("agent-role-input").value.trim(),
+        system_focus: document.getElementById("agent-focus-input").value.trim(),
+        default_tier: document.getElementById("agent-tier-input").value || null,
+        provider: document.getElementById("agent-provider-input").value || null,
+		model: agentModelValue() || null,
+		effort: form.elements.agent_effort.value || null,
+		budget_usd: parseFloat(document.getElementById("agent-budget-input").value),
+        kind: form.elements.agent_kind.value,
+        icon: form.elements.agent_icon.value,
+        parent_id: document.getElementById("agent-parent-input").value || null,
+	};
+}
+
+function syncAgentPreview() {
+	const p = agentPayload();
+	const badge = document.getElementById("agent-kind-badge");
+	badge.textContent = p.kind === "advisor" ? "Advisor · Read-only" : "Co-worker · Read & Write";
+	badge.classList.toggle("is-advisor", p.kind === "advisor");
+	const lines = Object.entries(p)
+		.filter(([k]) => k !== "id")
+		.map(([k, v]) => `${k} = ${v === null || v === "" || Number.isNaN(v) ? "(none)" : JSON.stringify(v)}`);
+	document.getElementById("agent-preview").textContent = lines.join("\n");
 }
 
 async function saveAgent() {
-  const form = document.getElementById("agent-form");
   const required = [
     ["agent-name-input", "Give the agent a name."],
     ["agent-role-input", "Say in a few words what it does."],
@@ -3483,37 +3553,24 @@ async function saveAgent() {
     if (!document.getElementById(id).value.trim()) {
       setFieldError("agent-error", msg, id);
       return;
-    }
   }
-  const budget = parseFloat(document.getElementById("agent-budget-input").value);
-  if (!Number.isFinite(budget) || budget <= 0) {
+  }
+	const payload = agentPayload();
+	if (!Number.isFinite(payload.budget_usd) || payload.budget_usd <= 0) {
     setFieldError("agent-error", "The spending limit must be above $0.", "agent-budget-input");
     return;
-  }
+}
   setFieldError("agent-error", "");
   try {
     await withBusyButton(document.getElementById("agent-save-btn"), "Saving…", async () => {
-      await post("/api/agents", {
-        id: state.editingAgentId,
-        name: document.getElementById("agent-name-input").value.trim(),
-        role: document.getElementById("agent-role-input").value.trim(),
-        system_focus: document.getElementById("agent-focus-input").value.trim(),
-        default_tier: document.getElementById("agent-tier-input").value || null,
-        provider: document.getElementById("agent-provider-input").value || null,
-        model: document.getElementById("agent-model-input").value.trim() || null,
-        effort: document.getElementById("agent-effort-input").value || null,
-        budget_usd: budget,
-        kind: form.elements.agent_kind.value,
-        icon: form.elements.agent_icon.value,
-        parent_id: document.getElementById("agent-parent-input").value || null,
-      });
+			await post("/api/agents", payload);
       document.getElementById("agent-dialog").close();
       await refreshState();
       showToast(state.editingAgentId ? "Agent saved" : "Agent added to the team");
-    });
+      });
   } catch (err) {
     setFieldError("agent-error", err.message, "agent-name-input");
-  }
+    }
 }
 
 function openTeamDialog(team = null) {
@@ -3969,8 +4026,14 @@ function wireEvents() {
     if (team) openTeamDialog(team);
   });
   on("agent-cancel-btn", "click", () => document.getElementById("agent-dialog").close());
-  on("agent-provider-input", "change", syncAgentModelFields);
-  on("agent-model-input", "input", syncAgentModelFields);
+	// A model belongs to its provider: switching provider starts from that provider's default.
+	on("agent-provider-input", "change", () => {
+		state.agentModelWanted = "";
+		syncAgentModelFields();
+	});
+  on("agent-model-input", "change", syncAgentModelFields);
+	on("agent-form", "input", syncAgentPreview);
+	on("agent-form", "change", syncAgentPreview);
   on("agent-form", "submit", (e) => {
     e.preventDefault();
     saveAgent();
@@ -4140,6 +4203,8 @@ function wireEvents() {
   let lastDispatchedNorm = "";
   let lastDispatchedAt = 0;
   let voiceCooldownUntil = 0;
+	let currentUtter = null;
+	let lastSpeechEndAt = 0;
   let overlayTimer = 0;
   let lastOverlayMode = "idle";
   let lastOverlayListening = false;
@@ -4358,7 +4423,9 @@ function wireEvents() {
   };
 
   const isEchoOfAgent = (candidate) => {
-    if (!lastSpokenNorm || Date.now() - lastSpokenAt > 15_000) return false;
+		// The recogniser finalises the reply's tail after it ends, so the window runs from the end.
+		const spokeAt = Math.max(lastSpokenAt, lastSpeechEndAt);
+		if (!lastSpokenNorm || (!voiceSpeaking && Date.now() - spokeAt > 15_000)) return false;
     const cand = normalizeTokens(candidate);
     if (!cand || cand.length < 3) return false;
     if (lastSpokenNorm.includes(cand) || cand.includes(lastSpokenNorm)) return true;
@@ -4530,13 +4597,27 @@ function wireEvents() {
 
   const scheduleVoiceRestart = (delayMs = 150) => {
     clearTimeout(restartTimer);
-    if (!voiceActive || voiceSpeaking) return;
+		if (!voiceActive) return;
     restartTimer = setTimeout(() => {
-      if (voiceActive && !voiceSpeaking && !recognition) {
+			if (voiceActive && !recognition) {
         startRecognitionSession();
       }
     }, delayMs);
   };
+
+	// Clearing `currentUtter` first keeps the cancelled utterance's end handler from wiping the
+	// words that interrupted it.
+	const stopSpeaking = () => {
+		currentUtter = null;
+		if (voiceSpeaking) lastSpeechEndAt = Date.now();
+		try {
+			window.speechSynthesis?.cancel();
+		} catch {
+			// Ignore cancel errors.
+		}
+		voiceSpeaking = false;
+		voiceCooldownUntil = 0;
+	};
 
   const interruptActiveWork = ({ stopTts = true, stopAgent = true } = {}) => {
     clearVoiceDraftBuffers();
@@ -4557,15 +4638,7 @@ function wireEvents() {
         }
       }
     }
-    if (stopTts && window.speechSynthesis) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore cancel errors.
-      }
-      voiceSpeaking = false;
-      voiceCooldownUntil = 0;
-    }
+		if (stopTts) stopSpeaking();
     if (stopAgent && state.busy.has(state.activeChannel)) {
       stopTurn(state.activeChannel);
     }
@@ -4671,18 +4744,13 @@ function wireEvents() {
         immediate: true,
       });
       syncVoiceBarState();
-      if (recognition) {
-        try {
-          recognition.abort?.();
-        } catch {
-          try {
-            recognition.stop();
-          } catch {
-            // Ignore stop race.
-          }
-        }
-      }
+			// Recognition keeps running so the user can talk over the reply (see `voiceBargeIn`).
+			currentUtter = utter;
       const finishSpeak = () => {
+				// A newer reply or a barge-in already replaced this utterance.
+				if (currentUtter !== utter) return;
+				currentUtter = null;
+				lastSpeechEndAt = Date.now();
         voiceSpeaking = false;
         spokenBuffer = "";
         interimBuffer = "";
@@ -4851,17 +4919,41 @@ function wireEvents() {
     recognition = rec;
 
     rec.onresult = (event) => {
-      // Never interrupt or process voice speech while the agent is actively working or speaking.
-      if (
-        recognition !== rec ||
-        voiceSpeaking ||
-        Date.now() < voiceCooldownUntil ||
-        state.busy.has(state.activeChannel)
-      ) {
-        return;
-      }
-      let interim = "";
-      const startIdx = Math.max(event.resultIndex, consumedResultIndex);
+			if (recognition !== rec) return;
+			const startIdx = Math.max(event.resultIndex, consumedResultIndex);
+			const busy = state.busy.has(state.activeChannel);
+			if (voiceSpeaking || busy || Date.now() < voiceCooldownUntil) {
+				const finals = [];
+				for (let i = startIdx; i < event.results.length; i++) {
+					if (event.results[i].isFinal) finals.push(event.results[i][0]?.transcript);
+				}
+				const { action, heard } = voiceBargeIn(finals, {
+					busy,
+					isEcho: isEchoOfAgent,
+					wakeCommand: (p) => extractWakeCommand(p).command,
+					isInterrupt: isInterruptPhrase,
+				});
+				if (action === "interrupt") {
+					interruptActiveWork({ stopTts: true, stopAgent: true });
+					return;
+				}
+				if (action === "ignore") return;
+				stopSpeaking();
+				if (action === "queue") {
+					consumedResultIndex = event.results.length;
+					enqueueChannelCommand(state.activeChannel, {
+						text: heard,
+						plan: document.getElementById("opt-plan").checked,
+						review: document.getElementById("opt-review").checked,
+						voiceLang: activeVoiceLangForRequest(),
+					});
+					syncVoiceBarState("Queued — runs when this turn ends");
+					return;
+				}
+				// "barge": the speech is cut and the phrase below becomes the next command.
+				syncVoiceBarState("Listening — go ahead…");
+			}
+			let interim = "";
       maxResultIndex = Math.max(maxResultIndex, event.results.length);
       for (let i = startIdx; i < event.results.length; i++) {
         const transcript = event.results[i][0]?.transcript || "";
@@ -4935,6 +5027,7 @@ function wireEvents() {
     rec.onend = () => {
       if (recognition !== rec) return;
       recognition = null;
+			if (voiceActive && voiceSpeaking) scheduleVoiceRestart(120);
       if (voiceActive && !voiceSpeaking) {
         const pendingText = [spokenBuffer, interimBuffer].filter(Boolean).join(" ").trim();
         if (silenceTimer && pendingText) {

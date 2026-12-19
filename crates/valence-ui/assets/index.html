@@ -819,101 +819,128 @@
     </form>
   </dialog>
 
-  <!-- Create or edit an agent -->
-  <dialog class="modal-dialog" id="agent-dialog" aria-labelledby="agent-dialog-title">
-    <form id="agent-form" class="stack-form" novalidate>
-      <div class="dialog-head">
-        <h2 id="agent-dialog-title">New agent</h2>
-        <button type="button" class="btn-ghost" id="agent-cancel-btn" aria-label="Close">Close</button>
-      </div>
-      <div class="form-row">
-        <div>
-          <label class="field-label" for="agent-name-input">Name</label>
-          <input class="input" id="agent-name-input" name="agent_name" type="text" autocomplete="off" spellcheck="false" placeholder="Reviewer" required />
-        </div>
-        <div>
-          <label class="field-label" for="agent-role-input">What it does</label>
-          <input class="input" id="agent-role-input" name="agent_role" type="text" autocomplete="off" placeholder="Reviews diffs and tests" required />
-        </div>
-      </div>
-      <div>
-        <label class="field-label" for="agent-focus-input">Instructions</label>
-        <textarea class="input" id="agent-focus-input" name="agent_focus" rows="2" autocomplete="off" placeholder="Check edge cases first. Be brief." required></textarea>
-      </div>
-      <fieldset class="choice-set">
-        <legend class="field-label">Type</legend>
-        <label class="choice"><input type="radio" name="agent_kind" value="coworker" checked />
-          <span><strong>Co-worker</strong> does the work: reads, writes and runs allowed commands.</span></label>
-        <label class="choice"><input type="radio" name="agent_kind" value="advisor" />
-          <span><strong>Advisor</strong> gives a second opinion: reads only, never changes anything.</span></label>
-      </fieldset>
-      <div class="form-row">
-        <div>
-          <label class="field-label" for="agent-tier-input">Tier</label>
-          <select class="input" id="agent-tier-input" name="agent_tier">
-            <option value="">Automatic (starts fast, steps up when stuck)</option>
-            <option value="hydrogen">Hydrogen: fast and cheap</option>
-            <option value="carbon">Carbon: careful</option>
-            <option value="neon">Neon: strongest</option>
-          </select>
-        </div>
-        <div>
-          <label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
-          <input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
-        </div>
-      </div>
-      <div class="form-row">
-        <div>
-          <label class="field-label" for="agent-provider-input">Provider</label>
-          <select class="input" id="agent-provider-input" name="agent_provider">
-            <option value="">Folder's main model</option>
-            <option value="gemini-api">Google Gemini</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="openai">OpenAI</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama (local)</option>
-            <option value="compatible">OpenAI-compatible</option>
-            <option value="agy">Antigravity CLI</option>
-            <option value="gemini-cli">Gemini CLI</option>
-            <option value="claude-code">Claude Code</option>
-            <option value="codex-cli">Codex CLI</option>
-            <option value="custom">Custom CLI</option>
-          </select>
-        </div>
-        <div>
-          <label class="field-label" for="agent-effort-input">Effort</label>
-          <select class="input" id="agent-effort-input" name="agent_effort">
-            <option value="">Model default</option>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="extra">Extra high</option>
-          </select>
-        </div>
-      </div>
-      <div>
-        <label class="field-label" for="agent-model-input">Model</label>
-        <input class="input" id="agent-model-input" name="agent_model" type="text" list="agent-model-options" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Follows the folder's main model" />
-        <datalist id="agent-model-options"></datalist>
-        <p class="muted-line">Pick one of the provider's models or type an id. A model set here stays when the task gets harder. Effort lists only the levels this model takes. You can also change all three from the model chip in this agent's chat.</p>
-      </div>
-      <div>
-        <label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
-        <select class="input" id="agent-parent-input" name="agent_parent">
-          <option value="">None (top-level Team agent)</option>
-        </select>
-      </div>
-      <fieldset class="choice-set">
-        <legend class="field-label">Icon</legend>
-        <div class="icon-picker" id="agent-icon-picker"></div>
-      </fieldset>
-      <p class="field-error" id="agent-error" role="alert" hidden></p>
-      <div class="inline-actions confirm-actions">
-        <button type="button" class="btn btn-danger" id="agent-delete-btn" hidden>Remove agent</button>
-        <button type="submit" class="btn btn-primary" id="agent-save-btn">Save agent</button>
-      </div>
-    </form>
-  </dialog>
+	<!-- Create or edit an agent -->
+	<dialog class="modal-dialog agent-config" id="agent-dialog" aria-labelledby="agent-dialog-title">
+		<form id="agent-form" class="agent-config-grid" novalidate>
+			<div class="dialog-head agent-config-head">
+				<div class="agent-config-title">
+					<h2 id="agent-dialog-title">New agent</h2>
+					<span class="config-badge" id="agent-kind-badge">Co-worker · Read &amp; Write</span>
+				</div>
+				<button type="button" class="btn-ghost" id="agent-cancel-btn" aria-label="Close">Close</button>
+			</div>
+			<div class="agent-config-main stack-form">
+				<section class="config-card">
+					<h3 class="config-card-title">Identity</h3>
+					<div class="form-row">
+						<div>
+							<label class="field-label" for="agent-name-input">Name</label>
+							<input class="input" id="agent-name-input" name="agent_name" type="text" autocomplete="off" spellcheck="false" placeholder="Reviewer" required />
+						</div>
+						<div>
+							<label class="field-label" for="agent-role-input">What it does</label>
+							<input class="input" id="agent-role-input" name="agent_role" type="text" autocomplete="off" placeholder="Reviews diffs and tests" required />
+						</div>
+					</div>
+					<div>
+						<label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
+						<select class="input" id="agent-parent-input" name="agent_parent">
+							<option value="">None (top-level Team agent)</option>
+						</select>
+					</div>
+					<fieldset class="choice-set">
+						<legend class="field-label">Icon</legend>
+						<div class="icon-picker" id="agent-icon-picker"></div>
+					</fieldset>
+				</section>
+				<section class="config-card">
+					<div>
+						<h3 class="config-card-title">Model &amp; Tier Ladder</h3>
+						<p class="muted-line">Start on the cheapest tier and step up only when stuck. A model set here stays when the task gets harder.</p>
+					</div>
+					<div class="form-row">
+						<div>
+							<label class="field-label" for="agent-provider-input">Provider</label>
+							<select class="input" id="agent-provider-input" name="agent_provider">
+								<option value="">Folder's main model</option>
+								<option value="gemini-api">Google Gemini</option>
+								<option value="anthropic">Anthropic</option>
+								<option value="openai">OpenAI</option>
+								<option value="openrouter">OpenRouter</option>
+								<option value="ollama">Ollama (local)</option>
+								<option value="compatible">OpenAI-compatible</option>
+								<option value="agy">Antigravity CLI</option>
+								<option value="gemini-cli">Gemini CLI</option>
+								<option value="claude-code">Claude Code</option>
+								<option value="codex-cli">Codex CLI</option>
+								<option value="custom">Custom CLI</option>
+							</select>
+						</div>
+						<div>
+							<label class="field-label" for="agent-model-input">Model</label>
+							<select class="input" id="agent-model-input" name="agent_model"></select>
+							<input class="input agent-model-custom" id="agent-model-custom" name="agent_model_custom" type="text" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Model id, such as claude-opus-5-5" aria-label="Model id" hidden />
+						</div>
+					</div>
+					<fieldset class="choice-set">
+						<legend class="field-label">Reasoning effort</legend>
+						<div class="segmented effort-segmented" id="agent-effort-group">
+							<label class="seg-choice"><input type="radio" name="agent_effort" value="" checked /><span>Default</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_effort" value="low" /><span>Low</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_effort" value="medium" /><span>Med</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_effort" value="high" /><span>High</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_effort" value="extra" /><span>Extra</span></label>
+						</div>
+					</fieldset>
+					<div>
+						<label class="field-label" for="agent-tier-input">Tier</label>
+						<select class="input" id="agent-tier-input" name="agent_tier">
+							<option value="">Automatic (starts fast, steps up when stuck)</option>
+							<option value="hydrogen">Hydrogen: fast and cheap</option>
+							<option value="carbon">Carbon: careful</option>
+							<option value="neon">Neon: strongest</option>
+						</select>
+					</div>
+				</section>
+				<section class="config-card">
+					<div>
+						<h3 class="config-card-title">Access &amp; Spending Limit</h3>
+						<p class="muted-line">Enforced by Valence before every tool call and model request. The commands agents may run are set for the whole folder in Settings.</p>
+					</div>
+					<fieldset class="choice-set">
+						<legend class="field-label">Type</legend>
+						<label class="choice"><input type="radio" name="agent_kind" value="coworker" checked />
+							<span><strong>Co-worker</strong> does the work: reads, writes and runs allowed commands.</span></label>
+						<label class="choice"><input type="radio" name="agent_kind" value="advisor" />
+							<span><strong>Advisor</strong> gives a second opinion: reads only, never changes anything.</span></label>
+					</fieldset>
+					<div>
+						<label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
+						<input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
+					</div>
+				</section>
+				<section class="config-card">
+					<h3 class="config-card-title"><label for="agent-focus-input">System Rules &amp; Instructions</label></h3>
+					<textarea class="input mono-input" id="agent-focus-input" name="agent_focus" rows="3" autocomplete="off" placeholder="Check edge cases first. Be brief." required></textarea>
+				</section>
+			</div>
+			<aside class="agent-config-side" aria-label="Effective config">
+				<div class="config-side-head">
+					<h3 class="config-card-title">Effective config</h3>
+					<span class="muted-line">What Save writes</span>
+				</div>
+				<pre class="output-pre config-preview" id="agent-preview" translate="no"></pre>
+				<p class="muted-line">Effort lists only the levels this model takes. You can also change model and effort from the model chip in this agent's chat.</p>
+			</aside>
+			<div class="agent-config-foot">
+				<p class="field-error" id="agent-error" role="alert" hidden></p>
+				<div class="inline-actions confirm-actions">
+					<button type="button" class="btn btn-danger" id="agent-delete-btn" hidden>Remove agent</button>
+					<button type="submit" class="btn btn-primary" id="agent-save-btn">Save agent</button>
+				</div>
+			</div>
+		</form>
+	</dialog>
 
   <!-- Quick commands -->
   <dialog class="modal-dialog" id="cmdk-dialog" aria-labelledby="cmdk-title">

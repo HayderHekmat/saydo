@@ -236,8 +236,8 @@ run: try {
   console.log("agent dialog:", await text("#agent-dialog-title"), "| icons:", await evaluate(`document.querySelectorAll(".icon-choice").length`));
   await shot("2_agent_dialog");
   await evaluate(`document.querySelector('input[name="agent_icon"][value="flask"]').checked = true`);
-  await evaluate(`document.getElementById("agent-model-input").value = " gemini-4-neon "`);
-  await evaluate(`document.getElementById("agent-effort-input").value = "extra"`);
+  await evaluate(`(() => { const s = document.getElementById("agent-model-input"); s.value = AGENT_MODEL_OTHER; s.dispatchEvent(new Event("change", { bubbles: true })); document.getElementById("agent-model-custom").value = " gemini-4-neon "; })()`);
+  await evaluate(`document.querySelector('input[name="agent_effort"][value="extra"]').checked = true`);
   await click("#agent-save-btn");
   await sleep(1200);
   check("icon change saved", await evaluate(`state.app.agents.find((a) => a.id === "verifier").icon === "flask"`));
@@ -247,8 +247,8 @@ run: try {
   })()`));
   await click("#bot-pill-btn");
   await sleep(300);
-  check("the dialog shows the saved model and effort", await evaluate(`document.getElementById("agent-model-input").value === "gemini-4-neon" && document.getElementById("agent-effort-input").value === "extra" && document.getElementById("agent-provider-input").value === ""`));
-  await evaluate(`document.getElementById("agent-model-input").value = "--not-a-model"`);
+  check("the dialog shows the saved model and effort", await evaluate(`agentModelValue() === "gemini-4-neon" && document.getElementById("agent-form").elements.agent_effort.value === "extra" && document.getElementById("agent-provider-input").value === ""`));
+  await evaluate(`(() => { const s = document.getElementById("agent-model-input"); s.value = AGENT_MODEL_OTHER; s.dispatchEvent(new Event("change", { bubbles: true })); document.getElementById("agent-model-custom").value = "--not-a-model"; })()`);
   await click("#agent-save-btn");
   await sleep(800);
   check("an unsafe model id is refused in the dialog", await evaluate(`!document.getElementById("agent-error").hidden && state.app.agents.find((a) => a.id === "verifier").model === "gemini-4-neon"`));
@@ -685,6 +685,21 @@ run: try {
       return spoken.length === 1 && spoken[0][0].length > 0 && spoken[0][1];
     })()`)
   );
+
+	// Talking over the agent: its own echo is ignored, "stop" interrupts, other words queue behind a
+	// running turn or cut the speech.
+	check(
+		"voice barge-in ignores echo, stops, queues and cuts in",
+		await evaluate(`(() => {
+			const opts = (busy) => ({ busy, isEcho: (p) => p === "outlook is open", wakeCommand: (p) => p, isInterrupt: (p) => p === "stop" });
+			return voiceBargeIn(["outlook is open"], opts(false)).action === "ignore"
+				&& voiceBargeIn(["stop"], opts(true)).action === "interrupt"
+				&& voiceBargeIn(["open teams"], opts(true)).heard === "open teams"
+				&& voiceBargeIn(["open teams"], opts(true)).action === "queue"
+				&& voiceBargeIn(["open teams"], opts(false)).action === "barge"
+				&& voiceBargeIn([], opts(false)).action === "ignore";
+		})()`)
+	);
 
   // Narrow layout, with the side panel closed so the chat itself is measured.
   await evaluate(`setWorkspaceDrawer(false)`);

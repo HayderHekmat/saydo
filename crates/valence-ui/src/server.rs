@@ -30,9 +30,9 @@ use valence_core::{
     ElementTier, EventKind, EventLedger, LedgerEntry, ModelChoice, PriorTurn, Provider, TaskSpec,
 };
 use valence_gemini::{
-    ByoaConfig, ByoaPreset, DetectedCli, GeminiApiMode, GeminiDecisionClient, ListedModel,
-    ModelAdapter, ProviderError, ThinkingLevel, agy_model_id, catalog, detect_available_clis,
-    prewarm_agy_worker, resolve_binary,
+    ByoaConfig, ByoaPreset, CliModel, DetectedCli, GeminiApiMode, GeminiDecisionClient,
+    ListedModel, ModelAdapter, ProviderError, ThinkingLevel, agy_model_id, catalog,
+    detect_available_clis, list_claude_models, prewarm_agy_worker, resolve_binary,
 };
 use valence_orchestrator::{
     AdvisorMode, CronExpr, ForkReport, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
@@ -183,6 +183,8 @@ pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), U
     };
     let state = AppState::initialize(&initial_cell)?;
     start_heartbeat(state.clone());
+	// Ask Claude Code for its models now, so the first model menu does not wait for the CLI.
+	tokio::spawn(claude_cli_models(resolve_binary(ByoaPreset::ClaudeCode, None)));
     let router = build_router_with(state, access);
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).await?;
@@ -740,6 +742,40 @@ fn provider_base_url(config: &CellConfig, provider: Provider) -> Option<String> 
         .or_else(|| catalog::default_base_url(provider).map(str::to_owned))
 }
 
+/// The Claude Code CLI's own model list. Each ask starts the CLI and its hooks, so one ask runs at
+/// a time in the background and a caller waits at most 2 seconds for it. A list is kept for the
+/// server run; a failed ask is retried by the next caller. `None` falls back to the static
+/// aliases: no CLI, no answer yet, or under test.
+// ponytail: a CLI that always fails is started again on every model list; add a backoff if that shows up.
+async fn claude_cli_models(exe: Option<PathBuf>) -> Option<&'static [CliModel]> {
+	use std::sync::OnceLock;
+	use std::sync::atomic::{AtomicBool, Ordering};
+	static LISTED: OnceLock<Vec<CliModel>> = OnceLock::new();
+	static ASKING: AtomicBool = AtomicBool::new(false);
+	if cfg!(test) {
+		return None;
+	}
+	if let Some(listed) = LISTED.get() {
+		return Some(listed);
+	}
+	let exe = exe?;
+	if !ASKING.swap(true, Ordering::AcqRel) {
+		tokio::spawn(async move {
+			if let Some(listed) = list_claude_models(&exe).await {
+				let _ = LISTED.set(listed);
+			}
+			ASKING.store(false, Ordering::Release);
+		});
+	}
+	let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+		while LISTED.get().is_none() && ASKING.load(Ordering::Acquire) {
+			tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+		}
+	})
+	.await;
+	LISTED.get().map(Vec::as_slice)
+}
+
 async fn provider_entry(
     state: &AppState,
     config: &CellConfig,
@@ -770,7 +806,27 @@ async fn provider_entry(
         let binary = (preset == config.byoa_preset || preset == ByoaPreset::Custom)
             .then_some(config.byoa_binary.as_deref())
             .flatten();
-        entry.connected = resolve_binary(preset, binary).is_some();
+        let exe = resolve_binary(preset, binary);
+        entry.connected = exe.is_some();
+		if provider == Provider::ClaudeCode
+			&& let Some(listed) = claude_cli_models(exe).await
+		{
+			entry.models = listed
+				.iter()
+				.map(|m| ModelRow {
+					efforts: if m.takes_effort {
+						provider.effort_levels(Some(&m.id))
+					} else {
+						&[]
+					},
+					model: ListedModel {
+						id: m.id.clone(),
+						label: m.label.clone(),
+					},
+				})
+				.collect();
+			return entry;
+		}
         entry.models = provider
             .cli_models()
             .iter()
@@ -2012,7 +2068,12 @@ async fn execute_fast_desktop_action(
     let sentinel = state.build_sentinel(cell, cfg, false).await?;
     let dry_run = cfg.computer_use == ComputerUseMode::DryRun;
     let tool = ComputerTool::new(cell, dry_run);
-    let (ok, output, tool_receipt) = match tool.execute(action.arguments.clone(), &sentinel).await {
+    let sent = valence_tools::with_input_stop(
+        turn.stop.watch(),
+        tool.execute(action.arguments.clone(), &sentinel),
+    )
+    .await;
+    let (ok, output, tool_receipt) = match sent {
         Ok(out) => (out.ok, out.content, out.receipt),
         Err(err) => (false, err.to_string(), None),
     };

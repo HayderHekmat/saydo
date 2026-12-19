@@ -444,6 +444,83 @@ pub const fn agy_model_id(tier: ElementTier, thinking: ThinkingLevel) -> &'stati
     }
 }
 
+/// A model the Claude Code CLI offers for `--model`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliModel {
+	/// Value passed to `--model` (an alias such as `opus`, or a full id).
+	pub id: String,
+	/// Name the CLI shows, such as `Opus 5.5`.
+	pub label: String,
+	/// The model takes `--effort`.
+	pub takes_effort: bool,
+}
+
+/// Asks the Claude Code CLI which models it offers, the same list its own `/model` menu shows.
+/// Sends the stream-json `initialize` control request, which answers without calling a model.
+/// `None` when the CLI does not answer within 30 seconds or answers without a list.
+pub async fn list_claude_models(exe: &Path) -> Option<Vec<CliModel>> {
+	let mut child = Command::new(exe)
+		.args([
+			"-p",
+			"--input-format",
+			"stream-json",
+			"--output-format",
+			"stream-json",
+			"--verbose",
+		])
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::null())
+		.kill_on_drop(true)
+		.spawn()
+		.ok()?;
+	let mut stdin = child.stdin.take()?;
+	stdin
+		.write_all(
+			b"{\"type\":\"control_request\",\"request_id\":\"valence-models\",\"request\":{\"subtype\":\"initialize\"}}\n",
+		)
+		.await
+		.ok()?;
+	let mut lines = BufReader::new(child.stdout.take()?).lines();
+	let models = timeout(Duration::from_secs(30), async {
+		while let Ok(Some(line)) = lines.next_line().await {
+			let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+				continue;
+			};
+			if msg["type"] == "control_response" {
+				let response = &msg["response"];
+				return response["response"]["models"]
+					.as_array()
+					.or_else(|| response["models"].as_array())
+					.cloned();
+			}
+		}
+		None
+	})
+	.await
+	.ok()
+	.flatten()?;
+	// Dropping stdin and the child ends the CLI (kill_on_drop).
+	let listed = claude_models_from(&models);
+	(!listed.is_empty()).then_some(listed)
+}
+
+/// The `models` array of the CLI's `initialize` answer, as menu rows.
+fn claude_models_from(models: &[Value]) -> Vec<CliModel> {
+	models
+		.iter()
+		.filter_map(|m| {
+			let id = m["value"].as_str()?;
+			// "default" is the CLI's own pick; the menu offers that as leaving the model empty.
+			(id != "default" && !id.starts_with('-')).then(|| CliModel {
+				id: id.to_owned(),
+				label: m["displayName"].as_str().unwrap_or(id).to_owned(),
+				takes_effort: m["supportsEffort"].as_bool().unwrap_or(false),
+			})
+		})
+		.collect()
+}
+
 /// Probes host `PATH` (and `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows) for supported BYOA CLIs.
 #[must_use]
 pub fn detect_available_clis() -> Vec<DetectedCli> {
@@ -1414,6 +1491,28 @@ mod tests {
     use super::*;
     use crate::types::Message;
     use valence_core::ModelChoice;
+
+	#[test]
+	fn claude_cli_model_list_drops_default_and_keeps_effort_support() {
+		let answer: Value = serde_json::json!([
+			{"value": "default", "displayName": "Default (recommended)", "supportsEffort": true},
+			{"value": "opus", "displayName": "Opus 5.5", "supportsEffort": true},
+			{"value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "overflow": true},
+			{"value": "--evil", "displayName": "Flag"}
+		]);
+		let listed = claude_models_from(answer.as_array().unwrap());
+		assert_eq!(
+			listed,
+			[
+				CliModel { id: "opus".into(), label: "Opus 5.5".into(), takes_effort: true },
+				CliModel {
+					id: "claude-haiku-4-5-20251001".into(),
+					label: "Haiku 4.5".into(),
+					takes_effort: false,
+				},
+			]
+		);
+	}
 
     #[test]
     fn maps_element_tiers_to_agy_models() {

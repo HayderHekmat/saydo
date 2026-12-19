@@ -51,6 +51,16 @@ Candidates from the ideation run in `docs/ideation/runs/2026-12-15-harness-featu
 4. Navigated batch: one declarative list of tool calls, only the last result returns to the prompt
 5. Blast-radius feed-forward: raise the model tier early when the code graph says a write has many dependents
 
+Concurrent desktop control (ADR 0010):
+1. Input lease: concurrent agents never interleave mouse and keys; receipts show `input_wait_ms` (built)
+2. Fenced lease: Stop and a 25 s hold limit checked before every `sequence` step and during waits; a queued command leaves on Stop or after 40 s (built). Not built: a fair or user-first queue (ideation 2026-12-19, P06 + P11)
+3. Stale-target check: element ids re-checked under the lease against the table the model saw (P02)
+4. Split one message into independent subtasks and run them through `fork_named_workers`
+5. Read-only tool calls of one turn run concurrently; ledger order unchanged
+6. A workspace subfolder per worker as its write jail
+7. Typed fast judgments (done, risky, stale, for me) on the decision model; run each tool block as soon as it has streamed
+8. Per-step clocks in receipts, and a latency baseline before any speed claim
+
 Also open:
 - Run and verify the live Gemini path end to end; persist thought signatures across restarts
 - Run a pinned model and effort against the real `codex` and `gemini` CLIs

@@ -6,7 +6,7 @@ use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Se
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use valence_gemini::{ToolDescriptor, ToolSchema};
@@ -31,6 +31,115 @@ static DESKTOP_META_CACHE: OnceLock<Mutex<Option<(Instant, DesktopSnapshotMeta)>
 
 fn desktop_meta_cache() -> &'static Mutex<Option<(Instant, DesktopSnapshotMeta)>> {
     DESKTOP_META_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// A desktop has one cursor and one keyboard focus. Every control command (a `sequence`
+/// counts as one) holds this lease while it sends input, so agents running at the same time
+/// never interleave their mouse moves or keystrokes. Screenshots and other tools do not wait.
+// ponytail: one lease per process, held per command. Another agent can still move the focus
+// between two commands of one agent (use `sequence` with `focus_window` first); a lease per
+// agent across commands, or one across processes (UI + CLI), when that bites.
+static INPUT_LEASE: Mutex<()> = Mutex::new(());
+
+/// Longest total `wait` one `sequence` may ask for.
+const MAX_SEQUENCE_WAIT_MS: u64 = 10_000;
+/// Longest one command may hold the lease; it is cut before its next step after that.
+const HOLD_LIMIT: Duration = Duration::from_secs(25);
+/// Longest a command queues for the lease before it gives up with "desktop busy".
+const QUEUE_LIMIT: Duration = Duration::from_secs(40);
+/// How often a queued command, and a running `wait`, look at Stop and the limits.
+const FENCE_POLL: Duration = Duration::from_millis(10);
+
+tokio::task_local! {
+    static INPUT_STOP: tokio::sync::watch::Receiver<bool>;
+}
+
+/// Runs `call` so that desktop input sent inside it is cut between its steps, and leaves the
+/// lease queue, once `stop` turns true. Without it, a started command runs to its end.
+pub async fn with_input_stop<F: Future>(
+    stop: tokio::sync::watch::Receiver<bool>,
+    call: F,
+) -> F::Output {
+    INPUT_STOP.scope(stop, call).await
+}
+
+/// What a command checks before every step and while it waits: Stop and its hold limit.
+#[derive(Debug)]
+struct Fence {
+    stop: Option<tokio::sync::watch::Receiver<bool>>,
+    until: Instant,
+}
+
+impl Fence {
+    fn stopped(stop: Option<&tokio::sync::watch::Receiver<bool>>) -> bool {
+        stop.is_some_and(|s| *s.borrow())
+    }
+
+    fn check(&self) -> Result<(), ToolError> {
+        if Self::stopped(self.stop.as_ref()) {
+            return Err(ToolError::InputCut("stopped".to_owned()));
+        }
+        if Instant::now() >= self.until {
+            return Err(ToolError::InputCut(format!(
+                "held the desktop for {}s, the most one command may",
+                HOLD_LIMIT.as_secs()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sleeps `ms`, checking the fence every `FENCE_POLL`.
+    fn sleep(&self, ms: u64) -> Result<(), ToolError> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        loop {
+            self.check()?;
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(FENCE_POLL));
+        }
+    }
+}
+
+/// Runs `send` under the input lease and returns its result with how long it queued. Stop
+/// or `queue` ends the wait without sending anything; `hold` bounds the fence `send` checks.
+// ponytail: polled `try_lock`, not a fair queue: a waiter can be overtaken, bounded by `queue`.
+// A FIFO (or user-first) queue when several agents fight for the desktop for real.
+fn with_input_lease<T>(
+    stop: Option<tokio::sync::watch::Receiver<bool>>,
+    hold: Duration,
+    queue: Duration,
+    send: impl FnOnce(&Fence) -> Result<T, ToolError>,
+) -> Result<(T, Duration), ToolError> {
+    let asked = Instant::now();
+    let _lease = loop {
+        match INPUT_LEASE.try_lock() {
+            Ok(lease) => break lease,
+            // A panic in another sender leaves no input state behind that the lease protects.
+            Err(TryLockError::Poisoned(lease)) => break lease.into_inner(),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if Fence::stopped(stop.as_ref()) {
+            return Err(ToolError::InputCut(
+                "stopped while waiting for the desktop".to_owned(),
+            ));
+        }
+        if asked.elapsed() >= queue {
+            return Err(ToolError::InputCut(format!(
+                "desktop busy: another agent kept it for {}s; try again later",
+                queue.as_secs()
+            )));
+        }
+        std::thread::sleep(FENCE_POLL);
+    };
+    let waited = asked.elapsed();
+    let fence = Fence {
+        stop,
+        until: Instant::now() + hold,
+    };
+    fence.check()?;
+    Ok((send(&fence)?, waited))
 }
 
 /// Native embedded computer-use tool (screen capture via `xcap`, input simulation via `enigo`),
@@ -518,6 +627,30 @@ impl ComputerTool {
             .map(str::to_owned);
 
         tokio::task::spawn_blocking(move || match action_owned.as_str() {
+			// Fixed read-only query; no part of it comes from the model.
+			"battery" => {
+				let out = std::process::Command::new("powershell.exe")
+					.args([
+						"-NoProfile",
+						"-NonInteractive",
+						"-Command",
+						"Get-CimInstance Win32_Battery | ForEach-Object { \"$($_.EstimatedChargeRemaining)% \" + $(if ($_.BatteryStatus -in 1,4,5) { 'on battery' } else { 'plugged in' }) }",
+					])
+					.output()
+					.map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+				if !out.status.success() {
+					return Err(Self::err(format!(
+						"could not read the battery: {}",
+						String::from_utf8_lossy(&out.stderr).trim()
+					)));
+				}
+				let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+				Ok(ToolOutput::ok(if text.is_empty() {
+					"No battery found (desktop PC or not reported).".to_owned()
+				} else {
+					format!("Battery: {text}")
+				}))
+			}
             "screen_info" => {
                 let monitors = Self::collect_monitors()?;
                 let cursor = Self::cursor_coords().ok();
@@ -670,7 +803,9 @@ impl ComputerTool {
             return Ok(ToolOutput::ok(format!("[DRY-RUN] Would {summary}")).with_receipt(receipt));
         }
 
-        tokio::task::spawn_blocking(move || cmd.execute())
+        // Read on this task: the task-local does not follow into the blocking thread.
+        let stop = INPUT_STOP.try_with(Clone::clone).ok();
+        let waited = tokio::task::spawn_blocking(move || cmd.execute(stop))
             .await
             .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))??;
 
@@ -679,6 +814,7 @@ impl ComputerTool {
             "action": action_name,
             "summary": summary,
             "dry_run": false,
+            "input_wait_ms": u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
         });
         if let Some(steps) = steps_meta {
             receipt["steps"] = json!(steps);
@@ -757,15 +893,12 @@ impl ComputerTool {
                     .get("new_window")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let normalized = normalize_app_alias(app_raw).ok_or_else(|| {
-                    Self::err(format!(
-                        "unsupported app `{app_raw}`; supported: explorer, edge, chrome, notepad, calc, terminal, code, paint"
-                    ))
-                })?;
-                Ok(ControlCmd::OpenApp {
-                    app: normalized.to_owned(),
-                    new_window,
-                })
+				// Any other name is looked up among the installed Start-menu apps when it runs.
+				if app_raw.chars().count() > 80 || app_raw.chars().any(char::is_control) {
+					return Err(Self::err(format!("unsupported app name `{app_raw}`")));
+				}
+				let app = normalize_app_alias(app_raw).map_or_else(|| app_raw.to_owned(), str::to_owned);
+				Ok(ControlCmd::OpenApp { app, new_window })
             }
             "sequence" => {
                 if !allow_sequence {
@@ -791,6 +924,22 @@ impl ComputerTool {
                                 ))
                             })?;
                     steps.push(Self::parse_control_cmd(step_action, step_val, false)?);
+                }
+                // Refuse up front a plan whose waits alone would run into `HOLD_LIMIT`.
+                let waited: u64 = steps
+                    .iter()
+                    .map(|s| {
+                        if let ControlCmd::Wait { ms } = s {
+                            *ms
+                        } else {
+                            0
+                        }
+                    })
+                    .sum();
+                if waited > MAX_SEQUENCE_WAIT_MS {
+                    return Err(Self::err(format!(
+                        "`sequence` waits add up to {waited}ms; at most {MAX_SEQUENCE_WAIT_MS}ms per call"
+                    )));
                 }
                 Ok(ControlCmd::Sequence { steps })
             }
@@ -1202,7 +1351,7 @@ fn spawn_open_app(app: &str, new_window: bool) -> Result<(), ToolError> {
             "terminal" => (PathBuf::from("wt.exe"), Vec::new()),
             "code" => (PathBuf::from("code.cmd"), Vec::new()),
             "paint" => (PathBuf::from("mspaint.exe"), Vec::new()),
-            other => return Err(ComputerTool::err(format!("unsupported app `{other}`"))),
+			other => return spawn_start_app(other),
         };
         if std::process::Command::new(&exe)
             .args(&args)
@@ -1223,11 +1372,74 @@ fn spawn_open_app(app: &str, new_window: bool) -> Result<(), ToolError> {
     #[cfg(not(windows))]
     {
         let _ = new_window;
+		if normalize_app_alias(app).is_none() {
+			return Err(ComputerTool::err(format!("unsupported app `{app}` on this platform")));
+		}
         std::process::Command::new(app)
             .spawn()
             .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
         Ok(())
     }
+}
+
+/// Launches an installed Start-menu app (Outlook, Teams, Word...) by display name. The name is
+/// matched in Rust against `Get-StartApps`, and only the listed AppID reaches `explorer.exe`.
+#[cfg(windows)]
+fn spawn_start_app(name: &str) -> Result<(), ToolError> {
+	let listing = std::process::Command::new("powershell.exe")
+		.args([
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { $_.Name + \"`t\" + $_.AppID }",
+		])
+		.output()
+		.map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+	if !listing.status.success() {
+		return Err(ComputerTool::err(format!(
+			"could not list installed apps: {}",
+			String::from_utf8_lossy(&listing.stderr).trim()
+		)));
+	}
+	let app_id = pick_start_app(&String::from_utf8_lossy(&listing.stdout), name).ok_or_else(|| {
+		ComputerTool::err(format!(
+			"no installed app matches `{name}`; open its website with `open_url` instead"
+		))
+	})?;
+	std::process::Command::new("explorer.exe")
+		.arg(format!("shell:AppsFolder\\{app_id}"))
+		.spawn()
+		.map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+	Ok(())
+}
+
+/// Picks the AppID for `name` from `Name<TAB>AppID` lines: exact name first, then the shortest
+/// name containing it, then the longest name (4+ chars) it contains ("microsoft outlook").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_start_app(listing: &str, name: &str) -> Option<String> {
+	let want = name.trim().to_lowercase();
+	let apps: Vec<(String, &str)> = listing
+		.lines()
+		.filter_map(|l| l.trim_end_matches('\r').split_once('\t'))
+		.filter(|(_, id)| !id.trim().is_empty())
+		.map(|(n, id)| (n.trim().to_lowercase(), id.trim()))
+		.collect();
+	let exact = apps.iter().find(|(n, _)| *n == want);
+	// Two letters ("a", "it") would launch whatever app happens to contain them.
+	let within = || {
+		apps.iter()
+			.filter(|(n, _)| want.chars().count() >= 3 && n.contains(&want))
+			.min_by_key(|(n, _)| n.len())
+	};
+	let around = || {
+		apps.iter()
+			.filter(|(n, _)| n.chars().count() >= 4 && want.contains(n.as_str()))
+			.max_by_key(|(n, _)| n.len())
+	};
+	exact
+		.or_else(within)
+		.or_else(around)
+		.map(|(_, id)| (*id).to_owned())
 }
 
 fn activate_window_by_ids(hwnd: u32, pid: u32, was_minimized: bool) -> Result<(), ToolError> {
@@ -1236,18 +1448,7 @@ fn activate_window_by_ids(hwnd: u32, pid: u32, was_minimized: bool) -> Result<()
         // Fast path: when not minimized and PID is known, avoid C# Add-Type compilation overhead.
         if !was_minimized && pid > 0 {
             let script = format!("[void](New-Object -ComObject WScript.Shell).AppActivate({pid})");
-            let status = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    &script,
-                ])
-                .status()
-                .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-            if status.success() {
+            if run_focus_helper(&script)? {
                 return Ok(());
             }
         }
@@ -1256,20 +1457,9 @@ fn activate_window_by_ids(hwnd: u32, pid: u32, was_minimized: bool) -> Result<()
         let script = format!(
             "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinAct {{ [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr h); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); }}'; $h = [IntPtr]::new({hwnd}); if ({restore_flag} -eq 1 -or [WinAct]::IsIconic($h)) {{ [void][WinAct]::ShowWindow($h, 9) }}; [void][WinAct]::BringWindowToTop($h); $ok = [WinAct]::SetForegroundWindow($h); if ((-not $ok -or [WinAct]::GetForegroundWindow() -ne $h) -and {pid} -gt 0) {{ [void](New-Object -ComObject WScript.Shell).AppActivate({pid}) }}"
         );
-        let status = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &script,
-            ])
-            .status()
-            .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-        if !status.success() {
+        if !run_focus_helper(&script)? {
             return Err(ToolError::Io(std::io::Error::other(
-                "window activation script returned non-zero status",
+                "window activation script failed or timed out",
             )));
         }
         Ok(())
@@ -1278,6 +1468,38 @@ fn activate_window_by_ids(hwnd: u32, pid: u32, was_minimized: bool) -> Result<()
     {
         let _ = (hwnd, pid, was_minimized);
         Ok(())
+    }
+}
+
+/// Runs a focus script in a hidden PowerShell; `false` when it fails or takes longer than
+/// `FOCUS_HELPER_TIMEOUT`. It runs under the input lease, so it must never hang: a stuck
+/// helper is killed instead of blocking every other agent's input.
+#[cfg(windows)]
+fn run_focus_helper(script: &str) -> Result<bool, ToolError> {
+    const FOCUS_HELPER_TIMEOUT: Duration = Duration::from_secs(5);
+    let io = |e: std::io::Error| ToolError::Io(std::io::Error::other(e.to_string()));
+    let mut child = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .spawn()
+        .map_err(io)?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(io)? {
+            return Ok(status.success());
+        }
+        if started.elapsed() >= FOCUS_HELPER_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -1372,17 +1594,29 @@ impl ControlCmd {
         }
     }
 
-    fn execute(self) -> Result<(), ToolError> {
+    /// Sends the input under the input lease; returns how long it waited for the lease.
+    /// A lone `wait` sends nothing and does not take the lease, but still ends on Stop.
+    fn execute(
+        self,
+        stop: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Duration, ToolError> {
         if let Self::Wait { ms } = self {
-            std::thread::sleep(Duration::from_millis(ms));
-            return Ok(());
+            let fence = Fence {
+                stop,
+                until: Instant::now() + HOLD_LIMIT,
+            };
+            fence.sleep(ms)?;
+            return Ok(Duration::ZERO);
         }
-        let mut enigo = Enigo::new(&Settings::default())
-            .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-        self.execute_with_enigo(&mut enigo)
+        with_input_lease(stop, HOLD_LIMIT, QUEUE_LIMIT, |fence| {
+            let mut enigo = Enigo::new(&Settings::default())
+                .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+            self.execute_with_enigo(&mut enigo, fence)
+        })
+        .map(|((), waited)| waited)
     }
 
-    fn execute_with_enigo(self, enigo: &mut Enigo) -> Result<(), ToolError> {
+    fn execute_with_enigo(self, enigo: &mut Enigo, fence: &Fence) -> Result<(), ToolError> {
         let map_err = |e: enigo::InputError| ToolError::Io(std::io::Error::other(e.to_string()));
 
         match self {
@@ -1455,8 +1689,21 @@ impl ControlCmd {
                 res
             }
             Self::Sequence { steps } => {
-                for step in steps {
-                    step.execute_with_enigo(enigo)?;
+                let total = steps.len();
+                for (idx, step) in steps.into_iter().enumerate() {
+                    // The model reads how far the sequence got before it was cut.
+                    let at_step = |err| match err {
+                        ToolError::InputCut(why) if idx == 0 => {
+                            ToolError::InputCut(format!("{why}; none of the {total} steps ran"))
+                        }
+                        ToolError::InputCut(why) => ToolError::InputCut(format!(
+                            "{why}; steps 1 to {idx} of {total} ran, step {} did not finish",
+                            idx + 1
+                        )),
+                        other => other,
+                    };
+                    fence.check().map_err(at_step)?;
+                    step.execute_with_enigo(enigo, fence).map_err(at_step)?;
                 }
                 Ok(())
             }
@@ -1516,12 +1763,16 @@ impl ControlCmd {
                     .button(Button::Left, Direction::Press)
                     .map_err(map_err)?;
                 std::thread::sleep(Duration::from_millis(15));
-                smooth_move_mouse(enigo, to_x, to_y)?;
+                let moved = smooth_move_mouse(enigo, to_x, to_y);
                 std::thread::sleep(Duration::from_millis(15));
-                cursor_overlay::notify_desktop_ripple(to_x, to_y, "drag-end");
-                enigo
+                // Release even when the move failed: a held button would drag whatever the
+                // next command (or the user) touches.
+                let released = enigo
                     .button(Button::Left, Direction::Release)
-                    .map_err(map_err)
+                    .map_err(map_err);
+                moved?;
+                cursor_overlay::notify_desktop_ripple(to_x, to_y, "drag-end");
+                released
             }
             Self::Scroll {
                 x,
@@ -1569,7 +1820,9 @@ impl ControlCmd {
                 }
                 Ok(())
             }
-            Self::Wait { .. } => Ok(()),
+            // A wait inside a sequence keeps the lease: the next step must find the screen as
+            // this one left it (an app that opened, a page that loaded).
+            Self::Wait { ms } => fence.sleep(ms),
         }
     }
 }
@@ -1601,6 +1854,7 @@ impl Tool for ComputerTool {
                 "screen_info".to_owned(),
                 "cursor_position".to_owned(),
                 "annotate".to_owned(),
+				"battery".to_owned(),
             ],
         }
     }
@@ -1608,7 +1862,7 @@ impl Tool for ComputerTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "computer".to_owned(),
-            description: "Native embedded desktop control and screen vision (zero external installation). In Control mode, act directly: prefer `open_url` (with `new_window: true`) to open websites/searches reliably, `open_app` to launch apps (explorer, edge, chrome, notepad, calc, terminal, code, paint), `focus_window`, and `sequence` to batch actions without extra screenshots. Set `done: false` only if you still need another turn after observing or acting; otherwise Valence completes right after executing.".to_owned(),
+            description: "Native embedded desktop control and screen vision (zero external installation). In Control mode, act directly: prefer `open_url` (with `new_window: true`) to open websites/searches reliably, `open_app` to launch any installed app by its Start-menu name (Outlook, Teams, Word, Excel, explorer, edge, chrome, notepad, calc, terminal, code, paint...), `battery` to read the charge level, `focus_window`, and `sequence` to batch actions without extra screenshots. Set `done: false` only if you still need another turn after observing or acting; otherwise Valence completes right after executing.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1618,11 +1872,11 @@ impl Tool for ComputerTool {
                             "open_url", "open_app", "focus_window", "sequence",
                             "move", "click", "double_click", "right_click", "drag",
                             "scroll", "type_text", "key", "hotkey", "wait",
-                            "snapshot", "screenshot", "windows", "screen_info", "cursor_position", "annotate"
+							"snapshot", "screenshot", "windows", "screen_info", "cursor_position", "annotate", "battery"
                         ]
                     },
                     "url": { "type": "string", "description": "HTTP/HTTPS URL to open for `open_url`" },
-                    "app": { "type": "string", "description": "App alias for `open_app`: explorer, edge, chrome, notepad, calc, terminal, code, paint" },
+					"app": { "type": "string", "description": "App for `open_app`: an installed app's Start-menu name (e.g. Outlook, Teams, Word) or explorer, edge, chrome, notepad, calc, terminal, code, paint" },
                     "new_window": { "type": "boolean", "description": "Open in a fresh window when supported (default true)" },
                     "done": { "type": "boolean", "description": "Set to false only if another turn is required after this control action" },
                     "steps": {
@@ -1670,7 +1924,7 @@ impl Tool for ComputerTool {
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
             match action {
                 "snapshot" | "screenshot" | "windows" | "screen_info" | "cursor_position"
-                | "annotate" => {
+				| "annotate" | "battery" => {
                     sentinel.authorize_computer_observe()?;
                     self.handle_observe(action, &args).await
                 }
@@ -1691,6 +1945,136 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
     use valence_sentinel::CapabilityGrant;
+
+    /// The lease is global: tests that hold or time it run one at a time.
+    fn lease_tests_one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn concurrent_senders_never_interleave_their_input() {
+        let _serial = lease_tests_one_at_a_time();
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let senders: Vec<_> = (0..4)
+            .map(|id| {
+                let log = std::sync::Arc::clone(&log);
+                std::thread::spawn(move || {
+                    with_input_lease(None, HOLD_LIMIT, QUEUE_LIMIT, |_| {
+                        log.lock().unwrap().push((id, "start"));
+                        std::thread::sleep(Duration::from_millis(15));
+                        log.lock().unwrap().push((id, "end"));
+                        Ok(())
+                    })
+                    .unwrap()
+                    .1
+                })
+            })
+            .collect();
+        let waits: Vec<Duration> = senders.into_iter().map(|s| s.join().unwrap()).collect();
+
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 8);
+        for pair in log.chunks(2) {
+            assert_eq!(pair[0].0, pair[1].0, "another sender cut in: {log:?}");
+            assert_eq!((pair[0].1, pair[1].1), ("start", "end"));
+        }
+        // Someone queued behind someone else.
+        assert!(waits.iter().any(|w| *w >= Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn a_lone_wait_does_not_take_the_lease() {
+        let _serial = lease_tests_one_at_a_time();
+        // Holding the lease here, `execute` would queue until `QUEUE_LIMIT` if `wait` took it.
+        let (waited, _) = with_input_lease(None, HOLD_LIMIT, QUEUE_LIMIT, |_| {
+            ControlCmd::Wait { ms: 50 }.execute(None)
+        })
+        .unwrap();
+        assert_eq!(waited, Duration::ZERO);
+    }
+
+    #[test]
+    fn stop_cuts_a_running_wait_and_frees_the_lease() {
+        let _serial = lease_tests_one_at_a_time();
+        let (stop, seen) = tokio::sync::watch::channel(false);
+        let holder = std::thread::spawn(move || {
+            with_input_lease(Some(seen), HOLD_LIMIT, QUEUE_LIMIT, |fence| {
+                fence.sleep(5_000)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        stop.send_replace(true);
+        let pressed = Instant::now();
+        let cut = holder.join().unwrap().unwrap_err();
+        assert!(cut.to_string().contains("stopped"), "{cut}");
+        assert!(pressed.elapsed() < Duration::from_millis(500));
+        // Nobody holds it any more.
+        assert!(with_input_lease(None, HOLD_LIMIT, Duration::from_secs(1), |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_command_past_its_hold_limit_is_cut() {
+        let _serial = lease_tests_one_at_a_time();
+        let held = with_input_lease(None, Duration::from_millis(30), QUEUE_LIMIT, |fence| {
+            let started = Instant::now();
+            Ok((fence.sleep(2_000), started.elapsed()))
+        });
+        let ((cut, held_for), _) = held.unwrap();
+        assert!(cut.unwrap_err().to_string().contains("held the desktop"));
+        assert!(held_for < Duration::from_millis(1_000));
+    }
+
+    /// `Enigo::new` sends no input on Windows, and a sequence of waits sends none either.
+    #[cfg(windows)]
+    #[test]
+    fn stop_cuts_a_sequence_between_steps_and_says_how_far_it_got() {
+        let _serial = lease_tests_one_at_a_time();
+        let (stop, seen) = tokio::sync::watch::channel(false);
+        let steps = vec![ControlCmd::Wait { ms: 100 }, ControlCmd::Wait { ms: 5_000 }];
+        let runner = std::thread::spawn(move || ControlCmd::Sequence { steps }.execute(Some(seen)));
+        std::thread::sleep(Duration::from_millis(300));
+        stop.send_replace(true);
+        let pressed = Instant::now();
+        let cut = runner.join().unwrap().unwrap_err().to_string();
+        assert!(pressed.elapsed() < Duration::from_millis(500));
+        assert!(
+            cut.contains("stopped; steps 1 to 1 of 2 ran, step 2"),
+            "{cut}"
+        );
+        assert!(with_input_lease(None, HOLD_LIMIT, Duration::from_secs(1), |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_queued_command_leaves_on_stop_or_after_the_queue_limit() {
+        let _serial = lease_tests_one_at_a_time();
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            with_input_lease(None, HOLD_LIMIT, QUEUE_LIMIT, |_| {
+                held_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(400));
+                Ok(())
+            })
+        });
+        held.recv().unwrap();
+
+        let (_stop, stopped) = tokio::sync::watch::channel(true);
+        let left = with_input_lease(Some(stopped), HOLD_LIMIT, QUEUE_LIMIT, |_| Ok(()));
+        assert!(left.unwrap_err().to_string().contains("while waiting"));
+
+        let busy = with_input_lease(None, HOLD_LIMIT, Duration::from_millis(50), |_| Ok(()));
+        assert!(busy.unwrap_err().to_string().contains("desktop busy"));
+        holder.join().unwrap().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn focus_helper_reports_the_script_result() {
+        assert!(run_focus_helper("exit 0").unwrap());
+        assert!(!run_focus_helper("exit 3").unwrap());
+    }
 
     #[tokio::test]
     async fn sentinel_denies_computer_by_default_and_downgrades_read_only() {
@@ -1822,15 +2206,61 @@ mod tests {
         assert!(ok_app.ok);
         assert!(ok_app.content.contains("explorer"));
 
-        let bad_app = tool
-            .execute(
-                json!({ "action": "open_app", "app": "unknown_tool" }),
-                &sentinel,
-            )
-            .await
-            .unwrap_err();
-        assert!(bad_app.to_string().contains("unsupported app"));
+		let other_app = tool
+			.execute(json!({ "action": "open_app", "app": "Outlook" }), &sentinel)
+			.await
+			.unwrap();
+		assert!(other_app.ok);
+
+		let bad_app = tool
+			.execute(json!({ "action": "open_app", "app": "calc\nnotepad" }), &sentinel)
+			.await
+			.unwrap_err();
+		assert!(bad_app.to_string().contains("unsupported app"));
     }
+
+	#[test]
+	fn start_app_lookup_prefers_exact_then_closest_name() {
+		let listing = "Outlook (classic)\tMicrosoft.Office.OUTLOOK.EXE.15\r\n\
+			Outlook\tMicrosoft.OutlookForWindows_8wekyb3d8bbwe!App\r\n\
+			Word\tMicrosoft.Office.WINWORD.EXE.15\r\n\
+			WordPad\tWordPadId\r\n\
+			Microsoft Teams\tMSTeams_8wekyb3d8bbwe!MSTeams\r\n\
+			Broken\t\r\n";
+		let pick = |name| pick_start_app(listing, name);
+		assert_eq!(pick("outlook").as_deref(), Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe!App"));
+		assert_eq!(pick("Word").as_deref(), Some("Microsoft.Office.WINWORD.EXE.15"));
+		assert_eq!(pick("teams").as_deref(), Some("MSTeams_8wekyb3d8bbwe!MSTeams"));
+		assert_eq!(pick("microsoft outlook").as_deref(), Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe!App"));
+		assert_eq!(pick("broken"), None);
+		assert_eq!(pick("photoshop"), None);
+		assert_eq!(pick("wo"), None);
+	}
+
+	// Opens Calculator (packaged app) and Character Map (Win32 app) on the real desktop.
+	#[cfg(windows)]
+	#[test]
+	#[ignore = "launches real windows"]
+	fn start_app_launches_packaged_and_win32_apps() {
+		spawn_start_app("Calculator").unwrap();
+		spawn_start_app("Character Map").unwrap();
+		assert!(spawn_start_app("no such app xyz").is_err());
+	}
+
+	#[cfg(windows)]
+	#[tokio::test]
+	#[ignore = "reads the real battery"]
+	async fn battery_reads_charge_level() {
+		let dir = tempdir().unwrap();
+		let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+		sentinel.grant(CapabilityGrant::ComputerUseObserve);
+		let out = ComputerTool::new(dir.path(), false)
+			.execute(json!({ "action": "battery" }), &sentinel)
+			.await
+			.unwrap();
+		println!("{}", out.content);
+		assert!(out.content.contains('%') || out.content.contains("No battery"));
+	}
 
     #[tokio::test]
     async fn sequence_and_focus_window_validate_in_dry_run() {
@@ -1879,6 +2309,23 @@ mod tests {
             .await
             .unwrap_err();
         assert!(empty_seq.to_string().contains("non-empty"));
+
+        let long_hold = tool
+            .execute(
+                json!({
+                    "action": "sequence",
+                    "steps": [
+                        { "action": "wait", "ms": 5000 },
+                        { "action": "key", "key": "enter" },
+                        { "action": "wait", "ms": 5000 },
+                        { "action": "wait", "ms": 50 }
+                    ]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap_err();
+        assert!(long_hold.to_string().contains("10000ms"));
 
         let nested_seq = tool
             .execute(
