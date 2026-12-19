@@ -66,7 +66,7 @@ Mono is for things a person might copy: paths, commands, model names, hashes. Nu
 
 - Radius: 10 px for tiles and inputs (`--radius`), 14 px for chat bubbles, full for chips and badges.
 - Spacing steps: 4, 8, 12, 16, 24 px.
-- One hairline border instead of shadows. Shadows are reserved for things that float: dialogs, the model menu and the toast.
+- One hairline border instead of shadows. Shadows are reserved for things that float: dialogs, the model menu, the toast and the "Jump to latest" button.
 - Motion: 140 to 160 ms ease-out on colour and opacity. Everything respects `prefers-reduced-motion`.
 
 ## Icons
