@@ -206,10 +206,10 @@ For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or Op
    (Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()
    ```
 
-3. Start it from a terminal in the download folder (see [Quick start](#quick-start)):
+3. Double-click `saydo.exe`. It starts in the background with a `saydo-cell` work folder next to it and opens the browser; no window stays open. To pick the work folder, start it from a terminal instead (see [Quick start](#quick-start)):
 
    ```powershell
-   .\saydo.exe ui --dir C:\path\to\your-project
+   .\saydo.exe ui --background --dir C:\path\to\your-project
    ```
 
 The program is one file with the UI inside it. There is nothing else to install. It is not code-signed yet, so Windows SmartScreen may warn on first start: choose **More info**, then **Run anyway**, after you have checked the hash.
@@ -236,7 +236,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
    .\saydo.exe ui --dir C:\path\to\your-project
    ```
 
-   Use the path where the program is: the download folder, or `.\target\release\saydo.exe` after a build from source. The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Saydo. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p saydo-cli` does the same with a `saydo-cell` folder.
+   Use the path where the program is: the download folder, or `.\target\release\saydo.exe` after a build from source. The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Saydo. With `--background` (or a double-click) Saydo keeps running without a window, writes its log to `.saydo\saydo.log` in the work folder, and stops with **Quit Saydo**, the power button at the foot of the icon rail. Starting it again while it runs only opens the browser. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p saydo-cli` does the same with a `saydo-cell` folder.
 
 2. **Look around in demo mode.** Pick **Verifier** in the sidebar, tick **Plan first**, type a request and press **Send**. You get a plan card.
 

@@ -106,6 +106,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/fonts/{name}", get(serve_font))
         .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
+        .route("/api/quit", post(post_quit))
         .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
         .route("/api/config", post(post_config))
@@ -156,6 +157,17 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/cursor/state", post(post_cursor_state))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
+}
+
+/// Stops the server shortly after answering, so the page sees the reply. Started in the
+/// background there is no console to press Ctrl+C in; this is the way out.
+async fn post_quit() -> Json<serde_json::Value> {
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // ponytail: hard exit, no drain. A running turn's CLI child is left to finish on its own.
+        std::process::exit(0);
+    });
+    Json(serde_json::json!({ "ok": true }))
 }
 
 /// Starts the embedded Saydo Web UI server on `host:port`.
