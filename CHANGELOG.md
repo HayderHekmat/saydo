@@ -17,6 +17,12 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
 
+## [0.2.1] - 2026-12-20
+
+### Added
+- `saydo ui --background`, also used when `saydo.exe` is double-clicked: the server runs with no console window and writes its log to `.saydo/saydo.log` in the work folder, and the window it was started from closes once the UI answers. Starting it again while it runs only opens the browser. A failed start keeps the window open and shows the log.
+- **Quit Saydo**, a power button at the foot of the icon rail, stops the server.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed

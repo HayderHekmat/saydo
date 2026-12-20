@@ -2870,6 +2870,18 @@ body,
 	margin-top: auto;
 }
 
+.quit-note {
+	max-width: 32rem;
+	margin: 20vh auto;
+	padding: 0 24px;
+	font-family: var(--font-sans);
+	color: var(--ink);
+}
+
+.quit-note p {
+	color: var(--muted);
+}
+
 .nav-item.is-active::before {
 	content: "";
 	position: absolute;
