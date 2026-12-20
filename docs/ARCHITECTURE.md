@@ -1,9 +1,9 @@
-# Valence Architecture & Alien-Space Discovery
+# Saydo Architecture & Alien-Space Discovery
 
 ## 1. Alien-Space Ideation Protocol (`/alien-space-ideation`)
 
 ### Step 1: Lock Constraints & Target
-- **Target outcome:** Deliver a production-structured, memory-safe Rust 2024 agent harness and orchestrator (`Valence`) tailored to Gemini 4 (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`), achieving zero unsafe code, verified hash-chained durability, zero raw secret exposure, deterministic prefix-cache stability, and passing `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+- **Target outcome:** Deliver a production-structured, memory-safe Rust 2024 agent harness and orchestrator (`Saydo`) tailored to Gemini 4 (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`), achieving zero unsafe code, verified hash-chained durability, zero raw secret exposure, deterministic prefix-cache stability, and passing `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
 - **Hard platform/physics limits:**
   - Gemini 4 implicit KV prefix caching gives up to 95% input cost reduction only when the leading prefix is byte-for-byte deterministic (`>= 4,096` tokens baseline, `>= 2,050` tokens incremental delta behavior). Any timestamp or mid-run system-prompt edit in the prefix invalidates the cache.
   - Windows + cross-platform single-binary portability (pure-Rust TLS and crypto, canonical path jailing handling Windows `\\?\` UNC prefixes and `..` escapes).
@@ -12,7 +12,7 @@
   - Rust 2024 type system + `tokio` lightweight concurrency (hundreds of subagents in one OS process with negligible RAM overhead vs Python/Node + Docker-per-bot).
   - Native Gemini 4 Tri-Element tier spread (`Hydrogen` / `Carbon` / `Neon`), Interactions API append-only `system_input` semantics, and Two-Stage Tool Retrieval.
 - **Distribution realities:**
-  - Solo builders and engineering teams drop one `valence` binary into a repo, run `valence init`, test offline via `--simulate`, plug in `GEMINI_API_KEY` for live Gemini 4 runs, or export least-privilege Antigravity `sidecar.json` automations.
+  - Solo builders and engineering teams drop one `saydo` binary into a repo, run `saydo init`, test offline via `--simulate`, plug in `GEMINI_API_KEY` for live Gemini 4 runs, or export least-privilege Antigravity `sidecar.json` automations.
 
 ---
 
@@ -87,7 +87,7 @@ Scoring: $\text{AlienScore}(\beta) = (1 - \beta)\,C + \beta\,(11 - A)$. Threshol
 | **11** | `P1+P6 + S6 + M3 + D3` (Goal-Lineage-Aware Cost Attribution Inside Hash Ledger) | Governance + Inference | **8** | **4** | Cost trackers sum API bills globally without causal task/goal attribution | **7.6** | **7.3** |
 | **12** | `P4+P5 + S1 + M5 + D4` (Unified 4-Tool Action Dispatch Surface in Pure Rust) | Harnesses + Systems | **8** | **5** | Rust agent kits still expose 25+ individual tool schemas bloating prompt prefixes | **7.2** | **6.7** |
 
-*(Top 5 candidates — #1, #9, #3, #2, #4 — dominate both Near-Alien and Deep-Alien regimes and are all unified inside Valence.)*
+*(Top 5 candidates — #1, #9, #3, #2, #4 — dominate both Near-Alien and Deep-Alien regimes and are all unified inside Saydo.)*
 
 ---
 
@@ -104,13 +104,13 @@ Scoring: $\text{AlienScore}(\beta) = (1 - \beta)\,C + \beta\,(11 - A)$. Threshol
 
 ```mermaid
 flowchart TD
-    User["User / Heartbeat / CLI"] --> Orch["valence-orchestrator<br/>(TriElementRouter + BudgetBreaker)"]
+    User["User / Heartbeat / CLI"] --> Orch["saydo-orchestrator<br/>(TriElementRouter + BudgetBreaker)"]
     Orch -->|"1. Check USD/token ceiling"| Budget["BudgetBreaker"]
-    Orch -->|"2. Compile static prefix + steering + suffix"| Prefix["valence-gemini::PrefixCompiler"]
+    Orch -->|"2. Compile static prefix + steering + suffix"| Prefix["saydo-gemini::PrefixCompiler"]
     Prefix -->|"3. Invoke Hydrogen / Carbon / Neon"| Adapter["ModelAdapter Seam<br/>(Gemini4Adapter / MockScriptedAdapter)"]
-    Adapter -->|"4. ToolCall"| Registry["valence-tools::ToolRegistry<br/>(fs, shell, memory, skill)"]
-    Registry <-->|"5. Authorize path/cmd + swap {{SECRET:x}} + scrub output"| Sentinel["valence-sentinel::Sentinel<br/>(SentinelPolicy + SecretVault)"]
-    Orch -->|"6. Append SHA-256 chained event"| Ledger["valence-core::EventLedger<br/>(.valence/ledger.jsonl)"]
+    Adapter -->|"4. ToolCall"| Registry["saydo-tools::ToolRegistry<br/>(fs, shell, memory, skill)"]
+    Registry <-->|"5. Authorize path/cmd + swap {{SECRET:x}} + scrub output"| Sentinel["saydo-sentinel::Sentinel<br/>(SentinelPolicy + SecretVault)"]
+    Orch -->|"6. Append SHA-256 chained event"| Ledger["saydo-core::EventLedger<br/>(.saydo/ledger.jsonl)"]
     Orch -->|"fork_workers (shared PrefixFrame)"| Workers["Parallel Hydrogen Subagents"]
     Workers --> Prefix
     Ledger -->|"dream / export-sharegpt"| Artifacts["MEMORY.md / skills/drafts/ / ShareGPT JSONL"]
@@ -167,13 +167,13 @@ Crucially, every escalation emits a `TierEscalated` event to the `EventLedger` a
 
 ## 6. Antigravity `/automation` Integration
 
-`valence heartbeat --export-sidecar` outputs a least-privilege Antigravity `sidecar.json` blueprint using:
+`saydo heartbeat --export-sidecar` outputs a least-privilege Antigravity `sidecar.json` blueprint using:
 - `"builtin": "schedule"`
 - Positional `args`: `["CRON_TZ=<IANA> <5-field>", "agentapi", "new-conversation", "--", "<prompt>"]`
 - `"restart_policy": "always"`
 - Explicit `agent_permissions.access_grants` (never `command(*)` or `read_file(/)`)
 
-Valence never modifies `~/.gemini/config/` or auto-enables sidecars; operators inspect and enable the automation explicitly in the Antigravity Automations dashboard.
+Saydo never modifies `~/.gemini/config/` or auto-enables sidecars; operators inspect and enable the automation explicitly in the Antigravity Automations dashboard.
 
 ## 7. The agent loop since v0.2
 
@@ -187,7 +187,7 @@ One turn of `Orchestrator::run_task`, in order:
 6. **Tool calls.** Each call passes the Sentinel, runs, and has its output scrubbed and clipped (`max_tool_output_chars`). The pseudo-tool `advisor` is answered by one compact request to the advisor tier instead of a tool.
 7. **Routing.** `TriElementRouter` observes errors, repeated calls and tool variety. In advisor mode `auto`, a pending move to Neon becomes one advisor consult and the loop is held at Carbon.
 
-While it runs, the loop reports each step to a `ProgressSink`: `thinking`, `thought` (text the model wrote next to a tool call), `action`, `action_done` and `answer` (the whole answer, as soon as the task has one). Every step is scrubbed by the Sentinel first. In the UI server the sink belongs to `LiveTurns` (`valence-ui/src/live.rs`), the module that holds the running chat turns: it numbers the steps of a turn, keeps the last 200 for a page that opens late, and publishes them with turn starts, turn ends and stored messages on one feed. `GET /api/events` sends that feed to the browser as server-sent events; nothing is polled. A change is published while the turn table is locked, and a new watcher takes its snapshot under the same lock, so it sees each step exactly once.
+While it runs, the loop reports each step to a `ProgressSink`: `thinking`, `thought` (text the model wrote next to a tool call), `action`, `action_done` and `answer` (the whole answer, as soon as the task has one). Every step is scrubbed by the Sentinel first. In the UI server the sink belongs to `LiveTurns` (`saydo-ui/src/live.rs`), the module that holds the running chat turns: it numbers the steps of a turn, keeps the last 200 for a page that opens late, and publishes them with turn starts, turn ends and stored messages on one feed. `GET /api/events` sends that feed to the browser as server-sent events; nothing is polled. A change is published while the turn table is locked, and a new watcher takes its snapshot under the same lock, so it sees each step exactly once.
 
 Around the loop, the UI server adds chat memory (earlier turns replayed in a block-stable window; in the team room with each reply marked by its author), plan mode (the same loop under `SentinelPolicy::read_only()`, which also narrows MCP servers to their read-only tools), and peer review (one extra call, at most one revision). Decisions: ADR 0005 to 0008.
 
@@ -199,8 +199,8 @@ Around the loop, the UI server adds chat memory (earlier turns replayed in a blo
 - **Model.** `ModelRequest::model_id()` returns the pinned id, else the tier's. The router keeps moving the tier (steering, advisor consults, price), but a pinned model is not swapped.
 - **Provider.** The UI server builds one `BackendRouter` per run. It sends a request to the backend its agent pinned, else to the folder's main model (`CellConfig.main_model`, used only when the run's backend is automatic), else to the run's backend (Gemini API with a key, else the Cell's CLI). One orchestrator can therefore serve a team room whose agents use different backends.
 - **Adapters.** `BackendRouter::adapter_for` maps a provider to one of four adapters: `Gemini4Adapter`; `AnthropicAdapter` (Messages API, prompt caching on the system block, adaptive effort on 4.6+ models, server-side fallbacks on the 5.x models); `OpenAiCompatAdapter` (OpenAI, OpenRouter, Ollama and any compatible endpoint); and the local CLI adapter. Gemini and Anthropic have a tier ladder; the others need an exact model id and fail with `ProviderError::NoModel` otherwise.
-- **Catalog.** `valence-gemini::catalog` lists each provider's models for the model menu, normalises a pasted base URL (drops `/chat/completions` and the like, adds `/v1`), refuses link-local and metadata hosts and a key sent over plain HTTP to a public host, and treats 401/403 (Gemini: 400 `API_KEY_INVALID`) as a rejected key. A key is stored, in memory only, after the provider has accepted it.
-- **Drafts.** `Orchestrator::generate_live` wraps each model call in `valence_gemini::with_draft_sink` (a Tokio task-local). An adapter that streams pushes text into a `DraftWriter`, which passes the visible part (text before any `valence_tool` block) on at most every 120 ms; the engine turns it into a `draft` progress step and `LiveTurns` keeps only the latest draft per agent. Only the Claude Code CLI streams today.
+- **Catalog.** `saydo-gemini::catalog` lists each provider's models for the model menu, normalises a pasted base URL (drops `/chat/completions` and the like, adds `/v1`), refuses link-local and metadata hosts and a key sent over plain HTTP to a public host, and treats 401/403 (Gemini: 400 `API_KEY_INVALID`) as a rejected key. A key is stored, in memory only, after the provider has accepted it.
+- **Drafts.** `Orchestrator::generate_live` wraps each model call in `saydo_gemini::with_draft_sink` (a Tokio task-local). An adapter that streams pushes text into a `DraftWriter`, which passes the visible part (text before any `saydo_tool` block) on at most every 120 ms; the engine turns it into a `draft` progress step and `LiveTurns` keeps only the latest draft per agent. Only the Claude Code CLI streams today.
 - **Cost.** A local CLI reports its model as `<cli>:<model>` (for example `claude-code:claude-haiku-5-5`); `rates_for_model` treats it as free because it runs on the user's plan. `rates_for_model` prices Claude models from a fixed table and Ollama as free; any other model is estimated at its tier's Gemini rates.
 - **Effort per model.** `Provider::effort_levels(model)` lists the levels a provider and model take (Claude through `claude_takes_effort`). `ModelChoice::validated` refuses any other level, and `/api/models` sends the list with each provider and each listed model so the menu and the agent dialog offer only those. `POST /api/agents/{id}/model` saves one agent's choice from the model menu in its chat; `POST /api/models/main` saves the folder's.
 - **One-shots.** An advisor consult keeps the agent's provider and drops its model and effort; a peer review uses the reviewer's whole choice.
@@ -208,6 +208,6 @@ Around the loop, the UI server adds chat memory (earlier turns replayed in a blo
 
 ### Desktop computer use
 
-`ComputerTool` in `valence-tools` provides embedded desktop vision and Sentinel-gated mouse/keyboard control directly inside Valence (no external service needed). `Sentinel` enforces `ComputerUseObserve` (screenshots, windows, cursor position) vs `ComputerUseControl` (window focus, smooth cursor glide, clicks, drags, typing, hotkeys, batched sequences), downgrading read-only turns to Observe.
+`ComputerTool` in `saydo-tools` provides embedded desktop vision and Sentinel-gated mouse/keyboard control directly inside Saydo (no external service needed). `Sentinel` enforces `ComputerUseObserve` (screenshots, windows, cursor position) vs `ComputerUseControl` (window focus, smooth cursor glide, clicks, drags, typing, hotkeys, batched sequences), downgrading read-only turns to Observe.
 
 The earlier sections describe the v0.1 design and its first ideation pass. The second ideation run, with its catalogue, scores and critique, is in `docs/ideation/`.

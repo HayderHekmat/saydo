@@ -425,10 +425,11 @@ kbd {
   color: var(--ink);
 }
 
-.brand-row .brand-mark {
-	width: 32px;
+.brand-lockup {
+	display: block;
+	width: auto;
 	height: 32px;
-	margin: 0;
+	margin-left: -6px;
 }
 
 .roster-head {
@@ -2189,6 +2190,11 @@ select.input option {
 	fill: var(--tone);
 }
 
+/* The shield tone is near-black; the badge letter follows the ink so it reads on dark surfaces too. */
+.avatar[data-role="shield"] .avatar-s text {
+	fill: var(--ink);
+}
+
 .tone-team {
 	--tone: var(--signal);
 }
@@ -2211,22 +2217,8 @@ select.input option {
 .brand-mark {
 	width: 24px;
 	height: 24px;
-	vertical-align: -5px;
 	margin-right: 4px;
 	flex-shrink: 0;
-	fill: var(--signal);
-	stroke: var(--signal);
-}
-
-.brand-mark path {
-	fill: none;
-	stroke-width: 5.2;
-	stroke-linecap: round;
-	stroke-linejoin: round;
-}
-
-.brand-mark rect {
-	stroke: none;
 }
 
 .badge {

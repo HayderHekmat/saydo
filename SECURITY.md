@@ -1,10 +1,10 @@
 # Security policy
 
-Valence runs AI agents that read files, write files, run commands and can control the desktop on your computer. Its safety boundaries are part of the product, so reports about them are very welcome.
+Saydo runs AI agents that read files, write files, run commands and can control the desktop on your computer. Its safety boundaries are part of the product, so reports about them are very welcome.
 
 ## Supported versions
 
-Security fixes go to the `main` branch and into the next release. Only the latest release on the [Releases page](https://github.com/HayderHekmat/valence/releases) is supported; older releases get no fixes. Please check that a problem still exists in the latest release or on the latest `main` before you report it.
+Security fixes go to the `main` branch and into the next release. Only the latest release on the [Releases page](https://github.com/HayderHekmat/saydo/releases) is supported; older releases get no fixes. Please check that a problem still exists in the latest release or on the latest `main` before you report it.
 
 Each release lists the SHA-256 of its files in `SHA256SUMS.txt`. The files are built by the [Release workflow](.github/workflows/release.yml) on GitHub's runners, not on a developer's machine. The program is not code-signed yet.
 
@@ -12,29 +12,29 @@ Each release lists the SHA-256 of its files in `SHA256SUMS.txt`. The files are b
 
 Do not open a public issue, discussion or pull request for a security problem.
 
-Report it privately through GitHub: open the [Security tab](https://github.com/HayderHekmat/valence/security) of this repository and choose **Report a vulnerability**, or go straight to [a new private advisory](https://github.com/HayderHekmat/valence/security/advisories/new).
+Report it privately through GitHub: open the [Security tab](https://github.com/HayderHekmat/saydo/security) of this repository and choose **Report a vulnerability**, or go straight to [a new private advisory](https://github.com/HayderHekmat/saydo/security/advisories/new).
 
 Please include:
 
 - What an attacker can do, and what they need first (a crafted file in the working folder, a malicious MCP server, network access to the UI, and so on).
-- The steps to reproduce it, with the Valence commit, the operating system and the model or local CLI in use.
-- The matching receipt or lines of `.valence/ledger.jsonl`, if they help, after removing anything private.
+- The steps to reproduce it, with the Saydo commit, the operating system and the model or local CLI in use.
+- The matching receipt or lines of `.saydo/ledger.jsonl`, if they help, after removing anything private.
 
 We will confirm the report, keep you informed in the advisory while we work on a fix, and credit you in the advisory unless you ask us not to. Please give us a reasonable time to fix the problem before you talk about it publicly.
 
 ## What counts as a vulnerability
 
-The [Safety](README.md#safety) section of the README lists what Valence promises. A way around any of these is in scope:
+The [Safety](README.md#safety) section of the README lists what Saydo promises. A way around any of these is in scope:
 
 - An agent reads or writes outside its folder, including through symlinks.
 - A command runs although no allowed prefix matches it.
 - A secret's real value reaches the model, a receipt, a chat or the activity log.
-- An agent changes `valence.json`, `.valence/`, `.git` or an installed skill, or starts using a skill draft without the user.
+- An agent changes `saydo.json`, `.saydo/`, `.git` or an installed skill, or starts using a skill draft without the user.
 - Plan mode or an advisor writes a file, runs a command, changes shared memory, or calls an MCP tool that is not marked read-only.
 - Computer use acts beyond the mode the user chose (for example, input in Observe or Dry run), or Stop, double `Esc` or the emergency switch fail to stop it.
 - An entry in the hash-chained activity log can be changed or removed without `ledger verify` noticing.
 - The UI answers a request from another host or another website on the default local setup, or accepts a remote request without the token.
-- Content an agent reads (a file, a web page, an MCP result) makes Valence break one of the rules above. Prompt injection that only changes what the model says, without crossing a boundary, is a model problem and not a Valence vulnerability.
+- Content an agent reads (a file, a web page, an MCP result) makes Saydo break one of the rules above. Prompt injection that only changes what the model says, without crossing a boundary, is a model problem and not a Saydo vulnerability.
 
 ## Known limits, not vulnerabilities
 

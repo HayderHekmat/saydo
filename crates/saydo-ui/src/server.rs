@@ -49,8 +49,14 @@ use saydo_tools::{
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
-const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
-const SAYDO_MARK_SVG: &str = include_str!("../assets/saydo-mark.svg");
+/// Brand SVGs served at `/assets/<name>` (the favicon also at `/favicon.svg`).
+const BRAND_SVGS: [(&str, &str); 5] = [
+    ("favicon.svg", include_str!("../assets/favicon.svg")),
+    ("saydo-mark.svg", include_str!("../assets/saydo-mark.svg")),
+    ("saydo-mark-mono.svg", include_str!("../assets/saydo-mark-mono.svg")),
+    ("saydo-logo-dark.svg", include_str!("../assets/saydo-logo-dark.svg")),
+    ("saydo-logo-light.svg", include_str!("../assets/saydo-logo-light.svg")),
+];
 /// Bundled fonts (SIL OFL 1.1, see NOTICE.md), so the UI never loads anything from the network.
 const FONTS: [(&str, &[u8]); 2] = [
     ("inter.woff2", include_bytes!("../assets/fonts/inter.woff2")),
@@ -89,8 +95,11 @@ pub fn build_router(state: AppState) -> Router {
 pub fn build_router_with(state: AppState, access: Access) -> Router {
     Router::new()
         .route("/", get(serve_index))
-        .route("/favicon.svg", get(serve_favicon))
-        .route("/assets/saydo-mark.svg", get(serve_mark))
+        .route(
+            "/favicon.svg",
+            get(|| serve_brand_svg(AxumPath("favicon.svg".to_owned()))),
+        )
+        .route("/assets/{name}", get(serve_brand_svg))
         .route("/assets/app.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
         .route("/assets/fonts/{name}", get(serve_font))
@@ -390,14 +399,18 @@ async fn serve_js() -> impl IntoResponse {
     )
 }
 
-async fn serve_favicon() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-        )],
-        FAVICON_SVG,
-    )
+async fn serve_brand_svg(AxumPath(name): AxumPath<String>) -> Response {
+    match BRAND_SVGS.iter().find(|(file, _)| *file == name) {
+        Some((_, svg)) => (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+            )],
+            *svg,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn serve_font(AxumPath(name): AxumPath<String>) -> Response {
@@ -432,16 +445,6 @@ async fn serve_avatar(AxumPath(name): AxumPath<String>) -> Response {
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
-}
-
-async fn serve_mark() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-        )],
-        SAYDO_MARK_SVG,
-    )
 }
 
 #[derive(Debug, Serialize)]
@@ -3623,6 +3626,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), 404);
+
+        // Every brand SVG is served as SVG.
+        for (name, _) in BRAND_SVGS {
+            let svg = client
+                .get(format!("{base}/assets/{name}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(svg.status(), 200, "{name}");
+            assert!(svg.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("image/svg+xml"));
+        }
+        let favicon = client.get(format!("{base}/favicon.svg")).send().await.unwrap();
+        assert_eq!(favicon.status(), 200);
+        let css = client.get(format!("{base}/assets/app.css")).send().await.unwrap();
+        assert!(css.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
 
         // Every embedded avatar is listed in the state and served as WebP; others are not found.
         let listed: serde_json::Value = client

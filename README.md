@@ -1,43 +1,49 @@
-<h1 align="center">
-<img src="crates/valence-ui/assets/valence-logo.svg" alt="Valence logo" width="64" valign="middle" /> Valence
-</h1>
-
 <p align="center">
-<a href="https://github.com/HayderHekmat/valence/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/valence/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit and gitleaks" /></a>
-<img src="https://img.shields.io/badge/Rust-2024%20edition-4F46E5?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust, 2024 edition" />
-<img src="https://img.shields.io/badge/unsafe-forbidden-06B6D4?style=flat" alt="No unsafe code: forbid(unsafe_code)" />
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-4F46E5?style=flat" alt="License: Apache-2.0" /></a>
-<img src="https://img.shields.io/badge/tested%20on-Windows%2011-06B6D4?style=flat" alt="Tested on Windows 11" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/saydo-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/saydo-logo-light.svg" />
+    <img src="docs/assets/saydo-logo-light.svg" alt="Saydo" width="208" height="64" />
+  </picture>
 </p>
 
-<h2 align="center">A team of AI agents that works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did.</h2>
+<h1 align="center">Saydo — Local AI Agent Harness for Windows (Single Rust Binary)</h1>
 
 <p align="center">
-Valence is a local <b>AI agent harness written in Rust</b>, and a <b>Windows-native voice and desktop agent</b> in the same program. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Talk to it hands-free to create agents and teams, set goals, change an agent's model or effort, and control windows on your desktop. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI or Antigravity</b>. MCP servers, skills and routines are built in.
+<a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit and gitleaks" /></a>
+<img src="https://img.shields.io/badge/Rust-2024%20edition-09090B?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust, 2024 edition" />
+<img src="https://img.shields.io/badge/unsafe-forbidden-FF2D38?style=flat" alt="No unsafe code: forbid(unsafe_code)" />
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-09090B?style=flat" alt="License: Apache-2.0" /></a>
+<img src="https://img.shields.io/badge/tested%20on-Windows%2011-FF2D38?style=flat" alt="Tested on Windows 11" />
 </p>
 
-<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#valence-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
+<h2 align="center">Say it, approve it, done. A team of AI agents works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did.</h2>
 
 <p align="center">
-<img src="docs/img/demo.gif" alt="Valence in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
+Saydo is a local <b>AI agent harness written in Rust</b>, and a <b>Windows-native voice and desktop agent</b> in the same program: one <code>saydo.exe</code>, no Node.js, no Docker, no installer. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Talk to it hands-free to create agents and teams, set goals, change an agent's model or effort, and control windows on your desktop. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI or Antigravity</b>. MCP servers, skills and routines are built in.
 </p>
 
-## What Valence is
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#saydo-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a> &nbsp;·&nbsp; <a href="#upgrading-from-valence"><ins>Upgrading from Valence</ins></a></h3>
 
-Valence is an agent harness written in Rust that works with any of the [supported models and local CLIs](#supported-models-and-local-clis); its prompt caching and tier ladder are tuned for Gemini 4. You start one program, it opens a page in your browser, and you talk to a small team of agents:
+<p align="center">
+<img src="docs/img/demo.gif" alt="Saydo in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
+</p>
+
+## What Saydo is
+
+Saydo is an agent harness written in Rust that works with any of the [supported models and local CLIs](#supported-models-and-local-clis); its prompt caching and tier ladder are tuned for Gemini 4. You start one program, it opens a page in your browser, and you talk to a small team of agents:
 
 - A **co-worker** reads and writes files and runs the commands you have allowed.
 - An **advisor** only reads, and gives a second opinion.
 - The **team room** lets several of them answer one request side by side.
 
-The agents work in one folder that you choose, for example a code repository. Everything Valence stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
+The agents work in one folder that you choose, for example a code repository. Everything Saydo stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
 
-Valence is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/valence/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
+Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
-The menu on the left has three views. **Chats** lists the teams and agents, **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the server address and the model in use.
+The menu on the left shows the voice agent's state and five views: **Team Room**, **Plans & Approvals** (with a count of plans waiting for you), **Audit Log**, **MCP Servers** and **Routing & Costs**. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
 
 <p align="center">
-<img src="docs/img/team-room.png" alt="The Valence team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
+<img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
 </p>
 
 ## Features
@@ -54,7 +60,7 @@ With **Plan first** the agent looks around read-only and proposes steps. You app
 
 </td>
 <td width="50%">
-<img src="docs/img/plan.png" alt="A Valence plan card waiting for approval, with the buttons Approve and run, Edit plan and Decline" width="100%" />
+<img src="docs/img/plan.png" alt="A Saydo plan card waiting for approval, with the buttons Approve and run, Edit plan and Decline" width="100%" />
 </td>
 </tr>
 <tr>
@@ -70,7 +76,7 @@ Every reply has a receipt: the model used, the cost, each step, the exit code of
 
 </td>
 <td width="50%">
-<img src="docs/img/receipt.png" alt="A Valence receipt showing file hashes before and after, the exact diff and a command's exit code" width="100%" />
+<img src="docs/img/receipt.png" alt="A Saydo receipt showing file hashes before and after, the exact diff and a command's exit code" width="100%" />
 </td>
 </tr>
 <tr>
@@ -78,7 +84,7 @@ Every reply has a receipt: the model used, the cost, each step, the exit code of
 
 ### Voice agent: talk instead of type
 
-Press **Voice** and the microphone stays on. Speak a request, it is sent after a short pause, and the reply is read aloud in the language you chose. Talk over the reply to change course, say "stop" to end the work, or set a wake word such as "Hey Valence".
+Press **Voice** and the microphone stays on. Speak a request, it is sent after a short pause, and the reply is read aloud in the language you chose. Talk over the reply to change course, say "stop" to end the work, or set a wake word such as "Hey Saydo".
 
 [Voice mode →](#voice-mode)
 
@@ -97,7 +103,7 @@ Agents see the screen and can click, type and press hotkeys, in three steps of t
 
 **Also in the box:**
 
-- **[A small, bounded bill](#how-valence-keeps-the-bill-down)**: a task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
+- **[A small, bounded bill](#how-saydo-keeps-the-bill-down)**: a task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
 - **[Safe defaults](#safety)**: agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up [remote access](#use-it-from-another-machine).
 - **[Live view and Stop](#what-you-can-do)**: each step an agent takes shows up the moment it happens: what it is thinking about, each tool call and whether it worked, and its answer as soon as it has one. **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run, and the reloaded page shows the steps taken so far.
 - **[Team room](#what-you-can-do)**: mention several agents with `@name` or `@all` and they answer one request side by side, each with its own list of steps.
@@ -111,11 +117,11 @@ Agents see the screen and can click, type and press hotkeys, in three steps of t
 
 ---
 
-## Why Valence
+## Why Saydo
 
-Valence does what other coding agents do (read the code, edit files, run commands) and adds the parts that let you hand it real work and check the result.
+Saydo does what other coding agents do (read the code, edit files, run commands) and adds the parts that let you hand it real work and check the result.
 
-| | Many agent tools | Valence |
+| | Many agent tools | Saydo |
 | :--- | :--- | :--- |
 | **Changes** | Edit files as they go; you review afterwards | **Plan first**: nothing is written or run until you approve the plan |
 | **Proof of what happened** | A chat transcript | A receipt per reply with SHA-256 before and after, the exact diff and exit codes, plus a hash-chained log you can verify with `ledger verify` |
@@ -128,11 +134,11 @@ Valence does what other coding agents do (read the code, edit files, run command
 
 ---
 
-## Valence, Skydive and Freefall
+## Saydo, Skydive and Freefall
 
-[Skydive](https://www.theneuron.ai/news/openai-skydive-real-time-computer-control/) (OpenAI, in the ChatGPT desktop app) and [Freefall](https://github.com/walidboulanouar/freefall) (open source) are voice agents that see the screen and operate the computer. Valence does the same, runs on Windows today, and adds a team of coding agents with plans, receipts and a sandbox around it.
+[Skydive](https://www.theneuron.ai/news/openai-skydive-real-time-computer-control/) (OpenAI, in the ChatGPT desktop app) and [Freefall](https://github.com/walidboulanouar/freefall) (open source) are voice agents that see the screen and operate the computer. Saydo does the same, runs on Windows today, and adds a team of coding agents with plans, receipts and a sandbox around it.
 
-| | Skydive | Freefall | Valence |
+| | Skydive | Freefall | Saydo |
 | :--- | :--- | :--- | :--- |
 | **Platform** | macOS (ChatGPT desktop app); Windows announced | macOS 14 or later; community forks for Windows and Linux | Windows 11, developed and tested there |
 | **Source and price** | Closed; ChatGPT Pro and Business plans | MIT | Apache-2.0, free; you pay only your model provider, or nothing with a local model |
@@ -141,7 +147,7 @@ Valence does what other coding agents do (read the code, edit files, run command
 | **Several agents at once** | Not described | No concurrency or sandboxing ([ADR 0010](docs/adr/0010-concurrent-desktop-control.md)) | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
 | **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, and a receipt for every step |
 
-**What you can do by voice in Valence.** Everything a typed request can do, because a spoken request goes to the same agents and tools:
+**What you can do by voice in Saydo.** Everything a typed request can do, because a spoken request goes to the same agents and tools:
 
 - **Create and change agents and teams.** "Add an agent called Risk Owl that spots risks", "make a team with the Researcher and the Verifier". The co-worker calls the `agents` and `teams` tools.
 - **Configure agents.** "Put the Verifier on extra effort" or "use opus for the Researcher" sets the agent's model and effort. Only you can change a provider.
@@ -172,13 +178,13 @@ Use the model you already have. The model chip under the message box lists every
 <kbd>+ a custom CLI</kbd>
 </p>
 
-Gemini is the most efficient choice, because Valence's prompt caching and tier ladder are tuned for it. Without any model the UI runs in demo mode with scripted replies.
+Gemini is the most efficient choice, because Saydo's prompt caching and tier ladder are tuned for it. Without any model the UI runs in demo mode with scripted replies.
 
-### When Valence is not the right choice
+### When Saydo is not the right choice
 
 - You need a provider that speaks neither the Gemini, Anthropic nor OpenAI chat API and has no local CLI.
-- You want a desktop or mobile app with an installer, or a prebuilt program for Linux or macOS. Valence runs in the browser; releases have a Windows program only.
-- You want ready-made connections to mail, calendars or chat tools. Valence connects to MCP servers that need no sign-in or take a token, but not yet to those that sign in through the browser (OAuth).
+- You want a desktop or mobile app with an installer, or a prebuilt program for Linux or macOS. Saydo runs in the browser; releases have a Windows program only.
+- You want ready-made connections to mail, calendars or chat tools. Saydo connects to MCP servers that need no sign-in or take a token, but not yet to those that sign in through the browser (OAuth).
 - Several people need their own accounts. Remote access is one shared token.
 
 The limits are listed in full under [Known limits](#known-limits).
@@ -187,38 +193,38 @@ The limits are listed in full under [Known limits](#known-limits).
 
 ## Install
 
-Valence is developed and tested on Windows 11. Linux and macOS are untested.
+Saydo is developed and tested on Windows 11. Linux and macOS are untested.
 
 For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`). Demo mode works without any of them. Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
 
 ### Download the Windows program
 
-1. Open the [latest release](https://github.com/HayderHekmat/valence/releases/latest) and download `valence-cli.exe`. The zip next to it holds the same program with `LICENSE` and `NOTICE.md`.
+1. Open the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) and download `saydo.exe`. The zip next to it holds the same program with `LICENSE` and `NOTICE.md`.
 2. Optional: check the file against `SHA256SUMS.txt` from the same release.
 
    ```powershell
-   (Get-FileHash .\valence-cli.exe -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()
    ```
 
 3. Start it from a terminal in the download folder (see [Quick start](#quick-start)):
 
    ```powershell
-   .\valence-cli.exe ui --dir C:\path\to\your-project
+   .\saydo.exe ui --dir C:\path\to\your-project
    ```
 
 The program is one file with the UI inside it. There is nothing else to install. It is not code-signed yet, so Windows SmartScreen may warn on first start: choose **More info**, then **Run anyway**, after you have checked the hash.
 
 ### Build from source
 
-You need **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Valence is built and tested with Rust 1.98 and uses the 2024 edition.
+You need **Git** and a current stable **Rust** toolchain from [rustup.rs](https://rustup.rs). Saydo is built and tested with Rust 1.98 and uses the 2024 edition.
 
 ```powershell
-git clone https://github.com/HayderHekmat/valence
-cd valence
-cargo build --release -p valence-cli
+git clone https://github.com/HayderHekmat/saydo
+cd saydo
+cargo build --release -p saydo-cli
 ```
 
-The program is then at `target\release\valence-cli.exe`.
+The program is then at `target\release\saydo.exe`.
 
 Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes how a release is made.
 
@@ -227,16 +233,16 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 1. **Start it** and name the folder the agents should work in. The folder is created if it does not exist.
 
    ```powershell
-   .\valence-cli.exe ui --dir C:\path\to\your-project
+   .\saydo.exe ui --dir C:\path\to\your-project
    ```
 
-   Use the path where the program is: the download folder, or `.\target\release\valence-cli.exe` after a build from source. The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Valence. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p valence-cli` does the same with a `valence-cell` folder.
+   Use the path where the program is: the download folder, or `.\target\release\saydo.exe` after a build from source. The UI opens at `http://127.0.0.1:8787`. Leave the terminal open; Ctrl+C stops Saydo. Use `--port` for another port and `--no-open` to keep the browser closed. From a source checkout, `cargo run -p saydo-cli` does the same with a `saydo-cell` folder.
 
 2. **Look around in demo mode.** Pick **Verifier** in the sidebar, tick **Plan first**, type a request and press **Send**. You get a plan card.
 
 3. **Approve the plan**, then open **Receipt** under the reply. The demo agent writes no file.
 
-4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. Valence checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Valence. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
+4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. Saydo checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Saydo. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
 
 5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
 
@@ -262,7 +268,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
 | See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after and the exact diff, a command its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
-| Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Valence runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Valence is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
+| Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Saydo runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Saydo is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
 | Remove something an agent noted | Side panel, Notes, **Forget** next to the note |
 | Stop an agent that is working | **Stop** in the working row. The model call in flight is cut off; a tool call that has started finishes first and stays in the log, except desktop input, which stops before its next step. What ran before the stop is kept and shown in the receipt |
 | Give agents a file | **Attach** under the message box, or drop or paste files there. They are copied into `uploads/` in the folder and the message names their paths. Up to 8 files of 5 MB each. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them |
@@ -296,17 +302,17 @@ Press **Voice** under the message box to talk to the agent in the open chat. The
 - **Spoken replies.** With **Speak** on (the default), the reply is read aloud. Pick the voice in the voice bar; voices that match the chosen language come first.
 - **Any language.** Choose the listening language, or leave it on automatic to follow the browser. The agent is told to answer in that language.
 - **Talk over it.** The microphone stays open while the agent speaks or works, and its own voice from the speakers is ignored. Say "stop", "cancel", "wait" or "never mind" to end the speech and the work. Anything else either cuts the speech short and becomes the next request, or, while a reply is still running, waits in the queue (**Queued next**).
-- **Wake word.** Turn on **Wake word** to send only what follows the word you set (`valence` by default, as in "Hey Valence").
-- **Cursor orb.** A marker next to the mouse pointer on your desktop shows that Valence is listening and what it heard, so you can follow along while another window is in front.
+- **Wake word.** Turn on **Wake word** to send only what follows the word you set (`saydo` by default, as in "Hey Saydo").
+- **Cursor orb.** A marker next to the mouse pointer on your desktop shows that Saydo is listening and what it heard, so you can follow along while another window is in front.
 - **Fast first reply.** With the `agy` CLI as the main model, starting voice mode warms up a worker so the first answer does not wait for the CLI to start.
 - **Voice and desktop together.** With computer use on, a spoken "pause the video" or "scroll down" runs as a quick command (see below).
-- **Run the team by voice.** Ask for a new agent or team, a different model or effort for an agent, or a goal with **Plan first** on. See [what you can do by voice](#valence-skydive-and-freefall).
+- **Run the team by voice.** Ask for a new agent or team, a different model or effort for an agent, or a goal with **Plan first** on. See [what you can do by voice](#saydo-skydive-and-freefall).
 
 Voice mode needs a browser with speech recognition, such as Microsoft Edge or Google Chrome.
 
 ## Desktop computer use
 
-Desktop vision, cursor and keyboard control, and voice conversation are built into Valence. Nothing else needs to be installed.
+Desktop vision, cursor and keyboard control, and voice conversation are built into Saydo. Nothing else needs to be installed.
 
 With **Desktop computer use** configured in Settings, agents can call the `computer` tool:
 
@@ -315,11 +321,11 @@ With **Desktop computer use** configured in Settings, agents can call the `compu
 - **Dry run:** Observe plus validate simulated clicks, drags, typing, and hotkeys without moving the real cursor.
 - **Live control:** Full desktop control (`focus_window`, `move`, `click`, `double_click`, `right_click`, `drag`, `scroll`, `type_text`, `key`, `hotkey`, `sequence`, `wait`). Read-only plan mode and advisors remain restricted to Observe. Double-press `Esc` (or click the **Screen: Control** pill in the top bar) anytime to stop running turns and disarm Live control back to Observe.
 
-**Quick commands** (Settings, Desktop, on by default): in Dry run or Live control, simple requests to one co-worker such as "open a new tab", "pause the video", "mute", "maximize the window" or "scroll down" run at once, without a full agent turn. Valence tries its built-in commands first; when the turn goes to the Gemini API anyway, a one-call intent classifier recognises the rest. Anything it does not recognise, and any request with Plan first or Second opinion, goes to the agent as usual. Quick commands obey Stop and the emergency switch, and a failed one is reported to the agent so it does not repeat the steps.
+**Quick commands** (Settings, Desktop, on by default): in Dry run or Live control, simple requests to one co-worker such as "open a new tab", "pause the video", "mute", "maximize the window" or "scroll down" run at once, without a full agent turn. Saydo tries its built-in commands first; when the turn goes to the Gemini API anyway, a one-call intent classifier recognises the rest. Anything it does not recognise, and any request with Plan first or Second opinion, goes to the agent as usual. Quick commands obey Stop and the emergency switch, and a failed one is reported to the agent so it does not repeat the steps.
 
 Several agents can work on the desktop at the same time. Their mouse and keyboard input never interleaves: each command holds the input until it is done, and the receipt shows how long an agent waited for its turn (`input_wait_ms`). See [ADR 0010](docs/adr/0010-concurrent-desktop-control.md).
 
-## How Valence keeps the bill down
+## How Saydo keeps the bill down
 
 - **Cheap model first.** A task starts on Hydrogen, moves to Carbon when it gets stuck or the work is complex, and drops back when things go well again.
 - **Advisor instead of escalation.** With the advisor set to automatic (the default for new folders), a stuck agent asks the strongest model one short question and keeps working on the cheap one. Consults are capped per task.
@@ -334,9 +340,9 @@ Several agents can work on the desktop at the same time. Their mouse and keyboar
 - Agents work inside one folder. Paths that leave it are refused, including through symlinks.
 - Shell commands must start with a prefix on your allow list. Everything else is refused.
 - Plan mode and advisors are read-only: no file writes, no commands, no changes to the shared memory, and on an MCP server only the tools marked read-only.
-- Agents cannot edit their own rules: `valence.json`, `.valence/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
+- Agents cannot edit their own rules: `saydo.json`, `.saydo/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
 - Secrets never reach the model. Agents write `{{SECRET:name}}`; the real value is filled in only for the tool and command you allowed, and is scrubbed from the output.
-- Every model call, tool call and refusal goes into a hash-chained log (`.valence/ledger.jsonl`) that you can verify and export.
+- Every model call, tool call and refusal goes into a hash-chained log (`.saydo/ledger.jsonl`) that you can verify and export.
 
 ### Security CI
 
@@ -353,7 +359,7 @@ After each run on the default branch the workflow writes the results into the ta
 | Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 344 crates (1 allowed warning) |
 | Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
 
-Last checked 2026-12-19 on branch `harness-coworker-advisor` ([run](https://github.com/HayderHekmat/valence/actions/runs/50487509842)).
+Last checked 2026-12-19 on branch `harness-coworker-advisor` ([run](https://github.com/HayderHekmat/saydo/actions/runs/50487509842)).
 <!-- security-results:end -->
 
 ## Use it from another machine
@@ -363,10 +369,10 @@ The server listens on the local machine only, without a login. Requests from ano
 To reach it from another machine, bind another address and set three things:
 
 ```powershell
-$env:VALENCE_UI_ALLOW_REMOTE = "1"
-$env:VALENCE_UI_HOSTS = "box.example"          # names or addresses people will type; not needed when --host is one
-$env:VALENCE_UI_TOKEN = "at-least-16-characters" # leave unset to get a random token printed at start
-cargo run -p valence-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
+$env:SAYDO_UI_ALLOW_REMOTE = "1"
+$env:SAYDO_UI_HOSTS = "box.example"          # names or addresses people will type; not needed when --host is one
+$env:SAYDO_UI_TOKEN = "at-least-16-characters" # leave unset to get a random token printed at start
+cargo run -p saydo-cli -- ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
 ```
 
 Open `http://box.example:8787/?token=...` once, or type the token into the login page; the browser keeps the login in a cookie. In the address, characters such as `+` and `&` have to be percent-encoded; the login page does that itself. Requests without the token, or addressed to a name that is not listed, are refused. The server speaks plain HTTP, so put a TLS proxy in front on a network you do not control.
@@ -375,41 +381,41 @@ Open `http://box.example:8787/?token=...` once, or type the token into the login
 
 ```powershell
 # One task, with automatic model choice (add --simulate to run offline, or --byoa agy for a local CLI)
-cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --simulate
-cargo run -p valence-cli -- run "Summarise this folder" --dir ./demo-cell --byoa agy --tier hydrogen
+cargo run -p saydo-cli -- run "Summarise this folder" --dir ./demo-cell --simulate
+cargo run -p saydo-cli -- run "Summarise this folder" --dir ./demo-cell --byoa agy --tier hydrogen
 
 # Pin the model and the effort for one run (here on the Claude Code CLI)
-cargo run -p valence-cli -- run "Review src/lib.rs" --dir ./demo-cell --byoa claude-code --model opus --effort high
+cargo run -p saydo-cli -- run "Review src/lib.rs" --dir ./demo-cell --byoa claude-code --model opus --effort high
 
 # Several workers in parallel on one shared prompt prefix
-cargo run -p valence-cli -- fork "Analyse module A" "Analyse module B" --dir ./demo-cell --simulate
+cargo run -p saydo-cli -- fork "Analyse module A" "Analyse module B" --dir ./demo-cell --simulate
 
 # List the ready-made skills, or install one into a folder
-cargo run -p valence-cli -- template
-cargo run -p valence-cli -- template tdd --dir ./demo-cell
+cargo run -p saydo-cli -- template
+cargo run -p saydo-cli -- template tdd --dir ./demo-cell
 
 # Verify the log, export it as ShareGPT conversations
-cargo run -p valence-cli -- ledger verify --dir ./demo-cell
-cargo run -p valence-cli -- ledger export-sharegpt --dir ./demo-cell --out trajectory.jsonl
+cargo run -p saydo-cli -- ledger verify --dir ./demo-cell
+cargo run -p saydo-cli -- ledger export-sharegpt --dir ./demo-cell --out trajectory.jsonl
 
 # Fold repeated notes into long-term memory and draft skills from them (no model call)
-cargo run -p valence-cli -- dream --dir ./demo-cell
+cargo run -p saydo-cli -- dream --dir ./demo-cell
 
 # Export an Antigravity schedule file for an external scheduler (never enabled automatically).
 # Routines in Settings run inside the UI instead.
-cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/Berlin --cron "0 9 * * *" --prompt "Verify the log and tidy the notes"
+cargo run -p saydo-cli -- heartbeat --export-sidecar daily-check --tz Europe/Berlin --cron "0 9 * * *" --prompt "Verify the log and tidy the notes"
 ```
 
 ## Files in a folder
 
 | Path | What it holds |
 | :--- | :--- |
-| `valence.json` | Allowed commands, default spending limit, advisor mode, MCP servers, routines, the code-graph project name |
-| `.valence/routine-runs.json` | The last runs of each routine |
-| `.valence/agents.json` | The team: name, role, type, model, limit, icon |
-| `.valence/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
-| `.valence/ledger.jsonl` | The hash-chained activity log |
-| `.valence/MEMORY.md`, `USER.md`, `episodes.jsonl` | Shared notes and what agents noted while working |
+| `saydo.json` | Allowed commands, default spending limit, advisor mode, MCP servers, routines, the code-graph project name |
+| `.saydo/routine-runs.json` | The last runs of each routine |
+| `.saydo/agents.json` | The team: name, role, type, model, limit, icon |
+| `.saydo/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
+| `.saydo/ledger.jsonl` | The hash-chained activity log |
+| `.saydo/MEMORY.md`, `USER.md`, `episodes.jsonl` | Shared notes and what agents noted while working |
 | `uploads/` | Files you attached to messages |
 | `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
 
@@ -417,7 +423,7 @@ cargo run -p valence-cli -- heartbeat --export-sidecar daily-check --tz Europe/B
 
 MCP servers are managed under **Settings, Integrations**. Pick a ready-made app (Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, or GitHub with a personal access token), or add your own server by URL or as a program to start. Each server is tested once it is saved, which lists its tools, and you tick the tools that only read. A token typed there is held in memory like the other secrets and must be entered again after a restart; the server then shows **Token needed**. Sign-in through a browser (OAuth) is not supported yet, so apps such as Linear, Notion or Sentry cannot be added.
 
-The same servers can also be written into `valence.json` by hand:
+The same servers can also be written into `saydo.json` by hand:
 
 ```json
 {
@@ -443,20 +449,20 @@ Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each 
 
 ```text
 crates/
-├── valence-core/          # tiers, budgets, the hash-chained ledger
-├── valence-sentinel/      # permissions, path jail, secret vault, output scrubbing
-├── valence-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
-├── valence-tools/         # fs, shell, memory, skill, mcp tools; skill templates
-├── valence-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
-├── valence-ui/            # axum server and the embedded web UI
-└── valence-cli/           # the `valence-cli` binary
+├── saydo-core/          # tiers, budgets, the hash-chained ledger
+├── saydo-sentinel/      # permissions, path jail, secret vault, output scrubbing
+├── saydo-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
+├── saydo-tools/         # fs, shell, memory, skill, mcp tools; skill templates
+├── saydo-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
+├── saydo-ui/            # axum server and the embedded web UI
+└── saydo-cli/           # the `saydo` binary
 ```
 
 More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLOSSARY.md), decisions in [`docs/adr/`](docs/adr/), brand and UI rules in [`docs/brand-guidelines.md`](docs/brand-guidelines.md), and the feature ideation run in [`docs/ideation/`](docs/ideation/).
 
 ## Where the ideas come from
 
-| Source | What Valence takes from it |
+| Source | What Saydo takes from it |
 | :--- | :--- |
 | Agent Zero | A few general tools (`fs`, `shell`, `memory`, `skill`) instead of many narrow ones; subagents |
 | Hermes Agent | `SKILL.md`, `MEMORY.md` and `USER.md` files, offline memory consolidation, ShareGPT export |
@@ -469,6 +475,29 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 | mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
 | codebase-memory-mcp | The code graph behind the **Code graph** switch |
 
+## Upgrading from Valence
+
+Saydo was called Valence before. The rename is a clean break: nothing reads the old names, so rename them once by hand.
+
+| Old | New |
+| :--- | :--- |
+| `valence-cli.exe` | `saydo.exe` |
+| `<folder>/.valence/` | `<folder>/.saydo/` |
+| `<folder>/valence.json` | `<folder>/saydo.json` |
+| `VALENCE_*` environment variables | `SAYDO_*` (for example `SAYDO_UI_TOKEN`) |
+
+For each work folder, with Saydo stopped:
+
+```powershell
+Rename-Item .valence .saydo
+Rename-Item valence.json saydo.json
+```
+
+- **Rename the folder before you start Saydo in it.** Saydo write-protects `.saydo/` and `saydo.json` from agents. It does not protect `.valence/` or `valence.json`, so in a folder that still has the old names, an agent could change them.
+- The hash-chained log keeps verifying after the rename. The hashes do not contain the product name.
+- `.saydo/SOUL.md` keeps the persona text it was created with ("You are Valence…"). Edit it under **Notes** in the side panel, or delete it to get the new default.
+- Browser settings (theme, voice, wake word) are stored under new keys and start from their defaults. A wake word you set to "valence" is not carried over; the new default is "saydo".
+
 ## Known limits
 
 - The live Gemini path follows the published Interactions and generateContent request shapes, but the normal test run does not call the real API. Demo mode and the scripted adapter are what it covers. One opt-in test sends the answer-turn request to the real API (see [Checks](#checks)).
@@ -476,7 +505,7 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - HTTPS uses the certificates the operating system trusts as well as the built-in ones, so a company proxy that inspects TLS works when its root certificate is installed.
 - Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; do not use the UI and the command line on the same folder at the same time.
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
-- The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `valence.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
+- The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `saydo.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
 - Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
 - Steps and whole answers arrive live, but an answer is not shown word by word while the model writes it: the model adapters return a reply in one piece.
 - The live view needs one open connection per browser tab (server-sent events). Browsers allow about six connections to one address over plain HTTP, so with many tabs open, or five chats working in one tab, further requests wait.
@@ -489,7 +518,7 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
 - A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
-- Changes to agents and teams are serialized inside one running program. Two Valence programs on the same folder can still overwrite each other's change.
+- Changes to agents and teams are serialized inside one running program. Two Saydo programs on the same folder can still overwrite each other's change.
 - A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
 
 ## Checks
@@ -504,25 +533,25 @@ Three checks are opt-in because they need something outside the repository:
 
 ```powershell
 # Real code-graph round trip (needs codebase-memory-mcp; writes one project to its store and deletes it)
-$env:VALENCE_MCP_E2E = "1"; cargo test -p valence-tools real_code_graph -- --nocapture
+$env:SAYDO_MCP_E2E = "1"; cargo test -p saydo-tools real_code_graph -- --nocapture
 
 # Real Gemini call with the answer-turn request (needs a key, spends a few tokens)
-$env:GEMINI_API_KEY = "..."; $env:VALENCE_GEMINI_E2E = "1"
-cargo test -p valence-orchestrator live_gemini -- --nocapture
+$env:GEMINI_API_KEY = "..."; $env:SAYDO_GEMINI_E2E = "1"
+cargo test -p saydo-orchestrator live_gemini -- --nocapture
 ```
 
 The web UI has a browser smoke test that needs Node 22+ and Chrome or Edge, and no npm packages. Start the UI on a fresh folder without an API key, then run it:
 
 ```powershell
-cargo run -p valence-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
+cargo run -p saydo-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
 node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8791 ./tmp-smoke-out
 ```
 
-Stop needs a reply that takes time. `VALENCE_DEMO_DELAY_MS` makes every demo answer wait that long, which also lets you try Stop without an API key. Start a second UI with it on another fresh folder and pass `stop` to run only the Stop checks:
+Stop needs a reply that takes time. `SAYDO_DEMO_DELAY_MS` makes every demo answer wait that long, which also lets you try Stop without an API key. Start a second UI with it on another fresh folder and pass `stop` to run only the Stop checks:
 
 ```powershell
-$env:VALENCE_DEMO_DELAY_MS = "6000"
-cargo run -p valence-cli -- ui --port 8792 --dir ./tmp-stop-cell --no-open
+$env:SAYDO_DEMO_DELAY_MS = "6000"
+cargo run -p saydo-cli -- ui --port 8792 --dir ./tmp-stop-cell --no-open
 node scripts/ui-smoke.mjs "C:/Program Files/Google/Chrome/Application/chrome.exe" http://127.0.0.1:8792 ./tmp-stop-out stop
 ```
 
@@ -539,4 +568,4 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 ## License
 
-Valence is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
+Saydo is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).

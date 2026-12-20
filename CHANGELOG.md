@@ -1,8 +1,8 @@
 # Changelog
 
-All notable changes to Valence are listed here. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change behaviour.
+All notable changes to Saydo are listed here. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change behaviour.
 
-Each release on GitHub has a Windows build attached: `valence-cli.exe`, a zip with the same program plus `LICENSE` and `NOTICE.md`, and `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them on GitHub's Windows runner when a `v*` tag is pushed, and takes the release notes from the matching section below.
+Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the same program plus `LICENSE` and `NOTICE.md`, and `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them on GitHub's Windows runner when a `v*` tag is pushed, and takes the release notes from the matching section below.
 
 ## How to make a release
 
@@ -11,11 +11,19 @@ Each release on GitHub has a Windows build attached: `valence-cli.exe`, a zip wi
 3. Tag the merge commit and push the tag:
 
    ```powershell
-   git tag -a vX.Y.Z -m "Valence vX.Y.Z"
+   git tag -a vX.Y.Z -m "Saydo vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
+
+## [Unreleased]
+
+### Changed
+- **Renamed to Saydo.** This is a breaking rename with no fallback for the old names. The program is `saydo.exe` (crates `saydo-*`), each work folder keeps its data in `.saydo/` and `saydo.json`, environment variables start with `SAYDO_`, and the tool fence agents write is `saydo_tool`. See [Upgrading from Valence](README.md#upgrading-from-valence) for the manual renames.
+- New look: an obsidian shell with floating white cards (dark cards in the dark theme), Signal Red for the brand and primary actions, Inter and JetBrains Mono bundled, and the Saydo mark in the page, the favicon and the desktop overlay.
+- The sidebar has five views wired to existing panels: Team Room, Plans & Approvals (with a count of plans waiting), Audit Log, MCP Servers and Routing & Costs. A voice row shows the voice session state, and agents are grouped as co-workers and advisors.
+- Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name) at 32 px and up, and a flat "S" badge in the role colour below that.
 
 ## [0.1.0] - 2026-12-19
 

@@ -126,23 +126,46 @@ function agentIconKey(agent) {
 // Purple belongs to the listener avatar only, never to UI chrome.
 const AVATAR_ROLES = {
   voice: { file: "s-voice.webp", color: "#FF2D38", bg: "rgba(255,45,56,0.14)" },
+  "voice-full": { file: "s-voice-full.webp", color: "#FF2D38", bg: "rgba(255,45,56,0.14)" },
   analyst: { file: "s-analyst.webp", color: "#2563EB", bg: "rgba(37,99,235,0.14)" },
   explorer: { file: "s-explorer.webp", color: "#F97316", bg: "rgba(249,115,22,0.14)" },
   listener: { file: "s-listener.webp", color: "#7C3AED", bg: "rgba(124,58,237,0.14)" },
   planner: { file: "s-planner.webp", color: "#16A34A", bg: "rgba(22,163,74,0.14)" },
   helper: { file: "s-helper.webp", color: "#F59E0B", bg: "rgba(245,158,11,0.14)" },
+  shield: { file: "s-shield.webp", color: "#1E1E24", bg: "rgba(30,30,36,0.12)" },
+  cushion: { file: "s-cushion.webp", color: "#FF5D73", bg: "rgba(255,93,115,0.14)" },
+  cloud: { file: "s-cloud.webp", color: "#14B8A6", bg: "rgba(20,184,166,0.14)" },
+  star: { file: "s-star.webp", color: "#FACC15", bg: "rgba(250,204,21,0.16)" },
+  pill: { file: "s-pill.webp", color: "#06B6D4", bg: "rgba(6,182,212,0.14)" },
 };
+// Co-workers without a more specific match rotate through these, by agent id.
+const COWORKER_ROLES = ["explorer", "cushion", "pill", "cloud", "star", "voice-full"];
 
+function avatarEmbedded(role) {
+  return (state.app?.avatars || []).includes(AVATAR_ROLES[role].file);
+}
+
+// First match wins. Roles whose file the server did not embed fall back or are skipped.
 function resolveAvatarRole(agent) {
   const key = `${agent?.role || ""} ${agent?.id || ""} ${agent?.name || ""}`.toLowerCase();
-  if (/voice|tts|mic/.test(key)) return "voice";
+  if (/security|guard|shield|sentinel|policy/.test(key)) return avatarEmbedded("shield") ? "shield" : "analyst";
   if (/listen|wake|audio/.test(key)) return "listener";
+  if (/voice-full/.test(key) && avatarEmbedded("voice-full")) return "voice-full";
+  if (/voice|tts|mic/.test(key)) return "voice";
   if (/plan|architect/.test(key)) return "planner";
-  if (/audit|security|analyst|review|code/.test(key)) return "analyst";
+  if (/audit|analyst|review|code/.test(key)) return "analyst";
   if (/helper|assist|advisor/.test(key)) return "helper";
-  if (/co-?worker|explorer|beta/.test(key)) return "explorer";
+  if (/explorer|research|search/.test(key)) return "explorer";
+  if (/cloud|sync|mcp|net|remote/.test(key) && avatarEmbedded("cloud")) return "cloud";
+  if (/star|lead|chief|primary/.test(key) && avatarEmbedded("star")) return "star";
+  if (/co-?worker|beta/.test(key)) {
+    const pool = COWORKER_ROLES.filter(avatarEmbedded);
+    if (pool.length) return pool[hashOf(agent?.id || agent?.name || "") % pool.length];
+  }
   return "voice";
 }
+
+const AVATAR_BADGE = `<svg class="avatar-s" viewBox="0 0 32 32" aria-hidden="true"><text x="16" y="22.5" text-anchor="middle">S</text></svg>`;
 
 function avatarHtml(agent, extraClass = "") {
   if (!agent) {
@@ -151,12 +174,22 @@ function avatarHtml(agent, extraClass = "") {
   const role = resolveAvatarRole(agent);
   const meta = AVATAR_ROLES[role];
   const kind = agent.kind === "advisor" ? "is-advisor" : "";
-  const raster = !/avatar-sm/.test(extraClass) && (state.app?.avatars || []).includes(meta.file);
-  const face = raster
-    ? `<img src="/assets/avatars/${meta.file}" alt="" decoding="async" />`
-    : `<svg class="avatar-s" viewBox="0 0 32 32" aria-hidden="true"><text x="16" y="22.5" text-anchor="middle">S</text></svg>`;
+  const raster = !/avatar-sm/.test(extraClass) && avatarEmbedded(role);
+  const face = raster ? `<img src="/assets/avatars/${meta.file}" alt="" decoding="async" />` : AVATAR_BADGE;
   return `<span class="avatar avatar-role ${raster ? "has-img" : ""} ${kind} ${extraClass}" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}">${face}</span>`;
 }
+
+// A WebP that fails to load turns back into the flat badge. `error` does not bubble, so capture it.
+document.addEventListener(
+  "error",
+  (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.parentElement?.classList.contains("avatar-role")) return;
+    img.parentElement.classList.remove("has-img");
+    img.outerHTML = AVATAR_BADGE;
+  },
+  true,
+);
 
 function agents() {
   return (state.app && state.app.agents) || [];
