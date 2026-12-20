@@ -578,8 +578,15 @@ function tierModelLabel(tier) {
 function listedModelLabel(provider, model) {
   const entry = state.models && state.models.providers.find((p) => p.id === provider);
   const found = entry && entry.models.find((m) => m.id === model);
-	const label = found ? found.label : model;
+	const label = shortModelName(found ? found.label : model);
 	return isCliProvider(provider) ? `${providerLabel(provider)} · ${label}` : label;
+}
+
+// Dated Claude ids read as a name: claude-haiku-4-5-20251001 is "Haiku 4.5". Others pass through.
+function shortModelName(id) {
+  const m = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id || "");
+  if (!m) return id;
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
 }
 
 function selectionLabel(sel, tier) {
@@ -612,7 +619,7 @@ function activeModelIndicator() {
   const via = providerLabel(sel.provider);
   return {
     label,
-    title: shared ? `${label} via ${via} (set on the agent)` : `${label} via ${via}`,
+    title: `${label}${sel.model ? ` (${sel.model})` : ""} via ${via}${shared ? " (set on the agent)" : ""}`,
     state: "live",
   };
 }
@@ -644,6 +651,7 @@ function updateModeIndicators() {
   }
   const folder = currentSelection();
   document.getElementById("stat-api-key").textContent = folder.demo ? "Demo mode" : selectionLabel(folder);
+  document.getElementById("stat-api-key").title = folder.model ? `${providerLabel(folder.provider)} · ${folder.model}` : "";
   const anything = hasLiveModel() || ((state.app && state.app.keyed_providers) || []).length > 0;
   document.getElementById("setup-banner").classList.toggle("is-hidden", anything);
 }
@@ -1761,8 +1769,17 @@ async function refreshState() {
 // Single entry point for a fresh `/api/state` payload: every caller goes through here, so
 // `state.app` can never lag behind what is on screen.
 let initialAgyWarmed = false;
+// Decorative plush mascots, only for the files the server embedded.
+function renderMascots() {
+  const have = new Set(state.app?.avatars || []);
+  const img = (file) => (have.has(file) ? `<img src="/assets/avatars/${file}" alt="" decoding="async" />` : "");
+  document.getElementById("brand-mascot").innerHTML = img("s-voice.webp");
+  document.getElementById("drawer-mascots").innerHTML = ["s-voice.webp", "s-planner.webp", "s-explorer.webp"].map(img).join("");
+}
+
 function renderAppState(data) {
   state.app = data;
+  renderMascots();
   syncRemoteWork();
   if (!initialAgyWarmed && data.byoa_available) {
     initialAgyWarmed = true;
@@ -2068,7 +2085,6 @@ function renderChannels() {
       roleBadges.push(status(a.id));
     } else {
       if (isSub) roleBadges.push(`<span class="badge badge-sub">Sub</span>`);
-      else if (a.kind === "advisor") roleBadges.push(`<span class="badge badge-advisor">Advisor</span>`);
     }
     return row(a.id, avatarHtml(a, isSub ? "avatar-sm" : ""), a.name, a.role, roleBadges.join(""), isSub);
   };
@@ -2123,7 +2139,7 @@ function renderAgentsHierarchy() {
   const tops = all.filter((a) => !a.parent_id);
   const advisors = all.filter((a) => a.kind === "advisor");
 
-  document.getElementById("agents-kpi-team").textContent = fmtInt.format(tops.length);
+  document.getElementById("agents-kpi-team").textContent = fmtInt.format(all.length - advisors.length);
   document.getElementById("agents-kpi-subs").textContent = fmtInt.format(subs.length);
   document.getElementById("agents-kpi-advisors").textContent = fmtInt.format(advisors.length);
 
@@ -2215,7 +2231,6 @@ function renderAgentsHierarchy() {
             <p class="agent-card-role">${escapeHtml(agent.role)}</p>
           </div>
         </div>
-        <p class="agent-card-focus">${escapeHtml(agent.system_focus)}</p>
         <div class="agent-card-foot">
           <span class="agent-card-meta">${escapeHtml(meta.join(" · "))}</span>
           <div class="agent-card-actions">
