@@ -1,0 +1,27 @@
+[package]
+name = "saydo-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+saydo-core = { path = "../saydo-core" }
+saydo-gemini = { path = "../saydo-gemini" }
+saydo-orchestrator = { path = "../saydo-orchestrator" }
+saydo-sentinel = { path = "../saydo-sentinel" }
+saydo-tools = { path = "../saydo-tools" }
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true

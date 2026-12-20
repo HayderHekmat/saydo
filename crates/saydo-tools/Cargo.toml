@@ -1,0 +1,26 @@
+[package]
+name = "saydo-tools"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+enigo = "0.6"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+uuid.workspace = true
+saydo-gemini = { path = "../saydo-gemini" }
+saydo-sentinel = { path = "../saydo-sentinel" }
+xcap = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
