@@ -194,16 +194,16 @@ function getThemePalette() {
   const styles = getComputedStyle(document.documentElement);
   const pick = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
   return {
-    ink: pick("--ink", "#1a1c1c"),
-    muted: pick("--muted", "#52434a"),
-    border: pick("--border", "#d6c1c9"),
+    ink: pick("--ink", "#111827"),
+    muted: pick("--muted", "#6b7280"),
+    border: pick("--border", "#e5e7eb"),
     surface: pick("--surface", "#ffffff"),
-    bg: pick("--bg", "#faf9f8"),
-    accent: pick("--accent", "#4f0739"),
-    ok: pick("--ok", "#1f510a"),
-    warn: pick("--warn", "#9b4500"),
-    danger: pick("--danger", "#ba1a1a"),
-    neon: pick("--neon", "#6a45d6"),
+    bg: pick("--bg", "#f4f4f5"),
+    accent: pick("--accent", "#dc2626"),
+    ok: pick("--ok", "#15803d"),
+    warn: pick("--warn", "#c2410c"),
+    danger: pick("--danger", "#dc2626"),
+    neon: pick("--neon", "#15803d"),
   };
 }
 
@@ -213,7 +213,7 @@ function applyTheme(theme) {
   localStorage.setItem("saydo_theme", state.theme);
   document
     .getElementById("theme-color-meta")
-    .setAttribute("content", state.theme === "dark" ? "#121413" : "#faf9f8");
+    .setAttribute("content", "#09090b");
   const btn = document.getElementById("theme-toggle-btn");
   btn.textContent = state.theme === "dark" ? "Light" : "Dark";
   btn.setAttribute("aria-label", state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode");

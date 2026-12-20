@@ -638,12 +638,12 @@ namespace SaydoOverlay {
 
                     RectangleF rect = new RectangleF(padX, padTop, bmpW - padX * 2, bmpH - padTop - padBot);
                     using (GraphicsPath glowPath = Native.RoundedRect(RectangleF.Inflate(rect, 3, 3), 11f))
-                    using (Pen glowPen = new Pen(Color.FromArgb((int)(95 * pulse), 56, 189, 248), 5f)) {
+                    using (Pen glowPen = new Pen(Color.FromArgb((int)(95 * pulse), 255, 45, 56), 5f)) {
                         g.DrawPath(glowPen, glowPath);
                     }
                     using (GraphicsPath boxPath = Native.RoundedRect(rect, 8f))
-                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(24, 56, 189, 248)))
-                    using (Pen pen = new Pen(Color.FromArgb((int)(235 * pulse), 99, 102, 241), 2.5f)) {
+                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(24, 255, 45, 56)))
+                    using (Pen pen = new Pen(Color.FromArgb((int)(235 * pulse), 255, 45, 56), 2.5f)) {
                         g.FillPath(fill, boxPath);
                         g.DrawPath(pen, boxPath);
                     }
@@ -654,8 +654,8 @@ namespace SaydoOverlay {
                             float pillW = Math.Min(bmpW - 12, textSize.Width + 18f);
                             RectangleF pillRect = new RectangleF(padX, 6f, pillW, 24f);
                             using (GraphicsPath pillPath = Native.RoundedRect(pillRect, 12f))
-                            using (SolidBrush pillBg = new SolidBrush(Color.FromArgb(230, 15, 18, 28)))
-                            using (Pen pillBorder = new Pen(Color.FromArgb(210, 56, 189, 248), 1.2f))
+                            using (SolidBrush pillBg = new SolidBrush(Color.FromArgb(230, 9, 9, 11)))
+                            using (Pen pillBorder = new Pen(Color.FromArgb(210, 255, 45, 56), 1.2f))
                             using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(245, 244, 247, 255)))
                             using (StringFormat sf = new StringFormat()) {
                                 g.FillPath(pillBg, pillPath);
@@ -746,28 +746,25 @@ namespace SaydoOverlay {
             }
         }
 
-        private static void DrawSaydoMark(Graphics g, float cx, float cy, Color armColor, Color nucleusColor, float nucScale) {
-            PointF[] leftArm = new PointF[] {
-                new PointF(cx - 8.3f, cy - 7.7f),
-                new PointF(cx - 4.4f, cy - 7.7f),
-                new PointF(cx - 0.9f, cy + 1.4f),
-                new PointF(cx - 0.9f, cy + 6.3f),
-                new PointF(cx - 2.3f, cy + 7.7f)
-            };
-            PointF[] rightArm = new PointF[] {
-                new PointF(cx + 8.3f, cy - 7.7f),
-                new PointF(cx + 4.4f, cy - 7.7f),
-                new PointF(cx + 0.9f, cy + 1.4f),
-                new PointF(cx + 0.9f, cy + 6.3f),
-                new PointF(cx + 2.3f, cy + 7.7f)
-            };
-            using (SolidBrush armBrush = new SolidBrush(armColor)) {
-                g.FillPolygon(armBrush, leftArm);
-                g.FillPolygon(armBrush, rightArm);
-            }
-            float nr = 2.1f * nucScale;
-            using (SolidBrush nucBrush = new SolidBrush(nucleusColor)) {
-                g.FillEllipse(nucBrush, cx - nr, (cy - 5.1f) - nr, nr * 2f, nr * 2f);
+        // The Saydo mark: four voice bars over a curve that ends in a check. Traced from the
+        // 64-unit logo grid (crates/saydo-ui/assets/saydo-mark.svg, centre 33,31.5) and
+        // scaled to the orb.
+        private static void DrawSaydoMark(Graphics g, float cx, float cy, Color color, float scale) {
+            float s = 0.4f * scale;
+            Func<float, float, PointF> P = (x, y) => new PointF(cx + (x - 33f) * s, cy + (y - 31.5f) * s);
+            float[,] bars = { { 22f, 15f, 27f }, { 30f, 9f, 28f }, { 38f, 12f, 27f }, { 46f, 16f, 24f } };
+            using (Pen bar = new Pen(color, 4f * s))
+            using (Pen pen = new Pen(color, 5.2f * s)) {
+                bar.StartCap = LineCap.Round;
+                bar.EndCap = LineCap.Round;
+                for (int i = 0; i < 4; i++) {
+                    g.DrawLine(bar, P(bars[i, 0], bars[i, 1] + 2f), P(bars[i, 0], bars[i, 2] - 2f));
+                }
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                g.DrawBezier(pen, P(13f, 21f), P(13f, 30f), P(20f, 34f), P(35f, 34f));
+                g.DrawLines(pen, new PointF[] { P(15f, 43f), P(28f, 54f), P(53f, 29f) });
             }
         }
 
@@ -824,8 +821,8 @@ namespace SaydoOverlay {
                     float radius = 6f + 24f * easeOut;
                     int alpha = (int)Math.Max(0, Math.Min(255, 225f * (1f - progress)));
                     Color rc = (ripKind == "right-click")
-                        ? Color.FromArgb(alpha, 244, 114, 182)
-                        : Color.FromArgb(alpha, 56, 189, 248);
+                        ? Color.FromArgb(alpha, 249, 115, 22)
+                        : Color.FromArgb(alpha, 255, 45, 56);
                     using (Pen rPen = new Pen(rc, 2.4f)) {
                         g.DrawEllipse(rPen, anchorX - radius, anchorY - radius, radius * 2f, radius * 2f);
                     }
@@ -836,25 +833,17 @@ namespace SaydoOverlay {
                     float orbCy = flipUp ? (anchorY - 30f) : (anchorY + 30f);
                     float orbR = 15f;
 
+                    // Signal Red mark on an obsidian medallion; amber ring while working,
+                    // zinc ring and a dimmed mark while only armed.
                     Color primaryColor;
-                    Color armColor;
-                    Color nucColor;
-                    if (curMode == "speaking") {
-                        primaryColor = Color.FromArgb(245, 158, 11);
-                        armColor = Color.FromArgb(253, 224, 71);
-                        nucColor = Color.FromArgb(251, 146, 60);
-                    } else if (curMode == "acting" || curMode == "working") {
-                        primaryColor = Color.FromArgb(99, 102, 241);
-                        armColor = Color.FromArgb(129, 140, 248);
-                        nucColor = Color.FromArgb(56, 189, 248);
+                    Color markColor = Color.FromArgb(255, 45, 56);
+                    if (curMode == "acting" || curMode == "working") {
+                        primaryColor = Color.FromArgb(249, 115, 22);
                     } else if (curMode == "armed") {
-                        primaryColor = Color.FromArgb(100, 116, 139);
-                        armColor = Color.FromArgb(148, 163, 184);
-                        nucColor = Color.FromArgb(160, 34, 211, 238);
+                        primaryColor = Color.FromArgb(113, 113, 122);
+                        markColor = Color.FromArgb(170, 255, 45, 56);
                     } else {
-                        primaryColor = Color.FromArgb(16, 185, 129);
-                        armColor = Color.FromArgb(110, 231, 183);
-                        nucColor = Color.FromArgb(34, 211, 238);
+                        primaryColor = Color.FromArgb(255, 45, 56);
                     }
 
                     // Staggered sonar rings (listening) or harmonic wave rings (speaking)
@@ -863,21 +852,21 @@ namespace SaydoOverlay {
                             float p = (float)((sec * 0.85 + k * 0.5) % 1.0);
                             float sr = orbR + 1.5f + 11f * p;
                             int sa = (int)Math.Max(0, 175f * (1f - p));
-                            using (Pen sonarPen = new Pen(Color.FromArgb(sa, 16, 185, 129), 1.6f)) {
+                            using (Pen sonarPen = new Pen(Color.FromArgb(sa, 255, 45, 56), 1.6f)) {
                                 g.DrawEllipse(sonarPen, orbCx - sr, orbCy - sr, sr * 2f, sr * 2f);
                             }
                         }
                     } else if (curMode == "speaking") {
                         float wave = (float)(0.5 + 0.5 * Math.Sin(sec * 8.0));
                         float wr = orbR + 3.5f + 4.5f * wave;
-                        using (Pen wavePen = new Pen(Color.FromArgb((int)(155 * (1f - 0.35f * wave)), 245, 158, 11), 2.0f)) {
+                        using (Pen wavePen = new Pen(Color.FromArgb((int)(155 * (1f - 0.35f * wave)), 255, 45, 56), 2.0f)) {
                             g.DrawEllipse(wavePen, orbCx - wr, orbCy - wr, wr * 2f, wr * 2f);
                         }
                     }
 
                     // Medallion base
                     int bgAlpha = curMode == "armed" ? 185 : 232;
-                    using (SolidBrush orbFill = new SolidBrush(Color.FromArgb(bgAlpha, 14, 18, 28)))
+                    using (SolidBrush orbFill = new SolidBrush(Color.FromArgb(bgAlpha, 9, 9, 11)))
                     using (Pen orbBorder = new Pen(Color.FromArgb(curMode == "armed" ? 140 : 220, primaryColor), 1.7f)) {
                         g.FillEllipse(orbFill, orbCx - orbR, orbCy - orbR, orbR * 2f, orbR * 2f);
                         g.DrawEllipse(orbBorder, orbCx - orbR, orbCy - orbR, orbR * 2f, orbR * 2f);
@@ -888,8 +877,8 @@ namespace SaydoOverlay {
                         float arcR = orbR + 3.2f;
                         float a1 = (float)((sec * 300.0) % 360.0);
                         float a2 = (float)(360.0 - ((sec * 210.0) % 360.0));
-                        using (Pen arc1 = new Pen(Color.FromArgb(240, 56, 189, 248), 2.2f))
-                        using (Pen arc2 = new Pen(Color.FromArgb(215, 129, 140, 248), 2.0f)) {
+                        using (Pen arc1 = new Pen(Color.FromArgb(240, 249, 115, 22), 2.2f))
+                        using (Pen arc2 = new Pen(Color.FromArgb(215, 253, 186, 116), 2.0f)) {
                             arc1.StartCap = LineCap.Round;
                             arc1.EndCap = LineCap.Round;
                             arc2.StartCap = LineCap.Round;
@@ -902,16 +891,16 @@ namespace SaydoOverlay {
                         float dr = orbR + 3.2f;
                         float dx = orbCx + (float)(Math.Cos(dotAngle) * dr);
                         float dy = orbCy + (float)(Math.Sin(dotAngle) * dr);
-                        using (SolidBrush dotBrush = new SolidBrush(Color.FromArgb(240, 52, 211, 153))) {
+                        using (SolidBrush dotBrush = new SolidBrush(Color.FromArgb(240, 255, 45, 56))) {
                             g.FillEllipse(dotBrush, dx - 2.3f, dy - 2.3f, 4.6f, 4.6f);
                         }
                     }
 
-                    // Sculpted Saydo V-Prism + Breathing Nucleus emblem
-                    float nucScale = curMode == "armed"
-                        ? (float)(0.85 + 0.15 * Math.Sin(sec * 2.4))
-                        : (float)(0.95 + 0.2 * Math.Abs(Math.Sin(sec * 5.0)));
-                    DrawSaydoMark(g, orbCx, orbCy, armColor, nucColor, nucScale);
+                    // The Saydo mark, breathing gently
+                    float markScale = curMode == "armed"
+                        ? (float)(0.96 + 0.03 * Math.Sin(sec * 2.4))
+                        : (float)(0.97 + 0.06 * Math.Abs(Math.Sin(sec * 5.0)));
+                    DrawSaydoMark(g, orbCx, orbCy, markColor, markScale);
                 }
             }
             Native.ApplyBitmap(this, frameBmp, winX, winY);
