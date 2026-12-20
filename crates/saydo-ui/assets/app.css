@@ -1,158 +1,137 @@
-/* Bundled fonts (SIL OFL 1.1), served by the UI server: nothing loads from the network. */
+/* Bundled fonts (SIL OFL 1.1), served by the UI server: nothing loads from the network.
+   Both are variable fonts (weight axis), Latin subset. */
 @font-face {
-	font-family: "Space Grotesk";
-	src: url("/assets/fonts/space-grotesk.woff2") format("woff2");
-	font-weight: 300 700;
+	font-family: "Inter";
+	src: url("/assets/fonts/inter.woff2") format("woff2");
+	font-weight: 100 900;
 	font-style: normal;
 	font-display: swap;
 }
 
 @font-face {
-	font-family: "Space Mono";
-	src: url("/assets/fonts/space-mono-400.woff2") format("woff2");
-	font-weight: 400;
+	font-family: "JetBrains Mono";
+	src: url("/assets/fonts/jetbrains-mono.woff2") format("woff2");
+	font-weight: 100 800;
 	font-style: normal;
 	font-display: swap;
 }
 
-@font-face {
-	font-family: "Space Mono";
-	src: url("/assets/fonts/space-mono-700.woff2") format("woff2");
-	font-weight: 700;
-	font-style: normal;
-	font-display: swap;
-}
-
-/* Brand tokens: see docs/brand-guidelines.md. Change a colour there and here together. */
+/* Brand tokens: see docs/brand-guidelines.md. Change a colour there and here together.
+   The shell (sidebar, top bar, page behind the cards) is obsidian in both themes; the
+   theme switch only changes the floating cards. */
 :root {
-  color-scheme: light;
-  --bg: #faf9f8;
-  --surface: #ffffff;
-  --rail: #f4f3f2;
-  --border: #d6c1c9;
-  --ink: #1a1c1c;
-  --muted: #52434a;
-  --accent: #4f0739;
-  --accent-hover: #6b2150;
-  --accent-tint: #f3dde5;
-  --on-accent: #ffffff;
-  --ok: #1f510a;
-  --warn: #9b4500;
-  --danger: #ba1a1a;
-  --on-danger: #ffffff;
-	/* Filled primary surfaces (buttons, your own bubble in dark mode). */
-	--accent-fill: #4f0739;
-	--accent-fill-hover: #6b2150;
+	color-scheme: light;
+	/* Fixed palette. */
+	--shell: #09090b;
+	--shell-hover: #18181b;
+	--shell-line: #27272a;
+	--shell-ink: #f4f4f5;
+	--shell-muted: #9ca3af;
+	--signal: #ff2d38;
+	--signal-hover: #dc2626;
+	--amber: #f97316;
+	--emerald: #16a34a;
+	--blue: #2563eb;
+	/* Cards and everything on them. */
+	--bg: #f4f4f5;
+	--surface: #ffffff;
+	--rail: #f4f4f5;
+	--border: #e5e7eb;
+	--ink: #111827;
+	--muted: #6b7280;
+	/* Text-safe accent (4.5:1 on white); fills use --signal. */
+	--accent: #dc2626;
+	--accent-hover: #b91c1c;
+	--accent-tint: #ffe4e6;
+	--on-accent: #ffffff;
+	/* Text-safe status colours; --emerald / --amber stay for dots and bars. */
+	--ok: #15803d;
+	--warn: #c2410c;
+	--danger: #dc2626;
+	--on-danger: #ffffff;
+	/* Filled primary surfaces (Approve and run, Send). */
+	--accent-fill: var(--signal);
+	--accent-fill-hover: var(--signal-hover);
 	--on-accent-fill: #ffffff;
-	/* Status containers: badges and pills. */
-	--ok-tint: #cdffb1;
-	--on-ok-tint: #0f3900;
-	--warn-tint: #ffdbca;
-	--on-warn-tint: #532200;
-	--danger-tint: #ffdad6;
-	--on-danger-tint: #93000a;
-	--bubble-user: #ffffff;
-	--on-bubble-user: #1a1c1c;
-	--bubble-user-border: #d6c1c9;
-	/* The brand colour as a fill: logo tile, Send. */
-	--brand: #4f0739;
-	--brand-hover: #6b2150;
+	/* Status containers: badges and pills (about 12% tints). */
+	--ok-tint: #dcfce7;
+	--on-ok-tint: #14532d;
+	--warn-tint: #ffedd5;
+	--on-warn-tint: #9a3412;
+	--danger-tint: #fee2e2;
+	--on-danger-tint: #991b1b;
+	--bubble-user: #f4f4f5;
+	--on-bubble-user: #111827;
+	--bubble-user-border: #e5e7eb;
+	/* The brand colour as a fill: logo, Send. */
+	--brand: var(--signal);
+	--brand-hover: var(--signal-hover);
 	--on-brand: #ffffff;
 	/* A selected row or tab, and the fill of quiet controls (chips, secondary buttons, composer). */
-	--selected: #f3dde5;
+	--selected: #f4f4f5;
 	--control: #ffffff;
 	--radius-btn: 8px;
-  --neon: #6a45d6;
-  --neon-tint: #f1ecfd;
-  /* The dot at the centre of the mark and of every agent icon. Never text, never a control. */
-  --nucleus: #06b6d4;
-	/* The named faces are bundled (see @font-face above); the system stack is the fallback. */
-	--font-sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+	/* Advisors and second opinions: emerald, the "verified" colour. */
+	--neon: #15803d;
+	--neon-tint: #dcfce7;
+	/* Small dots inside icons. Never text, never a control. */
+	--nucleus: currentColor;
+	--font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
 	--font-display: var(--font-sans);
-  --font-mono: "Space Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
-  --text-lg: 1.125rem;
-  --text-body: 0.875rem;
-  --text-sm: 0.8125rem;
-  --radius: 8px;
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+	--font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, "SF Mono", "Liberation Mono", monospace;
+	--text-lg: 1.125rem;
+	--text-body: 0.875rem;
+	--text-sm: 0.8125rem;
+	--radius: 8px;
+	--radius-card: 18px;
+	--ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root[data-theme="dark"] {
-  color-scheme: dark;
-	--bg: #0d0d0f;
-	--surface: #18181c;
-	--rail: #111114;
-	--border: #26262c;
-	--ink: #f4f4f6;
-	--muted: #a1a1aa;
-	--accent: #c4b5fd;
-	--accent-hover: #ddd6fe;
-	--accent-tint: #2e1f4d;
-	--on-accent: #1e0b45;
+	color-scheme: dark;
+	--bg: #1f1f23;
+	--surface: #18181b;
+	--rail: #1f1f23;
+	--border: #27272a;
+	--ink: #f4f4f5;
+	--muted: #9ca3af;
+	--accent: #ff5a63;
+	--accent-hover: #ff7a81;
+	--accent-tint: #3a1417;
+	--on-accent: #ffffff;
 	--ok: #4ade80;
 	--warn: #fb923c;
 	--danger: #f87171;
 	--on-danger: #450a0a;
-	--accent-fill: #f4f4f6;
-	--accent-fill-hover: #ffffff;
-	--on-accent-fill: #111114;
-	--ok-tint: #0e2e24;
+	--ok-tint: #0f2e1b;
 	--on-ok-tint: #4ade80;
-	--warn-tint: #3b1d12;
+	--warn-tint: #3b1d0e;
 	--on-warn-tint: #fb923c;
-	--danger-tint: #3b1419;
+	--danger-tint: #3b1417;
 	--on-danger-tint: #f87171;
-	--bubble-user: #6d28d9;
-	--on-bubble-user: #ffffff;
-	--bubble-user-border: #6d28d9;
-	--brand: #6d28d9;
-	--brand-hover: #7c3aed;
-	--on-brand: #ffffff;
-	--selected: #202026;
-	--control: #202026;
-	--radius-btn: 999px;
-	/* Advisors keep violet; the round tile and the word "Advisor" tell them apart. */
-	--neon: #c4b5fd;
-	--neon-tint: #2e1f4d;
+	--bubble-user: #27272a;
+	--on-bubble-user: #f4f4f5;
+	--bubble-user-border: #27272a;
+	--selected: #27272a;
+	--control: #202024;
+	--neon: #4ade80;
+	--neon-tint: #0f2e1b;
 }
 
-/* Dark agent tiles are solid, with a white icon. */
-:root[data-theme="dark"] .avatar {
-	background: var(--tone);
-	color: #ffffff;
-}
-
-:root[data-theme="dark"] .tone-0 {
-	--tone: #6d28d9;
-}
-
-:root[data-theme="dark"] .tone-1 {
-	--tone: #0f766e;
-}
-
-:root[data-theme="dark"] .tone-2 {
-	--tone: #c2410c;
-}
-
-:root[data-theme="dark"] .tone-3 {
-	--tone: #be123c;
-}
-
-:root[data-theme="dark"] .tone-4 {
-	--tone: #047857;
-}
-
-:root[data-theme="dark"] .tone-5,
-:root[data-theme="dark"] .tone-pick {
-	--tone: #3f3f46;
-}
-
-:root[data-theme="dark"] .tone-team {
-	--tone: #6d28d9;
-}
-
-:root[data-theme="dark"] .avatar.is-advisor {
-	--tone: #3f3f46;
+/* The obsidian shell: sidebar and top bar re-scope the card tokens to dark, in both themes. */
+.sidebar,
+.topbar {
+	--bg: var(--shell-hover);
+	--surface: var(--shell-hover);
+	--rail: var(--shell);
+	--border: var(--shell-line);
+	--ink: var(--shell-ink);
+	--muted: var(--shell-muted);
+	--accent: #ff5a63;
+	--accent-tint: #3a1417;
+	--selected: var(--shell-hover);
+	--control: var(--shell-hover);
+	color: var(--ink);
 }
 
 *,
@@ -450,13 +429,6 @@ kbd {
 	width: 32px;
 	height: 32px;
 	margin: 0;
-	padding: 6px;
-	border-radius: var(--radius);
-	background: var(--brand);
-}
-
-.brand-row .brand-mark-arms {
-	fill: var(--on-brand);
 }
 
 .roster-head {
@@ -2166,7 +2138,7 @@ select.input option {
   height: 60%;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -2190,63 +2162,69 @@ select.input option {
   border-radius: 16px;
 }
 
+/* Brand palette tones (see docs/brand-guidelines.md). */
 .tone-0 {
-  --tone: #4f0739;
+	--tone: var(--signal);
 }
 
 .tone-1 {
-  --tone: #0e8a7a;
+	--tone: var(--blue);
 }
 
 .tone-2 {
-  --tone: #9b4500;
+	--tone: var(--amber);
 }
 
 .tone-3 {
-  --tone: #c6365a;
+	--tone: var(--emerald);
 }
 
 .tone-4 {
-  --tone: #1f510a;
+	--tone: #f59e0b;
 }
 
 .tone-5 {
-  --tone: #52434a;
+	--tone: #71717a;
 }
 
 .tone-team {
-  --tone: var(--ok);
+	--tone: var(--signal);
 }
 
 .tone-pick {
-  --tone: var(--muted);
+	--tone: var(--muted);
 }
 
-/* Advisors are always violet and round, so they read as "not a doer" at a glance. */
 .icon .nucleus {
   fill: var(--nucleus);
   stroke: none;
 }
 
+/* Advisors are round, so they read as "not a doer" at a glance. */
 .avatar.is-advisor {
   --tone: var(--neon);
   border-radius: 50%;
 }
 
 .brand-mark {
-  width: 24px;
-  height: 24px;
-  vertical-align: -5px;
-  margin-right: 4px;
-  flex-shrink: 0;
+	width: 24px;
+	height: 24px;
+	vertical-align: -5px;
+	margin-right: 4px;
+	flex-shrink: 0;
+	fill: var(--signal);
+	stroke: var(--signal);
 }
 
-.brand-mark-arms {
-  fill: var(--accent);
+.brand-mark path {
+	fill: none;
+	stroke-width: 5.2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
-.brand-mark-nucleus {
-  fill: var(--nucleus);
+.brand-mark rect {
+	stroke: none;
 }
 
 .badge {

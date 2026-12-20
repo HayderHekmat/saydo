@@ -50,20 +50,13 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
-const SAYDO_LOGO_SVG: &str = include_str!("../assets/saydo-logo.svg");
+const SAYDO_MARK_SVG: &str = include_str!("../assets/saydo-mark.svg");
 /// Bundled fonts (SIL OFL 1.1, see NOTICE.md), so the UI never loads anything from the network.
-const FONTS: [(&str, &[u8]); 3] = [
+const FONTS: [(&str, &[u8]); 2] = [
+    ("inter.woff2", include_bytes!("../assets/fonts/inter.woff2")),
     (
-        "space-grotesk.woff2",
-        include_bytes!("../assets/fonts/space-grotesk.woff2"),
-    ),
-    (
-        "space-mono-400.woff2",
-        include_bytes!("../assets/fonts/space-mono-400.woff2"),
-    ),
-    (
-        "space-mono-700.woff2",
-        include_bytes!("../assets/fonts/space-mono-700.woff2"),
+        "jetbrains-mono.woff2",
+        include_bytes!("../assets/fonts/jetbrains-mono.woff2"),
     ),
 ];
 
@@ -94,7 +87,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/favicon.svg", get(serve_favicon))
-        .route("/assets/saydo-logo.svg", get(serve_logo))
+        .route("/assets/saydo-mark.svg", get(serve_mark))
         .route("/assets/app.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
         .route("/assets/fonts/{name}", get(serve_font))
@@ -420,13 +413,13 @@ async fn serve_font(AxumPath(name): AxumPath<String>) -> Response {
     }
 }
 
-async fn serve_logo() -> impl IntoResponse {
+async fn serve_mark() -> impl IntoResponse {
     (
         [(
             header::CONTENT_TYPE,
             HeaderValue::from_static("image/svg+xml; charset=utf-8"),
         )],
-        SAYDO_LOGO_SVG,
+        SAYDO_MARK_SVG,
     )
 }
 
@@ -3593,7 +3586,7 @@ mod tests {
 
         // Bundled fonts are served locally; an unknown name is not found.
         let font = client
-            .get(format!("{base}/assets/fonts/space-grotesk.woff2"))
+            .get(format!("{base}/assets/fonts/inter.woff2"))
             .send()
             .await
             .unwrap();
