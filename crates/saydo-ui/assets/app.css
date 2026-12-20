@@ -490,10 +490,6 @@ kbd {
   font-size: var(--text-sm);
 }
 
-.channel-btn.is-subagent .channel-role {
-  font-size: 0.75rem;
-}
-
 .channel-btn:hover {
   background: var(--surface);
 }
@@ -513,14 +509,6 @@ kbd {
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.channel-role {
-  font-size: var(--text-sm);
-  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1840,6 +1828,18 @@ select.input option {
   font-size: var(--text-sm);
 }
 
+/* Notes stretch downward only; the grip sits below the text, never over it. */
+textarea.mono-input {
+	resize: vertical;
+	min-height: 5.5rem;
+	line-height: 1.5;
+	padding-bottom: 10px;
+}
+
+.sb-voice-hint:empty {
+	display: none;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -2681,14 +2681,6 @@ body,
 	min-width: 0;
 	min-height: 0;
 	padding: 14px 12px 12px;
-}
-
-.brand-tagline {
-	font-size: 0.6875rem;
-	font-weight: 500;
-	letter-spacing: 0;
-	color: var(--muted);
-	white-space: nowrap;
 }
 
 /* Voice row and waveform bars. The bars follow the voice session state, not the mic level. */
@@ -4788,61 +4780,6 @@ button.pill {
 .kpi-item {
 	padding: 8px 12px 8px 0;
 	border-right: 0;
-}
-
-/* Plush mascots: decoration only, never in the way of a click. */
-.brand-mascot,
-.drawer-mascots {
-	pointer-events: none;
-}
-
-.brand-mascot {
-	display: flex;
-	align-items: center;
-	flex-shrink: 0;
-}
-
-.brand-mascot img {
-	width: 40px;
-	height: 40px;
-}
-
-.brand-mascot:empty,
-.drawer-mascots:empty {
-	display: none;
-}
-
-/* The trio peeks up from the bottom of the side panel; the card's corners clip it, a fade
-   keeps text from running into it, and the list scrolls clear of it. */
-.workspace-drawer {
-	position: relative;
-}
-
-.drawer-body {
-	padding-bottom: 80px;
-}
-
-.drawer-mascots {
-	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 0;
-	z-index: 2;
-	display: flex;
-	align-items: flex-end;
-	height: 64px;
-	padding-left: 18px;
-	background: linear-gradient(to bottom, transparent, var(--surface) 60%);
-}
-
-.drawer-mascots img {
-	width: 48px;
-	height: 48px;
-	margin-bottom: -10px;
-}
-
-.drawer-mascots img + img {
-	margin-left: -10px;
 }
 
 /* Menu: a little less air per row, so the last advisor fits at 768 px tall. */
