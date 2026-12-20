@@ -131,6 +131,10 @@
 	--accent-tint: #3a1417;
 	--selected: var(--shell-hover);
 	--control: var(--shell-hover);
+	--ok-tint: rgba(22, 163, 74, 0.16);
+	--on-ok-tint: #4ade80;
+	--neon-tint: rgba(22, 163, 74, 0.16);
+	--neon: #4ade80;
 	color: var(--ink);
 }
 
@@ -1392,7 +1396,7 @@ button.check-chip:hover {
   margin: 0;
   padding: 0 12px 8px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 2px 8px;
 }
 
@@ -4618,21 +4622,20 @@ button.pill {
 	padding: 0 12px;
 }
 
-.composer-options .check-chip input {
-	appearance: none;
-	flex-shrink: 0;
-	width: 14px;
-	height: 14px;
-	margin: 0;
-	border: 1.5px solid currentColor;
-	border-radius: 4px;
-	background: transparent center / 10px no-repeat;
+/* Plan first and Second opinion are toggle pills: the checkbox covers the pill unseen, the
+   icon names the option, and the pill fills with the accent tint while it is on. */
+.composer-options .check-chip {
+	position: relative;
 }
 
-.composer-options .check-chip input:checked {
-	border-color: var(--accent-fill);
-	background-color: var(--accent-fill);
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E");
+.composer-options .check-chip input {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: pointer;
 }
 
 .composer-options .check-chip:has(input:focus-visible) {
@@ -4699,6 +4702,176 @@ button.pill {
 
 .mention-chip[data-role="shield"] .mention-dot {
 	background: var(--ink);
+}
+
+/* Scrollbars: thin; dark on the obsidian shell and in the dark theme, zinc on light cards. */
+* {
+	scrollbar-width: thin;
+	scrollbar-color: #d4d4d8 transparent;
+}
+
+:root[data-theme="dark"] *,
+.sidebar,
+.sidebar *,
+.topbar * {
+	scrollbar-color: #27272a transparent;
+}
+
+/* Jump to latest sits at the right edge, and the chat keeps room under its last line, so the
+   last receipt is never under the button. */
+.jump-latest {
+	left: auto;
+	right: 20px;
+	transform: none;
+}
+
+.chat-scroll {
+	padding-bottom: 48px;
+}
+
+/* A model name needs a few words before it shortens; below that the group wraps. */
+.composer-actions .mode-link {
+	min-width: 8.5rem;
+}
+
+/* Sidebar footer: folder and address on their own lines, the model pill below them. */
+.sb-status {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+	padding: 8px 10px;
+}
+
+.sb-status-pill {
+	align-self: flex-start;
+	max-width: 100%;
+}
+
+/* Small badge letters: darker than the role colour on light cards (yellow on cream was
+   1.3:1), lifted toward white on dark surfaces by the rule further up. */
+:root:not([data-theme="dark"]) .stage-card .avatar-s text,
+:root:not([data-theme="dark"]) .workspace-drawer .avatar-s text {
+	fill: color-mix(in srgb, var(--tone) 58%, #000000);
+}
+
+/* Voice state lives in the menu; the side panel repeats it only while voice is on. */
+.inspector-voice[data-voice="off"] {
+	display: none;
+}
+
+.inline-actions[hidden] {
+	display: none;
+}
+
+/* Side panel lists: hairline dividers instead of nested grey boxes. */
+.team-card,
+.agent-card,
+.subagent-card {
+	padding: 12px 0;
+	border: 0;
+	border-bottom: 1px solid var(--border);
+	border-radius: 0;
+	background: transparent;
+}
+
+.agent-card-foot {
+	padding-top: 0;
+	border-top: 0;
+}
+
+.kpi-row {
+	border: 0;
+	border-block: 1px solid var(--border);
+	border-radius: 0;
+}
+
+.kpi-item {
+	padding: 8px 12px 8px 0;
+	border-right: 0;
+}
+
+/* Plush mascots: decoration only, never in the way of a click. */
+.brand-mascot,
+.drawer-mascots {
+	pointer-events: none;
+}
+
+.brand-mascot {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+}
+
+.brand-mascot img {
+	width: 40px;
+	height: 40px;
+}
+
+.brand-mascot:empty,
+.drawer-mascots:empty {
+	display: none;
+}
+
+/* The trio peeks up from the bottom of the side panel; the card's corners clip it, a fade
+   keeps text from running into it, and the list scrolls clear of it. */
+.workspace-drawer {
+	position: relative;
+}
+
+.drawer-body {
+	padding-bottom: 80px;
+}
+
+.drawer-mascots {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 2;
+	display: flex;
+	align-items: flex-end;
+	height: 64px;
+	padding-left: 18px;
+	background: linear-gradient(to bottom, transparent, var(--surface) 60%);
+}
+
+.drawer-mascots img {
+	width: 48px;
+	height: 48px;
+	margin-bottom: -10px;
+}
+
+.drawer-mascots img + img {
+	margin-left: -10px;
+}
+
+/* Menu: a little less air per row, so the last advisor fits at 768 px tall. */
+.channel-btn {
+	padding-block: 6px;
+}
+
+.roster-section-label {
+	padding-top: 8px;
+	padding-bottom: 2px;
+}
+
+.side-panel {
+	gap: 8px;
+}
+
+.sb-status {
+	gap: 3px;
+	padding: 6px 10px;
+}
+
+/* The small badge letter fills more of its 22 px tile. */
+.avatar.avatar-sm .avatar-s {
+	width: 17px;
+	height: 17px;
+}
+
+.avatar-sm .avatar-s text {
+	font-weight: 800;
 }
 
 /* Fingers need more room than a mouse pointer. */

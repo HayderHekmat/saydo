@@ -26,6 +26,8 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 - Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name) at 32 px and up, and a flat "S" badge in the role colour below that.
 - The composer has a flat hairline border, one height for its toolbar chips and one for the mic and Send, check chips with a drawn box, a paperclip on Attach, and mention chips with a dot in each agent's colour. The model name uses the free width and shortens only when the row runs out of space.
 - The chat header fits on one row with the audit pill beside the title. Room activity lists the agents in one balanced row, shows a quiet dot for idle agents, says "All idle" when nothing runs, and hides the summary badges while open.
+- Thin dark scrollbars on the obsidian shell, dark status tints in the menu, a two-line menu footer, and Jump to latest at the right edge so it no longer covers the last receipt. Plan first and Second opinion are icon toggle pills. The side panel lists use hairline dividers, count co-workers and advisors separately, and show the voice card only while voice is on.
+- Plush mascots: a red one beside the name in the menu, and three peeking up from the bottom of the side panel. Dated Claude model ids show a short name such as "Haiku 4.5", with the full id in the tooltip.
 - The icon picker in the agent dialog now offers the mascots. **Auto** keeps the match from the agent role; any other choice pins that mascot. Co-workers with no more specific role match rotate among the alternate mascots.
 
 ## [0.1.0] - 2026-12-19

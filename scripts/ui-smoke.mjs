@@ -250,6 +250,11 @@ run: try {
     host.remove();
     return ok;
   })()`));
+  check("dated Claude ids show a short name", await evaluate(`shortModelName("claude-haiku-4-5-20251001") === "Haiku 4.5" && shortModelName("gpt-5") === "gpt-5"`));
+  check("plush mascots decorate the menu and side panel without taking clicks", await evaluate(`document.querySelectorAll("#brand-mascot img").length === 1
+    && document.querySelectorAll("#drawer-mascots img").length === 3
+    && getComputedStyle(document.getElementById("brand-mascot")).pointerEvents === "none"
+    && getComputedStyle(document.getElementById("drawer-mascots")).pointerEvents === "none"`));
   check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "nova", name: "Nova", role: "Checks things", kind: "coworker" }))`));
   check("a security agent gets the shield badge in the ink colour", await evaluate(`(() => {
     const host = document.createElement("div");
@@ -701,6 +706,18 @@ run: try {
     })()`)
   );
   await shot("5b_team_plan");
+  check(
+    "Jump to latest sits at the right edge and the chat keeps room under its last line",
+    await evaluate(`(() => {
+      const btn = getComputedStyle(document.getElementById("jump-latest-btn"));
+      return btn.left === "auto" && parseFloat(getComputedStyle(document.querySelector(".chat-scroll")).paddingBottom) >= 40;
+    })()`)
+  );
+  check(
+    "the obsidian menu has a dark scrollbar and dark status tints",
+    await evaluate(`getComputedStyle(document.getElementById("channel-list")).scrollbarColor.startsWith("rgb(39, 39, 42)")
+      && getComputedStyle(document.getElementById("stat-api-key")).backgroundColor === "rgba(22, 163, 74, 0.16)"`)
+  );
 
   // A chat that waits for its reply does not block another chat.
   check(

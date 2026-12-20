@@ -55,6 +55,7 @@
 							<span class="brand-tagline">Local Voice &amp; Desktop Agent</span>
 						</span>
           </span>
+					<span class="brand-mascot" id="brand-mascot" aria-hidden="true"></span>
         </div>
 
 				<!-- Voice agent state; the bars move only while voice mode is on. -->
@@ -248,10 +249,10 @@
           <div class="composer-foot">
             <div class="composer-options" id="composer-options">
               <label class="check-chip" title="The agent looks around read-only and proposes a plan. Nothing changes until you approve.">
-                <input type="checkbox" id="opt-plan" /> Plan first
+                <input type="checkbox" id="opt-plan" /><svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>Plan first
               </label>
               <label class="check-chip" title="A second agent reviews the answer. If it asks for changes, the first agent revises once.">
-                <input type="checkbox" id="opt-review" /> Second opinion
+                <input type="checkbox" id="opt-review" /><svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.6-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.6 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.5"/></svg>Second opinion
               </label>
               <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here."><svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>Attach</button>
               <input type="file" id="attach-input" multiple hidden />
@@ -295,6 +296,7 @@
 
     <!-- Right side panel: Agents | Notes | Map | Activity -->
     <aside class="workspace-drawer" id="workspace-drawer" aria-label="Side panel" hidden>
+      <div class="drawer-mascots" id="drawer-mascots" aria-hidden="true"></div>
       <div class="inspector-voice" id="inspector-voice" data-voice="off">
         <span class="wave-bars wave-bars-lg" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
         <span class="inspector-voice-text" id="inspector-voice-text">Voice off</span>
@@ -313,14 +315,15 @@
         <section class="drawer-panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents">
           <div class="panel-bar">
             <h2>Teams &amp; agents</h2>
-            <div class="inline-actions">
+            <!-- New teams and agents are made from the menu; these stay for the API of the page. -->
+            <div class="inline-actions" hidden>
               <button type="button" class="btn btn-secondary" id="panel-new-team-btn">+ Team</button>
               <button type="button" class="btn btn-secondary" id="panel-new-agent-btn">+ Agent</button>
             </div>
           </div>
           <div class="kpi-row">
             <div class="kpi-item">
-              <span class="kpi-label">Team</span>
+              <span class="kpi-label">Co-workers</span>
               <span class="kpi-value" id="agents-kpi-team">0</span>
             </div>
             <div class="kpi-item">
