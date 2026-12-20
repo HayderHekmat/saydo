@@ -237,17 +237,42 @@ run: try {
   );
   check("bold renders", await evaluate(`Boolean(document.querySelector("#chat-messages .is-user strong"))`));
 
+  // Avatars: a co-worker with no specific match rotates to an alternate mascot; a security agent
+  // gets the shield, whose small badge letter follows the ink; a broken image turns into the badge.
+  check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "verifier", name: "Verifier", role: "Checks things", kind: "coworker" }))`));
+  check("a security agent gets the shield badge in the ink colour", await evaluate(`(() => {
+    const host = document.createElement("div");
+    host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" }, "avatar-sm");
+    document.body.append(host);
+    const text = host.querySelector('.avatar[data-role="shield"] .avatar-s text');
+    const ok = Boolean(text) && getComputedStyle(text).fill !== "rgb(30, 30, 36)";
+    host.remove();
+    return ok;
+  })()`));
+  await evaluate(`(() => {
+    const host = document.createElement("div");
+    host.id = "avatar-error-probe";
+    host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" });
+    document.body.append(host);
+    host.querySelector("img").src = "data:image/webp;base64,AAAA";
+  })()`);
+  await sleep(300);
+  check("an avatar image that fails to load becomes the S badge", await evaluate(`(() => {
+    const avatar = document.querySelector("#avatar-error-probe .avatar");
+    const ok = !avatar.querySelector("img") && Boolean(avatar.querySelector(".avatar-s")) && !avatar.classList.contains("has-img");
+    document.getElementById("avatar-error-probe").remove();
+    return ok;
+  })()`));
+
   // Edit the agent from the top bar.
   await click("#bot-pill-btn");
   await sleep(300);
-  console.log("agent dialog:", await text("#agent-dialog-title"), "| icons:", await evaluate(`document.querySelectorAll(".icon-choice").length`));
+  console.log("agent dialog:", await text("#agent-dialog-title"));
   await shot("2_agent_dialog");
-  await evaluate(`document.querySelector('input[name="agent_icon"][value="flask"]').checked = true`);
   await evaluate(`(() => { const s = document.getElementById("agent-model-input"); s.value = AGENT_MODEL_OTHER; s.dispatchEvent(new Event("change", { bubbles: true })); document.getElementById("agent-model-custom").value = " gemini-4-neon "; })()`);
   await evaluate(`document.querySelector('input[name="agent_effort"][value="extra"]').checked = true`);
   await click("#agent-save-btn");
   await sleep(1200);
-  check("icon change saved", await evaluate(`state.app.agents.find((a) => a.id === "verifier").icon === "flask"`));
   check("model and effort saved, provider left automatic", await evaluate(`(() => {
     const a = state.app.agents.find((a) => a.id === "verifier");
     return a.model === "gemini-4-neon" && a.effort === "extra" && !a.provider;
