@@ -1,6 +1,6 @@
-# Valence Domain Glossary
+# Saydo Domain Glossary
 
-Canonical domain language for Valence. Terms defined here carry one strict meaning across all modules, documentation, and decisions.
+Canonical domain language for Saydo. Terms defined here carry one strict meaning across all modules, documentation, and decisions.
 
 ---
 
@@ -55,13 +55,13 @@ The *when* of a Routine: the times it falls due, in this computer's local time.
 _Avoid_: cron (that is one way to write a Schedule, not the thing itself)
 
 ### `Routine Run`
-One time a Routine fell due: started, finished, failed, or missed because Valence was not running or the previous Run still waited for the chat.
+One time a Routine fell due: started, finished, failed, or missed because Saydo was not running or the previous Run still waited for the chat.
 
 ### `Live Turn`
 A chat turn that is running now. `LiveTurns` knows which chats have one, holds the signal that stops each, keeps the numbered steps each has taken so far, and feeds all of it to the open pages as it happens. The interface calls a step a "step" and the list of them the working row.
 
 ### `Local CLI`
-An agent program already installed and signed in on the machine (`agy`, `gemini`, `claude`, `codex`, or a custom binary) that Valence runs as a model backend. It uses its own account and plan, so Valence holds no key for it. Older code and command-line flags call it BYOA.
+An agent program already installed and signed in on the machine (`agy`, `gemini`, `claude`, `codex`, or a custom binary) that Saydo runs as a model backend. It uses its own account and plan, so Saydo holds no key for it. Older code and command-line flags call it BYOA.
 
 ### `Main Model`
 The model a folder uses for every request that names no provider of its own (`CellConfig.main_model`, a `ModelChoice`). It is picked from the model chip under the message box; the first model connected becomes the main model. It applies only when the engine is automatic: a request that names a provider, or an agent's own Model Choice, wins over it.
@@ -88,7 +88,7 @@ The immutable, canonically ordered leading region of every prompt—composed of 
 A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
 
 ### `Desktop Computer Use`
-Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Valence with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns and an instant double-Esc disarm switch.
+Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Saydo with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns and an instant double-Esc disarm switch.
 
 ### `Input Lease`
 The one right to send mouse and keyboard input to the desktop. A control command, or a whole `sequence`, holds it while it runs; agents working at the same time queue for it, and the receipt shows how long they waited (`input_wait_ms`). Stop or a 25 s hold limit cuts a command before its next step. Screenshots and non-desktop tools never wait for it. See ADR 0010.

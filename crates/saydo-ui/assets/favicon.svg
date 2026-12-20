@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Saydo">
-  <rect width="32" height="32" rx="7" fill="#09090B" />
-  <rect x="10.2" y="8" width="2.8" height="6" rx="1.4" fill="#FF2D38" />
-  <rect x="14.6" y="5.5" width="2.8" height="9" rx="1.4" fill="#FF2D38" />
-  <rect x="19" y="7.5" width="2.8" height="6" rx="1.4" fill="#FF2D38" />
-  <path d="M7 11.5C7 16 10.5 17.5 15 17.5" fill="none" stroke="#FF2D38" stroke-width="3" stroke-linecap="round" />
-  <path d="M8 21.5L13.5 26L25 14.5" fill="none" stroke="#FF2D38" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="0" y="0" width="32" height="32" rx="7" ry="7" fill="#09090B"/>
+  <rect x="10.2" y="8" width="2.8" height="6" rx="1.4" ry="1.4" fill="#FF2D38"/>
+  <rect x="14.6" y="5.5" width="2.8" height="9" rx="1.4" ry="1.4" fill="#FF2D38"/>
+  <rect x="19" y="7.5" width="2.8" height="6" rx="1.4" ry="1.4" fill="#FF2D38"/>
+  <path d="M7 11.5C7 16 10.5 17.5 15 17.5"
+        fill="none" stroke="#FF2D38" stroke-width="3" stroke-linecap="round"/>
+  <path d="M8 21.5L13.5 26L25 14.5"
+        fill="none" stroke="#FF2D38" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
