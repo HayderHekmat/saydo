@@ -45,7 +45,9 @@ The shell (sidebar, top bar, the page behind the cards) is obsidian in both them
 | `--signal-hover` | `#dc2626` | Filled primary buttons with white text (Approve & run, Send), 4.8:1; `#b91c1c` on hover. White on `#ff2d38` is only 3.6:1 |
 | `--amber` (Amber Alert) | `#f97316` | Pending plans, work in progress |
 | `--emerald` (Emerald Verified) | `#16a34a` | Verified checks, healthy status, advisors |
-| `--blue` | `#2563eb` | Analyst avatars only |
+| `--blue` | `#2563eb` | Analyst avatars, the Output series on the Map |
+
+Map charts use calm data colours, never Signal Red: Not cached `#94a3b8` / `#71717a` (light / dark), Cached `#16a34a` / `#22c55e`, Output `#2563eb` / `#60a5fa`. In Who called what, boxes have `#d4d4d8` / `#3f3f46` borders and edges are `#cbd5e1` / `#52525b`; `#ff2d38` marks only the hovered or selected box, and an errored box uses `--danger`.
 
 Card tokens:
 
@@ -84,15 +86,15 @@ Each agent maps to one of twelve mascot roles from its role, id and name (`resol
 | star | star, lead, chief, primary, coordinator (only if embedded) | `s-star.webp` | `#facc15` |
 | planner | plan, architect | `s-planner.webp` | `#16a34a` |
 | analyst | audit, analyst, review, code | `s-analyst.webp` | `#2563eb` |
-| helper | helper, assist, advisor | `s-helper.webp` | `#f59e0b` |
-| explorer | explorer, research, search | `s-explorer.webp` | `#f97316` |
+| helper | helper, assist, advisor | `s-helper.webp` | `#0ea5e9` |
+| explorer | explorer, research, search | `s-explorer.webp` | `#ea580c` |
 | cloud | cloud, sync, mcp, net, remote (only if embedded) | `s-cloud.webp` | `#14b8a6` |
 | co-worker | co-worker, beta, or any agent of kind co-worker: one of explorer, cushion, pill, cloud, star, voice-full, picked by a hash of the agent id among the embedded files | | |
 
 `cushion` (`s-cushion.webp`, `#ff5d73`) and `pill` (`s-pill.webp`, `#06b6d4`) appear only through the co-worker rotation or when chosen in the agent dialog.
 
-- At 32 px and up the avatar shows the role's plush "S" mascot, a 128 x 128 transparent WebP in `crates/saydo-ui/assets/avatars/`. `build.rs` embeds the WebP files present there at build time, and the server lists them in `/api/state` (`avatars`), so the page asks only for files that exist.
-- Below 32 px, or when the file is missing or fails to load, the avatar is a flat badge: a bold "S" in the role colour on a 14 % tint of it (12 % for shield, 16 % for star). The shield badge letter uses the ink colour, because its near-black tone disappears on dark surfaces.
+- Every agent avatar shows the role's plush "S" mascot (24 px in menus, 26 px in the open room activity, 32 px and up elsewhere), a 128 x 128 transparent WebP in `crates/saydo-ui/assets/avatars/`. `build.rs` embeds the WebP files present there at build time, and the server lists them in `/api/state` (`avatars`), so the page asks only for files that exist.
+- The collapsed room activity strip, and any avatar whose file is missing or fails to load, shows a flat badge instead: a bold "S" in the role colour on a 14 % tint of it (12 % for shield, 16 % for star; 24 % in the collapsed strip, so the yellow, orange and sky badges stay apart). The shield badge letter uses the ink colour, because its near-black tone disappears on dark surfaces.
 - Only the 128 x 128 WebP files at the top of `avatars/` are embedded. Larger sources (`png-512/`, `webp-128/`) stay out of the binary.
 - Every agent tile is a rounded square with an 8 px radius; advisors are marked by the Advisor badge, not by shape. Hero mascots sit side by side with an 8 px gap, never overlapped or ringed. The team room uses the `users` icon on a red tint.
 - Mascots appear only as agent avatars: never as decoration in the menu, the side panel or controls.
