@@ -15,6 +15,38 @@
   <div class="app-shell" id="app-shell">
     <!-- Left sidebar: the team -->
     <aside class="sidebar" id="sidebar" aria-label="Team">
+				<nav class="primary-nav side-rail" aria-label="Views">
+					<button type="button" class="btn-ghost sidebar-close-btn" id="sidebar-close-btn" title="Hide menu" aria-label="Close team menu">
+						<svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+					</button>
+					<span class="rail-gap" aria-hidden="true"></span>
+					<button type="button" class="nav-item" data-nav="team-room" title="Team Room">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+						<span class="sr-only">Team Room</span>
+					</button>
+					<button type="button" class="nav-item" data-nav="plans" title="Plans &amp; Approvals">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
+						<span class="sr-only">Plans &amp; Approvals</span>
+						<span class="nav-count" id="nav-plans-count" hidden></span>
+					</button>
+					<button type="button" class="nav-item" data-nav="audit" title="Audit Log">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+						<span class="sr-only">Audit Log</span>
+					</button>
+					<button type="button" class="nav-item" data-nav="mcp" title="MCP Servers">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+						<span class="sr-only">MCP Servers</span>
+					</button>
+					<button type="button" class="nav-item" data-nav="routing" title="Routing &amp; Costs">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+						<span class="sr-only">Routing &amp; Costs</span>
+					</button>
+					<button type="button" class="nav-item rail-settings" data-nav="settings" title="Settings">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
+						<span class="sr-only">Settings</span>
+					</button>
+				</nav>
+			<div class="side-panel">
       <div class="sidebar-top">
         <div class="brand-row">
           <span class="wordmark" translate="no">
@@ -23,11 +55,6 @@
 							<span class="brand-tagline">Local Voice &amp; Desktop Agent</span>
 						</span>
           </span>
-          <div class="brand-actions">
-            <button type="button" class="btn-ghost sidebar-close-btn" id="sidebar-close-btn" title="Hide menu" aria-label="Close team menu">
-              <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
-            </button>
-          </div>
         </div>
 
 				<!-- Voice agent state; the bars move only while voice mode is on. -->
@@ -37,30 +64,6 @@
 					<span class="voice-row-state" id="voice-row-state">Off</span>
 					<span class="wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
 				</button>
-
-				<nav class="primary-nav" aria-label="Views">
-					<button type="button" class="nav-item" data-nav="team-room">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-						<span>Team Room</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="plans" title="Open the next chat with a plan waiting for approval">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
-						<span>Plans &amp; Approvals</span>
-						<span class="nav-count" id="nav-plans-count" hidden></span>
-					</button>
-					<button type="button" class="nav-item" data-nav="audit">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-						<span>Audit Log</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="mcp">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-						<span>MCP Servers</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="routing">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
-						<span>Routing &amp; Costs</span>
-					</button>
-				</nav>
 
 				<div class="sb-seg" role="tablist" aria-label="Menu view">
 					<button type="button" class="sb-seg-tab is-active" role="tab" id="sbtab-chats" aria-selected="true" aria-controls="sb-chats" data-sb-panel="sb-chats">Chats</button>
@@ -127,6 +130,7 @@
 				</span>
 				<span class="sb-status-pill" id="stat-api-key">Demo mode</span>
 			</footer>
+			</div>
     </aside>
 
     <!-- Center: the conversation -->
@@ -136,7 +140,7 @@
           <button type="button" class="btn-ghost sidebar-open-btn" id="mobile-menu-btn" title="Show menu" aria-label="Open team menu" aria-expanded="false" aria-controls="sidebar">
             <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m13 9 3 3-3 3"/></svg>
             <span class="wordmark topbar-wordmark" translate="no">
-              <img class="brand-mark" src="/assets/saydo-mark.svg" alt="" width="20" height="20" />
+              <img class="brand-mark" src="/assets/saydo-mark.svg" alt="" width="28" height="28" />
               <span class="topbar-wordmark-text">Saydo</span>
             </span>
           </button>
@@ -161,14 +165,14 @@
           <button type="button" class="bot-pill" id="bot-pill-btn" aria-label="Edit this agent">
             <span id="bot-pill-avatar"></span>
             <span class="bot-pill-text">
-              <strong id="active-channel-title" translate="no">Team room</strong>
+              <strong id="active-channel-title" translate="no">Team Room</strong>
               <span class="bot-pill-role" id="active-channel-subtitle">Ask several agents at once</span>
             </span>
           </button>
+          <div class="summary-strip" id="summary-strip" role="status"></div>
           <span class="stage-date" id="stage-date"></span>
           <button type="button" class="btn-ghost" id="clear-chat-btn" aria-label="Clear chat">Clear<span class="wide-only"> chat</span></button>
         </div>
-        <div class="summary-strip" id="summary-strip" role="status"></div>
       </div>
 
       <div class="setup-bar is-hidden" id="setup-banner">
@@ -179,7 +183,7 @@
       <details class="activity-bar" id="room-activity">
         <summary>
           <span class="activity-title">Room activity</span>
-          <span class="activity-summary" id="activity-summary" role="status">Idle</span>
+          <span class="activity-summary" id="activity-summary" role="status">All idle</span>
           <span class="member-stack" id="member-stack" aria-hidden="true"></span>
         </summary>
         <ul class="activity-list" id="activity-list"></ul>
@@ -249,7 +253,7 @@
               <label class="check-chip" title="A second agent reviews the answer. If it asks for changes, the first agent revises once.">
                 <input type="checkbox" id="opt-review" /> Second opinion
               </label>
-              <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here.">Attach</button>
+              <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here."><svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>Attach</button>
               <input type="file" id="attach-input" multiple hidden />
             </div>
             <!-- Model, voice and send stay together: when the row is too narrow they wrap as one group. -->
@@ -927,6 +931,10 @@
 							<option value="">None (top-level Team agent)</option>
 						</select>
 					</div>
+					<fieldset class="choice-set">
+						<legend class="field-label">Avatar</legend>
+						<div class="icon-picker" id="agent-icon-picker"></div>
+					</fieldset>
 				</section>
 				<section class="config-card">
 					<div>

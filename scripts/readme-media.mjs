@@ -84,7 +84,7 @@ try {
 	}
 	await sleep(800);
 
-	// Team room, opening screen.
+	// Team Room, opening screen.
 	await still("team-room.png");
 	await frame(1800);
 

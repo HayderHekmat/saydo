@@ -23,11 +23,11 @@ Three words: **calm, plain, exact.**
 | `crates/saydo-ui/assets/saydo-mark.svg` | The mark in Signal Red, served at `/assets/saydo-mark.svg` |
 | `crates/saydo-ui/assets/saydo-mark-mono.svg` | One colour (`currentColor`) for print and single-colour places |
 | `crates/saydo-ui/assets/favicon.svg` | The mark on a 32 x 32 obsidian tile with three bars, legible at 16 and 32 px |
-| `crates/saydo-ui/assets/saydo-logo-dark.svg` | Mark and white wordmark, for dark backgrounds; the sidebar lockup |
+| `crates/saydo-ui/assets/saydo-logo-dark.svg` | Mark and white wordmark, for dark backgrounds |
 | `crates/saydo-ui/assets/saydo-logo-light.svg` | Mark and obsidian wordmark, for light backgrounds |
 | `docs/assets/saydo-logo-dark.svg`, `docs/assets/saydo-logo-light.svg` | Copies of the two lockups for the README |
 
-- The server embeds all five SVGs and serves them at `/assets/<file>` (the favicon also at `/favicon.svg`). The sidebar shows the dark lockup; the top bar, when the sidebar is closed, shows `saydo-mark.svg` beside the name. The desktop overlay draws the same geometry in C# (`DrawSaydoMark` in `crates/saydo-tools/src/cursor_overlay.rs`).
+- The server embeds all five SVGs and serves them at `/assets/<file>` (the favicon also at `/favicon.svg`). The sidebar and, when the sidebar is closed, the top bar show `saydo-mark.svg` beside the name in live Inter text, at the same size in both places. Inside an `<img>` the lockup text cannot use the page fonts, so the UI does not use the lockups. The desktop overlay draws the same geometry in C# (`DrawSaydoMark` in `crates/saydo-tools/src/cursor_overlay.rs`).
 - Minimum clear space around the mark: the width of one voice bar.
 - The lockups set the wordmark in Inter Bold as live SVG text, so they render in the viewer's Inter or its system sans.
 
@@ -41,8 +41,8 @@ The shell (sidebar, top bar, the page behind the cards) is obsidian in both them
 | `--shell-hover` | `#18181b` | Hover and inputs on the shell, the command trigger |
 | `--shell-line` | `#27272a` | Hairlines on the shell |
 | `--shell-ink` / `--shell-muted` | `#f4f4f5` / `#9ca3af` | Text on the shell |
-| `--signal` (Signal Red) | `#ff2d38` | Brand, active nav marker, live voice bars, count badges, primary buttons (Approve & run, Send) |
-| `--signal-hover` | `#dc2626` | Hover and press on Signal Red |
+| `--signal` (Signal Red) | `#ff2d38` | Brand, active nav marker, live voice bars, count badges |
+| `--signal-hover` | `#dc2626` | Filled primary buttons with white text (Approve & run, Send), 4.8:1; `#b91c1c` on hover. White on `#ff2d38` is only 3.6:1 |
 | `--amber` (Amber Alert) | `#f97316` | Pending plans, work in progress |
 | `--emerald` (Emerald Verified) | `#16a34a` | Verified checks, healthy status, advisors |
 | `--blue` | `#2563eb` | Analyst avatars only |
@@ -77,24 +77,24 @@ Each agent maps to one of twelve mascot roles from its role, id and name (`resol
 
 | Role | Matches | File | Colour |
 | :--- | :--- | :--- | :--- |
-| shield | security, guard, shield, sentinel, policy (analyst if the shield file is missing) | `s-shield.webp` | `#1e1e24` |
+| shield | security, guard, shield, sentinel, policy, verif (analyst if the shield file is missing) | `s-shield.webp` | `#1e1e24` |
 | listener | listen, wake, audio | `s-listener.webp` | `#7c3aed` |
 | voice-full | voice-full | `s-voice-full.webp` | `#ff2d38` |
 | voice | voice, tts, mic (and the fallback) | `s-voice.webp` | `#ff2d38` |
+| star | star, lead, chief, primary, coordinator (only if embedded) | `s-star.webp` | `#facc15` |
 | planner | plan, architect | `s-planner.webp` | `#16a34a` |
 | analyst | audit, analyst, review, code | `s-analyst.webp` | `#2563eb` |
 | helper | helper, assist, advisor | `s-helper.webp` | `#f59e0b` |
 | explorer | explorer, research, search | `s-explorer.webp` | `#f97316` |
 | cloud | cloud, sync, mcp, net, remote (only if embedded) | `s-cloud.webp` | `#14b8a6` |
-| star | star, lead, chief, primary (only if embedded) | `s-star.webp` | `#facc15` |
 | co-worker | co-worker, beta, or any agent of kind co-worker: one of explorer, cushion, pill, cloud, star, voice-full, picked by a hash of the agent id among the embedded files | | |
 
-`cushion` (`s-cushion.webp`, `#ff5d73`) and `pill` (`s-pill.webp`, `#06b6d4`) appear only through the co-worker rotation.
+`cushion` (`s-cushion.webp`, `#ff5d73`) and `pill` (`s-pill.webp`, `#06b6d4`) appear only through the co-worker rotation or when chosen in the agent dialog.
 
 - At 32 px and up the avatar shows the role's plush "S" mascot, a 128 x 128 transparent WebP in `crates/saydo-ui/assets/avatars/`. `build.rs` embeds the WebP files present there at build time, and the server lists them in `/api/state` (`avatars`), so the page asks only for files that exist.
 - Below 32 px, or when the file is missing or fails to load, the avatar is a flat badge: a bold "S" in the role colour on a 14 % tint of it (12 % for shield, 16 % for star). The shield badge letter uses the ink colour, because its near-black tone disappears on dark surfaces.
 - Only the 128 x 128 WebP files at the top of `avatars/` are embedded. Larger sources (`png-512/`, `webp-128/`) stay out of the binary.
-- Advisors use a round tile; co-workers a rounded square. The team room uses the `users` icon on a red tint.
+- Every agent tile is a rounded square with an 8 px radius; advisors are marked by the Advisor badge, not by shape. Hero mascots sit side by side with an 8 px gap, never overlapped or ringed. The team room uses the `users` icon on a red tint.
 - Use the mascots sparingly: avatars and empty states, never as decoration in controls.
 
 ## Typography
@@ -130,7 +130,7 @@ One inline SVG set, 24 x 24, 1.5 px round strokes (Lucide style), no fill. No ic
 
 Model makers are shown as a monogram tile (`.mark`): one or two letters on the rail colour with a hairline, accent-tinted once the provider is connected. Never a third-party logo.
 
-Older `.saydo/agents.json` files may still carry an `icon` key from the removed icon picker. The API still accepts it, but nothing displays it.
+The agent dialog offers **Auto** and every embedded mascot. A chosen mascot is stored in the agent's `icon` in `.saydo/agents.json` as the file stem (`s-star`) and wins over the role match. Older icon keys such as `shield` match no stem, so those agents stay on Auto.
 
 ## Voice
 
@@ -138,7 +138,7 @@ Write the way a careful colleague talks.
 
 | Do | Instead of |
 | :--- | :--- |
-| Team room | #crew channel |
+| Team Room | #crew channel |
 | Shared notes | Canvas, episodic memory |
 | Tidy up notes | Run Dream Cycle |
 | Secrets | Surrogate handles |

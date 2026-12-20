@@ -104,19 +104,29 @@ function avatarEmbedded(role) {
   return (state.app?.avatars || []).includes(AVATAR_ROLES[role].file);
 }
 
-// First match wins. Roles whose file the server did not embed fall back or are skipped.
+// The avatar chosen in the agent dialog, stored in the agent's `icon` as the file stem
+// (`s-shield`). Older icon keys such as `shield` never match a stem, so they fall through.
+function pinnedAvatarRole(agent) {
+  const role = Object.keys(AVATAR_ROLES).find((r) => AVATAR_ROLES[r].file === `${agent?.icon}.webp`);
+  return role && avatarEmbedded(role) ? role : null;
+}
+
+// A chosen avatar wins; otherwise the first rule that matches. Roles whose file the server
+// did not embed fall back or are skipped.
 function resolveAvatarRole(agent) {
+  const pinned = pinnedAvatarRole(agent);
+  if (pinned) return pinned;
   const key = `${agent?.role || ""} ${agent?.id || ""} ${agent?.name || ""}`.toLowerCase();
-  if (/security|guard|shield|sentinel|policy/.test(key)) return avatarEmbedded("shield") ? "shield" : "analyst";
+  if (/security|guard|shield|sentinel|policy|verif/.test(key)) return avatarEmbedded("shield") ? "shield" : "analyst";
   if (/listen|wake|audio/.test(key)) return "listener";
   if (/voice-full/.test(key) && avatarEmbedded("voice-full")) return "voice-full";
   if (/voice|tts|mic/.test(key)) return "voice";
+  if (/star|lead|chief|primary|coordinat/.test(key) && avatarEmbedded("star")) return "star";
   if (/plan|architect/.test(key)) return "planner";
   if (/audit|analyst|review|code/.test(key)) return "analyst";
   if (/helper|assist|advisor/.test(key)) return "helper";
   if (/explorer|research|search/.test(key)) return "explorer";
   if (/cloud|sync|mcp|net|remote/.test(key) && avatarEmbedded("cloud")) return "cloud";
-  if (/star|lead|chief|primary/.test(key) && avatarEmbedded("star")) return "star";
   if (/co-?worker|beta/.test(key) || agent?.kind === "coworker") {
     const pool = COWORKER_ROLES.filter(avatarEmbedded);
     if (pool.length) return pool[hashOf(agent?.id || agent?.name || "") % pool.length];
@@ -164,7 +174,7 @@ function agentByName(name) {
 
 function teams() {
   const list = state.app && state.app.teams;
-  return list && list.length ? list : [{ id: TEAM, name: "Team room", description: "Ask several agents at once", member_ids: [] }];
+  return list && list.length ? list : [{ id: TEAM, name: "Team Room", description: "Ask several agents at once", member_ids: [] }];
 }
 
 function teamById(id) {
@@ -2212,7 +2222,7 @@ function renderAgentsHierarchy() {
 function renderActivity() {
   const waiting = new Set(state.app?.plans_waiting || []);
   const teamRows = teams().map((t) => ({ id: t.id, name: t.name, agent: null }));
-  const rows = [...teamRows, ...agents().map((a) => ({ id: a.id, name: a.name, agent: a }))].map(
+  const allRows = [...teamRows, ...agents().map((a) => ({ id: a.id, name: a.name, agent: a }))].map(
     (row) => ({
       ...row,
       text: state.busy.has(row.id)
@@ -2223,12 +2233,14 @@ function renderActivity() {
       kind: state.busy.has(row.id) ? "busy" : waiting.has(row.id) ? "waiting" : "idle",
     })
   );
+  // A room shows only while it works or waits; idle, it would read as a sixth agent.
+  const rows = allRows.filter((r) => r.agent || r.kind !== "idle");
   const count = (kind) => rows.filter((r) => r.kind === kind).length;
   const parts = [];
   if (count("busy")) parts.push(`${count("busy")} working`);
   if (count("waiting")) parts.push(`${count("waiting")} ${count("waiting") === 1 ? "plan needs" : "plans need"} you`);
   if (state.offline) parts.unshift("Not connected, trying again");
-  document.getElementById("activity-summary").textContent = parts.join(" · ") || "Idle";
+  document.getElementById("activity-summary").textContent = parts.join(" · ") || "All idle";
   document.getElementById("room-activity").classList.toggle("needs-you", count("waiting") > 0);
   const activeTeam = teamById(state.activeChannel);
   const stackAgents = activeTeam ? teamMembers(activeTeam) : agents();
@@ -2245,7 +2257,7 @@ function renderActivity() {
         <button type="button" class="activity-row is-${r.kind}" data-activity-channel="${escapeHtml(r.id)}">
           ${avatarHtml(r.agent, "avatar-sm")}
           <span class="activity-name" translate="no">${escapeHtml(r.name)}</span>
-          <span class="activity-state">${escapeHtml(r.text)}</span>
+          ${r.kind === "idle" ? `<span class="idle-dot" title="Idle"></span><span class="sr-only">Idle</span>` : `<span class="activity-state">${escapeHtml(r.text)}</span>`}
         </button>
       </li>`
     )
@@ -2334,7 +2346,7 @@ function updateChannelHeader() {
   const team = agent ? null : teamById(state.activeChannel) || teams()[0];
   const pill = document.getElementById("bot-pill-btn");
   document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent);
-  document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team room";
+  document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team Room";
   document.getElementById("active-channel-subtitle").textContent = agent
     ? `${kindLabel(agent)} · ${agent.role}`
     : team?.description || "Ask several agents at once";
@@ -2354,7 +2366,7 @@ function updateChannelHeader() {
       roster
         .map(
           (a) =>
-            `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" translate="no">@${escapeHtml(a.name)}</button>`
+            `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" data-role="${resolveAvatarRole(a)}" translate="no"><span class="mention-dot" style="--tone:${AVATAR_ROLES[resolveAvatarRole(a)].color}" aria-hidden="true"></span>@${escapeHtml(a.name)}</button>`
         )
         .join("");
   }
@@ -2364,15 +2376,15 @@ function emptyStateHtml(agent, team = null) {
   const roster = team ? teamMembers(team) : agents();
   const sampleTwo = roster
     .slice(0, 2)
-    .map((a) => `@${a.id}`)
+    .map((a) => `@${a.name.replace(/ /g, "-")}`)
     .join(" ");
   const starters = agent
     ? agent.kind === "advisor"
       ? ["Review my plan before I start: ", "What are the risks of this approach: "]
       : ["Look around this folder and summarise what is here.", "What do you remember about this project?"]
     : [
-        "@all introduce yourselves in one line each.",
-        sampleTwo ? `${sampleTwo} check this folder together.` : "Summarise what is in this folder.",
+        "@all introduce yourselves in one line each",
+        sampleTwo ? `${sampleTwo} check this folder together` : "Summarise what is in this folder",
       ];
   const title = agent ? `What should ${agent.name} work on?` : `What should ${team?.name || "the team"} work on?`;
   const faces = agent
@@ -3535,6 +3547,25 @@ function openAgentDialog(agent = null, defaultParentId = null) {
       .join("");
   parentSel.value = agent ? agent.parent_id || "" : defaultParentId || "";
 
+  // Auto keeps the role matching; any other choice pins that mascot.
+  const pinned = agent ? pinnedAvatarRole(agent) : null;
+  const avatarChoice = (value, face, label) => `
+      <label class="icon-choice" title="${label}">
+        <input type="radio" name="agent_icon" value="${value}" ${value === (pinned ? AVATAR_ROLES[pinned].file.slice(0, -5) : "") ? "checked" : ""} />
+        ${face}
+        <span class="sr-only">${label}</span>
+      </label>`;
+  document.getElementById("agent-icon-picker").innerHTML = [
+    avatarChoice("", `<span class="avatar icon-choice-auto">Auto</span>`, "Auto: picked from the role"),
+    ...Object.keys(AVATAR_ROLES)
+      .filter(avatarEmbedded)
+      .map((role) => {
+        const meta = AVATAR_ROLES[role];
+        const face = `<span class="avatar avatar-role has-img" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}"><img src="/assets/avatars/${meta.file}" alt="" decoding="async" /></span>`;
+        return avatarChoice(meta.file.slice(0, -5), face, role[0].toUpperCase() + role.slice(1).replace("-", " "));
+      }),
+  ].join("");
+
   if (agent) {
     document.getElementById("agent-name-input").value = agent.name;
     document.getElementById("agent-role-input").value = agent.role;
@@ -3627,6 +3658,7 @@ function agentPayload() {
 		effort: form.elements.agent_effort.value || null,
 		budget_usd: parseFloat(document.getElementById("agent-budget-input").value),
         kind: form.elements.agent_kind.value,
+        icon: form.elements.agent_icon.value,
         parent_id: document.getElementById("agent-parent-input").value || null,
 	};
 }
@@ -3960,6 +3992,7 @@ function wireEvents() {
     audit: () => setWorkspaceDrawer(true, "activity"),
     mcp: () => openSettings("integrations"),
     routing: () => openSettings("models"),
+    settings: () => openSettings("models"),
   };
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-nav]");

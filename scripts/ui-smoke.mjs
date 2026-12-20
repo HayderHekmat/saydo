@@ -190,7 +190,7 @@ run: try {
   check(
     "approved plan is marked carried out and nothing waits",
     await evaluate(`document.querySelector(".is-plan .badge").textContent.includes("carried out")
-      && document.getElementById("activity-summary").textContent === "Idle"
+      && document.getElementById("activity-summary").textContent === "All idle"
       && document.querySelector(".is-plan .receipt-detail").textContent.includes("Approved")`)
   );
   check(
@@ -239,7 +239,18 @@ run: try {
 
   // Avatars: a co-worker with no specific match rotates to an alternate mascot; a security agent
   // gets the shield, whose small badge letter follows the ink; a broken image turns into the badge.
-  check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "verifier", name: "Verifier", role: "Checks things", kind: "coworker" }))`));
+  check("the five default agents get five different mascots", await evaluate(`new Set(state.app.agents.map(resolveAvatarRole)).size === 5 && state.app.agents.length === 5`));
+  check("hero faces sit side by side with no ring", await evaluate(`(() => {
+    const host = document.createElement("div");
+    host.className = "hero-faces";
+    host.innerHTML = state.app.agents.map((a) => avatarHtml(a, "avatar-lg")).join("");
+    document.body.append(host);
+    const faces = [...host.children];
+    const ok = faces.every((f, i) => getComputedStyle(f).boxShadow === "none" && (i === 0 || f.getBoundingClientRect().left >= faces[i - 1].getBoundingClientRect().right));
+    host.remove();
+    return ok;
+  })()`));
+  check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "nova", name: "Nova", role: "Checks things", kind: "coworker" }))`));
   check("a security agent gets the shield badge in the ink colour", await evaluate(`(() => {
     const host = document.createElement("div");
     host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" }, "avatar-sm");
@@ -269,6 +280,8 @@ run: try {
   await sleep(300);
   console.log("agent dialog:", await text("#agent-dialog-title"));
   await shot("2_agent_dialog");
+  check("the avatar picker offers Auto and every embedded mascot", await evaluate(`document.querySelectorAll('input[name="agent_icon"]').length === state.app.avatars.length + 1`));
+  await evaluate(`document.querySelector('input[name="agent_icon"][value="s-cushion"]').checked = true`);
   await evaluate(`(() => { const s = document.getElementById("agent-model-input"); s.value = AGENT_MODEL_OTHER; s.dispatchEvent(new Event("change", { bubbles: true })); document.getElementById("agent-model-custom").value = " gemini-4-neon "; })()`);
   await evaluate(`document.querySelector('input[name="agent_effort"][value="extra"]').checked = true`);
   await click("#agent-save-btn");
@@ -276,6 +289,10 @@ run: try {
   check("model and effort saved, provider left automatic", await evaluate(`(() => {
     const a = state.app.agents.find((a) => a.id === "verifier");
     return a.model === "gemini-4-neon" && a.effort === "extra" && !a.provider;
+  })()`));
+  check("the chosen avatar is saved and shown", await evaluate(`(() => {
+    const a = state.app.agents.find((a) => a.id === "verifier");
+    return a.icon === "s-cushion" && resolveAvatarRole(a) === "cushion";
   })()`));
   await click("#bot-pill-btn");
   await sleep(300);
@@ -349,8 +366,9 @@ run: try {
     check("Demo can be picked again", (await text("#composer-mode-label")).startsWith("Demo"));
   }
 
-  // Settings: models tab and skills tab.
-  await click("#open-settings-btn");
+  // Settings, from the gear at the foot of the rail: models tab and skills tab.
+  check("the settings gear is visible in the rail", await evaluate(`document.querySelector('.side-rail [data-nav="settings"]').getBoundingClientRect().height > 0`));
+  await click('.side-rail [data-nav="settings"]');
   await sleep(1200);
   check("Settings has no folder picker", await evaluate(`document.getElementById("settings-dialog").open && !document.querySelector("#settings-dialog #cell-select")`));
   check("Models tab lists the providers", await evaluate(`document.getElementById("stab-models").classList.contains("is-active") && document.querySelectorAll("#provider-list .provider-row").length >= 6`));
@@ -637,7 +655,7 @@ run: try {
   await shot("5a_declined");
   await evaluate(`document.getElementById("room-activity").open = false`);
 
-  // Team room: plan with two agents, then approve with a second opinion.
+  // Team Room: plan with two agents, then approve with a second opinion.
   await evaluate(`selectChannel("crew")`);
   await sleep(500);
   await evaluate(`document.getElementById("opt-plan").checked = true`);

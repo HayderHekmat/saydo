@@ -365,18 +365,8 @@ kbd {
   display: inline-flex;
 }
 
-/* The sidebar holds the logo; with the sidebar closed, its reopen button carries it. */
-.topbar-wordmark {
-  display: inline-flex;
-  align-items: center;
-  font-size: 1.05rem;
-}
-
-.topbar-wordmark .brand-mark {
-  width: 20px;
-  height: 20px;
-  vertical-align: 0;
-}
+/* The sidebar holds the logo; with the sidebar closed, its reopen button carries it,
+   at the same size and weight as in the sidebar (see .brand-name). */
 
 .drawer-backdrop {
   display: none;
@@ -426,17 +416,21 @@ kbd {
 }
 
 /* Mark plus live text, so the name uses the bundled Inter (an <img> SVG cannot reach @font-face). */
-.brand-name {
+.brand-name,
+.topbar-wordmark {
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
+	font-family: var(--font-display);
 	font-size: 1.25rem;
 	font-weight: 700;
 	letter-spacing: -0.03em;
 	line-height: 1;
+	color: var(--ink);
 }
 
-.brand-name .brand-mark {
+.brand-name .brand-mark,
+.topbar-wordmark .brand-mark {
 	width: 28px;
 	height: 28px;
 	margin: 0;
@@ -851,17 +845,18 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+/* Side by side, no overlap and no card-coloured ring: a ring cut through the transparent
+   mascots, and the round advisor tile made its cut curved. One radius for every face. */
 .hero-faces {
   display: flex;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-.hero-faces .avatar + .avatar {
-  margin-left: -14px;
-}
-
 .hero-faces .avatar {
-  box-shadow: 0 0 0 3px var(--surface);
+  border: 0;
+  border-radius: var(--radius);
+  box-shadow: none;
 }
 
 
@@ -1380,7 +1375,7 @@ button.check-chip:hover {
 .avatar.avatar-sm {
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: 8px;
 }
 
 .avatar.avatar-sm svg {
@@ -1397,8 +1392,21 @@ button.check-chip:hover {
   margin: 0;
   padding: 0 12px 8px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 2px 8px;
+}
+
+/* Expanded, the list shows every agent, so the summary stack would repeat it. */
+.activity-bar[open] .member-stack {
+  display: none;
+}
+
+.idle-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
 }
 
 .activity-row {
@@ -2201,8 +2209,22 @@ select.input option {
 }
 
 /* The shield tone is near-black; the badge letter follows the ink so it reads on dark surfaces too. */
+/* On dark surfaces the role colour is lifted toward white, so the small badge letter stays sharp. */
+:root[data-theme="dark"] .avatar-s text,
+.sidebar .avatar-s text,
+.topbar .avatar-s text {
+	fill: color-mix(in srgb, var(--tone) 62%, #ffffff);
+}
+
 .avatar[data-role="shield"] .avatar-s text {
 	fill: var(--ink);
+}
+
+/* Its near-black tint vanishes on dark surfaces; a light tint takes its place there. */
+:root[data-theme="dark"] .avatar-role[data-role="shield"]:not(.has-img),
+.sidebar .avatar-role[data-role="shield"]:not(.has-img),
+.topbar .avatar-role[data-role="shield"]:not(.has-img) {
+	background: rgba(244, 244, 245, 0.12);
 }
 
 .tone-team {
@@ -2214,10 +2236,10 @@ select.input option {
   stroke: none;
 }
 
-/* Advisors are round, so they read as "not a doer" at a glance. */
+/* Advisors take the green tone; the shape stays the same for every agent, and the
+   Advisor badge beside the name says what they are. */
 .avatar.is-advisor {
   --tone: var(--neon);
-  border-radius: 50%;
 }
 
 .brand-mark {
@@ -2498,6 +2520,44 @@ select.input option {
   background: var(--accent-tint);
 }
 
+.icon-picker {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.icon-choice {
+	position: relative;
+	cursor: pointer;
+}
+
+.icon-choice input {
+	position: absolute;
+	inset: 0;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.icon-choice .avatar {
+	width: 40px;
+	height: 40px;
+}
+
+.icon-choice-auto {
+	font-size: var(--text-sm);
+	font-weight: 600;
+	color: var(--muted);
+}
+
+.icon-choice input:checked + .avatar {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+
+.icon-choice input:focus-visible + .avatar {
+	outline: 2px solid var(--accent);
+	outline-offset: 3px;
+}
+
 .advanced summary {
   cursor: pointer;
   font-size: var(--text-sm);
@@ -2575,21 +2635,48 @@ body,
 }
 
 .app-shell {
-	grid-template-columns: 248px minmax(0, 1fr);
+	grid-template-columns: 300px minmax(0, 1fr);
 }
 
 .app-shell.has-workspace {
-	grid-template-columns: 248px minmax(0, 1fr) 360px;
+	grid-template-columns: 300px minmax(0, 1fr) 360px;
 }
 
 .app-shell.is-sidebar-collapsed.has-workspace {
 	grid-template-columns: minmax(0, 1fr) 360px;
 }
 
+/* The sidebar is an icon rail (views, settings) beside the panel (brand, voice, chats). */
 .sidebar {
+	flex-direction: row;
 	border-right: 0;
-	padding: 14px 12px 12px;
+	padding: 0;
+	gap: 0;
+}
+
+.side-rail {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	width: 52px;
+	flex-shrink: 0;
+	padding: 14px 0 12px;
+	border-right: 1px solid var(--shell-line);
+}
+
+.rail-gap {
+	height: 8px;
+}
+
+.side-panel {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
 	gap: 10px;
+	min-width: 0;
+	min-height: 0;
+	padding: 14px 12px 12px;
 }
 
 .brand-tagline {
@@ -2715,9 +2802,10 @@ body,
 	position: relative;
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	width: 100%;
-	padding: 7px 10px;
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	padding: 0;
 	border: 0;
 	border-radius: 8px;
 	background: transparent;
@@ -2735,10 +2823,14 @@ body,
 	color: var(--ink);
 }
 
+.rail-settings {
+	margin-top: auto;
+}
+
 .nav-item.is-active::before {
 	content: "";
 	position: absolute;
-	left: -12px;
+	left: -8px;
 	top: 8px;
 	bottom: 8px;
 	width: 3px;
@@ -2747,8 +2839,8 @@ body,
 }
 
 .nav-icon {
-	width: 16px;
-	height: 16px;
+	width: 18px;
+	height: 18px;
 	flex-shrink: 0;
 	fill: none;
 	stroke: currentColor;
@@ -2758,10 +2850,12 @@ body,
 }
 
 .nav-count {
-	margin-left: auto;
-	min-width: 18px;
-	height: 18px;
-	padding: 0 5px;
+	position: absolute;
+	top: 1px;
+	right: 0;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 4px;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -2886,8 +2980,9 @@ body,
 
 .stage-title-row {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 12px;
+	gap: 8px 12px;
 	min-width: 0;
 }
 
@@ -3096,7 +3191,7 @@ button.pill {
 
 @media (max-width: 1120px) {
   .app-shell.has-workspace {
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: 300px minmax(0, 1fr);
   }
 
   .app-shell.is-sidebar-collapsed.has-workspace {
@@ -3129,9 +3224,9 @@ button.pill {
     display: none;
     position: fixed;
     inset: 0 auto 0 0;
-    width: 272px;
-    padding-top: max(14px, env(safe-area-inset-top));
-    padding-bottom: max(14px, env(safe-area-inset-bottom));
+    width: 320px;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
     z-index: 40;
   }
 
@@ -4498,6 +4593,112 @@ button.pill {
     bottom: 84px;
     width: auto;
   }
+}
+
+/* Composer: a flat card with a hairline, one height for the toolbar chips (32 px) and one for
+   the mic and Send (36 px). Fills with white text use the darker red for 4.8:1 contrast;
+   Signal Red stays for the mark, waveforms and badges. */
+.composer-box,
+:root[data-theme="dark"] .composer-box {
+	box-shadow: none;
+}
+
+.composer-dock {
+	padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+
+.composer-textarea::placeholder {
+	color: var(--muted);
+	opacity: 1;
+}
+
+.composer-options .check-chip,
+.composer-actions .mode-link {
+	min-height: 32px;
+	padding: 0 12px;
+}
+
+.composer-options .check-chip input {
+	appearance: none;
+	flex-shrink: 0;
+	width: 14px;
+	height: 14px;
+	margin: 0;
+	border: 1.5px solid currentColor;
+	border-radius: 4px;
+	background: transparent center / 10px no-repeat;
+}
+
+.composer-options .check-chip input:checked {
+	border-color: var(--accent-fill);
+	background-color: var(--accent-fill);
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E");
+}
+
+.composer-options .check-chip:has(input:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+.chip-icon {
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.mode-dot {
+	flex-shrink: 0;
+	width: 8px;
+	height: 8px;
+}
+
+/* The model name takes the free space and shortens only when the row runs out of it. */
+.composer-actions .mode-link,
+.mode-link {
+	max-width: 100%;
+}
+
+.composer-actions .btn-primary,
+.btn-voice {
+	min-height: 36px;
+	height: 36px;
+}
+
+.btn-voice:not(.is-armed):not(.is-listening) {
+	width: 36px;
+}
+
+:root {
+	--accent-fill: var(--signal-hover);
+	--accent-fill-hover: #b91c1c;
+	--brand: var(--signal-hover);
+	--brand-hover: #b91c1c;
+}
+
+/* Mention chips are quieter than the toolbar: no fill, a softer edge, a dot in the agent's colour. */
+.mention-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	background: transparent;
+	border-color: color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.mention-dot {
+	width: 7px;
+	height: 7px;
+	flex-shrink: 0;
+	border-radius: 50%;
+	background: var(--tone);
+}
+
+.mention-chip[data-role="shield"] .mention-dot {
+	background: var(--ink);
 }
 
 /* Fingers need more room than a mouse pointer. */
