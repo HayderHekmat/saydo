@@ -444,15 +444,15 @@ pub const fn agy_model_id(tier: ElementTier, thinking: ThinkingLevel) -> &'stati
     }
 }
 
-/// A model the Claude Code CLI offers for `--model`.
+/// A model a local CLI (Claude Code, Codex) offers for `--model`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliModel {
 	/// Value passed to `--model` (an alias such as `opus`, or a full id).
 	pub id: String,
 	/// Name the CLI shows, such as `Opus 5.5`.
 	pub label: String,
-	/// The model takes `--effort`.
-	pub takes_effort: bool,
+	/// Effort levels the model takes, lowest first. Empty: no effort setting.
+	pub efforts: &'static [ThinkingLevel],
 }
 
 /// Asks the Claude Code CLI which models it offers, the same list its own `/model` menu shows.
@@ -515,7 +515,84 @@ fn claude_models_from(models: &[Value]) -> Vec<CliModel> {
 			(id != "default" && !id.starts_with('-')).then(|| CliModel {
 				id: id.to_owned(),
 				label: m["displayName"].as_str().unwrap_or(id).to_owned(),
-				takes_effort: m["supportsEffort"].as_bool().unwrap_or(false),
+				efforts: if m["supportsEffort"].as_bool().unwrap_or(false) {
+					&ThinkingLevel::ALL
+				} else {
+					&[]
+				},
+			})
+		})
+		.collect()
+}
+
+/// Asks the Codex CLI which models it offers, the same list its own `/model` picker shows,
+/// through `codex app-server` (JSON-RPC, one message per line): `initialize`, `initialized`,
+/// then `model/list`. No model is called. `None` when the CLI does not answer within 30 seconds
+/// or answers without a list.
+pub async fn list_codex_models(exe: &Path) -> Option<Vec<CliModel>> {
+	let mut child = Command::new(exe)
+		.arg("app-server")
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::null())
+		.kill_on_drop(true)
+		.spawn()
+		.ok()?;
+	let mut stdin = child.stdin.take()?;
+	stdin
+		.write_all(
+			b"{\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"saydo\",\"version\":\"1\"}}}\n\
+			  {\"method\":\"initialized\"}\n\
+			  {\"id\":1,\"method\":\"model/list\",\"params\":{}}\n",
+		)
+		.await
+		.ok()?;
+	let mut lines = BufReader::new(child.stdout.take()?).lines();
+	let models = timeout(Duration::from_secs(30), async {
+		while let Ok(Some(line)) = lines.next_line().await {
+			let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+				continue;
+			};
+			if msg["id"] == 1 {
+				return msg["result"]["data"].as_array().cloned();
+			}
+		}
+		None
+	})
+	.await
+	.ok()
+	.flatten()?;
+	// Dropping stdin and the child ends the CLI (kill_on_drop).
+	let listed = codex_models_from(&models);
+	(!listed.is_empty()).then_some(listed)
+}
+
+/// The `data` array of Codex's `model/list` answer, as menu rows. Hidden models are skipped.
+// ponytail: only the first page; add `nextCursor` paging if Codex ever lists more than one page.
+fn codex_models_from(models: &[Value]) -> Vec<CliModel> {
+	models
+		.iter()
+		.filter(|m| m["hidden"] != true)
+		.filter_map(|m| {
+			let id = m["model"]
+				.as_str()
+				.or_else(|| m["id"].as_str())
+				.filter(|id| !id.starts_with('-'))?;
+			let supported: Vec<&str> = m["supportedReasoningEfforts"]
+				.as_array()
+				.into_iter()
+				.flatten()
+				.filter_map(|e| e["reasoningEffort"].as_str())
+				.collect();
+			// Saydo's levels the model takes, from `low` up, so the slice stays static.
+			let takes = ThinkingLevel::ALL
+				.iter()
+				.take_while(|level| supported.contains(&level.as_str()))
+				.count();
+			Some(CliModel {
+				id: id.to_owned(),
+				label: m["displayName"].as_str().unwrap_or(id).to_owned(),
+				efforts: &ThinkingLevel::ALL[..takes],
 			})
 		})
 		.collect()
@@ -1505,13 +1582,38 @@ mod tests {
 		assert_eq!(
 			listed,
 			[
-				CliModel { id: "opus".into(), label: "Opus 5.5".into(), takes_effort: true },
+				CliModel { id: "opus".into(), label: "Opus 5.5".into(), efforts: &ThinkingLevel::ALL },
 				CliModel {
 					id: "claude-haiku-4-5-20251001".into(),
 					label: "Haiku 4.5".into(),
-					takes_effort: false,
+					efforts: &[],
 				},
 			]
+		);
+	}
+
+	#[test]
+	fn codex_model_list_skips_hidden_and_keeps_the_efforts_each_model_takes() {
+		// Shape of `model/list` in codex-rs/app-server-protocol/schema/json/v2/ModelListResponse.json.
+		let effort = |e: &str| serde_json::json!({"reasoningEffort": e, "description": ""});
+		let answer: Value = serde_json::json!([
+			{"id": "a", "model": "gpt-a-codex", "displayName": "GPT-A Codex", "hidden": false,
+			 "supportedReasoningEfforts": [effort("low"), effort("medium"), effort("high"), effort("xhigh")]},
+			{"id": "b", "model": "gpt-b-mini", "displayName": "GPT-B mini", "hidden": false,
+			 "supportedReasoningEfforts": [effort("minimal"), effort("low"), effort("medium"), effort("high")]},
+			{"id": "c", "model": "gpt-c", "displayName": "GPT-C", "hidden": false, "supportedReasoningEfforts": []},
+			{"id": "h", "model": "gpt-hidden", "displayName": "Hidden", "hidden": true},
+			{"id": "x", "model": "--evil", "displayName": "Flag", "hidden": false}
+		]);
+		let listed = codex_models_from(answer.as_array().unwrap());
+		let row = |id: &str, label: &str, n: usize| CliModel {
+			id: id.into(),
+			label: label.into(),
+			efforts: &ThinkingLevel::ALL[..n],
+		};
+		assert_eq!(
+			listed,
+			[row("gpt-a-codex", "GPT-A Codex", 4), row("gpt-b-mini", "GPT-B mini", 3), row("gpt-c", "GPT-C", 0)]
 		);
 	}
 

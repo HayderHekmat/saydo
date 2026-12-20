@@ -490,6 +490,35 @@ const KEY_HELP = {
 
 const providerLabel = (id) => PROVIDER_LABELS[id] || id || "";
 const isCliProvider = (id) => ["agy", "gemini-cli", "claude-code", "codex-cli", "custom"].includes(id);
+
+// ---- Model fit: a hint whether a model suits an agent's work, read from names only ----
+// ponytail: keyword guesses on the agent's text and the model id; read capabilities from the
+// providers' model lists if the guesses mislead.
+const CODING_WORK = /\b(engineer|developer|dev|coder|coding|code|program|software|frontend|backend|full-?stack|devops|debug|refactor|bug|test|qa|diff|commit|script|api|architect)/i;
+const NOT_CHAT = /embed|tts|whisper|transcri|audio|speech|dall-e|image|imagen|veo|moderation|guard|rerank/i;
+const CODE_MODEL = /codex|coder|devstral|codestral/i;
+const STRONG_CODER = /opus|sonnet|gpt-5|gpt-4\.1|\bo[34]\b|o[34]-|gemini-[\d.]+-pro|neon|carbon|deepseek|kimi|glm-4\.[5-9]|qwen3/i;
+// Size words only as their own part of the id: "gemini" holds "mini".
+const LIGHT_MODEL = /(^|[-_.:/])(mini|nano|lite|tiny|small)\b|haiku|hydrogen|gemma|[:-](0\.\d|[1-8])b\b/i;
+const CODING_CLIS = ["agy", "gemini-cli", "claude-code", "codex-cli"];
+
+// What an agent mostly does, from its name, role and instructions: "coding" or "general".
+function agentWork(agent) {
+	return CODING_WORK.test(`${agent.name || ""} ${agent.role || ""} ${agent.system_focus || ""}`) ? "coding" : "general";
+}
+
+// Short hint for `model` of `provider` and an agent doing `work`, or "" when nothing is known.
+function modelFit(work, provider, model) {
+	if (model && NOT_CHAT.test(model)) return "✕ Not a chat model";
+	if (work !== "coding") return "";
+	if (CODING_CLIS.includes(provider)) return "✓ Fits: coding agent with tools";
+	if (!model) return "";
+	// A code model wins over a small size; a small size wins over a strong family (`gpt-5-mini`).
+	if (CODE_MODEL.test(model)) return "✓ Fits: made for code";
+	if (LIGHT_MODEL.test(model)) return "⚠ Light model: weak at coding";
+	if (STRONG_CODER.test(model)) return "✓ Fits: strong at code";
+	return "";
+}
 const markHtml = (id, big = false) =>
   `<span class="mark${big ? " mark-lg" : ""}" aria-hidden="true">${escapeHtml(PROVIDER_MARKS[id] || "·")}</span>`;
 
@@ -733,7 +762,12 @@ function modelMenuGroups(filter) {
 			id: "cli",
 			label: p.label,
 			items: [
-				{ provider: p.id, model: null, title: "Automatic", detail: "Picks the model by task size · its own sign-in" },
+				{
+					provider: p.id,
+					model: null,
+					title: "Automatic",
+					detail: p.id === "claude-code" ? "Picks the model by task size · its own sign-in" : "The CLI's own default model · its own sign-in",
+				},
 				...p.models.map((m) => ({ provider: p.id, model: m.id, title: m.label, detail: "" })),
 			],
 		});
@@ -762,8 +796,14 @@ function modelMenuGroups(filter) {
       items: [{ demo: true, title: "Demo (offline)", detail: "Simulated replies, no model" }],
     });
   }
+	// For an agent's chat, each model says whether it fits that agent's work.
+	const work = scope.agent && agentWork(scope.agent);
+	const withFit = (i) => {
+		const fit = work && i.provider ? modelFit(work, i.provider, i.model) : "";
+		return fit ? { ...i, detail: i.detail ? `${fit} · ${i.detail}` : fit } : i;
+	};
   return groups
-    .map((g) => ({ ...g, items: g.items.filter((i) => matches(g.label, i)).map((i) => ({ ...i, chosen: sameSelection(i, sel) })) }))
+    .map((g) => ({ ...g, items: g.items.map(withFit).filter((i) => matches(g.label, i)).map((i) => ({ ...i, chosen: sameSelection(i, sel) })) }))
     .filter((g) => g.items.length);
 }
 
@@ -3627,9 +3667,19 @@ function syncAgentModelFields() {
         ? "The CLI's own default"
 				: "Pick a model";
 	const listed = models.some((m) => m.id === wanted);
+	// Each option says whether it fits the work the role and instructions describe.
+	const work = agentWork({
+		name: document.getElementById("agent-name-input").value,
+		role: document.getElementById("agent-role-input").value,
+		system_focus: document.getElementById("agent-focus-input").value,
+	});
+	const fitted = (label, model) => {
+		const fit = entry ? modelFit(work, entry.id, model) : "";
+		return fit ? `${label}  ${fit}` : label;
+	};
 	modelSel.innerHTML =
-		`<option value="">${escapeHtml(automatic)}</option>` +
-		models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("") +
+		`<option value="">${escapeHtml(provider ? fitted(automatic, null) : automatic)}</option>` +
+		models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(fitted(m.label, m.id))}</option>`).join("") +
 		`<option value="${AGENT_MODEL_OTHER}">Other model id…</option>`;
 	modelSel.value = keepOther || (wanted && !listed) ? AGENT_MODEL_OTHER : wanted;
 	if (wanted && !listed) custom.value = wanted;
@@ -4215,6 +4265,8 @@ function wireEvents() {
 		syncAgentModelFields();
 	});
   on("agent-model-input", "change", syncAgentModelFields);
+	// The fit hints follow what the agent is said to do.
+	for (const id of ["agent-name-input", "agent-role-input", "agent-focus-input"]) on(id, "change", syncAgentModelFields);
 	on("agent-form", "input", syncAgentPreview);
 	on("agent-form", "change", syncAgentPreview);
   on("agent-form", "submit", (e) => {
