@@ -64,47 +64,11 @@ const state = {
   toastTimer: null,
 };
 
-// Cohesive geometric Saydo icon family (24x24, paired with the V-prism & nucleus mark).
+// The team-room tile icon (24x24). Agents show role mascots instead.
 const ICONS = {
-  compass:
-    '<polygon points="12,3 20,12 12,21 4,12"/><path d="M9.5 9.5l5 5"/><circle class="nucleus" cx="12" cy="12" r="2"/>',
-  search:
-    '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/><circle class="nucleus" cx="10.5" cy="10.5" r="1.8"/>',
-  shield:
-    '<path d="M12 3l7.5 3v5.5c0 4.6-3.1 7.9-7.5 9.5-4.4-1.6-7.5-4.9-7.5-9.5V6z"/><circle class="nucleus" cx="12" cy="11.5" r="2.2"/>',
-  layers:
-    '<polygon points="12,3.5 20.5,8.5 12,13.5 3.5,8.5"/><path d="M3.5 13l8.5 5 8.5-5"/><circle class="nucleus" cx="12" cy="8.5" r="1.8"/>',
-  lightbulb:
-    '<path d="M9 17.5h6M10 20.5h4"/><path d="M12 3.5a5.8 5.8 0 0 0-3.8 10.2c.6.6.9 1.3.9 2.3h5.8c0-1 .3-1.7.9-2.3A5.8 5.8 0 0 0 12 3.5z"/><circle class="nucleus" cx="12" cy="9.5" r="2"/>',
-  eye: '<path d="M2.5 12s3.6-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.6 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3.5"/><circle class="nucleus" cx="12" cy="12" r="1.6"/>',
-  bot: '<path d="M6.5 7.5L12 19l5.5-11.5"/><path d="M4.5 7.5h4M15.5 7.5h4"/><circle class="nucleus" cx="12" cy="8" r="2.3"/>',
-  code: '<path d="M8.5 7l-5 5 5 5M15.5 7l5 5-5 5"/><circle class="nucleus" cx="12" cy="12" r="2"/>',
-  pen: '<path d="M4.5 19.5l1.5-4.5L16.5 4.5l3 3L9 18z"/><path d="M14 7l3 3"/><circle class="nucleus" cx="17.5" cy="6.5" r="1.5"/>',
-  flask:
-    '<path d="M9 3.5h6M10 3.5v5.8L4.8 18a2 2 0 0 0 1.7 3h11a2 2 0 0 0 1.7-3L14 9.3V3.5"/><circle class="nucleus" cx="12" cy="16" r="2"/>',
-  wrench:
-    '<path d="M14.5 4.5a5 5 0 0 0-4.4 6.6L4.5 16.7V19.5h2.8l5.6-5.6a5 5 0 0 0 6.6-4.4l-2.8 2.8-3-3z"/><circle class="nucleus" cx="16.5" cy="7.5" r="1.6"/>',
-  book: '<path d="M5 4.5h11a2.5 2.5 0 0 1 2.5 2.5v12.5H7.5A2.5 2.5 0 0 1 5 17z"/><path d="M5 17a2.5 2.5 0 0 1 2.5-2.5h11"/><circle class="nucleus" cx="12" cy="9.5" r="1.8"/>',
   users:
     '<circle cx="8.5" cy="8" r="2.7"/><path d="M3 19.5c0-3 2.5-5.3 5.5-5.3s5.5 2.3 5.5 5.3"/><circle class="nucleus" cx="17" cy="8.5" r="2.2"/><path d="M15.5 14c2.8.3 5.5 2.5 5.5 5.5"/>',
 };
-// What each icon stands for, as a tooltip and for screen readers.
-const ICON_LABELS = {
-  compass: "Coordinating",
-  search: "Research",
-  shield: "Verifying",
-  layers: "Architecture",
-  lightbulb: "Advice",
-  eye: "Review",
-  bot: "General",
-  code: "Programming",
-  pen: "Writing",
-  flask: "Testing",
-  wrench: "Maintenance",
-  book: "Documentation",
-};
-// Icons a person can pick for an agent ("users" is reserved for the team room).
-const AGENT_ICONS = Object.keys(ICONS).filter((k) => k !== "users");
 
 function hashOf(text) {
   let h = 0;
@@ -113,12 +77,7 @@ function hashOf(text) {
 }
 
 function iconSvg(key) {
-  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[key] || ICONS.bot}</svg>`;
-}
-
-function agentIconKey(agent) {
-  if (agent.icon && ICONS[agent.icon]) return agent.icon;
-  return AGENT_ICONS[hashOf(agent.id) % AGENT_ICONS.length];
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[key] || ""}</svg>`;
 }
 
 // Mascot roles. At 32 px and up a role shows its WebP when the server embedded it
@@ -158,7 +117,7 @@ function resolveAvatarRole(agent) {
   if (/explorer|research|search/.test(key)) return "explorer";
   if (/cloud|sync|mcp|net|remote/.test(key) && avatarEmbedded("cloud")) return "cloud";
   if (/star|lead|chief|primary/.test(key) && avatarEmbedded("star")) return "star";
-  if (/co-?worker|beta/.test(key)) {
+  if (/co-?worker|beta/.test(key) || agent?.kind === "coworker") {
     const pool = COWORKER_ROLES.filter(avatarEmbedded);
     if (pool.length) return pool[hashOf(agent?.id || agent?.name || "") % pool.length];
   }
@@ -3576,16 +3535,6 @@ function openAgentDialog(agent = null, defaultParentId = null) {
       .join("");
   parentSel.value = agent ? agent.parent_id || "" : defaultParentId || "";
 
-  const chosenIcon = agent ? agentIconKey(agent) : "bot";
-  document.getElementById("agent-icon-picker").innerHTML = AGENT_ICONS.map(
-    (key) => `
-      <label class="icon-choice" title="${ICON_LABELS[key]}">
-        <input type="radio" name="agent_icon" value="${key}" ${key === chosenIcon ? "checked" : ""} />
-        <span class="avatar tone-pick">${iconSvg(key)}</span>
-        <span class="sr-only">${ICON_LABELS[key]}</span>
-      </label>`
-  ).join("");
-
   if (agent) {
     document.getElementById("agent-name-input").value = agent.name;
     document.getElementById("agent-role-input").value = agent.role;
@@ -3678,7 +3627,6 @@ function agentPayload() {
 		effort: form.elements.agent_effort.value || null,
 		budget_usd: parseFloat(document.getElementById("agent-budget-input").value),
         kind: form.elements.agent_kind.value,
-        icon: form.elements.agent_icon.value,
         parent_id: document.getElementById("agent-parent-input").value || null,
 	};
 }

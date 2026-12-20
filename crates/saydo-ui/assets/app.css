@@ -425,11 +425,21 @@ kbd {
   color: var(--ink);
 }
 
-.brand-lockup {
-	display: block;
-	width: auto;
-	height: 32px;
-	margin-left: -6px;
+/* Mark plus live text, so the name uses the bundled Inter (an <img> SVG cannot reach @font-face). */
+.brand-name {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 1.25rem;
+	font-weight: 700;
+	letter-spacing: -0.03em;
+	line-height: 1;
+}
+
+.brand-name .brand-mark {
+	width: 28px;
+	height: 28px;
+	margin: 0;
 }
 
 .roster-head {
@@ -2199,10 +2209,6 @@ select.input option {
 	--tone: var(--signal);
 }
 
-.tone-pick {
-	--tone: var(--muted);
-}
-
 .icon .nucleus {
   fill: var(--nucleus);
   stroke: none;
@@ -2490,34 +2496,6 @@ select.input option {
 .choice:has(input:checked) {
   border-color: var(--accent);
   background: var(--accent-tint);
-}
-
-.icon-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.icon-choice {
-  position: relative;
-  cursor: pointer;
-}
-
-.icon-choice input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.icon-choice input:checked + .avatar {
-  --tone: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent);
-}
-
-.icon-choice input:focus-visible + .avatar {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
 }
 
 .advanced summary {

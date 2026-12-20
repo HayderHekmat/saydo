@@ -24,6 +24,7 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 - New look: an obsidian shell with floating white cards (dark cards in the dark theme), Signal Red for the brand and primary actions, Inter and JetBrains Mono bundled, and the Saydo mark in the page, the favicon and the desktop overlay.
 - The sidebar has five views wired to existing panels: Team Room, Plans & Approvals (with a count of plans waiting), Audit Log, MCP Servers and Routing & Costs. A voice row shows the voice session state, and agents are grouped as co-workers and advisors.
 - Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name) at 32 px and up, and a flat "S" badge in the role colour below that.
+- The agent dialog no longer has an icon picker: avatars show the role mascot, so the icon it saved was never displayed. Co-workers with no more specific role match rotate among the alternate mascots.
 
 ## [0.1.0] - 2026-12-19
 

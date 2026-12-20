@@ -10,7 +10,7 @@
 - `saydo-ui` and `saydo-cli`: embedded web UI and command line
 
 ## v0.2: co-workers, advisors and lower token cost (done on this branch)
-- Agent kinds: co-worker (acts) and advisor (reads and reviews); agent icons; create, edit and remove agents in the UI
+- Agent kinds: co-worker (acts) and advisor (reads and reviews); role mascot avatars; create, edit and remove agents in the UI
 - Advisor consults through the `advisor` pseudo-tool, with modes off, on demand and automatic
 - Plan mode (read-only plan, then approve) and peer review with at most one revision
 - Token savings: tool output clipping, prune-first context compaction, a final turn with tool calling switched off, a final answer reserved in USD and tokens, chat memory with a cache-stable window

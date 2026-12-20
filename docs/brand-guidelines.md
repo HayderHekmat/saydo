@@ -87,7 +87,7 @@ Each agent maps to one of twelve mascot roles from its role, id and name (`resol
 | explorer | explorer, research, search | `s-explorer.webp` | `#f97316` |
 | cloud | cloud, sync, mcp, net, remote (only if embedded) | `s-cloud.webp` | `#14b8a6` |
 | star | star, lead, chief, primary (only if embedded) | `s-star.webp` | `#facc15` |
-| co-worker | co-worker, beta: one of explorer, cushion, pill, cloud, star, voice-full, picked by a hash of the agent id among the embedded files | | |
+| co-worker | co-worker, beta, or any agent of kind co-worker: one of explorer, cushion, pill, cloud, star, voice-full, picked by a hash of the agent id among the embedded files | | |
 
 `cushion` (`s-cushion.webp`, `#ff5d73`) and `pill` (`s-pill.webp`, `#06b6d4`) appear only through the co-worker rotation.
 
@@ -126,25 +126,11 @@ Mono is for things a person might copy: paths, commands, model names, block hash
 
 One inline SVG set, 24 x 24, 1.5 px round strokes (Lucide style), no fill. No icon font and no emoji as icons. Status marks (done, failed, running) are SVG or CSS too, never text glyphs such as a check mark character.
 
-| Key | Meant for |
-| :--- | :--- |
-| `compass` | Coordinating, planning |
-| `search` | Research |
-| `shield` | Verifying, safety |
-| `layers` | Architecture |
-| `lightbulb` | Advice |
-| `eye` | Review |
-| `bot` | A general agent (default for new agents) |
-| `code` | Programming |
-| `pen` | Writing |
-| `flask` | Testing, experiments |
-| `wrench` | Maintenance |
-| `book` | Documentation |
-| `users` | The team room (reserved) |
+`ICONS` in `app.js` holds only `users`, the team-room tile; agents show their mascot instead (see Agent avatars). Interface icons are drawn inline in `index.html` and `app.js`.
 
 Model makers are shown as a monogram tile (`.mark`): one or two letters on the rail colour with a hairline, accent-tinted once the provider is connected. Never a third-party logo.
 
-An agent stores its icon key in `.saydo/agents.json`, chosen in the agent dialog. Avatars show the mascot role instead (see Agent avatars); the key stays for the dialog and the API. To add an icon, add its path data to `ICONS` in `app.js` and a row here.
+Older `.saydo/agents.json` files may still carry an `icon` key from the removed icon picker. The API still accepts it, but nothing displays it.
 
 ## Voice
 
