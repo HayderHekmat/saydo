@@ -60,6 +60,9 @@ const FONTS: [(&str, &[u8]); 2] = [
     ),
 ];
 
+// Mascot avatars found in `assets/avatars/*.webp` at build time (see build.rs).
+include!(concat!(env!("OUT_DIR"), "/avatars.rs"));
+
 /// Newest ledger entries returned by `GET /api/ledger`.
 const LEDGER_PAGE: usize = 500;
 
@@ -91,6 +94,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/app.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
         .route("/assets/fonts/{name}", get(serve_font))
+        .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
         .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
@@ -413,6 +417,23 @@ async fn serve_font(AxumPath(name): AxumPath<String>) -> Response {
     }
 }
 
+async fn serve_avatar(AxumPath(name): AxumPath<String>) -> Response {
+    match AVATARS.iter().find(|(file, _)| *file == name) {
+        Some((_, bytes)) => (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("image/webp")),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=86400"),
+                ),
+            ],
+            *bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn serve_mark() -> impl IntoResponse {
     (
         [(
@@ -460,6 +481,8 @@ struct StateResponse {
     byoa_available: bool,
     /// Providers holding a key in memory (the keys themselves never leave the server).
     keyed_providers: Vec<Provider>,
+    /// Mascot avatar files served under `/assets/avatars/`; the UI asks only for these.
+    avatars: Vec<&'static str>,
 }
 
 async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError> {
@@ -563,6 +586,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         detected_clis,
         byoa_available,
         keyed_providers: state.keyed_providers().await,
+        avatars: AVATARS.iter().map(|(name, _)| *name).collect(),
     })
 }
 
@@ -3599,6 +3623,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), 404);
+
+        // Every embedded avatar is listed in the state and served as WebP; others are not found.
+        let listed: serde_json::Value = client
+            .get(format!("{base}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let names: Vec<&str> = AVATARS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(listed["avatars"], serde_json::json!(names));
+        for name in names {
+            let avatar = client
+                .get(format!("{base}/assets/avatars/{name}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(avatar.status(), 200);
+            assert_eq!(avatar.headers()["content-type"], "image/webp");
+            assert_eq!(avatar.headers()["cache-control"], "public, max-age=86400");
+            assert!(avatar.bytes().await.unwrap().starts_with(b"RIFF"));
+        }
+        let no_avatar = client
+            .get(format!("{base}/assets/avatars/s-nobody.webp"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_avatar.status(), 404);
 
         // 2. Cell switch auto-initializes without CLI `init`
         let cell2 = dir.path().join("cell-two");

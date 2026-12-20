@@ -1481,17 +1481,17 @@ button.check-chip:hover {
   text-overflow: ellipsis;
 	font-family: var(--font-mono);
 	font-size: 0.75rem;
-	color: var(--accent);
-	border: 1px solid transparent;
-	background: var(--accent-tint);
+	color: var(--muted);
+	border: 1px solid var(--border);
+	background: var(--bg);
   border-radius: 999px;
   padding: 2px 10px;
   transition: color 100ms var(--ease), border-color 100ms var(--ease);
 }
 
 .receipt summary:hover {
-	color: var(--accent);
-	border-color: var(--accent);
+	color: var(--ink);
+	border-color: var(--muted);
 }
 
 .receipt-detail {
@@ -2162,29 +2162,31 @@ select.input option {
   border-radius: 16px;
 }
 
-/* Brand palette tones (see docs/brand-guidelines.md). */
-.tone-0 {
-	--tone: var(--signal);
+/* Role avatars: the tone and its tint come inline from AVATAR_ROLES in app.js. */
+.avatar-role {
+	background: var(--tone-bg);
 }
 
-.tone-1 {
-	--tone: var(--blue);
+.avatar.has-img {
+	background: transparent;
 }
 
-.tone-2 {
-	--tone: var(--amber);
+.avatar img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
 }
 
-.tone-3 {
-	--tone: var(--emerald);
+.avatar-s {
+	width: 100%;
+	height: 100%;
 }
 
-.tone-4 {
-	--tone: #f59e0b;
-}
-
-.tone-5 {
-	--tone: #71717a;
+.avatar-s text {
+	font-family: var(--font-sans);
+	font-size: 18px;
+	font-weight: 700;
+	fill: var(--tone);
 }
 
 .tone-team {
@@ -2591,6 +2593,535 @@ select.input option {
 
 .mode-link {
   white-space: nowrap;
+}
+
+/* ---- Saydo shell: an obsidian frame with floating cards ----
+   The sidebar and top bar sit on the shell; the chat and the side panel are cards. */
+html,
+body,
+.app-shell,
+.center-stage {
+	background: var(--shell);
+}
+
+.app-shell {
+	grid-template-columns: 248px minmax(0, 1fr);
+}
+
+.app-shell.has-workspace {
+	grid-template-columns: 248px minmax(0, 1fr) 360px;
+}
+
+.app-shell.is-sidebar-collapsed.has-workspace {
+	grid-template-columns: minmax(0, 1fr) 360px;
+}
+
+.sidebar {
+	border-right: 0;
+	padding: 14px 12px 12px;
+	gap: 10px;
+}
+
+.brand-tagline {
+	font-size: 0.6875rem;
+	font-weight: 500;
+	letter-spacing: 0;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+/* Voice row and waveform bars. The bars follow the voice session state, not the mic level. */
+.voice-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 8px 10px;
+	border-radius: 10px;
+	border: 1px solid var(--shell-line);
+	background: var(--shell-hover);
+	color: var(--ink);
+	font-family: var(--font-sans);
+	font-size: var(--text-sm);
+	cursor: pointer;
+	text-align: left;
+}
+
+.voice-row:hover {
+	border-color: #3f3f46;
+}
+
+.voice-row-state {
+	margin-left: auto;
+	font-size: 0.75rem;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.voice-row[data-voice="error"] .voice-row-state {
+	color: var(--accent);
+}
+
+.wave-bars {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	height: 14px;
+	flex-shrink: 0;
+}
+
+.wave-bars i {
+	width: 2px;
+	height: 4px;
+	border-radius: 1px;
+	background: var(--muted);
+	opacity: 0.6;
+}
+
+[data-voice="armed"] .wave-bars i {
+	background: var(--signal);
+	opacity: 0.55;
+}
+
+[data-voice="listening"] .wave-bars i,
+[data-voice="speaking"] .wave-bars i,
+[data-voice="working"] .wave-bars i {
+	background: var(--signal);
+	opacity: 1;
+	animation: saydo-wave 0.9s ease-in-out infinite;
+}
+
+[data-voice="working"] .wave-bars i {
+	background: var(--amber);
+	animation-duration: 1.4s;
+}
+
+[data-voice="speaking"] .wave-bars i {
+	animation-duration: 0.55s;
+}
+
+[data-voice="error"] .wave-bars i {
+	background: var(--danger);
+	opacity: 1;
+}
+
+.wave-bars i:nth-child(2n) {
+	animation-delay: -0.3s;
+}
+
+.wave-bars i:nth-child(3n) {
+	animation-delay: -0.6s;
+}
+
+.wave-bars-lg {
+	height: 28px;
+	gap: 3px;
+}
+
+.wave-bars-lg i {
+	width: 3px;
+	height: 6px;
+	border-radius: 2px;
+}
+
+@keyframes saydo-wave {
+	0%,
+	100% {
+		transform: scaleY(1);
+	}
+	50% {
+		transform: scaleY(3.4);
+	}
+}
+
+/* Primary views. */
+.primary-nav {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.nav-item {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 7px 10px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--muted);
+	font-family: var(--font-sans);
+	font-size: var(--text-body);
+	font-weight: 500;
+	text-align: left;
+	cursor: pointer;
+}
+
+.nav-item:hover,
+.nav-item.is-active {
+	background: var(--shell-hover);
+	color: var(--ink);
+}
+
+.nav-item.is-active::before {
+	content: "";
+	position: absolute;
+	left: -12px;
+	top: 8px;
+	bottom: 8px;
+	width: 3px;
+	border-radius: 0 3px 3px 0;
+	background: var(--signal);
+}
+
+.nav-icon {
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.nav-count {
+	margin-left: auto;
+	min-width: 18px;
+	height: 18px;
+	padding: 0 5px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 999px;
+	background: var(--signal);
+	color: #ffffff;
+	font-size: 0.6875rem;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+
+.nav-count[hidden] {
+	display: none;
+}
+
+.sb-voice-hint {
+	margin-top: auto;
+	padding: 0 8px;
+	font-size: 0.75rem;
+	color: var(--muted);
+}
+
+.sb-status {
+	margin-top: 0;
+	background: transparent;
+}
+
+.sb-status-where {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.sb-status-folder {
+	color: var(--ink);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Top bar: menu button, centred command trigger, shell controls. */
+.topbar {
+	display: grid;
+	grid-template-columns: minmax(max-content, 1fr) minmax(0, 440px) minmax(max-content, 1fr);
+	gap: 12px;
+	height: 56px;
+	padding: 0 16px 0 4px;
+	background: var(--shell);
+	border-bottom: 0;
+}
+
+.app-shell.is-sidebar-collapsed .topbar {
+	padding-left: 16px;
+}
+
+.topbar-right {
+	justify-self: end;
+}
+
+.cmdk-trigger {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	height: 34px;
+	padding: 0 6px 0 12px;
+	border-radius: 10px;
+	border: 1px solid var(--shell-line);
+	background: var(--shell-hover);
+	color: var(--muted);
+	font-family: var(--font-sans);
+	font-size: var(--text-sm);
+	cursor: pointer;
+}
+
+.cmdk-trigger:hover {
+	border-color: #3f3f46;
+	color: var(--ink);
+}
+
+.cmdk-trigger-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cmdk-trigger kbd {
+	margin-left: auto;
+	background: var(--shell);
+	border-color: var(--shell-line);
+}
+
+/* The chat card. */
+.stage-card {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	margin: 0 12px 12px 0;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	overflow: hidden;
+}
+
+.app-shell.is-sidebar-collapsed .stage-card {
+	margin-left: 12px;
+}
+
+.app-shell.has-workspace .stage-card {
+	margin-right: 0;
+}
+
+.stage-head {
+	flex-shrink: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 16px 24px 12px;
+	border-bottom: 1px solid var(--border);
+}
+
+.stage-title-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+}
+
+.stage-head .bot-pill {
+	padding: 2px 6px 2px 0;
+}
+
+.stage-head .bot-pill-text strong {
+	font-size: 1.5rem;
+	font-weight: 700;
+	letter-spacing: -0.025em;
+	line-height: 1.2;
+}
+
+.stage-date {
+	margin-left: auto;
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.summary-strip {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.summary-strip:empty {
+	display: none;
+}
+
+.pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 3px 10px;
+	border: 0;
+	border-radius: 999px;
+	background: #f3f4f6;
+	color: var(--ink);
+	font-family: var(--font-sans);
+	font-size: 0.75rem;
+	font-weight: 600;
+	line-height: 1.4;
+}
+
+:root[data-theme="dark"] .pill {
+	background: var(--bg);
+}
+
+button.pill {
+	cursor: pointer;
+}
+
+.pill-warn {
+	background: var(--warn-tint);
+	color: var(--on-warn-tint);
+}
+
+.pill-ok {
+	background: var(--ok-tint);
+	color: var(--on-ok-tint);
+}
+
+.pill-danger {
+	background: var(--danger-tint);
+	color: var(--on-danger-tint);
+}
+
+/* Red is kept for the brand, active states, live voice, counts and the primary action;
+   quotes, sub-agent badges and the busy dot use neutral or status colours. */
+.msg-body .md-quote,
+.receipt-change {
+	border-left-color: var(--muted);
+}
+
+.badge-sub {
+	background: var(--bg);
+	color: var(--muted);
+}
+
+.busy-dot {
+	background: var(--amber);
+}
+
+.sidebar .sb-seg-tab.is-active {
+	color: var(--ink);
+}
+
+/* Plan cards: Signal Red approves, Reject is outlined. */
+.msg-actions .btn-danger {
+	background: transparent;
+	color: var(--ink);
+	border-color: var(--border);
+}
+
+.msg-actions .btn-danger:hover:not(:disabled) {
+	background: transparent;
+	color: var(--danger);
+	border-color: var(--danger);
+}
+
+/* The side panel card. */
+.workspace-drawer {
+	height: auto;
+	margin: 56px 12px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	overflow: hidden;
+}
+
+.inspector-voice {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin: 12px 14px 4px;
+	padding: 12px 14px;
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	background: var(--bg);
+}
+
+.inspector-voice-text {
+	font-size: var(--text-sm);
+	color: var(--muted);
+}
+
+.timeline-title {
+	margin: 14px 0 6px;
+}
+
+.audit-timeline {
+	list-style: none;
+	margin: 0 0 16px;
+	padding: 0;
+}
+
+.audit-item {
+	display: grid;
+	grid-template-columns: 16px auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 2px;
+	border-bottom: 1px solid var(--border);
+	font-size: var(--text-sm);
+}
+
+.audit-item .nav-icon {
+	color: var(--muted);
+}
+
+.audit-hash,
+.audit-time {
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	color: var(--muted);
+}
+
+.audit-what {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+@media (max-width: 1120px) {
+	.workspace-drawer {
+		margin: 0;
+		border-radius: 0;
+		border-width: 0 0 0 1px;
+	}
+
+	.app-shell.has-workspace .stage-card {
+		margin-right: 12px;
+	}
+}
+
+@media (max-width: 960px) {
+	.topbar {
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		gap: 8px;
+		padding: 0 8px;
+	}
+
+	.stage-card {
+		margin: 0 8px 8px;
+	}
+
+	.stage-head {
+		padding: 12px 14px 10px;
+	}
+
+	.stage-head .bot-pill-text strong {
+		font-size: 1.2rem;
+	}
+
+	.cmdk-trigger-text {
+		display: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.wave-bars i {
+		animation: none !important;
+	}
 }
 
 @media (max-width: 1120px) {
@@ -4086,8 +4617,8 @@ select.input option {
 }
 
 .config-badge.is-advisor {
-	background: var(--accent-tint);
-	color: var(--accent);
+	background: var(--neon-tint);
+	color: var(--neon);
 }
 
 .agent-config-main {

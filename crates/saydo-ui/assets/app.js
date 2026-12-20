@@ -105,7 +105,6 @@ const ICON_LABELS = {
 };
 // Icons a person can pick for an agent ("users" is reserved for the team room).
 const AGENT_ICONS = Object.keys(ICONS).filter((k) => k !== "users");
-const TONES = 6;
 
 function hashOf(text) {
   let h = 0;
@@ -122,12 +121,41 @@ function agentIconKey(agent) {
   return AGENT_ICONS[hashOf(agent.id) % AGENT_ICONS.length];
 }
 
+// Mascot roles. At 32 px and up a role shows its WebP when the server embedded it
+// (`state.app.avatars`); below that, or without the file, a flat "S" badge in the role colour.
+// Purple belongs to the listener avatar only, never to UI chrome.
+const AVATAR_ROLES = {
+  voice: { file: "s-voice.webp", color: "#FF2D38", bg: "rgba(255,45,56,0.14)" },
+  analyst: { file: "s-analyst.webp", color: "#2563EB", bg: "rgba(37,99,235,0.14)" },
+  explorer: { file: "s-explorer.webp", color: "#F97316", bg: "rgba(249,115,22,0.14)" },
+  listener: { file: "s-listener.webp", color: "#7C3AED", bg: "rgba(124,58,237,0.14)" },
+  planner: { file: "s-planner.webp", color: "#16A34A", bg: "rgba(22,163,74,0.14)" },
+  helper: { file: "s-helper.webp", color: "#F59E0B", bg: "rgba(245,158,11,0.14)" },
+};
+
+function resolveAvatarRole(agent) {
+  const key = `${agent?.role || ""} ${agent?.id || ""} ${agent?.name || ""}`.toLowerCase();
+  if (/voice|tts|mic/.test(key)) return "voice";
+  if (/listen|wake|audio/.test(key)) return "listener";
+  if (/plan|architect/.test(key)) return "planner";
+  if (/audit|security|analyst|review|code/.test(key)) return "analyst";
+  if (/helper|assist|advisor/.test(key)) return "helper";
+  if (/co-?worker|explorer|beta/.test(key)) return "explorer";
+  return "voice";
+}
+
 function avatarHtml(agent, extraClass = "") {
   if (!agent) {
     return `<span class="avatar tone-team ${extraClass}">${iconSvg("users")}</span>`;
   }
+  const role = resolveAvatarRole(agent);
+  const meta = AVATAR_ROLES[role];
   const kind = agent.kind === "advisor" ? "is-advisor" : "";
-  return `<span class="avatar tone-${hashOf(agent.id) % TONES} ${kind} ${extraClass}">${iconSvg(agentIconKey(agent))}</span>`;
+  const raster = !/avatar-sm/.test(extraClass) && (state.app?.avatars || []).includes(meta.file);
+  const face = raster
+    ? `<img src="/assets/avatars/${meta.file}" alt="" decoding="async" />`
+    : `<svg class="avatar-s" viewBox="0 0 32 32" aria-hidden="true"><text x="16" y="22.5" text-anchor="middle">S</text></svg>`;
+  return `<span class="avatar avatar-role ${raster ? "has-img" : ""} ${kind} ${extraClass}" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}">${face}</span>`;
 }
 
 function agents() {
@@ -1364,6 +1392,7 @@ function renderRoutines(data) {
   document.getElementById("rt-zone").textContent = `Times are this computer's local time (${routinesData.zone}).`;
   document.getElementById("rt-list").innerHTML = routinesData.routines.map(routineRowHtml).join("");
   document.getElementById("rt-empty").hidden = routinesData.routines.length > 0;
+  renderSummary();
 }
 
 async function loadRoutines() {
@@ -1622,6 +1651,67 @@ function shortenCellPath(fullPath) {
   return `${parts[parts.length - 1]} (${parts.slice(-2).join("/")})`;
 }
 
+// The pills above the chat show only what the server reports: plans waiting in any chat,
+// the audit log check, and an enabled routine whose name mentions an audit.
+function renderSummary() {
+  const data = state.app;
+  if (!data) return;
+  const waiting = (data.plans_waiting || []).length;
+  const count = document.getElementById("nav-plans-count");
+  count.hidden = !waiting;
+  count.textContent = String(waiting);
+  const pills = [];
+  if (waiting) {
+    pills.push(`<button type="button" class="pill pill-warn" data-nav="plans">${waiting} ${waiting === 1 ? "plan" : "plans"} waiting for approval</button>`);
+  }
+  pills.push(
+    data.ledger_verified
+      ? `<button type="button" class="pill pill-ok" data-nav="audit">Audit log intact · ${fmtInt.format(data.ledger_entries)} events</button>`
+      : `<button type="button" class="pill pill-danger" data-nav="audit">Audit log check failed</button>`
+  );
+  for (const r of routinesData.routines || []) {
+    if (r.enabled && /audit/i.test(r.name || "")) {
+      pills.push(`<span class="pill">Routine · ${escapeHtml(r.name)}</span>`);
+    }
+  }
+  document.getElementById("summary-strip").innerHTML = pills.join("");
+  document.getElementById("stage-date").textContent = new Intl.DateTimeFormat(localeList, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  }).format(new Date());
+  const room = teams().some((t) => t.id === state.activeChannel);
+  document.querySelector('[data-nav="team-room"]').classList.toggle("is-active", room);
+}
+
+// Voice state in the sidebar row and the side panel card: off, armed, listening, working,
+// speaking or error. Driven by the voice session only; nothing reads the microphone level.
+const VOICE_STATE_TEXT = {
+  off: "Off",
+  armed: "Waiting for wake word",
+  listening: "Listening",
+  working: "Working",
+  speaking: "Speaking",
+  error: "Unavailable",
+};
+
+function setVoiceIndicator(mode, detail = "") {
+  document.getElementById("voice-row").dataset.voice = mode;
+  document.getElementById("inspector-voice").dataset.voice = mode;
+  document.getElementById("voice-row-state").textContent = VOICE_STATE_TEXT[mode];
+  document.getElementById("inspector-voice-text").textContent =
+    mode === "off" ? "Voice off" : detail || VOICE_STATE_TEXT[mode];
+}
+
+// The hint under the menu names the real trigger: the wake word when it is on, else the mic.
+function syncVoiceHint() {
+  const wakeOn = document.getElementById("opt-wake-word")?.checked;
+  const word = (document.getElementById("voice-wake-word")?.value || "saydo").trim() || "saydo";
+  document.getElementById("voice-hint").textContent = wakeOn
+    ? `Voice mode on: say “${word}” to wake it`
+    : "Click the mic to talk";
+}
+
 async function refreshState() {
   renderAppState(await api("/api/state"));
 }
@@ -1654,6 +1744,7 @@ function renderAppState(data) {
 	const servers = mcpServers().length;
 	document.getElementById("stat-mcp").textContent = `${servers} ${servers === 1 ? "server" : "servers"}`;
 	document.getElementById("stat-mcp").classList.toggle("sb-meta-ok", servers > 0);
+	renderSummary();
   document.getElementById("settings-folder").textContent = shortenFolderName(data.active_cell);
   document.getElementById("settings-folder").title = data.active_cell;
   document.getElementById("stat-ledger").textContent = `${fmtInt.format(data.ledger_entries)} events`;
@@ -1948,11 +2039,15 @@ function renderChannels() {
     const desc = t.description || `${members.length} ${members.length === 1 ? "agent" : "agents"}`;
     html += row(t.id, avatarHtml(null), t.name, desc, teamBadge, false);
   }
-  html += `<div class="roster-section-label">Agents</div>`;
-  for (const parent of topAgents) {
-    html += agentRowHtml(parent, false);
-    for (const child of childrenByParent.get(parent.id) || []) {
-      html += agentRowHtml(child, true);
+  for (const [label, advisors] of [["Co-workers", false], ["Advisors", true]]) {
+    const group = topAgents.filter((a) => (a.kind === "advisor") === advisors);
+    if (!group.length) continue;
+    html += `<div class="roster-section-label">${label}</div>`;
+    for (const parent of group) {
+      html += agentRowHtml(parent, false);
+      for (const child of childrenByParent.get(parent.id) || []) {
+        html += agentRowHtml(child, true);
+      }
     }
   }
   if (orphanSubs.length) {
@@ -2231,6 +2326,7 @@ const PLAN_STATUS = {
 function selectChannel(channelId, pushHistory = true) {
   state.activeChannel = teamById(channelId) || agentById(channelId) ? channelId : defaultTeamId();
   renderChannels();
+  renderSummary();
   updateChannelHeader();
   updateModeIndicators();
   syncUrl(pushHistory);
@@ -2471,9 +2567,9 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
     if (isLastAgentMessage) {
       actions = `
         <div class="msg-actions">
-          <button type="button" class="btn btn-primary" data-approve-plan>Approve and run</button>
+          <button type="button" class="btn btn-primary" data-approve-plan>Approve &amp; run</button>
           <button type="button" class="btn btn-secondary" data-edit-plan>Edit plan</button>
-          <button type="button" class="btn btn-danger" data-decline-plan>Decline</button>
+          <button type="button" class="btn btn-danger" data-decline-plan>Reject</button>
         </div>`;
     }
   } else if (m.mode === "review") {
@@ -3276,6 +3372,21 @@ async function loadActivity() {
         .join("")
     : `<p class="muted-line">Nothing has happened yet. Send a message to see it here.</p>`;
 
+  document.getElementById("audit-timeline").innerHTML =
+    (ledger.entries || [])
+      .slice(-8)
+      .reverse()
+      .map(
+        (e) => `
+      <li class="audit-item">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <code class="audit-hash" translate="no" title="${escapeHtml(e.hash)}">#${escapeHtml(e.hash.slice(0, 6))}</code>
+        <span class="audit-what" translate="no">${escapeHtml(e.kind)} · ${escapeHtml(e.actor)}</span>
+        <time class="audit-time" datetime="${escapeHtml(e.timestamp)}">${fmtTime.format(new Date(e.timestamp))}</time>
+      </li>`
+      )
+      .join("") || `<li class="muted-line">Nothing recorded yet.</li>`;
+
   document.getElementById("ledger-tbody").innerHTML =
     (ledger.entries || [])
       .slice()
@@ -3855,6 +3966,29 @@ function wireEvents() {
   new ResizeObserver(() => document.documentElement.style.setProperty("--dock-height", `${dock.offsetHeight}px`)).observe(dock);
 
   on("workspace-toggle-btn", "click", () => setWorkspaceDrawer(!state.workspaceOpen, state.activePanel));
+  // Sidebar views and summary pills: each opens a view that already exists.
+  const navActions = {
+    "team-room": () => {
+      selectChannel(defaultTeamId());
+    },
+    plans: () => {
+      const waiting = state.app?.plans_waiting || [];
+      if (waiting.length) selectChannel(waiting[0]);
+      else showToast("No plan is waiting for approval.");
+    },
+    audit: () => setWorkspaceDrawer(true, "activity"),
+    mcp: () => openSettings("integrations"),
+    routing: () => openSettings("models"),
+  };
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-nav]");
+    if (!btn) return;
+    setMobileSidebar(false);
+    navActions[btn.dataset.nav]();
+  });
+  on("voice-row", "click", () => document.getElementById("voice-btn").click());
+  syncVoiceHint();
+  loadRoutines().catch(() => {});
   on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
   on("open-agents-btn", "click", () => {
     setMobileSidebar(false);
@@ -4391,6 +4525,7 @@ function wireEvents() {
     optWakeWord.addEventListener("change", () => {
       localStorage.setItem("saydo_wake_enabled", optWakeWord.checked ? "1" : "0");
       voiceWakeInput.hidden = !optWakeWord.checked;
+      syncVoiceHint();
       wakeAwakeUntil = 0;
       clearTimeout(wakeSleepTimer);
       if (voiceActive) {
@@ -4400,6 +4535,7 @@ function wireEvents() {
     voiceWakeInput.addEventListener("input", () => {
       const clean = voiceWakeInput.value.trim().toLowerCase() || "saydo";
       localStorage.setItem("saydo_wake_word", clean);
+      syncVoiceHint();
       if (voiceActive && !isAwakeNow()) {
         syncVoiceBarState(idleStatusLine());
       }
@@ -4620,6 +4756,11 @@ function wireEvents() {
       voiceLiveText.textContent = statusLine;
       voiceStatus.textContent = statusLine;
     }
+    setVoiceIndicator(
+      !voiceActive ? "off" : voiceSpeaking ? "speaking" : working ? "working" : awake ? "listening" : "armed",
+      statusLine
+    );
+    syncVoiceHint();
     if (!voiceActive && !working) {
       pushCursorOverlay({ active: false, mode: "idle", listening: false, immediate: true });
     } else if (!voiceSpeaking) {
@@ -5058,6 +5199,7 @@ function wireEvents() {
       if (!code || code === "no-speech" || code === "aborted") return;
       if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
         stopVoiceSession();
+        setVoiceIndicator("error", `Microphone blocked (${code})`);
         showToast(`Voice input blocked: ${code}`, true);
       }
     };
@@ -5114,6 +5256,7 @@ function wireEvents() {
   });
 
   if (!SpeechRec) {
+    setVoiceIndicator("error", "This browser has no speech recognition");
     voiceBtn.title = "Speech recognition is unavailable in this webview";
     voiceBtn.addEventListener("click", () => {
       if (!voiceBar.classList.contains("is-hidden")) {
