@@ -5529,6 +5529,16 @@ function wireEvents() {
     }
   });
 
+  on("quit-btn", "click", async () => {
+    if (!confirm("Quit Saydo? Running chats and routines stop too.")) return;
+    try {
+      await post("/api/quit", {});
+    } catch (e) {
+      showToast(e.message, true);
+      return;
+    }
+    document.body.innerHTML = `<main class="quit-note"><h1>Saydo has stopped</h1><p>You can close this tab. Start it again with saydo.exe.</p></main>`;
+  });
   on("dream-btn", "click", async (e) => {
     try {
       await withBusyButton(e.currentTarget, "Tidying…", async () => {

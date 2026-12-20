@@ -39,6 +39,11 @@ struct Cli {
 enum Commands {
     /// Launch the interactive Saydo Web UI (default when no subcommand is passed).
     Ui {
+        /// Keep running in the background with no console window: start the server, open the
+        /// browser and return. Stop it with Quit in the UI. The server log goes to
+        /// `.saydo/saydo.log` in the Cell.
+        #[arg(long)]
+        background: bool,
         /// Host interface to bind.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -263,8 +268,17 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        None => cmd_ui("127.0.0.1", 8787, PathBuf::from("./saydo-cell"), false).await,
+        // A double-clicked saydo.exe: no console window left open.
+        None => cmd_ui_background("127.0.0.1", 8787, &PathBuf::from("./saydo-cell"), false),
         Some(Commands::Ui {
+            background: true,
+            host,
+            port,
+            dir,
+            no_open,
+        }) => cmd_ui_background(&host, port, &dir, no_open),
+        Some(Commands::Ui {
+            background: false,
             host,
             port,
             dir,
@@ -350,6 +364,75 @@ async fn cmd_ui(host: &str, port: u16, dir: PathBuf, no_open: bool) -> Result<()
 
     saydo_ui::serve(host, port, dir).await?;
     Ok(())
+}
+
+/// Starts `saydo ui` as a separate process with no console window, waits until it answers,
+/// opens the browser and returns, so the window this was started from can close.
+fn cmd_ui_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Result<()> {
+    if let Err(e) = start_in_background(host, port, dir, no_open) {
+        // Started by a double-click, the window closes on exit: keep the error readable.
+        eprintln!("Saydo could not start: {e:#}\nPress Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn start_in_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Result<()> {
+    let url = format!("http://{host}:{port}");
+    if answers(host, port) {
+        println!("Saydo is already running at {url}");
+        if !no_open {
+            open_browser(&url);
+        }
+        return Ok(());
+    }
+    let dir = std::path::absolute(dir)?;
+    saydo_ui::ensure_cell_initialized(&dir)?;
+    let log_path = dir.join(".saydo").join("saydo.log");
+    let log = fs::File::create(&log_path)
+        .with_context(|| format!("cannot write {}", log_path.display()))?;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["ui", "--no-open", "--host", host, "--port", &port.to_string(), "--dir"])
+        .arg(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: a console with no window, so the CLIs and shells the server starts
+        // share it instead of each opening one.
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().context("cannot start the Saydo server")?;
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(30) {
+        if answers(host, port) {
+            println!("Saydo is running at {url}. Quit it from the menu in the browser.");
+            if !no_open {
+                open_browser(&url);
+            }
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait()? {
+            let tail = fs::read_to_string(&log_path).unwrap_or_default();
+            bail!("the server stopped ({status}). Its log, {}:\n{}", log_path.display(), tail.trim());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    bail!("the server did not answer at {url} within 30 seconds; see {}", log_path.display())
+}
+
+/// Whether something accepts connections at `host:port`.
+fn answers(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
+        addrs.any(|addr| {
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+        })
+    })
 }
 
 fn open_browser(url: &str) {
