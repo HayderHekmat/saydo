@@ -2563,7 +2563,7 @@ fn room_tasks(
             let mut spec = TaskSpec::new(
                 format!("{team_id}-{}-{}", agent.id, Uuid::new_v4()),
                 format!(
-                    "[Agent Role: {name} ({})]\n{}{advise_only}\nYour earlier replies in this room are marked [{name}].\n\nShared room request: {request}{plan_only}",
+                    "[Agent Role: {name} ({})]\nYou are {name}. {}{advise_only}\nYour earlier replies in this room are marked [{name}].\n\nShared room request: {request}{plan_only}",
                     agent.role,
                     agent.system_focus,
                     name = agent.name
@@ -5259,6 +5259,7 @@ mod tests {
                     .starts_with(&format!("[Agent Role: {}", agent.name))
             );
             assert!(task.prompt.contains(&format!("marked [{}]", agent.name)));
+            assert!(task.prompt.contains(&format!("\nYou are {}. ", agent.name)));
             assert!(task.prompt.contains("Shared room request: fix it"));
             assert!(task.prompt.ends_with("Change nothing.]"));
         }

@@ -95,7 +95,7 @@ Each agent maps to one of twelve mascot roles from its role, id and name (`resol
 - Below 32 px, or when the file is missing or fails to load, the avatar is a flat badge: a bold "S" in the role colour on a 14 % tint of it (12 % for shield, 16 % for star). The shield badge letter uses the ink colour, because its near-black tone disappears on dark surfaces.
 - Only the 128 x 128 WebP files at the top of `avatars/` are embedded. Larger sources (`png-512/`, `webp-128/`) stay out of the binary.
 - Every agent tile is a rounded square with an 8 px radius; advisors are marked by the Advisor badge, not by shape. Hero mascots sit side by side with an 8 px gap, never overlapped or ringed. The team room uses the `users` icon on a red tint.
-- Use the mascots sparingly: avatars and empty states, never as decoration in controls.
+- Mascots appear only as agent avatars: never as decoration in the menu, the side panel or controls.
 
 ## Typography
 

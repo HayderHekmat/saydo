@@ -250,11 +250,10 @@ run: try {
     host.remove();
     return ok;
   })()`));
-  check("dated Claude ids show a short name", await evaluate(`shortModelName("claude-haiku-4-5-20251001") === "Haiku 4.5" && shortModelName("gpt-5") === "gpt-5"`));
-  check("plush mascots decorate the menu and side panel without taking clicks", await evaluate(`document.querySelectorAll("#brand-mascot img").length === 1
-    && document.querySelectorAll("#drawer-mascots img").length === 3
-    && getComputedStyle(document.getElementById("brand-mascot")).pointerEvents === "none"
-    && getComputedStyle(document.getElementById("drawer-mascots")).pointerEvents === "none"`));
+  check("dated Claude ids show a short name", await evaluate(`shortModelName("claude-haiku-4-5-20251001") === "Haiku 4.5" && shortModelName("gpt-5") === "gpt-5"
+    && answeredByLabel("anthropic:claude-haiku-4-5-20251001") === "Anthropic · Haiku 4.5" && answeredByLabel("claude-sonnet-4-5") === "Sonnet 4.5"`));
+  check("the menu and side panel carry no decorative mascots or tagline", await evaluate(`!document.querySelector(".sidebar-top img[src*='/avatars/'], .workspace-drawer > img, .brand-tagline")
+    && !document.querySelector("#channel-list .channel-role")`));
   check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "nova", name: "Nova", role: "Checks things", kind: "coworker" }))`));
   check("a security agent gets the shield badge in the ink colour", await evaluate(`(() => {
     const host = document.createElement("div");
@@ -627,13 +626,13 @@ run: try {
     "the sidebar shows the last message and the filter narrows the list",
     await evaluate(`(() => {
       const filter = document.getElementById("channel-filter");
-      const preview = document.querySelector('[data-channel="verifier"] .channel-role').textContent;
+      const tip = document.querySelector('[data-channel="verifier"]').title;
       filter.value = "archit";
       filter.dispatchEvent(new Event("input"));
       const narrowed = document.querySelectorAll("#channel-list [data-channel]").length === 1;
       filter.value = "";
       filter.dispatchEvent(new Event("input"));
-      return preview !== "Checks the work and runs the tests" && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
+      return tip.startsWith("Checks the work and runs the tests\\nLast: ") && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
     })()`)
   );
   await shot("4b_attached");

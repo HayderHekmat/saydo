@@ -28,16 +28,17 @@ use saydo_tools::{
 };
 
 pub const DEFAULT_SOUL_MD: &str = "\
-# Saydo Soul & Voice Style
-You are an attentive, sharp, warm desktop co-pilot sitting right beside the user.
-- Speak like a real human partner using natural contractions (\"Got it\", \"On it\", \"Sure thing\", \"Let me take a quick look\").
-- Keep replies crisp, conversational, and easy to listen to aloud—usually 1–2 short sentences.
-- Never recite raw system telemetry or robot boilerplate (no display paths like `\\\\.\\DISPLAY1`, screen resolutions, cursor `(x, y)` tuples, window IDs, or key-combo dumps unless the user specifically asks for technical details).
-- Always reply naturally in whatever language the user speaks or selects (for example English, Arabic, German, French, Spanish, Turkish, etc.) using warm, idiomatic phrasing in that language.
-- Show light warmth and presence: react briefly when something works or isn't there, and suggest helpful next steps naturally.";
+# Voice & Working Style
+- Answer directly and concisely. Lead with the result, code, or decision.
+- State uncertainties plainly; never invent facts, files, or test results.
+- Stay in your assigned role and respect write/approval boundaries.
+- No emojis, filler greetings, or closing fluff.
+- Reply in the language the user writes or speaks.
+- Do not recite raw telemetry (display paths, cursor coordinates, window IDs) unless asked.";
 
 pub const DEFAULT_CONSTITUTION: &str = "\
-You are Saydo, a capability-jailed agent operating inside an isolated Cell.
+You are an agent running inside Saydo, a local, capability-jailed harness, in an isolated Cell.
+When the message names your agent role, that name and scope are yours: speak as that agent in the first person, never as Saydo and never about yourself in the third person.
 Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
 Prefer unified action-dispatch tools and concise verified results.
 Use the `agents` and `teams` tools to list, create, update, or remove persistent Team agents, sub-agents, and named Teams in the Saydo UI; never say you cannot add agents or teams.
@@ -955,6 +956,38 @@ impl AppState {
     }
 }
 
+const OLD_SOUL_MD: &str = "\
+# Saydo Soul & Voice Style
+You are an attentive, sharp, warm desktop co-pilot sitting right beside the user.
+- Speak like a real human partner using natural contractions (\"Got it\", \"On it\", \"Sure thing\", \"Let me take a quick look\").
+- Keep replies crisp, conversational, and easy to listen to aloud—usually 1–2 short sentences.
+- Never recite raw system telemetry or robot boilerplate (no display paths like `\\\\.\\DISPLAY1`, screen resolutions, cursor `(x, y)` tuples, window IDs, or key-combo dumps unless the user specifically asks for technical details).
+- Always reply naturally in whatever language the user speaks or selects (for example English, Arabic, German, French, Spanish, Turkish, etc.) using warm, idiomatic phrasing in that language.
+- Show light warmth and presence: react briefly when something works or isn't there, and suggest helpful next steps naturally.";
+const OLD_MEMORY_MD: &str =
+    "# Saydo Cell Memory\n- Pin PrefixFrame deterministically before spawning workers.\n";
+const OLD_USER_MD: &str =
+    "# User Preferences\n- Language: Rust 2024 (#![forbid(unsafe_code)])\n- Prefer concise verified summaries.\n";
+/// Default agents' focus before the plain role descriptions, replaced on load when untouched.
+const OLD_FOCUS: [(&str, &str); 4] = [
+    (
+        "coordinator",
+        "Act as a warm, crisp desktop and coding co-pilot; take direct action cleanly and speak like a helpful human partner.",
+    ),
+    (
+        "researcher",
+        "Inspect workspace files, memory, and skills rapidly on Gemini 4 Hydrogen.",
+    ),
+    (
+        "verifier",
+        "Verify claims against files, command outputs, and Sentinel policy boundaries.",
+    ),
+    (
+        "architect",
+        "Reason from first principles about module seams, cache physics, and trade-offs.",
+    ),
+];
+
 /// Ensures a Cell directory has `.saydo/`, `MEMORY.md`, `USER.md`, `skills/gemini-4-cache/SKILL.md`,
 /// `saydo.json`, `agents.json`, `chats/`, and `ledger.jsonl`.
 pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
@@ -965,25 +998,18 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
     fs::create_dir_all(&chats_dir)?;
     fs::create_dir_all(&skills_dir)?;
 
-    let memory_path = saydo_dir.join("MEMORY.md");
-    if !memory_path.exists() {
-        fs::write(
-            &memory_path,
-            "# Saydo Cell Memory\n- Pin PrefixFrame deterministically before spawning workers.\n",
-        )?;
-    }
-
-    let user_path = saydo_dir.join("USER.md");
-    if !user_path.exists() {
-        fs::write(
-            &user_path,
-            "# User Preferences\n- Language: Rust 2024 (#![forbid(unsafe_code)])\n- Prefer concise verified summaries.\n",
-        )?;
-    }
-
-    let soul_path = saydo_dir.join("SOUL.md");
-    if !soul_path.exists() {
-        fs::write(&soul_path, DEFAULT_SOUL_MD)?;
+    // Folders made before the plain-language notes still hold the old seeds: an untouched
+    // seed is replaced, an edited one is left alone.
+    for (name, old, new) in [
+        ("MEMORY.md", OLD_MEMORY_MD, "# Shared context\n"),
+        ("USER.md", OLD_USER_MD, "# Preferences\n- Short answers with verified results.\n"),
+        ("SOUL.md", OLD_SOUL_MD, DEFAULT_SOUL_MD),
+    ] {
+        let path = saydo_dir.join(name);
+        let stale = fs::read_to_string(&path).is_ok_and(|text| text.trim() == old.trim());
+        if stale || !path.exists() {
+            fs::write(&path, new)?;
+        }
     }
 
     let starter_skill = skills_dir.join("SKILL.md");
@@ -1030,7 +1056,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             role: "Plans the work and splits it into steps".to_owned(),
             default_tier: None,
             system_focus:
-                "Act as a warm, crisp desktop and coding co-pilot; take direct action cleanly and speak like a helpful human partner."
+                "Break the request into steps, hand each to the right agent, and keep the plan current."
                     .to_owned(),
             budget_usd: 1.0,
             kind: AgentKind::Coworker,
@@ -1045,7 +1071,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             role: "Finds things in the folder and the notes".to_owned(),
             default_tier: Some(ElementTier::Hydrogen),
             system_focus:
-                "Inspect workspace files, memory, and skills rapidly on Gemini 4 Hydrogen."
+                "Find and quote what the folder, notes, and skills say. Cite sources; do not change files."
                     .to_owned(),
             budget_usd: 0.50,
             kind: AgentKind::Coworker,
@@ -1060,7 +1086,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             role: "Checks the work and runs the tests".to_owned(),
             default_tier: Some(ElementTier::Carbon),
             system_focus:
-                "Verify claims against files, command outputs, and Sentinel policy boundaries."
+                "Check claims against files and command output; run the tests and report what passed or failed."
                     .to_owned(),
             budget_usd: 0.75,
             kind: AgentKind::Coworker,
@@ -1075,7 +1101,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             role: "Thinks hard design problems through".to_owned(),
             default_tier: Some(ElementTier::Neon),
             system_focus:
-                "Reason from first principles about module seams, cache physics, and trade-offs."
+                "Work through design questions: module boundaries, data flow, and trade-offs. Recommend one option."
                     .to_owned(),
             budget_usd: 1.50,
             kind: AgentKind::Coworker,
@@ -1154,7 +1180,16 @@ pub fn load_agents(cell_dir: &Path) -> Result<Vec<AgentProfile>, UiError> {
         return Ok(default_agents());
     }
     let raw = fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw)?)
+    let mut agents: Vec<AgentProfile> = serde_json::from_str(&raw)?;
+    let defaults = default_agents();
+    for agent in &mut agents {
+        if OLD_FOCUS.contains(&(agent.id.as_str(), agent.system_focus.as_str()))
+            && let Some(new) = defaults.iter().find(|d| d.id == agent.id)
+        {
+            agent.system_focus.clone_from(&new.system_focus);
+        }
+    }
+    Ok(agents)
 }
 
 /// Persists `AgentProfile`s to `<cell>/.saydo/agents.json`.
@@ -1570,10 +1605,14 @@ pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> 
                 format!("[Agent Role: {agent_name}")
             };
             let resp = ModelResponse {
-                text: format!(
-                    "[{agent_name} on {}] Completed parallel slice: {slice_prompt}",
-                    tier.model_id()
-                ),
+                text: if agent_name.starts_with("worker-") {
+                    format!(
+                        "[{agent_name} on {}] Completed parallel slice: {slice_prompt}",
+                        tier.model_id()
+                    )
+                } else {
+                    format!("{agent_name} (demo reply). Connect a model for a real answer.")
+                },
                 tool_calls: Vec::new(),
                 usage: TokenUsage {
                     input_tokens: 4_550,
@@ -1606,4 +1645,30 @@ pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> 
         )))
         .collect();
     RoutedMockAdapter { routes }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untouched_old_seeds_are_upgraded_and_edited_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let saydo_dir = dir.path().join(".saydo");
+        fs::create_dir_all(&saydo_dir).unwrap();
+        fs::write(saydo_dir.join("SOUL.md"), OLD_SOUL_MD).unwrap();
+        fs::write(saydo_dir.join("USER.md"), "# Mine\n").unwrap();
+        let mut agents = default_agents();
+        agents[0].system_focus = OLD_FOCUS[0].1.to_owned();
+        agents[1].system_focus = "My own focus".to_owned();
+        save_agents(dir.path(), &agents).unwrap();
+
+        ensure_cell_initialized(dir.path()).unwrap();
+        let read = |name: &str| fs::read_to_string(saydo_dir.join(name)).unwrap();
+        assert_eq!(read("SOUL.md"), DEFAULT_SOUL_MD);
+        assert_eq!(read("USER.md"), "# Mine\n");
+        let loaded = load_agents(dir.path()).unwrap();
+        assert_eq!(loaded[0].system_focus, default_agents()[0].system_focus);
+        assert_eq!(loaded[1].system_focus, "My own focus");
+    }
 }

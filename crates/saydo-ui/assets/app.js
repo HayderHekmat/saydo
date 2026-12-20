@@ -1757,9 +1757,8 @@ function setVoiceIndicator(mode, detail = "") {
 function syncVoiceHint() {
   const wakeOn = document.getElementById("opt-wake-word")?.checked;
   const word = (document.getElementById("voice-wake-word")?.value || "saydo").trim() || "saydo";
-  document.getElementById("voice-hint").textContent = wakeOn
-    ? `Voice mode on: say “${word}” to wake it`
-    : "Click the mic to talk";
+  // Only the wake word needs explaining; the mic button speaks for itself.
+  document.getElementById("voice-hint").textContent = wakeOn ? `Say “${word}” to wake voice mode` : "";
 }
 
 async function refreshState() {
@@ -1769,17 +1768,8 @@ async function refreshState() {
 // Single entry point for a fresh `/api/state` payload: every caller goes through here, so
 // `state.app` can never lag behind what is on screen.
 let initialAgyWarmed = false;
-// Decorative plush mascots, only for the files the server embedded.
-function renderMascots() {
-  const have = new Set(state.app?.avatars || []);
-  const img = (file) => (have.has(file) ? `<img src="/assets/avatars/${file}" alt="" decoding="async" />` : "");
-  document.getElementById("brand-mascot").innerHTML = img("s-voice.webp");
-  document.getElementById("drawer-mascots").innerHTML = ["s-voice.webp", "s-planner.webp", "s-explorer.webp"].map(img).join("");
-}
-
 function renderAppState(data) {
   state.app = data;
-  renderMascots();
   syncRemoteWork();
   if (!initialAgyWarmed && data.byoa_available) {
     initialAgyWarmed = true;
@@ -2047,18 +2037,18 @@ function renderChannels() {
   const waiting = new Set(state.app?.plans_waiting || []);
   const status = (id) =>
     state.busy.has(id) ? busyDot : waiting.has(id) ? `<span class="badge badge-plan">Needs you</span>` : "";
-  // A chat with messages shows its last one; the role stays in the tooltip and the top bar.
+  // Rows show the name only; the role and the last message sit in the tooltip.
   const previews = state.app?.previews || {};
+  const tip = (id, sub) => (previews[id] ? `${sub}\nLast: ${previews[id]}` : sub);
   const filter = document.getElementById("channel-filter").value.trim().toLowerCase();
   const row = (id, avatar, name, sub, badge, isSub = false) =>
     filter && !`${name} ${sub} ${previews[id] || ""}`.toLowerCase().includes(filter)
       ? ""
       : `
-    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(sub)}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
+    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(tip(id, sub))}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
       <span class="channel-copy">
         <span class="channel-name" translate="no">${escapeHtml(name)}</span>
-        <span class="channel-role">${escapeHtml(previews[id] || sub)}</span>
       </span>
       ${badge}
     </button>`;
@@ -2500,9 +2490,9 @@ function diffHtml(diff, sameBytes) {
 function answeredByLabel(modelId) {
   const at = modelId.indexOf(":");
   const owner = at > 0 ? modelId.slice(0, at) : "";
-  if (!PROVIDER_LABELS[owner]) return modelId;
+  if (!PROVIDER_LABELS[owner]) return shortModelName(modelId);
   const model = modelId.slice(at + 1).replace(/^(claude|gemini|codex|agy|custom)-default$/, "");
-  return model ? `${PROVIDER_LABELS[owner]} · ${model}` : PROVIDER_LABELS[owner];
+  return model ? `${PROVIDER_LABELS[owner]} · ${shortModelName(model)}` : PROVIDER_LABELS[owner];
 }
 
 function receiptHtml(m, plan) {
@@ -2535,7 +2525,7 @@ function receiptHtml(m, plan) {
     summary.push(`${shots.length} ${shots.length === 1 ? "screenshot" : "screenshots"}`);
   }
   if (m.advisor_calls) {
-    summary.push("asked the advisor");
+    summary.push("advisor");
   }
   if (!summary.length) return "";
 
@@ -2588,7 +2578,7 @@ function receiptHtml(m, plan) {
     : [];
   return `
     <details class="receipt">
-      <summary translate="no">Receipt · ${escapeHtml(summary.join(" · "))}</summary>
+      <summary translate="no"${models.length ? ` title="${escapeHtml(models.join(" → "))}"` : ""}>Receipt · ${escapeHtml(summary.join(" · "))}</summary>
       <ul class="receipt-detail" translate="no">${details.join("") || "<li>No tools used</li>"}${changes.join("")}${timeline.join("")}</ul>
     </details>`;
 }
@@ -3211,6 +3201,11 @@ async function loadCanvas() {
     document.getElementById("soul-md").value = mem.soul_md || "";
     document.getElementById("mem-md").value = mem.memory_md || "";
     document.getElementById("user-md").value = mem.user_md || "";
+    // Grow each box to fit its text, so no line is cut off; the user can still drag it taller.
+    for (const id of ["soul-md", "mem-md", "user-md"]) {
+      const box = document.getElementById(id);
+      if (box.scrollHeight > box.clientHeight) box.style.height = `${box.scrollHeight + 2}px`;
+    }
   }
   const episodes = mem.episodes || [];
   document.getElementById("episodes-list").innerHTML = episodes.length
@@ -3223,7 +3218,7 @@ async function loadCanvas() {
              <button type="button" class="link-btn" data-forget-note="${i}" aria-label="Forget this note">Forget</button></div>`
         )
         .join("")
-    : `<p class="muted-line">Nothing yet. Agents add notes here as they work.</p>`;
+    : `<p class="muted-line">No agent notes yet.</p>`;
   const shown = episodes.slice(-10).reverse();
   document.querySelectorAll("[data-forget-note]").forEach((btn) => {
     btn.addEventListener("click", async () => {

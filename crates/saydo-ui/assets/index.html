@@ -52,10 +52,8 @@
           <span class="wordmark" translate="no">
             <span class="brand-copy">
 							<span class="brand-name"><img class="brand-mark" src="/assets/saydo-mark.svg" alt="" width="28" height="28" />Saydo</span>
-							<span class="brand-tagline">Local Voice &amp; Desktop Agent</span>
 						</span>
           </span>
-					<span class="brand-mascot" id="brand-mascot" aria-hidden="true"></span>
         </div>
 
 				<!-- Voice agent state; the bars move only while voice mode is on. -->
@@ -123,7 +121,7 @@
         </button>
       </div>
 
-			<p class="sb-voice-hint" id="voice-hint">Click the mic to talk</p>
+			<p class="sb-voice-hint" id="voice-hint"></p>
 			<footer class="sb-status">
 				<span class="sb-status-where">
 					<span class="sb-status-folder" id="stat-folder-path" translate="no">…</span>
@@ -296,7 +294,6 @@
 
     <!-- Right side panel: Agents | Notes | Map | Activity -->
     <aside class="workspace-drawer" id="workspace-drawer" aria-label="Side panel" hidden>
-      <div class="drawer-mascots" id="drawer-mascots" aria-hidden="true"></div>
       <div class="inspector-voice" id="inspector-voice" data-voice="off">
         <span class="wave-bars wave-bars-lg" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
         <span class="inspector-voice-text" id="inspector-voice-text">Voice off</span>
@@ -351,15 +348,15 @@
           <p class="muted-line">Every agent reads these before it starts.</p>
           <form id="memory-form" class="stack-form" novalidate>
             <div>
-              <label class="field-label" for="soul-md">Soul &amp; voice style <span translate="no">(SOUL.md)</span></label>
-              <textarea class="input mono-input" id="soul-md" name="soul_md" rows="4" autocomplete="off" spellcheck="false"></textarea>
+              <label class="field-label" for="soul-md"><span translate="no">SOUL.md</span> — Style &amp; rules</label>
+              <textarea class="input mono-input" id="soul-md" name="soul_md" rows="9" autocomplete="off" spellcheck="false"></textarea>
             </div>
             <div>
-              <label class="field-label" for="mem-md">What the team should remember <span translate="no">(MEMORY.md)</span></label>
+              <label class="field-label" for="mem-md"><span translate="no">MEMORY.md</span> — Shared context</label>
               <textarea class="input mono-input" id="mem-md" name="memory_md" rows="7" autocomplete="off" spellcheck="false"></textarea>
             </div>
             <div>
-              <label class="field-label" for="user-md">How you like to work <span translate="no">(USER.md)</span></label>
+              <label class="field-label" for="user-md"><span translate="no">USER.md</span> — Preferences</label>
               <textarea class="input mono-input" id="user-md" name="user_md" rows="4" autocomplete="off" spellcheck="false"></textarea>
             </div>
             <button type="submit" class="btn btn-primary" id="memory-save-btn">Save notes</button>
