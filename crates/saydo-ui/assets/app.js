@@ -80,17 +80,17 @@ function iconSvg(key) {
   return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[key] || ""}</svg>`;
 }
 
-// Mascot roles. At 32 px and up a role shows its WebP when the server embedded it
-// (`state.app.avatars`); below that, or without the file, a flat "S" badge in the role colour.
+// Mascot roles. A role shows its WebP when the server embedded it (`state.app.avatars`); the
+// collapsed summary strip (`avatar-badge`) and a missing file get a flat "S" badge in the role colour.
 // Purple belongs to the listener avatar only, never to UI chrome.
 const AVATAR_ROLES = {
   voice: { file: "s-voice.webp", color: "#FF2D38", bg: "rgba(255,45,56,0.14)" },
   "voice-full": { file: "s-voice-full.webp", color: "#FF2D38", bg: "rgba(255,45,56,0.14)" },
   analyst: { file: "s-analyst.webp", color: "#2563EB", bg: "rgba(37,99,235,0.14)" },
-  explorer: { file: "s-explorer.webp", color: "#F97316", bg: "rgba(249,115,22,0.14)" },
+  explorer: { file: "s-explorer.webp", color: "#EA580C", bg: "rgba(234,88,12,0.14)" },
   listener: { file: "s-listener.webp", color: "#7C3AED", bg: "rgba(124,58,237,0.14)" },
   planner: { file: "s-planner.webp", color: "#16A34A", bg: "rgba(22,163,74,0.14)" },
-  helper: { file: "s-helper.webp", color: "#F59E0B", bg: "rgba(245,158,11,0.14)" },
+  helper: { file: "s-helper.webp", color: "#0EA5E9", bg: "rgba(14,165,233,0.14)" },
   shield: { file: "s-shield.webp", color: "#1E1E24", bg: "rgba(30,30,36,0.12)" },
   cushion: { file: "s-cushion.webp", color: "#FF5D73", bg: "rgba(255,93,115,0.14)" },
   cloud: { file: "s-cloud.webp", color: "#14B8A6", bg: "rgba(20,184,166,0.14)" },
@@ -143,7 +143,7 @@ function avatarHtml(agent, extraClass = "") {
   const role = resolveAvatarRole(agent);
   const meta = AVATAR_ROLES[role];
   const kind = agent.kind === "advisor" ? "is-advisor" : "";
-  const raster = !/avatar-sm/.test(extraClass) && avatarEmbedded(role);
+  const raster = !/avatar-badge/.test(extraClass) && avatarEmbedded(role);
   const face = raster ? `<img src="/assets/avatars/${meta.file}" alt="" decoding="async" />` : AVATAR_BADGE;
   return `<span class="avatar avatar-role ${raster ? "has-img" : ""} ${kind} ${extraClass}" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}">${face}</span>`;
 }
@@ -234,6 +234,11 @@ function getThemePalette() {
     warn: pick("--warn", "#c2410c"),
     danger: pick("--danger", "#dc2626"),
     neon: pick("--neon", "#15803d"),
+    uncached: pick("--viz-uncached", "#94a3b8"),
+    cached: pick("--viz-cached", "#16a34a"),
+    output: pick("--viz-output", "#2563eb"),
+    node: pick("--viz-node", "#d4d4d8"),
+    edge: pick("--viz-edge", "#cbd5e1"),
   };
 }
 
@@ -1828,9 +1833,11 @@ function renderAppState(data) {
   }
 
   const savedChars = data.saved_prompt_chars || 0;
-  // About four characters per token: a rough guide, not a bill.
-  document.getElementById("viz-saved-chars").textContent =
-    `about ${fmtInt.format(Math.round(savedChars / 4))} tokens`;
+  // About four characters per token: a rough guide, not a bill. Zero until a long tool
+  // output or history is trimmed out of a prompt.
+  const savedEl = document.getElementById("viz-saved-chars");
+  savedEl.textContent = `${fmtInt.format(Math.round(savedChars / 4))} tokens`;
+  savedEl.title = `About ${fmtInt.format(savedChars)} characters, at four characters per token`;
   document.getElementById("viz-advisor").textContent = fmtInt.format(data.advisor_consults || 0);
 
   renderSecretsTable(data.secrets || []);
@@ -2292,7 +2299,7 @@ function renderActivity() {
   const anyTeamBusy = teams().some((t) => state.busy.has(t.id));
   document.getElementById("member-stack").innerHTML = stackAgents
     .slice(0, 6)
-    .map((a) => avatarHtml(a, state.busy.has(a.id) || anyTeamBusy ? "avatar-sm is-working" : "avatar-sm"))
+    .map((a) => avatarHtml(a, state.busy.has(a.id) || anyTeamBusy ? "avatar-sm avatar-badge is-working" : "avatar-sm avatar-badge"))
     .join("");
   const list = document.getElementById("activity-list");
   list.innerHTML = rows
@@ -2392,8 +2399,11 @@ function updateChannelHeader() {
   const pill = document.getElementById("bot-pill-btn");
   document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent);
   document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team Room";
+  // "Advisor · …" under a heading that already says Advisor repeats itself.
   document.getElementById("active-channel-subtitle").textContent = agent
-    ? `${kindLabel(agent)} · ${agent.role}`
+    ? agent.name.toLowerCase() === kindLabel(agent).toLowerCase()
+      ? agent.role
+      : `${kindLabel(agent)} · ${agent.role}`
     : team?.description || "Ask several agents at once";
   pill.disabled = !agent && !team;
   pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : `Edit ${team?.name || "Team"}`);
@@ -2461,7 +2471,7 @@ function emptyStateHtml(agent, team = null) {
         ${starters
           .map(
             (s) =>
-              `<button type="button" class="starter-btn" data-starter="${escapeHtml(s)}">${escapeHtml(s)}<span aria-hidden="true"> →</span></button>`
+              `<button type="button" class="starter-btn" data-starter="${escapeHtml(s)}">${escapeHtml(s.replace(/[:\s]+$/, ""))}<span aria-hidden="true"> →</span></button>`
           )
           .join("")}
       </div>
@@ -2491,8 +2501,14 @@ function answeredByLabel(modelId) {
   const at = modelId.indexOf(":");
   const owner = at > 0 ? modelId.slice(0, at) : "";
   if (!PROVIDER_LABELS[owner]) return shortModelName(modelId);
-  const model = modelId.slice(at + 1).replace(/^(claude|gemini|codex|agy|custom)-default$/, "");
+  const model = modelId.slice(at + 1).replace(/^(claude|gemini|codex|agy|custom)(-default)?$/, "");
   return model ? `${PROVIDER_LABELS[owner]} · ${shortModelName(model)}` : PROVIDER_LABELS[owner];
+}
+
+// The model part alone, for tight spots ("Haiku 4.5"); a default model shows its maker ("Claude Code").
+function modelShortLabel(modelId) {
+  const label = answeredByLabel(modelId);
+  return label.includes(" · ") ? label.split(" · ").pop() : label;
 }
 
 function receiptHtml(m, plan) {
@@ -3285,21 +3301,29 @@ function renderTopologySvg(viz) {
       const x2 = b.x;
       const y2 = b.y + b.h / 2;
       const mx = Math.round((x1 + x2) / 2);
-      const stroke = e.kind === "guard" ? pal.warn : e.kind === "tool" ? pal.ok : pal.accent;
+      const my = Math.round((y1 + y2) / 2);
+      const count = fmtInt.format(e.count);
+      const pillW = count.length * 6.5 + 6;
       return `
-        <path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="2" opacity="0.78" />
-        <text x="${mx}" y="${Math.round((y1 + y2) / 2) - 4}" text-anchor="middle" font-size="11" fill="${pal.muted}">${fmtInt.format(e.count)}</text>`;
+        <path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${pal.edge}" stroke-width="1.5" />
+        <rect x="${mx - pillW / 2}" y="${my - 7}" width="${pillW}" height="14" rx="4" fill="${pal.surface}" />
+        <text x="${mx}" y="${my + 4}" text-anchor="middle" font-size="11" fill="${pal.muted}">${count}</text>`;
     })
     .join("");
 
   const nodesSvg = Array.from(positions.values())
     .map(({ x, y, w, h, node }) => {
-      const stroke = node.errors > 0 ? pal.danger : node.category === "sentinel" ? pal.warn : pal.accent;
+      const stroke = node.errors > 0 ? pal.danger : pal.node;
       const fill = node.hits > 0 ? pal.surface : pal.bg;
+      const idle = node.category === "tool" && node.hits === 0 ? ` opacity="0.6"` : "";
+      const label = node.category === "tier" ? modelShortLabel(node.label) : node.label;
+      // About 6.6 px per character at 11.5 px: cut with an ellipsis before the border.
+      const shown = label.length > 16 ? `${label.slice(0, 15)}…` : label;
       return `
-        <g class="topo-node" tabindex="0" role="button" aria-label="${escapeHtml(`${node.label}: ${node.detail}`)}" data-node-id="${escapeHtml(node.id)}">
+        <g class="topo-node" tabindex="0" role="button"${idle} aria-label="${escapeHtml(`${label}: ${node.detail}`)}" data-node-id="${escapeHtml(node.id)}">
+          <title>${escapeHtml(`${node.label}: ${node.detail}`)}</title>
           <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />
-          <text x="${x + 8}" y="${y + 18}" font-size="11.5" font-weight="600" fill="${pal.ink}">${escapeHtml(node.label.slice(0, 18))}</text>
+          <text x="${x + 8}" y="${y + 18}" font-size="11.5" font-weight="600" fill="${pal.ink}">${escapeHtml(shown)}</text>
           <text x="${x + 8}" y="${y + 34}" font-size="11" fill="${pal.muted}">${fmtInt.format(node.hits)} · ${formatUsd(node.cost_usd)}</text>
         </g>`;
     })
@@ -3309,6 +3333,7 @@ function renderTopologySvg(viz) {
 
   const inspectNode = (nodeId) => {
     const found = viz.nodes.find((n) => n.id === nodeId);
+    container.querySelectorAll(".topo-node").forEach((el) => el.classList.toggle("is-selected", el.dataset.nodeId === nodeId));
     if (found) {
       document.getElementById("viz-node-inspector").textContent = `${found.label}: ${found.detail}`;
     }
@@ -3345,7 +3370,7 @@ function renderCacheChartSvg(viz) {
 
   const bars = series
     .map((pt, idx) => {
-      const x = padLeft + idx * (barW + 6);
+      const x = padLeft + 8 + idx * (barW + 6);
       const uncached = Math.max(0, pt.input_tokens - pt.cached_tokens);
       const hCached = Math.round((pt.cached_tokens / maxTokens) * chartH);
       const hUncached = Math.round((uncached / maxTokens) * chartH);
@@ -3355,29 +3380,42 @@ function renderCacheChartSvg(viz) {
       const yUncached = yCached - hUncached;
       const yOut = yUncached - hOut;
 
+      // The clip rounds the top of the stack; it runs past the axis so the bottom stays square.
       return `
+        <clipPath id="bar-clip-${idx}"><rect x="${x}" y="${yOut}" width="${barW}" height="${base - yOut + 4}" rx="2.5" /></clipPath>
+        <g clip-path="url(#bar-clip-${idx})">
+          <rect x="${x}" y="${yCached}" width="${barW}" height="${hCached}" fill="${pal.cached}" />
+          <rect x="${x}" y="${yUncached}" width="${barW}" height="${hUncached}" fill="${pal.uncached}" />
+          <rect x="${x}" y="${yOut}" width="${barW}" height="${hOut}" fill="${pal.output}" />
+        </g>
         <g>
-          <rect x="${x}" y="${yCached}" width="${barW}" height="${hCached}" fill="${pal.ok}" />
-          <rect x="${x}" y="${yUncached}" width="${barW}" height="${hUncached}" fill="${pal.accent}" />
-          <rect x="${x}" y="${yOut}" width="${barW}" height="${hOut}" fill="${pal.warn}" />
           <text x="${x + barW / 2}" y="${height - 10}" text-anchor="middle" font-size="10.5" fill="${pal.muted}">#${pt.seq}</text>
         </g>`;
     })
     .join("");
 
+  // Legend: swatch, 4 px, label, then a 12 px gap; about 6 px per character at 11 px.
+  let legendX = padLeft;
+  const legend = [
+    ["Not cached", pal.uncached],
+    ["Cached", pal.cached],
+    ["Output", pal.output],
+  ]
+    .map(([label, color]) => {
+      const x = legendX;
+      legendX += 14 + label.length * 6 + 12;
+      return `<rect x="${x}" y="4" width="10" height="10" rx="2" fill="${color}" /><text x="${x + 14}" y="13" font-size="11" fill="${pal.ink}">${label}</text>`;
+    })
+    .join("");
+
   container.innerHTML = `
-    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Tokens per model call: cached, not cached, output">
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Tokens per model call: not cached, cached, output">
       <line x1="${padLeft}" y1="16" x2="${padLeft}" y2="${height - padBottom}" stroke="${pal.border}" />
       <line x1="${padLeft}" y1="${height - padBottom}" x2="${width - 10}" y2="${height - padBottom}" stroke="${pal.border}" />
-      <text x="4" y="24" font-size="10.5" fill="${pal.muted}">${fmtInt.format(maxTokens)}</text>
-      <text x="4" y="${height - padBottom}" font-size="10.5" fill="${pal.muted}">0</text>
+      <text x="${padLeft - 6}" y="24" text-anchor="end" font-size="10.5" fill="${pal.muted}">${fmtInt.format(maxTokens)}</text>
+      <text x="${padLeft - 6}" y="${height - padBottom}" text-anchor="end" font-size="10.5" fill="${pal.muted}">0</text>
       ${bars}
-      <rect x="${padLeft}" y="4" width="10" height="10" fill="${pal.ok}" />
-      <text x="${padLeft + 14}" y="13" font-size="11" fill="${pal.ink}">Cached</text>
-      <rect x="${padLeft + 124}" y="4" width="10" height="10" fill="${pal.accent}" />
-      <text x="${padLeft + 138}" y="13" font-size="11" fill="${pal.ink}">Not cached</text>
-      <rect x="${padLeft + 214}" y="4" width="10" height="10" fill="${pal.warn}" />
-      <text x="${padLeft + 228}" y="13" font-size="11" fill="${pal.ink}">Output</text>
+      ${legend}
     </svg>`;
 }
 
@@ -3387,7 +3425,7 @@ function renderTierTable(rows) {
     .map(
       (r) => `
       <tr>
-        <td><code translate="no">${escapeHtml(r.model_id)}</code></td>
+        <td translate="no" title="${escapeHtml(r.model_id)}"><span class="cell-clip">${escapeHtml(answeredByLabel(r.model_id))}</span></td>
         <td>${fmtInt.format(r.calls)}</td>
         <td>${formatUsd(r.cost_usd)}</td>
         <td class="ok-text">${formatUsd(r.saved_usd)}</td>

@@ -257,7 +257,7 @@ run: try {
   check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "nova", name: "Nova", role: "Checks things", kind: "coworker" }))`));
   check("a security agent gets the shield badge in the ink colour", await evaluate(`(() => {
     const host = document.createElement("div");
-    host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" }, "avatar-sm");
+    host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" }, "avatar-sm avatar-badge");
     document.body.append(host);
     const text = host.querySelector('.avatar[data-role="shield"] .avatar-s text');
     const ok = Boolean(text) && getComputedStyle(text).fill !== "rgb(30, 30, 36)";
@@ -570,6 +570,17 @@ run: try {
   await evaluate(`setWorkspaceDrawer(true, "activity")`);
   await sleep(1200);
   check("activity log verifies", (await text("#ledger-status-line")).startsWith("Log intact"));
+  await evaluate(`setWorkspaceDrawer(true, "map")`);
+  await sleep(1200);
+  check("the map draws calm data colours, short model names and no sideways scroll", await evaluate(`(() => {
+    const red = ["#dc2626", "#df4939", "#ff2d38", "#ff5a63"];
+    const strokes = [...document.querySelectorAll("#viz-topology-svg rect, #viz-topology-svg path")].map((el) => (el.getAttribute("stroke") || "").toLowerCase());
+    const fills = [...document.querySelectorAll("#viz-cache-svg rect")].map((el) => (el.getAttribute("fill") || "").toLowerCase());
+    const wrap = document.querySelector("#viz-tier-tbody").closest(".table-wrap");
+    return strokes.length > 0 && !strokes.some((c) => red.includes(c)) && !fills.some((c) => red.includes(c) || c === "#c2410c")
+      && wrap.scrollWidth <= wrap.clientWidth
+      && [...document.querySelectorAll("#viz-tier-tbody td[title]")].every((td) => !td.textContent.includes("-2025"));
+  })()`));
   await evaluate(`setWorkspaceDrawer(true, "canvas")`);
   await sleep(600);
   await click("#dream-btn");
@@ -656,6 +667,8 @@ run: try {
       && !document.querySelector(".is-plan .plan-fold").open`)
   );
   await evaluate(`document.getElementById("room-activity").open = true`);
+  check("open room activity shows mascots; the collapsed strip keeps flat badges", await evaluate(`document.querySelectorAll("#activity-list .avatar img").length > 0
+    && document.querySelectorAll("#member-stack .avatar img").length === 0 && document.querySelectorAll("#member-stack .avatar-s").length > 0`));
   await shot("5a_declined");
   await evaluate(`document.getElementById("room-activity").open = false`);
 

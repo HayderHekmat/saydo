@@ -2,11 +2,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/saydo-logo-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/saydo-logo-light.svg" />
-    <img src="docs/assets/saydo-logo-light.svg" alt="Saydo" width="208" height="64" />
+    <img src="docs/assets/saydo-logo-light.svg" alt="Saydo" width="312" height="96" />
   </picture>
 </p>
 
-<h1 align="center">Saydo — Local AI Agent Harness for Windows (Single Rust Binary)</h1>
+<h1 align="center">Local AI agent harness for Windows</h1>
 
 <p align="center">
 <a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit and gitleaks" /></a>

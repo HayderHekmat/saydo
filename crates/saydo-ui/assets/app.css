@@ -74,6 +74,13 @@
 	/* Advisors and second opinions: emerald, the "verified" colour. */
 	--neon: #15803d;
 	--neon-tint: #dcfce7;
+	/* Map charts: calm data colours. Red stays for errors and the hovered or selected box. */
+	--viz-uncached: #94a3b8;
+	--viz-cached: #16a34a;
+	--viz-output: #2563eb;
+	--viz-node: #d4d4d8;
+	--viz-edge: #cbd5e1;
+	--viz-hot: #ff2d38;
 	/* Small dots inside icons. Never text, never a control. */
 	--nucleus: currentColor;
 	--font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -116,6 +123,11 @@
 	--control: #202024;
 	--neon: #4ade80;
 	--neon-tint: #0f2e1b;
+	--viz-uncached: #71717a;
+	--viz-cached: #22c55e;
+	--viz-output: #60a5fa;
+	--viz-node: #3f3f46;
+	--viz-edge: #52525b;
 }
 
 /* The obsidian shell: sidebar and top bar re-scope the card tokens to dark, in both themes. */
@@ -1772,6 +1784,7 @@ button.check-chip:hover {
 .kpi-value {
   font-size: var(--text-body);
   font-weight: 700;
+	white-space: nowrap;
 }
 
 .episodes-list {
@@ -1959,8 +1972,14 @@ textarea.mono-input {
   transition: opacity 100ms var(--ease);
 }
 
-.topo-node:hover {
-  opacity: 0.85;
+.topo-node:hover rect,
+.topo-node:focus-visible rect,
+.topo-node.is-selected rect {
+	stroke: var(--viz-hot);
+}
+
+.topo-node:focus-visible {
+	outline: none;
 }
 
 .swimlanes {
@@ -2067,6 +2086,34 @@ textarea.mono-input {
   padding: 7px 8px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+/* The By model table fits the side panel: the model column takes what the numbers leave. */
+.model-table {
+	table-layout: fixed;
+	width: 100%;
+}
+
+.model-table th,
+.model-table td {
+	padding-inline: 6px;
+}
+
+.model-table th:first-child {
+	width: 32%;
+}
+
+.model-table th:nth-child(2) {
+	width: 12%;
+}
+
+/* One line per model; the full id is in the cell's tooltip. */
+.cell-clip {
+	display: block;
+	max-width: 100%;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .data-table th {
@@ -4799,6 +4846,22 @@ button.pill {
 .sb-status {
 	gap: 3px;
 	padding: 6px 10px;
+}
+
+/* A mascot needs a little more room than the badge letter to read. */
+.avatar.avatar-sm.has-img {
+	width: 24px;
+	height: 24px;
+}
+
+.activity-row .avatar.has-img {
+	width: 26px;
+	height: 26px;
+}
+
+/* The collapsed summary keeps flat badges; a stronger tint keeps the warm tones apart. */
+.member-stack .avatar-role:not(.has-img) {
+	background: color-mix(in srgb, var(--tone) 24%, transparent);
 }
 
 /* The small badge letter fills more of its 22 px tile. */
