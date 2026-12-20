@@ -1,7 +1,7 @@
-// Regenerates the README screenshots and the demo GIF from a running Valence UI in demo mode.
+// Regenerates the README screenshots and the demo GIF from a running Saydo UI in demo mode.
 // Needs Node 22+, Chrome or Edge, and Python with Pillow (for the GIF only).
 //
-//   cargo run -p valence-cli -- ui --port 8792 --dir ./demo-project --no-open
+//   cargo run -p saydo-cli -- ui --port 8792 --dir ./demo-project --no-open
 //   node scripts/readme-media.mjs "<path to chrome>" http://127.0.0.1:8792 docs/img
 //
 // Writes team-room.png, plan.png, receipt.png and demo.gif into the output folder.
@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const [chrome, base, outArg] = process.argv.slice(2);
 const out = resolve(outArg);
-const work = join(tmpdir(), `valence-readme-media-${process.pid}`);
+const work = join(tmpdir(), `saydo-readme-media-${process.pid}`);
 const frameDir = join(work, "frames");
 mkdirSync(frameDir, { recursive: true });
 const port = 9335;
@@ -84,7 +84,7 @@ try {
 	}
 	await sleep(800);
 
-	// Team room, opening screen.
+	// Team Room, opening screen.
 	await still("team-room.png");
 	await frame(1800);
 

@@ -2,7 +2,7 @@
 
 ## mattpocock/skills
 
-The built-in skill templates in `crates/valence-tools/templates/` are adapted (shortened and
+The built-in skill templates in `crates/saydo-tools/templates/` are adapted (shortened and
 rewritten for this harness) from the skills collection at <https://github.com/mattpocock/skills>.
 
 Licence: MIT License
@@ -13,12 +13,12 @@ Adapted files:
 
 | Template | Adapted from |
 | --- | --- |
-| `crates/valence-tools/templates/tdd.md` | `skills/engineering/tdd/SKILL.md` |
-| `crates/valence-tools/templates/diagnosing-bugs.md` | `skills/engineering/diagnosing-bugs/SKILL.md` |
-| `crates/valence-tools/templates/grilling.md` | `skills/productivity/grilling/SKILL.md` |
-| `crates/valence-tools/templates/code-review.md` | `skills/engineering/code-review/SKILL.md` |
-| `crates/valence-tools/templates/domain-modeling.md` | `skills/engineering/domain-modeling/SKILL.md`, `GLOSSARY-FORMAT.md`, `ADR-FORMAT.md` |
-| `crates/valence-tools/templates/research.md` | `skills/engineering/research/SKILL.md` |
+| `crates/saydo-tools/templates/tdd.md` | `skills/engineering/tdd/SKILL.md` |
+| `crates/saydo-tools/templates/diagnosing-bugs.md` | `skills/engineering/diagnosing-bugs/SKILL.md` |
+| `crates/saydo-tools/templates/grilling.md` | `skills/productivity/grilling/SKILL.md` |
+| `crates/saydo-tools/templates/code-review.md` | `skills/engineering/code-review/SKILL.md` |
+| `crates/saydo-tools/templates/domain-modeling.md` | `skills/engineering/domain-modeling/SKILL.md`, `GLOSSARY-FORMAT.md`, `ADR-FORMAT.md` |
+| `crates/saydo-tools/templates/research.md` | `skills/engineering/research/SKILL.md` |
 
 Licence text of the source:
 
@@ -46,15 +46,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Fonts: Space Grotesk, Space Mono
+## Fonts: Inter, JetBrains Mono
 
-The web UI bundles the Latin subsets of two fonts in `crates/valence-ui/assets/fonts/`, taken
-from the Fontsource npm packages (`@fontsource-variable/space-grotesk` 5.3.1 and
-`@fontsource/space-mono` 5.3.1). They are served by the UI
-server itself, so nothing is loaded from the network.
+The web UI bundles the Latin subsets of two variable fonts (weight axis only) in
+`crates/saydo-ui/assets/fonts/`, taken from the Fontsource npm packages
+(`@fontsource-variable/inter` 5.3.2 and `@fontsource-variable/jetbrains-mono` 5.3.1). They are
+served by the UI server itself, so nothing is loaded from the network.
 
 Licence: SIL Open Font License, Version 1.1. The full text and copyright lines are in
-`crates/valence-ui/assets/fonts/OFL.txt`.
+`crates/saydo-ui/assets/fonts/OFL.txt`.
 
-- Space Grotesk: Copyright 2020 The Space Grotesk Project Authors
-- Space Mono: Copyright 2016 The Space Mono Project Authors
+- Inter: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+- JetBrains Mono: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)

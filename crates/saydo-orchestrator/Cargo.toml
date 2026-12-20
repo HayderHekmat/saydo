@@ -1,0 +1,22 @@
+[package]
+name = "saydo-orchestrator"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+saydo-core = { path = "../saydo-core" }
+saydo-gemini = { path = "../saydo-gemini" }
+saydo-sentinel = { path = "../saydo-sentinel" }
+saydo-tools = { path = "../saydo-tools" }
+
+[dev-dependencies]
+tempfile.workspace = true
