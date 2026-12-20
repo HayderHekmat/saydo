@@ -252,6 +252,7 @@ run: try {
   })()`));
   check("dated Claude ids show a short name", await evaluate(`shortModelName("claude-haiku-4-5-20251001") === "Haiku 4.5" && shortModelName("gpt-5") === "gpt-5"
     && answeredByLabel("anthropic:claude-haiku-4-5-20251001") === "Anthropic · Haiku 4.5" && answeredByLabel("claude-sonnet-4-5") === "Sonnet 4.5"`));
+  check("the icon rail offers Quit Saydo", await evaluate(`Boolean(document.querySelector(".side-rail #quit-btn[title='Quit Saydo']"))`));
   check("the menu and side panel carry no decorative mascots or tagline", await evaluate(`!document.querySelector(".sidebar-top img[src*='/avatars/'], .workspace-drawer > img, .brand-tagline")
     && !document.querySelector("#channel-list .channel-role")`));
   check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "nova", name: "Nova", role: "Checks things", kind: "coworker" }))`));
