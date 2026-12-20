@@ -34,16 +34,16 @@ jobs:
           $m.Groups[1].Value.Trim() | Out-File -Encoding utf8 notes.md
 
       - name: Build
-        run: cargo build --release --locked -p valence-cli
+        run: cargo build --release --locked -p saydo-cli
 
       - name: Package
         shell: pwsh
         run: |
-          $name = "valence-$env:TAG-windows-x64"
+          $name = "saydo-$env:TAG-windows-x64"
           New-Item -ItemType Directory -Force dist, $name | Out-Null
-          Copy-Item target/release/valence-cli.exe, LICENSE, NOTICE.md $name
+          Copy-Item target/release/saydo.exe, LICENSE, NOTICE.md $name
           Compress-Archive -Path "$name/*" -DestinationPath "dist/$name.zip"
-          Copy-Item target/release/valence-cli.exe dist/
+          Copy-Item target/release/saydo.exe dist/
           $files = @(Get-ChildItem dist)
           $files | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
             Out-File -Encoding ascii dist/SHA256SUMS.txt
@@ -54,4 +54,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create $env:TAG (Get-ChildItem dist).FullName --title "Valence $env:TAG" --notes-file notes.md --verify-tag
+        run: gh release create $env:TAG (Get-ChildItem dist).FullName --title "Saydo $env:TAG" --notes-file notes.md --verify-tag

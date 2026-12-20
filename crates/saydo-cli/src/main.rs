@@ -1,0 +1,807 @@
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use uuid::Uuid;
+use saydo_core::{
+    BudgetLimit, ElementTier, EventKind, EventLedger, ModelChoice, TaskSpec, ThinkingLevel,
+    TokenUsage,
+};
+use saydo_gemini::{
+    ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter,
+    ModelAdapter, ModelResponse, ToolCall, resolve_binary,
+};
+use saydo_orchestrator::{
+    CronExpr, HeartbeatScheduler, HeartbeatTask, Orchestrator, OrchestratorConfig,
+    build_antigravity_sidecar,
+};
+use saydo_sentinel::{CapabilityGrant, Sentinel};
+use saydo_tools::{MemoryTool, SkillTool};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "saydo",
+    version,
+    about = "Native Rust Gemini 4 agent harness, UI control plane, and Tri-Element Orchestrator"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Launch the interactive Saydo Web UI (default when no subcommand is passed).
+    Ui {
+        /// Host interface to bind.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// TCP port to listen on.
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Initial Cell directory (created automatically if missing).
+        #[arg(long, default_value = "./saydo-cell")]
+        dir: PathBuf,
+        /// Do not automatically open the system browser on startup.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Initialize a Saydo Cell (.saydo/, MEMORY.md, USER.md, starter SKILL.md, saydo.json).
+    Init {
+        /// Target directory for the Cell (defaults to current directory).
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Execute a task through the Tri-Element Orchestrator.
+    Run {
+        /// Task prompt to execute.
+        prompt: String,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Starting Element Tier override.
+        #[arg(long, value_enum, default_value_t = TierArg::Auto)]
+        tier: TierArg,
+        /// Hard USD budget limit (default: `default_budget_usd` from the Cell's saydo.json).
+        #[arg(long)]
+        budget_usd: Option<f64>,
+        /// Use deterministic offline simulation instead of live Gemini 4 API calls.
+        #[arg(long)]
+        simulate: bool,
+        /// Gemini 4 API endpoint mode.
+        #[arg(long, value_enum, default_value_t = ApiArg::Interactions)]
+        api: ApiArg,
+        /// Route through a local agent CLI (e.g., `agy` for Google AI Pro) instead of an API key.
+        #[arg(long, value_enum)]
+        byoa: Option<ByoaArg>,
+        /// Custom local CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
+        #[arg(long)]
+        byoa_bin: Option<String>,
+        /// Exact model id to use instead of the tier's model. It stays when the tier escalates.
+        #[arg(long)]
+        model: Option<String>,
+        /// Fixed reasoning effort (low, medium, high, extra) instead of the tier's.
+        #[arg(long, value_parser = parse_effort)]
+        effort: Option<ThinkingLevel>,
+    },
+    /// Fork parallel Hydrogen workers sharing an identical pinned prefix fingerprint.
+    Fork {
+        /// Prompts for each concurrent worker.
+        #[arg(required = true)]
+        prompts: Vec<String>,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Hard USD budget limit (default: `default_budget_usd` from the Cell's saydo.json).
+        #[arg(long)]
+        budget_usd: Option<f64>,
+        /// Use deterministic offline simulation instead of live Gemini 4 API calls.
+        #[arg(long)]
+        simulate: bool,
+        /// Gemini 4 API endpoint mode.
+        #[arg(long, value_enum, default_value_t = ApiArg::Interactions)]
+        api: ApiArg,
+        /// Route through a local agent CLI (e.g., `agy` for Google AI Pro) instead of an API key.
+        #[arg(long, value_enum)]
+        byoa: Option<ByoaArg>,
+        /// Custom local CLI binary path or command name (implies `--byoa custom` if `--byoa` omitted).
+        #[arg(long)]
+        byoa_bin: Option<String>,
+    },
+    /// Inspect, verify, or export the SHA-256 hash-chained EventLedger.
+    Ledger {
+        #[command(subcommand)]
+        action: LedgerAction,
+    },
+    /// Run offline episodic Dreaming consolidation (promotes facts, drafts quarantined skills).
+    Dream {
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Run a zero-idle Heartbeat tick or export a least-privilege Antigravity sidecar blueprint.
+    Heartbeat {
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Run one schedule evaluation tick right now (simulated offline if --simulate).
+        #[arg(long)]
+        once: bool,
+        /// Use simulated adapter when executing due heartbeat tasks.
+        #[arg(long)]
+        simulate: bool,
+        /// Export an Antigravity /automation sidecar JSON blueprint to stdout (never auto-enabled).
+        #[arg(long)]
+        export_sidecar: Option<String>,
+        /// IANA timezone for exported sidecar (e.g., Europe/Berlin).
+        #[arg(long, default_value = "UTC")]
+        tz: String,
+        /// 5-field cron expression for heartbeat/sidecar export.
+        #[arg(long, default_value = "0 9 * * *")]
+        cron: String,
+        /// Prompt for heartbeat/sidecar export.
+        #[arg(
+            long,
+            default_value = "Verify Saydo ledger integrity and consolidate episodic memory."
+        )]
+        prompt: String,
+    },
+    /// List the built-in skill templates, or install one into the Cell as an active skill.
+    Template {
+        /// Template to install (omit to list them).
+        slug: Option<String>,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Show Cell health, ledger status, skills count, and memory summary.
+    Status {
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LedgerAction {
+    /// Verify SHA-256 hash-chain integrity across all recorded ledger entries.
+    Verify {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Print recorded ledger entries.
+    Show {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Export verified task trajectories to ShareGPT JSONL format.
+    ExportSharegpt {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        #[arg(long, default_value = "trajectory.jsonl")]
+        out: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TierArg {
+    Auto,
+    Hydrogen,
+    Carbon,
+    Neon,
+}
+
+impl TierArg {
+    const fn to_option(self) -> Option<ElementTier> {
+        match self {
+            Self::Auto => None,
+            Self::Hydrogen => Some(ElementTier::Hydrogen),
+            Self::Carbon => Some(ElementTier::Carbon),
+            Self::Neon => Some(ElementTier::Neon),
+        }
+    }
+}
+
+fn parse_effort(raw: &str) -> Result<ThinkingLevel, String> {
+    serde_json::from_value(json!(raw.to_ascii_lowercase()))
+        .map_err(|_| "expected low, medium, high or extra".to_owned())
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ApiArg {
+    Interactions,
+    GenerateContent,
+}
+
+impl From<ApiArg> for GeminiApiMode {
+    fn from(value: ApiArg) -> Self {
+        match value {
+            ApiArg::Interactions => Self::Interactions,
+            ApiArg::GenerateContent => Self::GenerateContent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ByoaArg {
+    Agy,
+    GeminiCli,
+    ClaudeCode,
+    CodexCli,
+    Custom,
+}
+
+impl From<ByoaArg> for ByoaPreset {
+    fn from(value: ByoaArg) -> Self {
+        match value {
+            ByoaArg::Agy => Self::Agy,
+            ByoaArg::GeminiCli => Self::GeminiCli,
+            ByoaArg::ClaudeCode => Self::ClaudeCode,
+            ByoaArg::CodexCli => Self::CodexCli,
+            ByoaArg::Custom => Self::Custom,
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                // xcap logs an ERROR for every window whose process Windows will not let it
+                // read (system and elevated processes). The window is still listed, only its
+                // app name is missing, so those lines are noise. RUST_LOG=xcap=error shows them.
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,xcap=off")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        None => cmd_ui("127.0.0.1", 8787, PathBuf::from("./saydo-cell"), false).await,
+        Some(Commands::Ui {
+            host,
+            port,
+            dir,
+            no_open,
+        }) => cmd_ui(&host, port, dir, no_open).await,
+        Some(Commands::Init { dir }) => cmd_init(&dir),
+        Some(Commands::Run {
+            prompt,
+            dir,
+            tier,
+            budget_usd,
+            simulate,
+            api,
+            byoa,
+            byoa_bin,
+            model,
+            effort,
+        }) => {
+            let pins = ModelChoice {
+                provider: None,
+                model,
+                effort,
+            };
+            cmd_run(
+                &dir,
+                &prompt,
+                tier,
+                budget_usd,
+                simulate,
+                api.into(),
+                byoa.map(Into::into),
+                byoa_bin,
+                pins.validated().map_err(anyhow::Error::msg)?,
+            )
+            .await
+        }
+        Some(Commands::Fork {
+            prompts,
+            dir,
+            budget_usd,
+            simulate,
+            api,
+            byoa,
+            byoa_bin,
+        }) => {
+            cmd_fork(
+                &dir,
+                prompts,
+                budget_usd,
+                simulate,
+                api.into(),
+                byoa.map(Into::into),
+                byoa_bin,
+            )
+            .await
+        }
+        Some(Commands::Ledger { action }) => cmd_ledger(action),
+        Some(Commands::Dream { dir }) => cmd_dream(&dir),
+        Some(Commands::Heartbeat {
+            dir,
+            once,
+            simulate,
+            export_sidecar,
+            tz,
+            cron,
+            prompt,
+        }) => cmd_heartbeat(&dir, once, simulate, export_sidecar, &tz, &cron, &prompt).await,
+        Some(Commands::Template { slug, dir }) => cmd_template(slug.as_deref(), &dir),
+        Some(Commands::Status { dir }) => cmd_status(&dir),
+    }
+}
+
+async fn cmd_ui(host: &str, port: u16, dir: PathBuf, no_open: bool) -> Result<()> {
+    saydo_ui::ensure_cell_initialized(&dir)?;
+    let url = format!("http://{host}:{port}");
+    println!("Saydo UI running at {url}");
+    println!("Active Cell          : {}", dir.display());
+    println!("Press Ctrl+C to stop.");
+
+    if !no_open {
+        open_browser(&url);
+    }
+
+    saydo_ui::serve(host, port, dir).await?;
+    Ok(())
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn cmd_init(dir: &Path) -> Result<()> {
+    saydo_ui::ensure_cell_initialized(dir)
+        .with_context(|| format!("failed to initialize {}", dir.display()))?;
+    println!("Initialized Saydo Cell at {}", dir.display());
+    Ok(())
+}
+
+fn cmd_template(slug: Option<&str>, dir: &Path) -> Result<()> {
+    let Some(slug) = slug else {
+        for (name, text) in saydo_tools::SKILL_TEMPLATES {
+            let description = text
+                .lines()
+                .find_map(|line| line.strip_prefix("description:"))
+                .unwrap_or_default();
+            println!("{name:<18}{}", description.trim());
+        }
+        return Ok(());
+    };
+    let Some(text) = saydo_tools::skill_template(slug) else {
+        bail!("no skill template named `{slug}`; run `saydo template` to list them");
+    };
+    let skill_dir = dir.join("skills").join(slug);
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(skill_dir.join("SKILL.md"), text)?;
+    println!("Installed skill `{slug}` into {}", skill_dir.display());
+    Ok(())
+}
+
+fn build_byoa_adapter(dir: &Path, preset: ByoaPreset, byoa_bin: Option<String>) -> ByoaCliAdapter {
+    let mut cfg = ByoaConfig::new(preset);
+    cfg.binary_override = byoa_bin;
+    cfg.working_dir = Some(dir.to_path_buf());
+    ByoaCliAdapter::new(cfg)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_run(
+    dir: &Path,
+    prompt: &str,
+    tier: TierArg,
+    budget_usd: Option<f64>,
+    simulate: bool,
+    api_mode: GeminiApiMode,
+    byoa: Option<ByoaPreset>,
+    byoa_bin: Option<String>,
+    choice: ModelChoice,
+) -> Result<()> {
+    let mut task = TaskSpec::new(format!("task-{}", Uuid::new_v4()), prompt);
+    task.initial_tier = tier.to_option();
+    task.choice = choice;
+
+    if simulate {
+        let adapter = Arc::new(build_simulated_run_adapter(prompt));
+        let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+        let outcome = orch.run_task(&task).await?;
+        print_outcome(&outcome, true);
+        return Ok(());
+    }
+
+    if let Some(preset) = byoa.or_else(|| byoa_bin.as_ref().map(|_| ByoaPreset::Custom)) {
+        let adapter = Arc::new(build_byoa_adapter(dir, preset, byoa_bin));
+        let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+        let outcome = orch.run_task(&task).await?;
+        print_outcome(&outcome, false);
+        return Ok(());
+    }
+
+    match Gemini4Adapter::from_env(api_mode) {
+        Ok(live) => {
+            let adapter = Arc::new(live);
+            let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+            let outcome = orch.run_task(&task).await?;
+            print_outcome(&outcome, false);
+            Ok(())
+        }
+        Err(api_err) => {
+            let cfg = saydo_ui::load_cell_config(dir).unwrap_or_default();
+            if resolve_binary(cfg.byoa_preset, cfg.byoa_binary.as_deref()).is_some() {
+                let adapter = Arc::new(build_byoa_adapter(dir, cfg.byoa_preset, cfg.byoa_binary));
+                let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+                let outcome = orch.run_task(&task).await?;
+                print_outcome(&outcome, false);
+                Ok(())
+            } else {
+                Err(api_err.into())
+            }
+        }
+    }
+}
+
+async fn cmd_fork(
+    dir: &Path,
+    prompts: Vec<String>,
+    budget_usd: Option<f64>,
+    simulate: bool,
+    api_mode: GeminiApiMode,
+    byoa: Option<ByoaPreset>,
+    byoa_bin: Option<String>,
+) -> Result<()> {
+    let subtasks: Vec<TaskSpec> = prompts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| TaskSpec::new(format!("sub-{}", i + 1), p.clone()))
+        .collect();
+
+    if simulate {
+        // Workers run at the same time: match each scripted reply to its prompt, not to the
+        // order the requests happen to arrive in.
+        let items: Vec<(String, ElementTier, String)> = prompts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                (
+                    format!("worker-{}", i + 1),
+                    ElementTier::Hydrogen,
+                    p.clone(),
+                )
+            })
+            .collect();
+        let adapter = Arc::new(saydo_ui::state::build_simulated_fork_adapter(&items));
+        let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+        let report = orch.fork_workers("fork-root", subtasks).await?;
+        print_fork_report(&report, true);
+        return Ok(());
+    }
+
+    if let Some(preset) = byoa.or_else(|| byoa_bin.as_ref().map(|_| ByoaPreset::Custom)) {
+        let adapter = Arc::new(build_byoa_adapter(dir, preset, byoa_bin));
+        let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+        let report = orch.fork_workers("fork-root", subtasks).await?;
+        print_fork_report(&report, false);
+        return Ok(());
+    }
+
+    match Gemini4Adapter::from_env(api_mode) {
+        Ok(live) => {
+            let adapter = Arc::new(live);
+            let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+            let report = orch.fork_workers("fork-root", subtasks).await?;
+            print_fork_report(&report, false);
+            Ok(())
+        }
+        Err(api_err) => {
+            let cfg = saydo_ui::load_cell_config(dir).unwrap_or_default();
+            if resolve_binary(cfg.byoa_preset, cfg.byoa_binary.as_deref()).is_some() {
+                let adapter = Arc::new(build_byoa_adapter(dir, cfg.byoa_preset, cfg.byoa_binary));
+                let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
+                let report = orch.fork_workers("fork-root", subtasks).await?;
+                print_fork_report(&report, false);
+                Ok(())
+            } else {
+                Err(api_err.into())
+            }
+        }
+    }
+}
+
+fn cmd_ledger(action: LedgerAction) -> Result<()> {
+    match action {
+        LedgerAction::Verify { dir } => {
+            let ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
+            let count = ledger.verify_chain()?;
+            println!("Ledger OK: {count} hash-chained entries verified.");
+        }
+        LedgerAction::Show { dir } => {
+            let ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
+            for entry in ledger.entries() {
+                println!(
+                    "#{:<3} {} [{:?}] actor={} hash={}..",
+                    entry.seq,
+                    entry.timestamp.to_rfc3339(),
+                    entry.kind,
+                    entry.actor,
+                    &entry.hash[..12.min(entry.hash.len())]
+                );
+            }
+        }
+        LedgerAction::ExportSharegpt { dir, out } => {
+            let ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
+            let count = ledger.export_sharegpt(&out)?;
+            println!(
+                "Exported {count} ShareGPT trajectories to {}",
+                out.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_dream(dir: &Path) -> Result<()> {
+    let mem = MemoryTool::new(dir);
+    let report = mem.dream()?;
+    let mut ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
+    ledger.append(
+        "dream-cycle",
+        ledger.last_seq(),
+        EventKind::MemoryConsolidated,
+        serde_json::to_value(&report)?,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+async fn cmd_heartbeat(
+    dir: &Path,
+    once: bool,
+    simulate: bool,
+    export_sidecar: Option<String>,
+    tz: &str,
+    cron: &str,
+    prompt: &str,
+) -> Result<()> {
+    // Validate cron syntax eagerly in all modes.
+    let parsed_cron = CronExpr::parse(cron)?;
+
+    if let Some(display_name) = export_sidecar {
+        let bp = build_antigravity_sidecar(
+            display_name,
+            tz,
+            parsed_cron.as_str(),
+            prompt,
+            vec![
+                "command(saydo ledger verify)".to_owned(),
+                "command(saydo dream)".to_owned(),
+            ],
+        );
+        println!("{}", serde_json::to_string_pretty(&bp)?);
+        return Ok(());
+    }
+
+    if !once {
+        bail!("pass --once to evaluate a heartbeat tick or --export-sidecar <name> to export JSON");
+    }
+
+    let mut scheduler = HeartbeatScheduler::new();
+    scheduler.add_task(HeartbeatTask {
+        id: "cell-check".to_owned(),
+        name: "Cell Check".to_owned(),
+        cron: parsed_cron,
+        prompt: prompt.to_owned(),
+        last_run_minute: None,
+    });
+
+    let now = Utc::now();
+    if simulate {
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![ModelResponse {
+            text: "Heartbeat check complete.".to_owned(),
+            tool_calls: Vec::new(),
+            usage: TokenUsage {
+                input_tokens: 4_300,
+                cached_input_tokens: 4_100,
+                output_tokens: 30,
+                thinking_tokens: 0,
+            },
+            model_id: ElementTier::Hydrogen.model_id().to_owned(),
+        }]));
+        let mut orch = build_orchestrator(dir, adapter, Some(0.25))?;
+        let report = scheduler.tick(now, &mut orch).await?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let adapter = Arc::new(Gemini4Adapter::from_env(GeminiApiMode::Interactions)?);
+    let mut orch = build_orchestrator(dir, adapter, Some(0.25))?;
+    let report = scheduler.tick(now, &mut orch).await?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+fn cmd_status(dir: &Path) -> Result<()> {
+    let ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
+    let verified_count = ledger.verify_chain()?;
+    let skills = SkillTool::new(dir).discover()?;
+    let active_skills = skills.iter().filter(|s| !s.quarantined).count();
+    let draft_skills = skills.iter().filter(|s| s.quarantined).count();
+    let memory_hits = MemoryTool::new(dir).recall("")?;
+
+    println!("Saydo Cell Status ({})", dir.display());
+    println!("  Ledger entries : {verified_count} (SHA-256 chain verified)");
+    println!("  Skills         : {active_skills} active, {draft_skills} quarantined drafts");
+    println!("  Memory items   : {}", memory_hits.len());
+    Ok(())
+}
+
+fn build_orchestrator<A: ModelAdapter + 'static>(
+    dir: &Path,
+    adapter: Arc<A>,
+    budget_usd: Option<f64>,
+) -> Result<Orchestrator<A>> {
+    if !dir.join(".saydo").exists() {
+        cmd_init(dir)?;
+    }
+    let cell_cfg = saydo_ui::load_cell_config(dir)
+        .with_context(|| format!("invalid {}", dir.join("saydo.json").display()))?;
+
+    let mut sentinel = Sentinel::for_workspace(dir)?;
+    for prefix in &cell_cfg.exec_allowlist {
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: prefix.clone(),
+        });
+    }
+    for server in &cell_cfg.mcp_servers {
+        sentinel.grant(CapabilityGrant::McpServer {
+            name: server.name.clone(),
+        });
+        // An HTTP server also needs its host allowed.
+        if let Some(domain) = server.http_host() {
+            sentinel.grant(CapabilityGrant::HttpDomain { domain });
+        }
+    }
+
+    let tools = saydo_ui::cell_tools(dir, &cell_cfg);
+    let frame = saydo_ui::compute_prefix_frame(dir, &tools)?;
+    let ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
+    let config = OrchestratorConfig {
+        advisor: cell_cfg.advisor,
+        budget_limit: BudgetLimit {
+            max_usd: budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01),
+            max_total_tokens: 2_000_000,
+        },
+        ..Default::default()
+    };
+
+    Ok(Orchestrator::new(
+        adapter, sentinel, tools, frame, ledger, config,
+    ))
+}
+
+fn build_simulated_run_adapter(prompt: &str) -> MockScriptedAdapter {
+    MockScriptedAdapter::new(vec![
+        ModelResponse {
+            text: "Listing workspace files via jailed `fs` tool.".to_owned(),
+            tool_calls: vec![ToolCall {
+                id: "sim_1".to_owned(),
+                name: "fs".to_owned(),
+                arguments: json!({"action": "list", "path": "."}),
+            }],
+            usage: TokenUsage {
+                input_tokens: 4_400,
+                cached_input_tokens: 0,
+                output_tokens: 45,
+                thinking_tokens: 0,
+            },
+            model_id: ElementTier::Hydrogen.model_id().to_owned(),
+        },
+        ModelResponse {
+            text: "Recording concise episodic note via `memory` tool.".to_owned(),
+            tool_calls: vec![ToolCall {
+                id: "sim_2".to_owned(),
+                name: "memory".to_owned(),
+                arguments: json!({
+                    "action": "remember",
+                    "topic": "workspace",
+                    "fact": format!("Executed Saydo run for: {prompt}")
+                }),
+            }],
+            usage: TokenUsage {
+                input_tokens: 4_900,
+                cached_input_tokens: 4_300,
+                output_tokens: 55,
+                thinking_tokens: 0,
+            },
+            model_id: ElementTier::Hydrogen.model_id().to_owned(),
+        },
+        ModelResponse {
+            text: format!(
+                "Simulated Saydo run complete for `{prompt}`. Workspace inspected and episodic memory updated with pinned prefix cache."
+            ),
+            tool_calls: Vec::new(),
+            usage: TokenUsage {
+                input_tokens: 5_200,
+                cached_input_tokens: 4_800,
+                output_tokens: 80,
+                thinking_tokens: 0,
+            },
+            model_id: ElementTier::Hydrogen.model_id().to_owned(),
+        },
+    ])
+}
+
+fn print_outcome(outcome: &saydo_orchestrator::TaskOutcome, simulated: bool) {
+    let mode = if simulated { "SIMULATED" } else { "LIVE" };
+    let tiers: Vec<&str> = outcome
+        .tier_trajectory
+        .iter()
+        .map(|t| t.model_id())
+        .collect();
+    println!("=== Saydo Run ({mode}) ===");
+    println!("Task ID           : {}", outcome.task_id);
+    println!(
+        "Prefix Fingerprint: {}",
+        outcome.prefix_fingerprint.get(..16).unwrap_or_default()
+    );
+    println!("Status            : {:?}", outcome.status);
+    println!("Tier Trajectory   : {}", tiers.join(" -> "));
+    println!(
+        "Cache Hit Ratio   : {:.1}% ({}/{})",
+        outcome.total_usage.cache_hit_ratio() * 100.0,
+        outcome.total_usage.cached_input_tokens,
+        outcome.total_usage.input_tokens
+    );
+    println!("Estimated Cost    : ${:.6}", outcome.total_cost_usd);
+    println!("Advisor Consults  : {}", outcome.advisor_calls);
+    println!(
+        "Prompt Chars Saved: {} (tool output clipped or dropped)",
+        outcome.saved_prompt_chars
+    );
+    if let Some(seq) = outcome.last_ledger_seq {
+        println!("Ledger Seq        : #{seq}");
+    }
+    println!("\n{}", outcome.answer);
+}
+
+fn print_fork_report(report: &saydo_orchestrator::ForkReport, simulated: bool) {
+    let mode = if simulated { "SIMULATED" } else { "LIVE" };
+    println!("=== Saydo Parallel Fork ({mode}) ===");
+    println!("Parent Task       : {}", report.parent_task_id);
+    println!(
+        "Parent Fingerprint: {}",
+        report
+            .parent_prefix_fingerprint
+            .get(..16)
+            .unwrap_or_default()
+    );
+    println!("Shared KV Verified: {}", report.shared_prefix_verified);
+    println!("Workers           : {}", report.worker_outcomes.len());
+    println!("Combined Cost     : ${:.6}", report.combined_cost_usd);
+    for w in &report.worker_outcomes {
+        println!(
+            "  - [{}] fp={}.. | {}",
+            w.task_id,
+            w.prefix_fingerprint.get(..12).unwrap_or_default(),
+            w.answer
+        );
+    }
+}

@@ -1,9 +1,9 @@
-// UI smoke test. Drives a running Valence UI in headless Chrome over the DevTools protocol:
+// UI smoke test. Drives a running Saydo UI in headless Chrome over the DevTools protocol:
 // clicks through the main flows, saves screenshots, and exits 1 on any page error or failed
 // check. Needs Node 22+ (built-in WebSocket) and Chrome or Edge. No npm packages.
 //
 // Run it against a fresh folder in demo mode (no API key):
-//   cargo run -p valence-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
+//   cargo run -p saydo-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
 //   node scripts/ui-smoke.mjs "<path to chrome>" http://127.0.0.1:8791 ./tmp-smoke-out
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -99,7 +99,7 @@ run: try {
   }
   console.log("title:", await text("#active-channel-title"));
 
-  // Stop needs a turn that takes time: start the UI with VALENCE_DEMO_DELAY_MS=6000 and pass
+  // Stop needs a turn that takes time: start the UI with SAYDO_DEMO_DELAY_MS=6000 and pass
   // "stop" as the fourth argument. Only these checks run then.
   if (mode === "stop") {
     await evaluate(`document.getElementById("chat-input").value = "Look around this folder"`);
@@ -486,7 +486,7 @@ run: try {
   check("switching a routine off pauses it", await evaluate(`document.querySelector("#rt-list .status-pill").textContent === "Paused" && state.app && routinesData.routines[0].enabled === false`));
   // No model and no CLI, so Run now fails fast and says why; the folder's CLI comes back after.
   const cliBefore = await evaluate(`JSON.stringify({ p: state.app.config.byoa_preset, b: state.app.config.byoa_binary || "" })`);
-  await evaluate(`saveConfig({ byoa_preset: "custom", byoa_binary: "no-such-valence-smoke-cli" })`);
+  await evaluate(`saveConfig({ byoa_preset: "custom", byoa_binary: "no-such-saydo-smoke-cli" })`);
   await sleep(500);
   await click("[data-rt-run]");
   await sleep(2500);

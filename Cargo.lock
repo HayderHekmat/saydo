@@ -1950,6 +1950,116 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "saydo-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "saydo-core",
+ "saydo-gemini",
+ "saydo-orchestrator",
+ "saydo-sentinel",
+ "saydo-tools",
+ "saydo-ui",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "saydo-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "saydo-gemini"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "reqwest",
+ "saydo-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "saydo-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "saydo-core",
+ "saydo-gemini",
+ "saydo-sentinel",
+ "saydo-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "saydo-sentinel"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "saydo-tools"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "enigo",
+ "reqwest",
+ "saydo-gemini",
+ "saydo-sentinel",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "xcap",
+]
+
+[[package]]
+name = "saydo-ui"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures-util",
+ "reqwest",
+ "saydo-core",
+ "saydo-gemini",
+ "saydo-orchestrator",
+ "saydo-sentinel",
+ "saydo-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2550,116 +2660,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "valence-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "serde_json",
- "tokio",
- "tracing-subscriber",
- "uuid",
- "valence-core",
- "valence-gemini",
- "valence-orchestrator",
- "valence-sentinel",
- "valence-tools",
- "valence-ui",
-]
-
-[[package]]
-name = "valence-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "valence-gemini"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "valence-core",
-]
-
-[[package]]
-name = "valence-orchestrator"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "valence-core",
- "valence-gemini",
- "valence-sentinel",
- "valence-tools",
-]
-
-[[package]]
-name = "valence-sentinel"
-version = "0.1.0"
-dependencies = [
- "serde",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "valence-tools"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "enigo",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "uuid",
- "valence-gemini",
- "valence-sentinel",
- "xcap",
-]
-
-[[package]]
-name = "valence-ui"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chrono",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "uuid",
- "valence-core",
- "valence-gemini",
- "valence-orchestrator",
- "valence-sentinel",
- "valence-tools",
 ]
 
 [[package]]
