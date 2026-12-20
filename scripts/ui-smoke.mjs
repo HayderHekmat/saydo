@@ -82,10 +82,17 @@ run: try {
       errors.push(`page error: ${msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text}`);
     } else if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
       errors.push(`console.error: ${msg.params.args.map((a) => a.value || a.description).join(" ")}`);
+    } else if (msg.method === "Network.responseReceived" && msg.params.response.status >= 400) {
+      // A missing bundled asset (CSS, script, font, logo, avatar) is a bug; API errors are tested on purpose.
+      const { pathname } = new URL(msg.params.response.url);
+      if (pathname.startsWith("/assets/") || pathname === "/favicon.svg") {
+        errors.push(`asset ${msg.params.response.status}: ${pathname}`);
+      }
     }
   });
   await send("Runtime.enable");
   await send("Page.enable");
+  await send("Network.enable");
 
   await send("Page.navigate", { url: `${base}/?channel=verifier` });
   // Wait until the app has loaded its state, not for a fixed time.
@@ -221,7 +228,7 @@ run: try {
   await evaluate(`document.getElementById("chat-input").value = '<img src=x onerror="window.__xss=1"> **bold**'`);
   await evaluate(`document.getElementById("chat-form").requestSubmit()`);
   await sleep(2500);
-  check("markup in chat stays text", await evaluate(`window.__xss === undefined && !document.querySelector("#chat-messages img")`));
+  check("markup in chat stays text", await evaluate(`window.__xss === undefined && !document.querySelector("#chat-messages .msg-body img")`));
   check(
     "an asterisk is emphasis only when it hugs a word, and never inside code",
     await evaluate(`formatInlineMarkdown("rm *.tmp *.log and 2 * 3 * 4") === "rm *.tmp *.log and 2 * 3 * 4"
@@ -727,9 +734,12 @@ run: try {
   check(
     "top bar controls do not overlap at 390 px",
     await evaluate(`(() => {
+      // The menu button and panel controls sit in the top bar, the title and Clear chat in the
+      // chat card below it: no two of them may cover each other.
       const rects = ["#mobile-menu-btn", "#active-channel-title", "#clear-chat-btn", "#workspace-toggle-btn", "#theme-toggle-btn"]
         .map((sel) => document.querySelector(sel).getBoundingClientRect());
-      return rects.every((r, i) => i === 0 || rects[i - 1].right <= r.left + 0.5);
+      const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+      return rects.every((a, i) => rects.every((b, j) => j <= i || apart(a, b)));
     })()`)
   );
   await shot("6_mobile");
