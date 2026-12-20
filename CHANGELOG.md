@@ -1,8 +1,8 @@
 # Changelog
 
-All notable changes to Valence are listed here. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change behaviour.
+All notable changes to Saydo are listed here. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change behaviour.
 
-Each release on GitHub has a Windows build attached: `valence-cli.exe`, a zip with the same program plus `LICENSE` and `NOTICE.md`, and `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them on GitHub's Windows runner when a `v*` tag is pushed, and takes the release notes from the matching section below.
+Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the same program plus `LICENSE` and `NOTICE.md`, and `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them on GitHub's Windows runner when a `v*` tag is pushed, and takes the release notes from the matching section below.
 
 ## How to make a release
 
@@ -11,11 +11,27 @@ Each release on GitHub has a Windows build attached: `valence-cli.exe`, a zip wi
 3. Tag the merge commit and push the tag:
 
    ```powershell
-   git tag -a vX.Y.Z -m "Valence vX.Y.Z"
+   git tag -a vX.Y.Z -m "Saydo vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
+
+## [0.2.0] - 2026-12-20
+
+### Changed
+- **Renamed to Saydo.** This is a breaking rename with no fallback for the old names. The program is `saydo.exe` (crates `saydo-*`), each work folder keeps its data in `.saydo/` and `saydo.json`, environment variables start with `SAYDO_`, and the tool fence agents write is `saydo_tool`. See [Upgrading from Valence](README.md#upgrading-from-valence) for the manual renames.
+- New look: an obsidian shell with floating white cards (dark cards in the dark theme), Signal Red for the brand and a darker red for filled primary buttons, Inter and JetBrains Mono bundled, and the Saydo mark in the page, the favicon and the desktop overlay.
+- The sidebar has an icon rail with five views wired to existing panels and a settings button at its foot. The views are Team Room, Plans & Approvals (with a count of plans waiting), Audit Log, MCP Servers and Routing & Costs. A voice row shows the voice session state, and agents are grouped as co-workers and advisors.
+- Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name). The collapsed room activity strip, and an avatar whose image is missing, show a flat "S" badge in the role colour.
+- The composer has a flat hairline border, one height for its toolbar chips and one for the mic and Send, check chips with a drawn box, a paperclip on Attach, and mention chips with a dot in each agent's colour. The model name uses the free width and shortens only when the row runs out of space.
+- The chat header fits on one row with the audit pill beside the title. Room activity lists the agents in one balanced row, shows a quiet dot for idle agents, says "All idle" when nothing runs, and hides the summary badges while open.
+- Thin dark scrollbars on the obsidian shell, dark status tints in the menu, a two-line menu footer, and Jump to latest at the right edge so it no longer covers the last receipt. Plan first and Second opinion are icon toggle pills. The side panel lists use hairline dividers, count co-workers and advisors separately, and show the voice card only while voice is on.
+- Quieter shell: plush mascots appear only as agent avatars. Menu rows show the agent name alone, with the role and last message in the tooltip. The tagline is gone, and the voice hint shows only while the wake word is on. Dated Claude model ids show a short name such as "Haiku 4.5" in the model menu and in receipts, with the full id in the tooltip.
+- The Map tab uses calm data colours: slate, emerald and blue for the token bars, neutral boxes and edges in Who called what, with red only for the hovered or selected box and for errors. Models show short names in the graph and the By model table, with the full id in the tooltip. Call counts sit on small pills.
+- Mascots show in the open room activity and in sub-agent rows; only the collapsed strip keeps flat badges, with the Researcher and Advisor tones moved apart. The Advisor header drops the repeated "Advisor ·" and its starters lose the trailing colon.
+- Each agent is told its own name and scope, so an agent no longer calls itself Saydo. The default SOUL.md is a short plain-language style guide, the seeded MEMORY.md and USER.md are neutral, and the default agents have plain role descriptions. The Notes tab names each file with its purpose and its text boxes resize vertically only. Demo-mode replies name the agent instead of echoing the request.
+- The icon picker in the agent dialog now offers the mascots. **Auto** keeps the match from the agent role; any other choice pins that mascot. Co-workers with no more specific role match rotate among the alternate mascots.
 
 ## [0.1.0] - 2026-12-19
 

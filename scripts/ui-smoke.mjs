@@ -1,9 +1,9 @@
-// UI smoke test. Drives a running Valence UI in headless Chrome over the DevTools protocol:
+// UI smoke test. Drives a running Saydo UI in headless Chrome over the DevTools protocol:
 // clicks through the main flows, saves screenshots, and exits 1 on any page error or failed
 // check. Needs Node 22+ (built-in WebSocket) and Chrome or Edge. No npm packages.
 //
 // Run it against a fresh folder in demo mode (no API key):
-//   cargo run -p valence-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
+//   cargo run -p saydo-cli -- ui --port 8791 --dir ./tmp-smoke-cell --no-open
 //   node scripts/ui-smoke.mjs "<path to chrome>" http://127.0.0.1:8791 ./tmp-smoke-out
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -82,10 +82,17 @@ run: try {
       errors.push(`page error: ${msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text}`);
     } else if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
       errors.push(`console.error: ${msg.params.args.map((a) => a.value || a.description).join(" ")}`);
+    } else if (msg.method === "Network.responseReceived" && msg.params.response.status >= 400) {
+      // A missing bundled asset (CSS, script, font, logo, avatar) is a bug; API errors are tested on purpose.
+      const { pathname } = new URL(msg.params.response.url);
+      if (pathname.startsWith("/assets/") || pathname === "/favicon.svg") {
+        errors.push(`asset ${msg.params.response.status}: ${pathname}`);
+      }
     }
   });
   await send("Runtime.enable");
   await send("Page.enable");
+  await send("Network.enable");
 
   await send("Page.navigate", { url: `${base}/?channel=verifier` });
   // Wait until the app has loaded its state, not for a fixed time.
@@ -99,7 +106,7 @@ run: try {
   }
   console.log("title:", await text("#active-channel-title"));
 
-  // Stop needs a turn that takes time: start the UI with VALENCE_DEMO_DELAY_MS=6000 and pass
+  // Stop needs a turn that takes time: start the UI with SAYDO_DEMO_DELAY_MS=6000 and pass
   // "stop" as the fourth argument. Only these checks run then.
   if (mode === "stop") {
     await evaluate(`document.getElementById("chat-input").value = "Look around this folder"`);
@@ -183,7 +190,7 @@ run: try {
   check(
     "approved plan is marked carried out and nothing waits",
     await evaluate(`document.querySelector(".is-plan .badge").textContent.includes("carried out")
-      && document.getElementById("activity-summary").textContent === "Idle"
+      && document.getElementById("activity-summary").textContent === "All idle"
       && document.querySelector(".is-plan .receipt-detail").textContent.includes("Approved")`)
   );
   check(
@@ -221,7 +228,7 @@ run: try {
   await evaluate(`document.getElementById("chat-input").value = '<img src=x onerror="window.__xss=1"> **bold**'`);
   await evaluate(`document.getElementById("chat-form").requestSubmit()`);
   await sleep(2500);
-  check("markup in chat stays text", await evaluate(`window.__xss === undefined && !document.querySelector("#chat-messages img")`));
+  check("markup in chat stays text", await evaluate(`window.__xss === undefined && !document.querySelector("#chat-messages .msg-body img")`));
   check(
     "an asterisk is emphasis only when it hugs a word, and never inside code",
     await evaluate(`formatInlineMarkdown("rm *.tmp *.log and 2 * 3 * 4") === "rm *.tmp *.log and 2 * 3 * 4"
@@ -230,20 +237,66 @@ run: try {
   );
   check("bold renders", await evaluate(`Boolean(document.querySelector("#chat-messages .is-user strong"))`));
 
+  // Avatars: a co-worker with no specific match rotates to an alternate mascot; a security agent
+  // gets the shield, whose small badge letter follows the ink; a broken image turns into the badge.
+  check("the five default agents get five different mascots", await evaluate(`new Set(state.app.agents.map(resolveAvatarRole)).size === 5 && state.app.agents.length === 5`));
+  check("hero faces sit side by side with no ring", await evaluate(`(() => {
+    const host = document.createElement("div");
+    host.className = "hero-faces";
+    host.innerHTML = state.app.agents.map((a) => avatarHtml(a, "avatar-lg")).join("");
+    document.body.append(host);
+    const faces = [...host.children];
+    const ok = faces.every((f, i) => getComputedStyle(f).boxShadow === "none" && (i === 0 || f.getBoundingClientRect().left >= faces[i - 1].getBoundingClientRect().right));
+    host.remove();
+    return ok;
+  })()`));
+  check("dated Claude ids show a short name", await evaluate(`shortModelName("claude-haiku-4-5-20251001") === "Haiku 4.5" && shortModelName("gpt-5") === "gpt-5"
+    && answeredByLabel("anthropic:claude-haiku-4-5-20251001") === "Anthropic · Haiku 4.5" && answeredByLabel("claude-sonnet-4-5") === "Sonnet 4.5"`));
+  check("the menu and side panel carry no decorative mascots or tagline", await evaluate(`!document.querySelector(".sidebar-top img[src*='/avatars/'], .workspace-drawer > img, .brand-tagline")
+    && !document.querySelector("#channel-list .channel-role")`));
+  check("a plain co-worker gets an alternate mascot", await evaluate(`COWORKER_ROLES.includes(resolveAvatarRole({ id: "nova", name: "Nova", role: "Checks things", kind: "coworker" }))`));
+  check("a security agent gets the shield badge in the ink colour", await evaluate(`(() => {
+    const host = document.createElement("div");
+    host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" }, "avatar-sm avatar-badge");
+    document.body.append(host);
+    const text = host.querySelector('.avatar[data-role="shield"] .avatar-s text');
+    const ok = Boolean(text) && getComputedStyle(text).fill !== "rgb(30, 30, 36)";
+    host.remove();
+    return ok;
+  })()`));
+  await evaluate(`(() => {
+    const host = document.createElement("div");
+    host.id = "avatar-error-probe";
+    host.innerHTML = avatarHtml({ id: "guard", name: "Guard", role: "security", kind: "advisor" });
+    document.body.append(host);
+    host.querySelector("img").src = "data:image/webp;base64,AAAA";
+  })()`);
+  await sleep(300);
+  check("an avatar image that fails to load becomes the S badge", await evaluate(`(() => {
+    const avatar = document.querySelector("#avatar-error-probe .avatar");
+    const ok = !avatar.querySelector("img") && Boolean(avatar.querySelector(".avatar-s")) && !avatar.classList.contains("has-img");
+    document.getElementById("avatar-error-probe").remove();
+    return ok;
+  })()`));
+
   // Edit the agent from the top bar.
   await click("#bot-pill-btn");
   await sleep(300);
-  console.log("agent dialog:", await text("#agent-dialog-title"), "| icons:", await evaluate(`document.querySelectorAll(".icon-choice").length`));
+  console.log("agent dialog:", await text("#agent-dialog-title"));
   await shot("2_agent_dialog");
-  await evaluate(`document.querySelector('input[name="agent_icon"][value="flask"]').checked = true`);
+  check("the avatar picker offers Auto and every embedded mascot", await evaluate(`document.querySelectorAll('input[name="agent_icon"]').length === state.app.avatars.length + 1`));
+  await evaluate(`document.querySelector('input[name="agent_icon"][value="s-cushion"]').checked = true`);
   await evaluate(`(() => { const s = document.getElementById("agent-model-input"); s.value = AGENT_MODEL_OTHER; s.dispatchEvent(new Event("change", { bubbles: true })); document.getElementById("agent-model-custom").value = " gemini-4-neon "; })()`);
   await evaluate(`document.querySelector('input[name="agent_effort"][value="extra"]').checked = true`);
   await click("#agent-save-btn");
   await sleep(1200);
-  check("icon change saved", await evaluate(`state.app.agents.find((a) => a.id === "verifier").icon === "flask"`));
   check("model and effort saved, provider left automatic", await evaluate(`(() => {
     const a = state.app.agents.find((a) => a.id === "verifier");
     return a.model === "gemini-4-neon" && a.effort === "extra" && !a.provider;
+  })()`));
+  check("the chosen avatar is saved and shown", await evaluate(`(() => {
+    const a = state.app.agents.find((a) => a.id === "verifier");
+    return a.icon === "s-cushion" && resolveAvatarRole(a) === "cushion";
   })()`));
   await click("#bot-pill-btn");
   await sleep(300);
@@ -317,8 +370,9 @@ run: try {
     check("Demo can be picked again", (await text("#composer-mode-label")).startsWith("Demo"));
   }
 
-  // Settings: models tab and skills tab.
-  await click("#open-settings-btn");
+  // Settings, from the gear at the foot of the rail: models tab and skills tab.
+  check("the settings gear is visible in the rail", await evaluate(`document.querySelector('.side-rail [data-nav="settings"]').getBoundingClientRect().height > 0`));
+  await click('.side-rail [data-nav="settings"]');
   await sleep(1200);
   check("Settings has no folder picker", await evaluate(`document.getElementById("settings-dialog").open && !document.querySelector("#settings-dialog #cell-select")`));
   check("Models tab lists the providers", await evaluate(`document.getElementById("stab-models").classList.contains("is-active") && document.querySelectorAll("#provider-list .provider-row").length >= 6`));
@@ -486,7 +540,7 @@ run: try {
   check("switching a routine off pauses it", await evaluate(`document.querySelector("#rt-list .status-pill").textContent === "Paused" && state.app && routinesData.routines[0].enabled === false`));
   // No model and no CLI, so Run now fails fast and says why; the folder's CLI comes back after.
   const cliBefore = await evaluate(`JSON.stringify({ p: state.app.config.byoa_preset, b: state.app.config.byoa_binary || "" })`);
-  await evaluate(`saveConfig({ byoa_preset: "custom", byoa_binary: "no-such-valence-smoke-cli" })`);
+  await evaluate(`saveConfig({ byoa_preset: "custom", byoa_binary: "no-such-saydo-smoke-cli" })`);
   await sleep(500);
   await click("[data-rt-run]");
   await sleep(2500);
@@ -516,6 +570,17 @@ run: try {
   await evaluate(`setWorkspaceDrawer(true, "activity")`);
   await sleep(1200);
   check("activity log verifies", (await text("#ledger-status-line")).startsWith("Log intact"));
+  await evaluate(`setWorkspaceDrawer(true, "map")`);
+  await sleep(1200);
+  check("the map draws calm data colours, short model names and no sideways scroll", await evaluate(`(() => {
+    const red = ["#dc2626", "#df4939", "#ff2d38", "#ff5a63"];
+    const strokes = [...document.querySelectorAll("#viz-topology-svg rect, #viz-topology-svg path")].map((el) => (el.getAttribute("stroke") || "").toLowerCase());
+    const fills = [...document.querySelectorAll("#viz-cache-svg rect")].map((el) => (el.getAttribute("fill") || "").toLowerCase());
+    const wrap = document.querySelector("#viz-tier-tbody").closest(".table-wrap");
+    return strokes.length > 0 && !strokes.some((c) => red.includes(c)) && !fills.some((c) => red.includes(c) || c === "#c2410c")
+      && wrap.scrollWidth <= wrap.clientWidth
+      && [...document.querySelectorAll("#viz-tier-tbody td[title]")].every((td) => !td.textContent.includes("-2025"));
+  })()`));
   await evaluate(`setWorkspaceDrawer(true, "canvas")`);
   await sleep(600);
   await click("#dream-btn");
@@ -572,13 +637,13 @@ run: try {
     "the sidebar shows the last message and the filter narrows the list",
     await evaluate(`(() => {
       const filter = document.getElementById("channel-filter");
-      const preview = document.querySelector('[data-channel="verifier"] .channel-role').textContent;
+      const tip = document.querySelector('[data-channel="verifier"]').title;
       filter.value = "archit";
       filter.dispatchEvent(new Event("input"));
       const narrowed = document.querySelectorAll("#channel-list [data-channel]").length === 1;
       filter.value = "";
       filter.dispatchEvent(new Event("input"));
-      return preview !== "Checks the work and runs the tests" && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
+      return tip.startsWith("Checks the work and runs the tests\\nLast: ") && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
     })()`)
   );
   await shot("4b_attached");
@@ -602,10 +667,12 @@ run: try {
       && !document.querySelector(".is-plan .plan-fold").open`)
   );
   await evaluate(`document.getElementById("room-activity").open = true`);
+  check("open room activity shows mascots; the collapsed strip keeps flat badges", await evaluate(`document.querySelectorAll("#activity-list .avatar img").length > 0
+    && document.querySelectorAll("#member-stack .avatar img").length === 0 && document.querySelectorAll("#member-stack .avatar-s").length > 0`));
   await shot("5a_declined");
   await evaluate(`document.getElementById("room-activity").open = false`);
 
-  // Team room: plan with two agents, then approve with a second opinion.
+  // Team Room: plan with two agents, then approve with a second opinion.
   await evaluate(`selectChannel("crew")`);
   await sleep(500);
   await evaluate(`document.getElementById("opt-plan").checked = true`);
@@ -651,6 +718,18 @@ run: try {
     })()`)
   );
   await shot("5b_team_plan");
+  check(
+    "Jump to latest sits at the right edge and the chat keeps room under its last line",
+    await evaluate(`(() => {
+      const btn = getComputedStyle(document.getElementById("jump-latest-btn"));
+      return btn.left === "auto" && parseFloat(getComputedStyle(document.querySelector(".chat-scroll")).paddingBottom) >= 40;
+    })()`)
+  );
+  check(
+    "the obsidian menu has a dark scrollbar and dark status tints",
+    await evaluate(`getComputedStyle(document.getElementById("channel-list")).scrollbarColor.startsWith("rgb(39, 39, 42)")
+      && getComputedStyle(document.getElementById("stat-api-key")).backgroundColor === "rgba(22, 163, 74, 0.16)"`)
+  );
 
   // A chat that waits for its reply does not block another chat.
   check(
@@ -727,9 +806,12 @@ run: try {
   check(
     "top bar controls do not overlap at 390 px",
     await evaluate(`(() => {
+      // The menu button and panel controls sit in the top bar, the title and Clear chat in the
+      // chat card below it: no two of them may cover each other.
       const rects = ["#mobile-menu-btn", "#active-channel-title", "#clear-chat-btn", "#workspace-toggle-btn", "#theme-toggle-btn"]
         .map((sel) => document.querySelector(sel).getBoundingClientRect());
-      return rects.every((r, i) => i === 0 || rects[i - 1].right <= r.left + 0.5);
+      const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+      return rects.every((a, i) => rects.every((b, j) => j <= i || apart(a, b)));
     })()`)
   );
   await shot("6_mobile");

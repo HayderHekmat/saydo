@@ -1,18 +1,18 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/valence-core",
-    "crates/valence-sentinel",
-    "crates/valence-gemini",
-    "crates/valence-tools",
-    "crates/valence-orchestrator",
-    "crates/valence-ui",
-    "crates/valence-cli",
+    "crates/saydo-core",
+    "crates/saydo-sentinel",
+    "crates/saydo-gemini",
+    "crates/saydo-tools",
+    "crates/saydo-orchestrator",
+    "crates/saydo-ui",
+    "crates/saydo-cli",
 ]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.0"
+version = "0.2.0"
 license = "Apache-2.0"
 
 [workspace.lints.rust]

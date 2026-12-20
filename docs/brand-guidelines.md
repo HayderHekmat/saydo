@@ -1,108 +1,138 @@
-# Valence brand guidelines
+# Saydo brand guidelines
 
-The source of truth for how Valence looks and sounds. The tokens below are implemented by hand in `crates/valence-ui/assets/app.css` (the `:root` blocks). Change both together; there is no build step that syncs them.
+The source of truth for how Saydo looks and sounds. The tokens below are implemented by hand in `crates/saydo-ui/assets/app.css` (the `:root` blocks and the shell scope). Change both together; there is no build step that syncs them.
 
-## What Valence is
+## What Saydo is
 
-A calm workbench where a person directs a small team of software agents. The product should feel like a tidy tool, not a chat toy and not a cockpit.
+A local voice and desktop agent that directs a small team of software agents in one folder. You say what you want, approve the plan, and get a receipt. The product should feel like a tidy tool, not a chat toy and not a cockpit.
 
 Three words: **calm, plain, exact.**
 
-- **Calm.** One accent colour, generous spacing, no motion that does not explain a state change.
+- **Calm.** One brand colour, generous spacing, no motion that does not explain a state change.
 - **Plain.** Everyday words on every label. Technical names appear once, in brackets or in a tooltip, where a person needs them to find a file.
-- **Exact.** Numbers are real (cost, cache share, steps). Nothing is shown that the harness did not measure.
+- **Exact.** Numbers are real (cost, cache share, steps, events). Nothing is shown that the harness did not measure: every count, pill and badge comes from server state.
 
 ## Name and mark
 
-- The name is **Valence**, capital V, never all caps.
-- The mark is three atoms joined by bonds: a team that holds together. It is drawn with 2 px strokes in the accent colour (Plum), with a cyan nucleus, and sits left of the wordmark.
-- Minimum clear space around the mark: the diameter of one atom.
+- The name is **Saydo**, capital S, never all caps.
+- The mark is four voice bars over a curve that ends in a check: you speak, it gets done. It is drawn in Signal Red on a transparent ground.
+- Files, all with the same 64-unit geometry:
+
+| File | Use |
+| :--- | :--- |
+| `crates/saydo-ui/assets/saydo-mark.svg` | The mark in Signal Red, served at `/assets/saydo-mark.svg` |
+| `crates/saydo-ui/assets/saydo-mark-mono.svg` | One colour (`currentColor`) for print and single-colour places |
+| `crates/saydo-ui/assets/favicon.svg` | The mark on a 32 x 32 obsidian tile with three bars, legible at 16 and 32 px |
+| `crates/saydo-ui/assets/saydo-logo-dark.svg` | Mark and white wordmark, for dark backgrounds |
+| `crates/saydo-ui/assets/saydo-logo-light.svg` | Mark and obsidian wordmark, for light backgrounds |
+| `docs/assets/saydo-logo-dark.svg`, `docs/assets/saydo-logo-light.svg` | Copies of the two lockups for the README |
+
+- The server embeds all five SVGs and serves them at `/assets/<file>` (the favicon also at `/favicon.svg`). The sidebar and, when the sidebar is closed, the top bar show `saydo-mark.svg` beside the name in live Inter text, at the same size in both places. Inside an `<img>` the lockup text cannot use the page fonts, so the UI does not use the lockups. The desktop overlay draws the same geometry in C# (`DrawSaydoMark` in `crates/saydo-tools/src/cursor_overlay.rs`).
+- Minimum clear space around the mark: the width of one voice bar.
+- The lockups set the wordmark in Inter Bold as live SVG text, so they render in the viewer's Inter or its system sans.
 
 ## Colour
 
+The shell (sidebar, top bar, the page behind the cards) is obsidian in both themes. The theme switch changes the floating cards only.
+
+| Token | Value | Use |
+| :--- | :--- | :--- |
+| `--shell` | `#09090b` | Sidebar, top bar, page |
+| `--shell-hover` | `#18181b` | Hover and inputs on the shell, the command trigger |
+| `--shell-line` | `#27272a` | Hairlines on the shell |
+| `--shell-ink` / `--shell-muted` | `#f4f4f5` / `#9ca3af` | Text on the shell |
+| `--signal` (Signal Red) | `#ff2d38` | Brand, active nav marker, live voice bars, count badges |
+| `--signal-hover` | `#dc2626` | Filled primary buttons with white text (Approve & run, Send), 4.8:1; `#b91c1c` on hover. White on `#ff2d38` is only 3.6:1 |
+| `--amber` (Amber Alert) | `#f97316` | Pending plans, work in progress |
+| `--emerald` (Emerald Verified) | `#16a34a` | Verified checks, healthy status, advisors |
+| `--blue` | `#2563eb` | Analyst avatars, the Output series on the Map |
+
+Map charts use calm data colours, never Signal Red: Not cached `#94a3b8` / `#71717a` (light / dark), Cached `#16a34a` / `#22c55e`, Output `#2563eb` / `#60a5fa`. In Who called what, boxes have `#d4d4d8` / `#3f3f46` borders and edges are `#cbd5e1` / `#52525b`; `#ff2d38` marks only the hovered or selected box, and an errored box uses `--danger`.
+
+Card tokens:
+
 | Token | Light | Dark | Use |
 | :--- | :--- | :--- | :--- |
-| `--bg` | `#faf9f8` | `#0d0d0f` | Page |
-| `--surface` | `#ffffff` | `#18181c` | Cards, bubbles, dialogs |
-| `--rail` | `#f4f3f2` | `#111114` | Sidebar |
-| `--border` | `#d6c1c9` | `#26262c` | Hairlines |
-| `--ink` | `#1a1c1c` | `#f4f4f6` | Text |
-| `--muted` | `#52434a` | `#a1a1aa` | Secondary text |
-| `--accent` (Plum / violet) | `#4f0739` | `#c4b5fd` | Links, selection text, focus ring |
-| `--on-accent` | `#ffffff` | `#1e0b45` | Text on the accent |
-| `--accent-tint` | `#f3dde5` | `#2e1f4d` | Checked chips, receipt pills |
-| `--neon` (Advisor violet) | `#6a45d6` | `#c4b5fd` | Advisors and second opinions only |
-| `--neon-tint` | `#f1ecfd` | `#2e1f4d` | Review bubbles, advisor badge |
-| `--ok` (Forest green) | `#1f510a` | `#4ade80` | Verified results, passing checks, savings |
-| `--warn` (Ochre gold) | `#9b4500` | `#fb923c` | Pending plans, drafts, dry-run, changes asked |
-| `--danger` (Crimson) | `#ba1a1a` | `#f87171` | Errors, failed commands, removal |
-| `--on-danger` | `#ffffff` | `#450a0a` | Text on the danger fill |
-| `--accent-fill` / `--on-accent-fill` | `#4f0739` / `#ffffff` | `#f4f4f6` / `#111114` | Primary buttons ("Approve and run"): plum in light, near-white in dark |
-| `--brand` / `--on-brand` | `#4f0739` / `#ffffff` | `#6d28d9` / `#ffffff` | Logo tile and Send |
-| `--selected` | `#f3dde5` | `#202026` | The open chat in the sidebar, the open side-panel tab |
-| `--control` | `#ffffff` | `#202026` | Chips, secondary buttons, the message box |
-| `--ok-tint` / `--on-ok-tint` | `#cdffb1` / `#0f3900` | `#0e2e24` / `#4ade80` | "Answered", "Pass", connected |
-| `--warn-tint` / `--on-warn-tint` | `#ffdbca` / `#532200` | `#3b1d12` / `#fb923c` | "Needs you", plan waiting, "Screen: Dry run" |
-| `--danger-tint` / `--on-danger-tint` | `#ffdad6` / `#93000a` | `#3b1419` / `#f87171` | "Decline" and other destructive buttons |
-| `--bubble-user` / `--on-bubble-user` | `#ffffff` / `#1a1c1c` | `#6d28d9` / `#ffffff` | Your own message: a plain card in light, a filled bubble in dark |
-| `--nucleus` (Nucleus cyan) | `#06b6d4` | `#06b6d4` | The dot at the centre of the mark and of each agent icon |
+| `--surface` | `#ffffff` | `#18181b` | Cards, bubbles, dialogs |
+| `--bg`, `--rail` | `#f4f4f5` | `#1f1f23` | Code and diff blocks, quiet fills inside a card |
+| `--border` | `#e5e7eb` | `#27272a` | Hairlines |
+| `--ink` / `--muted` | `#111827` / `#6b7280` | `#f4f4f5` / `#9ca3af` | Text |
+| `--accent` | `#dc2626` | `#ff5a63` | Links, focus ring, selected text: Signal Red one step darker so text keeps 4.5:1 |
+| `--ok` / `--warn` / `--danger` | `#15803d` / `#c2410c` / `#dc2626` | `#4ade80` / `#fb923c` / `#f87171` | Status text (darker than the fills, for contrast) |
+| `--ok-tint`, `--warn-tint`, `--danger-tint` | about 12 % tints | dark tints | Pills and badges, with the matching `--on-*-tint` text |
+| `--neon` / `--neon-tint` | `#15803d` / `#dcfce7` | `#4ade80` / `#0f2e1b` | Advisors and second opinions |
+
+The sidebar and top bar re-scope the card tokens (`--ink`, `--border`, `--surface` and the rest) to the shell values, so any component placed there turns dark on its own.
 
 Rules:
 
-- Dark mode follows the "Team room (Smooth Dark)" mockup: zinc surfaces in three steps (page `#0d0d0f`, rails `#111114`, cards `#18181c`, controls `#202026`), a violet brand, near-white primary buttons and pill-shaped buttons (`--radius-btn`). Light mode keeps plum and 8 px buttons.
-- Plum (violet in dark) means "you can act on this". Ochre means "pending: a plan, a draft or a dry run waits for you". Green means "verified: a receipt or a passing check". Violet means "advice". Crimson means "failed or destructive". Do not use violet for anything else.
-- Cyan is the nucleus only. It is too light for text (2.2:1 on its own tint) and never marks a control: every primary button, Send included, is the flat accent.
-- Body text and its background keep a contrast of at least 4.5:1 in both themes. Text on the accent uses `--on-accent`, never a fixed white.
+- Keep `#09090b`, `#ffffff` and `#ff2d38` dominant. No muddy mid-grey backgrounds between shell and cards.
+- Signal Red is reserved for the brand, active states, live voice, count badges and the primary action. Receipts, quotes and sub-agent badges are neutral; the busy dot is amber.
+- Amber means "pending: a plan or a draft waits for you". Emerald means "verified" and "advice". Red text means "failed or destructive" only next to a label that says so.
+- **No purple in the interface.** Purple exists only in the listener mascot (`s-listener.webp` and its badge colour `#7c3aed`). No neon gradients, glass blur, glows, robots or sparkles.
+- Body text and its background keep a contrast of at least 4.5:1 in both themes.
 - Colour never carries meaning alone: a badge has words, a failed step has a label.
 
-Agent avatars take one of six tones from the agent's id (plum, teal, ochre, rose, green, slate), mixed at 16 % into the surface for the tile and at 78 % into the ink for the icon. Advisors always use the violet and a round tile. In dark mode tiles are solid (orange, emerald, violet, teal, rose, zinc) with a white icon; advisors take a zinc round tile.
+## Agent avatars
+
+Each agent maps to one of twelve mascot roles from its role, id and name (`resolveAvatarRole` in `app.js`). The rules are checked in this order and the first match wins:
+
+| Role | Matches | File | Colour |
+| :--- | :--- | :--- | :--- |
+| shield | security, guard, shield, sentinel, policy, verif (analyst if the shield file is missing) | `s-shield.webp` | `#1e1e24` |
+| listener | listen, wake, audio | `s-listener.webp` | `#7c3aed` |
+| voice-full | voice-full | `s-voice-full.webp` | `#ff2d38` |
+| voice | voice, tts, mic (and the fallback) | `s-voice.webp` | `#ff2d38` |
+| star | star, lead, chief, primary, coordinator (only if embedded) | `s-star.webp` | `#facc15` |
+| planner | plan, architect | `s-planner.webp` | `#16a34a` |
+| analyst | audit, analyst, review, code | `s-analyst.webp` | `#2563eb` |
+| helper | helper, assist, advisor | `s-helper.webp` | `#0ea5e9` |
+| explorer | explorer, research, search | `s-explorer.webp` | `#ea580c` |
+| cloud | cloud, sync, mcp, net, remote (only if embedded) | `s-cloud.webp` | `#14b8a6` |
+| co-worker | co-worker, beta, or any agent of kind co-worker: one of explorer, cushion, pill, cloud, star, voice-full, picked by a hash of the agent id among the embedded files | | |
+
+`cushion` (`s-cushion.webp`, `#ff5d73`) and `pill` (`s-pill.webp`, `#06b6d4`) appear only through the co-worker rotation or when chosen in the agent dialog.
+
+- Every agent avatar shows the role's plush "S" mascot (24 px in menus, 26 px in the open room activity, 32 px and up elsewhere), a 128 x 128 transparent WebP in `crates/saydo-ui/assets/avatars/`. `build.rs` embeds the WebP files present there at build time, and the server lists them in `/api/state` (`avatars`), so the page asks only for files that exist.
+- The collapsed room activity strip, and any avatar whose file is missing or fails to load, shows a flat badge instead: a bold "S" in the role colour on a 14 % tint of it (12 % for shield, 16 % for star; 24 % in the collapsed strip, so the yellow, orange and sky badges stay apart). The shield badge letter uses the ink colour, because its near-black tone disappears on dark surfaces.
+- Only the 128 x 128 WebP files at the top of `avatars/` are embedded. Larger sources (`png-512/`, `webp-128/`) stay out of the binary.
+- Every agent tile is a rounded square with an 8 px radius; advisors are marked by the Advisor badge, not by shape. Hero mascots sit side by side with an 8 px gap, never overlapped or ringed. The team room uses the `users` icon on a red tint.
+- Mascots appear only as agent avatars: never as decoration in the menu, the side panel or controls.
 
 ## Typography
 
-Nothing is downloaded, so the UI works offline. The Latin subsets of the two faces are bundled in `crates/valence-ui/assets/fonts/` (SIL OFL 1.1, see `NOTICE.md`) and served by the UI server at `/assets/fonts/`. The system stack after each name is the fallback.
+Nothing is downloaded, so the UI works offline. The Latin subsets of two variable fonts are bundled in `crates/saydo-ui/assets/fonts/` (SIL OFL 1.1, see `NOTICE.md`) and served by the UI server at `/assets/fonts/`. The system stack after each name is the fallback.
 
-- Sans, for headings and text alike, as in the mockups: `"Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`
-- Mono: `"Space Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace`
+- Sans, for headings and text: `"Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif`
+- Mono: `"JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, "SF Mono", "Liberation Mono", monospace`
 
 | Role | Size | Weight |
 | :--- | :--- | :--- |
-| Section title | 18 px (`--text-lg`), Space Grotesk | 600 |
+| Chat title | 24 px, tracking -0.025em | 700 |
+| Section title | 18 px (`--text-lg`) | 600 |
 | Body | 14 px (`--text-body`), line height 1.55 | 400 |
 | Label, meta | 13 px (`--text-sm`) | 400 to 600 |
-| Mono (paths, hashes, costs, exit codes) | 12 px | 400 |
+| Mono (paths, hashes, costs, timestamps, shortcuts) | 12 px | 400 |
 
-Mono is for things a person might copy: paths, commands, model names, hashes. Numbers in tables and receipts use tabular figures.
+Mono is for things a person might copy: paths, commands, model names, block hashes, timestamps and keyboard shortcuts (`Ctrl K`). Numbers in tables and receipts use tabular figures.
 
 ## Shape and space
 
-- Radius: 8 px for tiles and inputs (`--radius`), 14 px for chat bubbles, full for chips and badges.
+- Cards (the chat and the side panel): 18 px corners (`--radius-card`), a 1 px hairline, no drop shadow, 12 px of shell around them.
+- Tiles and inputs 8 px (`--radius`), chat bubbles 14 px, chips, pills and badges fully round.
 - Spacing steps: 4, 8, 12, 16, 24 px.
 - One hairline border instead of shadows. Shadows are reserved for things that float: dialogs, the model menu, the toast and the "Jump to latest" button.
-- Motion: state changes (colour, opacity, press) 100 ms ease-out. Surfaces entering (messages, the jump button, menus) 220 ms. Leaving, 150 ms. Loops only where they show work in progress (typing, voice level). Everything respects `prefers-reduced-motion`.
+- Motion: state changes (colour, opacity, press) 100 ms ease-out. Surfaces entering 220 ms, leaving 150 ms. Loops only where they show a live state: typing, and the voice bars while voice mode listens, works or speaks. The bars follow the voice session state, not the microphone level. Everything respects `prefers-reduced-motion`.
 
 ## Icons
 
-One inline SVG set, 24 x 24, 1.8 px round strokes, no fill except the nucleus dot. No icon font and no emoji as icons. Status marks (done, failed, running) are SVG or CSS too, never text glyphs such as a check mark character.
+One inline SVG set, 24 x 24, 1.5 px round strokes (Lucide style), no fill. No icon font and no emoji as icons. Status marks (done, failed, running) are SVG or CSS too, never text glyphs such as a check mark character.
 
-| Key | Meant for |
-| :--- | :--- |
-| `compass` | Coordinating, planning |
-| `search` | Research |
-| `shield` | Verifying, safety |
-| `layers` | Architecture |
-| `lightbulb` | Advice |
-| `eye` | Review |
-| `bot` | A general agent (default for new agents) |
-| `code` | Programming |
-| `pen` | Writing |
-| `flask` | Testing, experiments |
-| `wrench` | Maintenance |
-| `book` | Documentation |
-| `users` | The team room (reserved) |
+`ICONS` in `app.js` holds only `users`, the team-room tile; agents show their mascot instead (see Agent avatars). Interface icons are drawn inline in `index.html` and `app.js`.
 
 Model makers are shown as a monogram tile (`.mark`): one or two letters on the rail colour with a hairline, accent-tinted once the provider is connected. Never a third-party logo.
 
-An agent stores its icon key in `.valence/agents.json`. An unknown or empty key falls back to an icon picked from the agent's id, so every agent always has one. To add an icon, add its path data to `ICONS` in `app.js` and a row here.
+The agent dialog offers **Auto** and every embedded mascot. A chosen mascot is stored in the agent's `icon` in `.saydo/agents.json` as the file stem (`s-star`) and wins over the role match. Older icon keys such as `shield` match no stem, so those agents stay on Auto.
 
 ## Voice
 
@@ -110,7 +140,7 @@ Write the way a careful colleague talks.
 
 | Do | Instead of |
 | :--- | :--- |
-| Team room | #crew channel |
+| Team Room | #crew channel |
 | Shared notes | Canvas, episodic memory |
 | Tidy up notes | Run Dream Cycle |
 | Secrets | Surrogate handles |
@@ -124,7 +154,7 @@ Write the way a careful colleague talks.
 | Connect a model | Add API key, configure backend |
 
 - Sentence case everywhere: "Add API key", not "Add API Key".
-- Buttons say what happens: "Approve and run", "Remove agent". Never "OK" or "Submit".
+- Buttons say what happens: "Approve & run", "Reject", "Remove agent". Never "OK" or "Submit".
 - Errors say what went wrong and what to do next, in one or two sentences, without blame.
 - Agents are "co-workers" and "advisors". Avoid "bot" in the interface.
 - No exclamation marks, no hype words (powerful, seamless, magic), no emoji.

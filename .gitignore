@@ -1,6 +1,6 @@
 /target
-/valence-cell
-.valence/
+/saydo-cell
+.saydo/
 .env
 .env.*
 *.log
