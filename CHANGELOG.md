@@ -17,13 +17,13 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-20
 
 ### Changed
 - **Renamed to Saydo.** This is a breaking rename with no fallback for the old names. The program is `saydo.exe` (crates `saydo-*`), each work folder keeps its data in `.saydo/` and `saydo.json`, environment variables start with `SAYDO_`, and the tool fence agents write is `saydo_tool`. See [Upgrading from Valence](README.md#upgrading-from-valence) for the manual renames.
 - New look: an obsidian shell with floating white cards (dark cards in the dark theme), Signal Red for the brand and a darker red for filled primary buttons, Inter and JetBrains Mono bundled, and the Saydo mark in the page, the favicon and the desktop overlay.
 - The sidebar has an icon rail with five views wired to existing panels and a settings button at its foot. The views are Team Room, Plans & Approvals (with a count of plans waiting), Audit Log, MCP Servers and Routing & Costs. A voice row shows the voice session state, and agents are grouped as co-workers and advisors.
-- Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name) at 32 px and up, and a flat "S" badge in the role colour below that.
+- Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name). The collapsed room activity strip, and an avatar whose image is missing, show a flat "S" badge in the role colour.
 - The composer has a flat hairline border, one height for its toolbar chips and one for the mic and Send, check chips with a drawn box, a paperclip on Attach, and mention chips with a dot in each agent's colour. The model name uses the free width and shortens only when the row runs out of space.
 - The chat header fits on one row with the audit pill beside the title. Room activity lists the agents in one balanced row, shows a quiet dot for idle agents, says "All idle" when nothing runs, and hides the summary badges while open.
 - Thin dark scrollbars on the obsidian shell, dark status tints in the menu, a two-line menu footer, and Jump to latest at the right edge so it no longer covers the last receipt. Plan first and Second opinion are icon toggle pills. The side panel lists use hairline dividers, count co-workers and advisors separately, and show the voice card only while voice is on.
