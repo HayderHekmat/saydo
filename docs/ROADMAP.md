@@ -15,7 +15,7 @@
 - Plan mode (read-only plan, then approve) and peer review with at most one revision
 - Token savings: tool output clipping, prune-first context compaction, a final turn with tool calling switched off, a final answer reserved in USD and tokens, chat memory with a cache-stable window
 - `mcp` tool (stdio and Streamable HTTP, sessions kept between calls, paged tool lists) with a built-in preset for `codebase-memory-mcp` as the code graph; the UI indexes the folder
-- Team room with shared memory, Plan first and one Second opinion per round; chats run side by side
+- Team Room with shared memory, Plan first and one Second opinion per round; chats run side by side
 - Remote UI access with a login token and a host list
 - Six ready-made skill templates adapted from mattpocock/skills
 - Hardening: loopback-only UI with origin checks, protected control files, path-jail and vault fixes, torn-ledger recovery

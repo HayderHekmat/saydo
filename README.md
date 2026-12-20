@@ -40,7 +40,7 @@ The agents work in one folder that you choose, for example a code repository. Ev
 
 Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
-The menu on the left shows the voice agent's state and five views: **Team Room**, **Plans & Approvals** (with a count of plans waiting for you), **Audit Log**, **MCP Servers** and **Routing & Costs**. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
+The menu on the left has an icon rail with five views and, at its foot, **Settings**. The views are **Team Room**, **Plans & Approvals** (with a count of plans waiting for you), **Audit Log**, **MCP Servers** and **Routing & Costs**. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
 
 <p align="center">
 <img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
@@ -106,7 +106,7 @@ Agents see the screen and can click, type and press hotkeys, in three steps of t
 - **[A small, bounded bill](#how-saydo-keeps-the-bill-down)**: a task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
 - **[Safe defaults](#safety)**: agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up [remote access](#use-it-from-another-machine).
 - **[Live view and Stop](#what-you-can-do)**: each step an agent takes shows up the moment it happens: what it is thinking about, each tool call and whether it worked, and its answer as soon as it has one. **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run, and the reloaded page shows the steps taken so far.
-- **[Team room](#what-you-can-do)**: mention several agents with `@name` or `@all` and they answer one request side by side, each with its own list of steps.
+- **[Team Room](#what-you-can-do)**: mention several agents with `@name` or `@all` and they answer one request side by side, each with its own list of steps.
 - **[Second opinion](#what-you-can-do)**: an advisor reviews an answer; if it asks for changes, the co-worker revises once.
 - **[Model and effort per agent](#provider-model-and-effort-per-agent)**: mix backends in one team, for example one agent on Claude Code and one on the Gemini API.
 - **[MCP servers](#mcp-servers)**: ready-made apps (Context7, DeepWiki, Microsoft Learn, GitHub and more) or your own server by URL or as a program.
@@ -246,7 +246,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 
 5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
 
-6. **Give real work.** Type a request to one agent, or open the **Team room** and mention several with `@name`. While an agent works you can press **Stop**. **Attach** copies files into the folder for the agents to read.
+6. **Give real work.** Type a request to one agent, or open the **Team Room** and mention several with `@name`. While an agent works you can press **Stop**. **Attach** copies files into the folder for the agents to read.
 
 ## What you can do
 
@@ -257,9 +257,9 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | See who is working and what waits for you | **Room activity**, the line under the top bar. Open it to see the latest step of each working chat. A chat with a plan waiting is marked **Needs you** in the sidebar |
 | Watch an agent work | The working row under your message lists its steps as they happen: a thought, each tool call with a mark for done or failed and how long it took. In the team room every agent has its own list and is marked **Answered** when it is done. An answer appears as soon as it exists, marked **Receipt follows**, while a second opinion or the other agents are still running |
 | Get a second opinion on an answer | Tick **Second opinion**. An advisor reviews the answer; if it asks for changes, the co-worker revises once |
-| Ask several agents at once | Open the **Team room** and mention them with `@name`, or `@all`. They see the earlier room messages. **Plan first** works there too, and **Second opinion** gives one review of the whole round |
+| Ask several agents at once | Open the **Team Room** and mention them with `@name`, or `@all`. They see the earlier room messages. **Plan first** works there too, and **Second opinion** gives one review of the whole round |
 | Work in two chats at once | Just switch chats: each chat waits for its own reply, and a dot marks the ones still working |
-| Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and icon |
+| Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and avatar |
 | Give an agent its own provider, model or effort | Open the agent's chat and click the model chip: the model you pick and the **Effort** level below the list apply to that agent only. **Folder's main model** at the top clears its choice. Ctrl+Shift+E steps through the effort levels. The agent dialog has the same three fields (**Provider**, **Model**, **Effort**). See [Provider, model and effort per agent](#provider-model-and-effort-per-agent) |
 | Let agents work on your desktop | Settings, Desktop, **Computer use**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
 | Talk to an agent | Press **Voice** under the message box. The microphone stays on, requests are sent after a short pause and replies are read aloud. See [Voice mode](#voice-mode) |

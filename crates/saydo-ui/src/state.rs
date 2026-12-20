@@ -1171,7 +1171,7 @@ pub fn save_agents(cell_dir: &Path, agents: &[AgentProfile]) -> Result<(), UiErr
 pub fn default_teams() -> Vec<TeamProfile> {
     vec![TeamProfile {
         id: "crew".to_owned(),
-        name: "Team room".to_owned(),
+        name: "Team Room".to_owned(),
         description: "Ask several agents at once".to_owned(),
         member_ids: Vec::new(),
         created_by: None,
@@ -1185,7 +1185,13 @@ pub fn load_teams(cell_dir: &Path) -> Result<Vec<TeamProfile>, UiError> {
         return Ok(default_teams());
     }
     let raw = fs::read_to_string(path)?;
-    let teams: Vec<TeamProfile> = serde_json::from_str(&raw)?;
+    let mut teams: Vec<TeamProfile> = serde_json::from_str(&raw)?;
+    // Folders made before the default room was renamed still store "Team room".
+    for team in &mut teams {
+        if team.id == "crew" && team.name == "Team room" {
+            team.name = "Team Room".to_owned();
+        }
+    }
     if teams.is_empty() {
         return Ok(default_teams());
     }
