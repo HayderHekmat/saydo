@@ -22,7 +22,7 @@
 Saydo is a local <b>AI agent harness written in Rust</b>, and a <b>Windows-native voice and desktop agent</b> in the same program: one <code>saydo.exe</code>, no Node.js, no Docker, no installer. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Talk to it hands-free to create agents and teams, set goals, change an agent's model or effort, and control windows on your desktop. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI or Antigravity</b>. MCP servers, skills and routines are built in.
 </p>
 
-<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#saydo-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a> &nbsp;·&nbsp; <a href="#upgrading-from-valence"><ins>Upgrading from Valence</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#saydo-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
 
 <p align="center">
 <img src="docs/img/demo.gif" alt="Saydo in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
@@ -475,29 +475,6 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 | xAI GrokBot | A crew of agents on one shared workspace with model routing |
 | mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
 | codebase-memory-mcp | The code graph behind the **Code graph** switch |
-
-## Upgrading from Valence
-
-Saydo was called Valence before. The rename is a clean break: nothing reads the old names, so rename them once by hand.
-
-| Old | New |
-| :--- | :--- |
-| `valence-cli.exe` | `saydo.exe` |
-| `<folder>/.valence/` | `<folder>/.saydo/` |
-| `<folder>/valence.json` | `<folder>/saydo.json` |
-| `VALENCE_*` environment variables | `SAYDO_*` (for example `SAYDO_UI_TOKEN`) |
-
-For each work folder, with Saydo stopped:
-
-```powershell
-Rename-Item .valence .saydo
-Rename-Item valence.json saydo.json
-```
-
-- **Rename the folder before you start Saydo in it.** Saydo write-protects `.saydo/` and `saydo.json` from agents. It does not protect `.valence/` or `valence.json`, so in a folder that still has the old names, an agent could change them.
-- The hash-chained log keeps verifying after the rename. The hashes do not contain the product name.
-- `.saydo/SOUL.md` keeps the persona text it was created with ("You are Valence…"). Edit it under **Notes** in the side panel, or delete it to get the new default.
-- Browser settings (theme, voice, wake word) are stored under new keys and start from their defaults. A wake word you set to "valence" is not carried over; the new default is "saydo".
 
 ## Known limits
 
