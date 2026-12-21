@@ -19,6 +19,21 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.5.1] - 2026-12-21
+
+### Added
+
+- Multi-page project site in `docs/site/`, published to GitHub Pages by `.github/workflows/pages.yml` at [hayderhekmat.github.io/saydo](https://hayderhekmat.github.io/saydo/).
+- Voluntary funding links in `.github/FUNDING.yml`, the **Support Saydo** section of `README.md`, and the project site (GitHub Sponsors and Polar Early Supporter). Saydo remains free, Apache-2.0, and local-first with no license keys, paywalls, or telemetry.
+- Optional Azure Artifact Signing step in `.github/workflows/release.yml` (runs when `SIGNING_ENDPOINT` is configured; builds remain unsigned otherwise).
+
+### Changed
+
+- Added the Saydo license and trademark notice to `NOTICE.md` (bundled in the release zip).
+- Removed internal docs, ADRs, and ideation run files from the repository and dropped stale references from `CONTRIBUTING.md`.
+
+No changes to the Rust crates or runtime behaviour since `0.5.0`.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
