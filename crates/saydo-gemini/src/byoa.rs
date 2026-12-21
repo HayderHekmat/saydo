@@ -352,6 +352,7 @@ impl ByoaPreset {
             Provider::GeminiApi
             | Provider::Anthropic
             | Provider::OpenAi
+			| Provider::ChatGpt
             | Provider::OpenRouter
             | Provider::Ollama
             | Provider::Compatible => None,
