@@ -144,7 +144,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 | **Source and price** | Closed; ChatGPT Pro and Business plans | MIT | Apache-2.0, free; you pay only your model provider, or nothing with a local model |
 | **Models** | OpenAI | Several cloud providers and local models | Twelve backends, mixed per agent: API keys, Ollama, or the CLI you already pay for |
 | **Screen input** | A live video feed of the desktop | Screen capture while you hold the talk shortcut | A screenshot when an agent asks for one, nothing streamed |
-| **Several agents at once** | Not described | No concurrency or sandboxing ([ADR 0010](docs/adr/0010-concurrent-desktop-control.md)) | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
+| **Several agents at once** | Not described | No concurrency or sandboxing | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
 | **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, a destructive command held for **Allow once**, and a receipt for every step |
 
 **What you can do by voice in Saydo.** Everything a typed request can do, because a spoken request goes to the same agents and tools:
@@ -155,8 +155,6 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 - **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
 
 **Footprint.** One 13.6 MB binary (release build, Windows 11) with the UI inside it. Measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
-
-More is coming: see the [roadmap](docs/ROADMAP.md).
 
 ---
 
@@ -343,7 +341,7 @@ With **Desktop computer use** configured in Settings, agents can call the `compu
 
 **Quick commands** (Settings, Desktop, on by default): in Dry run or Live control, simple requests to one co-worker such as "open a new tab", "pause the video", "mute", "maximize the window" or "scroll down" run at once, without a full agent turn. Saydo tries its built-in commands first; when the turn goes to the Gemini API anyway, a one-call intent classifier recognises the rest. Anything it does not recognise, and any request with Plan first or Second opinion, goes to the agent as usual. Quick commands obey Stop and the emergency switch, and a failed one is reported to the agent so it does not repeat the steps.
 
-Several agents can work on the desktop at the same time. Their mouse and keyboard input never interleaves: each command holds the input until it is done, and the receipt shows how long an agent waited for its turn (`input_wait_ms`). See [ADR 0010](docs/adr/0010-concurrent-desktop-control.md).
+Several agents can work on the desktop at the same time. Their mouse and keyboard input never interleaves: each command holds the input until it is done, and the receipt shows how long an agent waited for its turn (`input_wait_ms`).
 
 ## How Saydo keeps the bill down
 
@@ -479,7 +477,7 @@ crates/
 └── saydo-cli/           # the `saydo` binary
 ```
 
-More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLOSSARY.md), decisions in [`docs/adr/`](docs/adr/), brand and UI rules in [`docs/brand-guidelines.md`](docs/brand-guidelines.md), and the feature ideation run in [`docs/ideation/`](docs/ideation/).
+More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand-guidelines.md`](docs/brand-guidelines.md).
 
 ## Where the ideas come from
 
@@ -563,6 +561,16 @@ On GitHub, `.github/workflows/security.yml` runs on every push and pull request 
 cargo install cargo-audit --locked
 cargo audit
 ```
+
+## Support and commercial help
+
+Saydo stays free and open source, including plans, receipts, voice and every model provider. It has no account and no telemetry. If it is useful to you:
+
+- **Sponsor** the work through [GitHub Sponsors](https://github.com/sponsors/HayderHekmat).
+- **Have tasks done for you:** a monthly retainer reserves hours in which your tasks are run with Saydo and delivered with their receipts.
+- **Support for teams:** a yearly contract with a response time in working hours, for organisations that already run Saydo.
+
+For a retainer or a support contract, open a [discussion](https://github.com/HayderHekmat/saydo/discussions) or use the contact on the [project page](https://hayderhekmat.github.io/saydo/).
 
 ## Contributing
 

@@ -36,6 +36,22 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p saydo-cli
 
+      # Authenticode signature from Azure Artifact Signing, so SmartScreen does not warn on
+      # download. Runs before Package, so the zip and SHA256SUMS.txt hold the signed exe.
+      # Skipped while the repository variable SIGNING_ENDPOINT is unset: the release is
+      # then built unsigned, as before.
+      - name: Sign saydo.exe
+        if: vars.SIGNING_ENDPOINT != ''
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\target\release\saydo.exe
+
       - name: Package
         shell: pwsh
         run: |

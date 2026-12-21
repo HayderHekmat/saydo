@@ -1,0 +1,45 @@
+# Publishes the one-page site in docs/site to GitHub Pages when it changes on main.
+# Needs Settings > Pages > Source set to "GitHub Actions" once.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/site/**", "docs/img/**", "docs/assets/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The page uses the README's images and logos; copy them in, do not duplicate them in git.
+      - name: Assemble the site
+        run: |
+          mkdir -p _site
+          cp -r docs/site/. _site/
+          cp -r docs/img docs/assets _site/
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
