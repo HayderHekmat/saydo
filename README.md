@@ -378,7 +378,7 @@ After each run on the default branch the workflow writes the results into the ta
 | Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 344 crates (1 allowed warning) |
 | Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
 
-Last checked 2026-12-21 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/50910589995)).
+Last checked 2026-12-21 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/50911920957)).
 <!-- security-results:end -->
 
 ## Use it from another machine
