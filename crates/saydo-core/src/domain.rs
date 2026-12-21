@@ -172,7 +172,12 @@ impl Provider {
             ThinkingLevel::High,
         ];
         match self {
-            Self::GeminiApi | Self::Agy | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
+            // `agy` has no extra-high level for Carbon (`gemini-4-carbon-high` is its top).
+            Self::Agy => match model {
+                Some(m) if m.contains("carbon") => UP_TO_HIGH,
+                _ => ALL,
+            },
+            Self::GeminiApi | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
             Self::OpenRouter => UP_TO_HIGH,
             Self::OpenAi => match model {
                 Some(m) if !openai_takes_effort(m) => &[],
@@ -196,6 +201,12 @@ impl Provider {
         match self {
             // Aliases `claude --model` resolves to the newest model of each family.
             Self::ClaudeCode => &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
+            // `agy` model families; the chosen effort is added as a suffix when it runs.
+            Self::Agy => &[
+                ("gemini-4-neon", "Gemini 4 Neon"),
+                ("gemini-4-carbon", "Gemini 4 Carbon"),
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            ],
             _ => &[],
         }
     }

@@ -732,10 +732,26 @@ impl ByoaCliAdapter {
     /// for `agy` and custom CLIs. `None` leaves the other CLIs on their own default model.
     #[must_use]
     pub fn cli_model(&self, request: &ModelRequest) -> Option<String> {
+        let level = request.choice.effort.unwrap_or(request.thinking_level);
         request
             .choice
             .model
             .clone()
+            .map(|model| {
+                // A family picked from the `agy` model menu gets the effort as its suffix.
+                let tier = match model.as_str() {
+                    "gemini-4-hydrogen" => Some(ElementTier::Hydrogen),
+                    "gemini-4-carbon" => Some(ElementTier::Carbon),
+                    "gemini-4-neon" => Some(ElementTier::Neon),
+                    _ => None,
+                };
+                match tier {
+                    Some(tier) if self.config.preset == ByoaPreset::Agy => {
+                        agy_model_id(tier, level).to_owned()
+                    }
+                    _ => model,
+                }
+            })
             .or_else(|| match self.config.preset {
                 ByoaPreset::Agy | ByoaPreset::Custom => {
                     Some(agy_model_id(request.tier, request.thinking_level).to_owned())
@@ -1339,7 +1355,7 @@ pub fn format_cli_prompt(request: &ModelRequest) -> String {
             ));
         }
         tail_sections.push(format!(
-            "[SAYDO_TOOLS]\n{}\n\n[SAYDO_TOOL_PROTOCOL]\nYou are executing a turn inside the Saydo Orchestrator.\nDo NOT use your host CLI's built-in editing, shell, or subagent tools (`define_subagent`, `invoke_subagent`, shell, file writes). (Exception: DO use `read_file` to inspect any PNG listed in `[VISUAL_ATTACHMENT]`.)\nBe concise: skip lengthy deliberation; act directly with one `saydo_tool` block or answer in 1-2 natural sentences.\nTo invoke one or more Saydo tools on this turn, start each fenced block on its own new line tagged `saydo_tool` containing valid JSON:\n```saydo_tool\n{{\"name\": \"<tool_name>\", \"arguments\": {{...}}}}\n```\nWait after emitting `saydo_tool` blocks without claiming they already ran; Saydo will execute them and return `[TOOL_RESULT ...]` on the next turn.\nIf no tool call is needed, reply normally in Markdown with no `saydo_tool` block.",
+            "[SAYDO_TOOLS]\n{}\n\n[SAYDO_TOOL_PROTOCOL]\nYou are executing a turn inside the Saydo Orchestrator.\nDo NOT use your host CLI's built-in editing, shell, or subagent tools (`define_subagent`, `invoke_subagent`, shell, file writes). (Exception: DO use `read_file` to inspect any PNG listed in `[VISUAL_ATTACHMENT]`.)\nBe concise: skip lengthy deliberation; act directly with `saydo_tool` blocks (put every call that does not need another call's result in this same reply) or answer in 1-2 natural sentences.\nTo invoke one or more Saydo tools on this turn, start each fenced block on its own new line tagged `saydo_tool` containing valid JSON:\n```saydo_tool\n{{\"name\": \"<tool_name>\", \"arguments\": {{...}}}}\n```\nWait after emitting `saydo_tool` blocks without claiming they already ran; Saydo will execute them and return `[TOOL_RESULT ...]` on the next turn.\nIf no tool call is needed, reply normally in Markdown with no `saydo_tool` block.",
             tool_lines.join("\n")
         ));
     }
@@ -1742,6 +1758,20 @@ mod tests {
         // agy always names a model: the tier id with the effort suffix, or the pin as given.
         assert!(args(ByoaPreset::Agy, auto()).contains("--model gemini-4-carbon-medium "));
         assert!(args(ByoaPreset::Agy, pinned()).contains("--model opus "));
+        // A family from the agy model menu gets the chosen effort as its suffix.
+        let family = |model: &str, effort| ModelChoice {
+            model: Some(model.to_owned()),
+            effort: Some(effort),
+            ..ModelChoice::default()
+        };
+        assert!(
+            args(ByoaPreset::Agy, family("gemini-4-neon", ThinkingLevel::Extra))
+                .contains("--model gemini-4-neon-xhigh ")
+        );
+        assert!(
+            args(ByoaPreset::Agy, family("gemini-4-carbon", ThinkingLevel::Low))
+                .contains("--model gemini-4-carbon-low ")
+        );
 
         let mut custom = ByoaConfig::new(ByoaPreset::Custom);
         custom.extra_args = vec!["-m={model}".to_owned(), "-e={effort}".to_owned()];
