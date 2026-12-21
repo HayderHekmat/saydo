@@ -1,3 +1,11 @@
+# Notices
+
+## Saydo license and trademarks
+
+Saydo is licensed under the Apache License, Version 2.0 (see `LICENSE`).
+
+The name **"Saydo"** and the **Saydo logo** are trademarks of the author and are **not** licensed under the Apache License 2.0. You may fork, modify, and redistribute the code under the Apache License 2.0, but you may not use the Saydo name or logo to imply endorsement or present a modified distribution as the official Saydo release.
+
 # Third-party notices
 
 ## mattpocock/skills
