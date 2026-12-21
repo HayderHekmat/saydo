@@ -8,7 +8,6 @@ For security vulnerabilities, do not open an issue or a pull request. Follow [SE
 
 - For a bug, open an issue with the steps to reproduce it, what you expected and what happened. Add the receipt or the matching lines of `.saydo/ledger.jsonl` when they help, after removing anything private.
 - For a new feature or a larger change, open an issue first so we can agree on the approach before you write code.
-- A decision that changes how Saydo is built (a new boundary, a new storage format, a new way agents run) gets an architecture decision record in [`docs/adr/`](docs/adr/). Take the next free number and follow the shape of the existing records.
 
 ## Set up
 
@@ -38,7 +37,6 @@ cargo test --workspace
 ## Rules for the code
 
 - **No unsafe code.** Every crate has `#![forbid(unsafe_code)]`. Do not remove it.
-- **Keep the safety boundaries whole.** The path jail, the command allow list, the secret vault, the write protection of `saydo.json`, `.saydo/`, `.git` and installed skills, and the read-only rules for plan mode and advisors live in `saydo-sentinel` and the tools. A change there needs tests that show the boundary still refuses what it should. See the [Safety](README.md#safety) section and ADRs [0002](docs/adr/0002-sentinel-surrogate-secret-firewall.md), [0003](docs/adr/0003-hash-chained-event-ledger.md) and [0008](docs/adr/0008-local-only-ui.md).
 - **Everything an agent does goes into the activity log.** A new tool or a new action records its call, its result or its refusal in the hash-chained ledger, the same way the existing tools do.
 - **Secrets never reach the model.** Agents use `{{SECRET:name}}` placeholders. Do not add a path that puts a real key into a prompt, a log or a receipt.
 - **Few dependencies.** Prefer the standard library and the crates already in the workspace. Explain any new dependency in the pull request.
@@ -49,7 +47,6 @@ cargo test --workspace
 - Text in the UI follows the voice in [`docs/brand-guidelines.md`](docs/brand-guidelines.md): plain words, sentence case, buttons that say what happens, no exclamation marks, no hype words, no emoji.
 - A new term gets an entry in [`GLOSSARY.md`](GLOSSARY.md).
 - A new feature gets a row in "What you can do" in the [README](README.md#what-you-can-do). A new limit, or a part that tests cannot reach, goes into [Known limits](README.md#known-limits). Do not claim what was not tested.
-- Finished work is listed in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Commits and pull requests
 
