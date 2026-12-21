@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod anthropic;
 pub mod byoa;
 pub mod catalog;
+pub mod chatgpt;
 pub mod decision;
 pub mod error;
 pub mod openai;
@@ -21,6 +22,7 @@ pub use byoa::{
     detect_available_clis, list_claude_models, list_codex_models, prewarm_agy_worker, resolve_binary,
 };
 pub use catalog::ListedModel;
+pub use chatgpt::ChatGptAdapter;
 pub use decision::{DesktopRouteDecision, GeminiDecisionClient};
 pub use error::ProviderError;
 pub use openai::OpenAiCompatAdapter;

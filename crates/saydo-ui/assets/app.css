@@ -2870,16 +2870,69 @@ body,
 	margin-top: auto;
 }
 
-.quit-note {
-	max-width: 32rem;
-	margin: 20vh auto;
+.power-screen {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	max-width: 34rem;
+	margin: 12vh auto;
 	padding: 0 24px;
+	text-align: center;
 	font-family: var(--font-sans);
 	color: var(--ink);
 }
 
-.quit-note p {
+.power-screen h1 {
+	margin: 8px 0 0;
+}
+
+.power-screen p {
+	margin: 0;
 	color: var(--muted);
+}
+
+.power-brand {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 1.6rem;
+	font-weight: 700;
+}
+
+.power-avatar {
+	border-radius: 50%;
+	transition: filter 0.6s, opacity 0.6s;
+}
+
+.power-screen.is-asleep .power-avatar {
+	filter: grayscale(0.85);
+	opacity: 0.7;
+}
+
+.power-screen.is-waking .power-avatar {
+	animation: power-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes power-pulse {
+	50% {
+		transform: scale(1.05);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.power-screen.is-waking .power-avatar {
+		animation: none;
+	}
+}
+
+.power-actions {
+	display: flex;
+	gap: 10px;
+}
+
+.power-hint {
+	min-height: 1.4em;
 }
 
 .nav-item.is-active::before {
@@ -5103,4 +5156,17 @@ button.pill {
 
 .consent-card .inline-actions {
   margin-top: 6px;
+}
+
+/* "Using ChatGPT plan · Manage usage" next to the model chip. */
+.plan-link {
+	display: block;
+	margin-top: 4px;
+	text-align: right;
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.plan-link[hidden] {
+	display: none;
 }

@@ -27,6 +27,7 @@ pub const fn default_base_url(provider: Provider) -> Option<&'static str> {
         Provider::GeminiApi => Some(GEMINI_BASE_URL),
         Provider::Anthropic => Some(crate::anthropic::DEFAULT_BASE_URL),
         Provider::OpenAi => Some("https://api.openai.com/v1"),
+		Provider::ChatGpt => Some(crate::chatgpt::API_BASE),
         Provider::OpenRouter => Some("https://openrouter.ai/api/v1"),
         Provider::Ollama => Some("http://127.0.0.1:11434/v1"),
         _ => None,
@@ -50,7 +51,11 @@ pub const fn key_env(provider: Provider) -> Option<&'static str> {
 pub const fn needs_key(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::GeminiApi | Provider::Anthropic | Provider::OpenAi | Provider::OpenRouter
+        Provider::GeminiApi
+			| Provider::Anthropic
+			| Provider::OpenAi
+			| Provider::ChatGpt
+			| Provider::OpenRouter
     )
 }
 
@@ -200,6 +205,69 @@ pub async fn list_models(
     Ok(parse_model_list(provider, &serde_json::from_str(&raw)?))
 }
 
+/// PKCE `S256` challenge of `verifier`: its SHA-256 in base64url without padding (RFC 7636).
+#[must_use]
+pub fn pkce_challenge(verifier: &str) -> String {
+	use sha2::{Digest, Sha256};
+	const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	let bits: Vec<u8> = Sha256::digest(verifier.as_bytes())
+		.iter()
+		.flat_map(|byte| (0..8).rev().map(move |i| (byte >> i) & 1))
+		.collect();
+	bits.chunks(6)
+		.map(|six| {
+			let index = six.iter().fold(0, |acc, bit| (acc << 1) | bit) << (6 - six.len());
+			char::from(ABC[usize::from(index)])
+		})
+		.collect()
+}
+
+/// OpenRouter's sign-in page. After the user agrees it sends the browser to `callback` with
+/// `code` and `state`; `openrouter_key_from_code` turns the code into a key.
+#[must_use]
+pub fn openrouter_sign_in_url(callback: &str, challenge: &str, state: &str) -> String {
+	reqwest::Url::parse_with_params(
+		"https://openrouter.ai/auth",
+		[
+			("callback_url", callback),
+			("code_challenge", challenge),
+			("code_challenge_method", "S256"),
+			("key_label", "Saydo"),
+			// Saydo keeps the key in memory only, so each restart signs in again and makes a new
+			// key: let old ones lapse. The user can change this on the consent page.
+			("expiration", "30-days"),
+			("state", state),
+		],
+	)
+	.map(String::from)
+	.unwrap_or_default()
+}
+
+/// Exchanges an OpenRouter sign-in code for the user's API key.
+pub async fn openrouter_key_from_code(code: &str, verifier: &str) -> Result<String, ProviderError> {
+	let resp = reqwest::Client::builder()
+		.timeout(LIST_TIMEOUT)
+		.build()?
+		.post("https://openrouter.ai/api/v1/auth/keys")
+		.json(&serde_json::json!({
+			"code": code,
+			"code_verifier": verifier,
+			"code_challenge_method": "S256",
+		}))
+		.send()
+		.await?;
+	let status = resp.status().as_u16();
+	let raw = resp.text().await?;
+	if !(200..300).contains(&status) {
+		return Err(ProviderError::ApiStatus { status, body: raw });
+	}
+	serde_json::from_str::<Value>(&raw)?["key"]
+		.as_str()
+		.filter(|key| !key.is_empty())
+		.map(str::to_owned)
+		.ok_or_else(|| ProviderError::Decode("OpenRouter sent no key".to_owned()))
+}
+
 /// Reads `{ data: [{ id, display_name | name }] }`, dropping OpenAI's non-chat models.
 fn parse_model_list(provider: Provider, body: &Value) -> Vec<ListedModel> {
     const NOT_CHAT: [&str; 10] = [
@@ -214,12 +282,15 @@ fn parse_model_list(provider: Provider, body: &Value) -> Vec<ListedModel> {
         "transcribe",
         "search",
     ];
+    // ChatGPT plan models come as `{ models: [{ slug, display_name, visibility }] }`.
     body["data"]
         .as_array()
+		.or_else(|| body["models"].as_array())
         .into_iter()
         .flatten()
+		.filter(|m| m["visibility"].as_str().is_none_or(|v| v == "list"))
         .filter_map(|m| {
-            let id = m["id"].as_str()?.to_owned();
+			let id = m["id"].as_str().or_else(|| m["slug"].as_str())?.to_owned();
             if provider == Provider::OpenAi && NOT_CHAT.iter().any(|word| id.contains(word)) {
                 return None;
             }
@@ -237,6 +308,30 @@ fn parse_model_list(provider: Provider, body: &Value) -> Vec<ListedModel> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+	#[test]
+	fn pkce_challenge_and_sign_in_url() {
+		// RFC 7636 appendix B.
+		assert_eq!(
+			pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+			"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+		);
+		let url = openrouter_sign_in_url("http://localhost:5123/callback", "abc", "s&1");
+		assert!(url.starts_with("https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A5123%2Fcallback&"));
+		assert!(url.contains("code_challenge=abc&code_challenge_method=S256&"));
+		assert!(url.ends_with("&expiration=30-days&state=s%261"));
+	}
+
+	#[test]
+	fn chatgpt_plan_models_are_listed_by_slug() {
+		let body = json!({"models": [
+			{"slug": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "visibility": "list"},
+			{"slug": "internal", "display_name": "Hidden", "visibility": "hide"},
+		]});
+		let listed = parse_model_list(Provider::ChatGpt, &body);
+		assert_eq!(listed.len(), 1);
+		assert_eq!((listed[0].id.as_str(), listed[0].label.as_str()), ("gpt-6.1-sol", "GPT-6.1 Sol"));
+	}
 
     #[test]
     fn pasted_addresses_are_normalised() {

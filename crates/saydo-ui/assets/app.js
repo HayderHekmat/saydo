@@ -288,6 +288,85 @@ async function api(url, opts = {}) {
   return data;
 }
 
+const SAYDO_MARK_SVG = `<svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><g fill="#FF2D38"><rect x="20" y="15" width="4" height="12" rx="2"/><rect x="28" y="9" width="4" height="19" rx="2"/><rect x="36" y="12" width="4" height="15" rx="2"/><rect x="44" y="16" width="4" height="8" rx="2"/></g><g fill="none" stroke="#FF2D38" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 21C13 30 20 34 35 34"/><path d="M15 43L28 54L53 29"/></g></svg>`;
+
+/** The Coordinator avatar as an object URL, or null; fetched while the server still answers. */
+async function preloadPowerAvatar() {
+  try {
+    const res = await fetch("/assets/avatars/s-star.webp");
+    return res.ok ? URL.createObjectURL(await res.blob()) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Replaces the page with a full-screen power screen: logo, avatar, title and note. */
+function showPowerScreen(title, note, avatar, mood, actions = "") {
+  document.body.innerHTML = `<main class="power-screen ${mood}">
+    <div class="power-brand">${SAYDO_MARK_SVG}<span translate="no">Saydo</span></div>
+    ${avatar ? `<img class="power-avatar" src="${avatar}" alt="" width="168" height="168" />` : ""}
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(note)}</p>
+    ${actions}
+  </main>`;
+}
+
+/** Polls `/api/state` until the server answers; false after `ms`. */
+async function waitForServer(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    try {
+      // A refused localhost connection can take about 2 s to fail on Windows: cap each try.
+      const res = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(1000) });
+      if (res.ok) return true;
+    } catch {
+      // Not up yet.
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+/** Stopped screen. With `startLink`, Start opens `saydo://start`, which Windows hands to saydo.exe. */
+function showStoppedScreen(avatar, startLink) {
+  const how = startLink ? "Press Start to run it again" : "Start saydo.exe again";
+  showPowerScreen(
+    "Saydo has stopped",
+    `Chats, routines and agents are stopped, and the vault was emptied. ${how}: this page reconnects by itself.`,
+    avatar,
+    "is-asleep",
+    `<div class="power-actions">
+      ${startLink ? `<a class="btn btn-primary" id="start-btn" href="saydo://start">Start Saydo</a>` : ""}
+      <button type="button" class="btn ${startLink ? "btn-secondary" : "btn-primary"}" id="reconnect-btn">Reconnect</button>
+    </div>
+    <p class="power-hint" id="reconnect-note" role="status"></p>`
+  );
+  const note = document.getElementById("reconnect-note");
+  // Watch for the server in the background, so starting Saydo is all it takes.
+  setInterval(async () => {
+    if (await waitForServer(1)) location.reload();
+  }, 3000);
+  const start = document.getElementById("start-btn");
+  if (start) {
+    start.addEventListener("click", () => {
+      note.textContent = "Starting Saydo… If your browser asks, allow it to open saydo.exe.";
+    });
+  }
+  document.getElementById("reconnect-btn").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    note.textContent = "Looking for Saydo…";
+    if (await waitForServer(2500)) {
+      location.reload();
+      return;
+    }
+    btn.disabled = false;
+    note.textContent = startLink
+      ? "Saydo is not running. Press Start Saydo, or double-click saydo.exe."
+      : "Saydo is not running. Double-click saydo.exe to start it; this page reconnects by itself.";
+  });
+}
+
 function post(url, body) {
   return api(url, { method: "POST", body: JSON.stringify(body) });
 }
@@ -457,6 +536,7 @@ const PROVIDER_LABELS = {
   "gemini-api": "Google Gemini",
   anthropic: "Anthropic",
   openai: "OpenAI",
+	chatgpt: "ChatGPT",
   openrouter: "OpenRouter",
   ollama: "Ollama",
   compatible: "OpenAI-compatible",
@@ -473,6 +553,7 @@ const PROVIDER_MARKS = {
   "gemini-api": "G",
   anthropic: "A",
   openai: "O",
+	chatgpt: "O",
   openrouter: "R",
   ollama: "L",
   compatible: "C",
@@ -490,10 +571,17 @@ const KEY_HELP = {
   "gemini-api": "Create a key in Google AI Studio, or start Saydo with GEMINI_API_KEY set.",
   anthropic: "Create a key in the Claude Console, or start Saydo with ANTHROPIC_API_KEY set.",
   openai: "Create a key on the OpenAI platform, or start Saydo with OPENAI_API_KEY set.",
-  openrouter: "Create a key on openrouter.ai, or start Saydo with OPENROUTER_API_KEY set.",
+	chatgpt: "Uses your ChatGPT plan (Plus, Pro or a work plan). Manage how much Saydo may use in ChatGPT settings.",
+	openrouter: "Use Sign in, create a key on openrouter.ai, or start Saydo with OPENROUTER_API_KEY set.",
   ollama: "Start Ollama on this computer. Change the address only if it runs elsewhere.",
   compatible: "The base URL of LM Studio, vLLM or a hosted gateway. A key is optional.",
 };
+
+// Providers with a browser sign-in, and the label OpenAI asks for on its button.
+const SIGN_IN_LABELS = { chatgpt: "Continue with ChatGPT", openrouter: "Sign in" };
+const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+// Runs on the user's own plan: no per-call price.
+const onUserPlan = (id) => isCliProvider(id) || id === "chatgpt";
 
 const providerLabel = (id) => PROVIDER_LABELS[id] || id || "";
 const isCliProvider = (id) => ["agy", "gemini-cli", "claude-code", "codex-cli", "custom"].includes(id);
@@ -625,6 +713,7 @@ function activeModelIndicator() {
   }
   const via = providerLabel(sel.provider);
   return {
+		provider: sel.provider,
     label,
     title: `${label}${sel.model ? ` (${sel.model})` : ""} via ${via}${shared ? " (set on the agent)" : ""}`,
     state: "live",
@@ -644,6 +733,7 @@ function updateModeIndicators() {
   modeBtn.title = info.title;
   modeBtn.setAttribute("aria-label", `Model, ${info.label}`);
   document.getElementById("composer-mode-label").textContent = info.label;
+	document.getElementById("chatgpt-plan-link").hidden = info.provider !== "chatgpt";
   const computerBtn = document.getElementById("computer-status-btn");
   const compMode = (state.app && state.app.config && state.app.config.computer_use) || "off";
   computerBtn.hidden = compMode === "off";
@@ -781,7 +871,7 @@ function modelMenuGroups(filter) {
 					provider: p.id,
 					model: null,
 					title: "Automatic",
-					detail: p.id === "claude-code" ? "Picks the model by task size · its own sign-in" : "The CLI's own default model · its own sign-in",
+					detail: ["claude-code", "agy"].includes(p.id) ? "Picks the model by task size · its own sign-in" : "The CLI's own default model · its own sign-in",
 				},
 				...p.models.map((m) => ({ provider: p.id, model: m.id, title: m.label, detail: "" })),
 			],
@@ -942,8 +1032,10 @@ function providerDetail(p) {
   if (p.connected) {
     const count = p.models.length;
     const where = p.kind === "local" && p.base_url ? ` · ${p.base_url}` : "";
+		if (p.id === "chatgpt") return `${count} ${count === 1 ? "model" : "models"} · Using ChatGPT plan`;
     return `${count} ${count === 1 ? "model" : "models"}${p.has_key ? " · key in memory" : ""}${where}`;
   }
+	if (p.id === "chatgpt") return "Sign in with your ChatGPT account";
   if (p.id === "ollama") return "Not running on this computer";
   if (p.id === "compatible") return "Add the address of an endpoint";
   return "Add an API key";
@@ -971,7 +1063,8 @@ function providerRowHtml(p) {
       <p class="provider-detail${p.error ? " is-error" : ""}">${escapeHtml(providerDetail(p))}</p>
     </div>
     <div class="provider-actions">
-      <button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>
+			${SIGN_IN_LABELS[p.id] && !p.has_key ? `<button type="button" class="btn btn-primary btn-sm" data-provider-sign-in="${p.id}">${SIGN_IN_LABELS[p.id]}</button>` : ""}
+			${p.id === "chatgpt" ? (p.has_key ? `<a class="btn-ghost btn-sm" href="${CHATGPT_USAGE_URL}" target="_blank" rel="noopener">Manage usage</a>` : "") : `<button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>`}
       ${removable ? `<button type="button" class="btn-ghost btn-sm" data-provider-remove="${p.id}">Disconnect</button>` : ""}
     </div>
     <form class="provider-form" id="pform-${p.id}" data-provider-form="${p.id}" novalidate hidden>
@@ -1051,7 +1144,54 @@ async function connectProvider(id, form) {
   } catch (err) {
     error.textContent = err.message;
     error.hidden = false;
-  }
+	}
+}
+
+// Shown once, after the first ChatGPT sign-in, as OpenAI's guidelines ask.
+function showChatGptNotice() {
+	if (localStorage.getItem("saydo_chatgpt_notice")) return;
+	const dialog = document.getElementById("chatgpt-notice");
+	dialog.addEventListener("close", () => localStorage.setItem("saydo_chatgpt_notice", "1"), { once: true });
+	dialog.showModal();
+}
+
+// A browser sign-in (OpenRouter, ChatGPT): the server answers the sign-in page and takes the browser back on
+// its own listener; the attempt's status is checked every 2 s until it is no longer waiting.
+async function signInProvider(id, button) {
+	// Opened before the request so the popup blocker sees the click.
+	const win = window.open("", "_blank");
+	const wasDemo = resolvedBackend() === "simulate";
+	try {
+		await withBusyButton(button, "Waiting for sign-in…", async () => {
+			const { url } = await post(`/api/providers/${encodeURIComponent(id)}/sign-in`, {});
+			if (win) {
+				win.opener = null;
+				win.location = url;
+			} else {
+				window.open(url, "_blank", "noopener");
+			}
+			let status = "waiting";
+			while (status === "waiting") {
+				await new Promise((r) => setTimeout(r, 2000));
+				({ status } = await api(`/api/providers/${encodeURIComponent(id)}/sign-in`));
+			}
+			if (status !== "done") throw new Error(status || "Sign-in was not completed.");
+			const entry = (await loadModels(true)).providers.find((p) => p.id === id);
+			if (wasDemo && !mainModel().provider) {
+				state.replyMode = "auto";
+				localStorage.setItem("saydo_reply_mode", "auto");
+				renderAppState(await post("/api/models/main", { provider: id, model: (entry && entry.models[0] && entry.models[0].id) || null }));
+			} else {
+				await refreshState();
+			}
+			await renderProviderSettings(true);
+			showToast(`Signed in to ${providerLabel(id)}`);
+			if (id === "chatgpt") showChatGptNotice();
+		});
+	} catch (err) {
+		win?.close();
+		showToast(err.message, true);
+	}
 }
 
 async function disconnectProvider(id) {
@@ -2544,7 +2684,7 @@ function receiptHtml(m, plan) {
     summary.push([...new Set(m.tier_trajectory)].join(" → "));
   }
   // A local CLI runs on the user's own plan: no per-call price to show.
-  const onPlan = models.length > 0 && models.every((id) => isCliProvider(id.split(":")[0]));
+  const onPlan = models.length > 0 && models.every((id) => onUserPlan(id.split(":")[0]));
   if (onPlan) {
     summary.push("your plan");
   } else if (typeof m.cost_usd === "number") {
@@ -3919,7 +4059,8 @@ function buildCommandItems() {
     { label: "Settings: models and keys", hint: "Settings", run: () => openSettings("models") },
     { label: "Settings: spending limit and advisor", hint: "Settings", run: () => openSettings("behaviour") },
     { label: "Settings: desktop control", hint: "Settings", run: () => openSettings("desktop") },
-    { label: "Settings: allowed commands and secrets", hint: "Settings", run: () => openSettings("safety") },
+    { label: "Settings: allowed commands", hint: "Settings", run: () => openSettings("safety") },
+    { label: "Vault: secrets", hint: "Settings", run: () => openSettings("vault") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
     { label: "Settings: routines", hint: "Settings", run: () => openSettings("routines") },
     {
@@ -4129,6 +4270,7 @@ function wireEvents() {
     mcp: () => openSettings("integrations"),
     routing: () => openSettings("models"),
     settings: () => openSettings("models"),
+    vault: () => openSettings("vault"),
   };
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-nav]");
@@ -4230,7 +4372,10 @@ function wireEvents() {
     const open = ev.target.closest("[data-provider-open]");
     const cancel = ev.target.closest("[data-provider-cancel]");
     const remove = ev.target.closest("[data-provider-remove]");
-    if (open) {
+		const signIn = ev.target.closest("[data-provider-sign-in]");
+		if (signIn) {
+			signInProvider(signIn.dataset.providerSignIn, signIn);
+		} else if (open) {
       const form = document.getElementById(`pform-${open.dataset.providerOpen}`);
       toggleProviderForm(open.dataset.providerOpen, form.hidden);
     } else if (cancel) {
@@ -5605,14 +5750,36 @@ function wireEvents() {
   });
 
   on("quit-btn", "click", async () => {
-    if (!confirm("Quit Saydo? Running chats and routines stop too.")) return;
+    if (!confirm("Quit Saydo? Running chats and routines stop, and the vault is emptied.")) return;
+    // The server is gone after quit: fetch the avatar now so the stopped screen can show it.
+    const avatar = await preloadPowerAvatar();
+    let reply;
     try {
-      await post("/api/quit", {});
+      reply = await post("/api/quit", {});
     } catch (e) {
       showToast(e.message, true);
       return;
     }
-    document.body.innerHTML = `<main class="quit-note"><h1>Saydo has stopped</h1><p>You can close this tab. Start it again with saydo.exe.</p></main>`;
+    showStoppedScreen(avatar, Boolean(reply && reply.start_link));
+  });
+  on("restart-btn", "click", async () => {
+    if (!confirm("Restart Saydo? Running chats and routines stop, and the vault is emptied: add your secrets again afterwards.")) return;
+    const avatar = await preloadPowerAvatar();
+    let reply;
+    try {
+      reply = await post("/api/restart", {});
+    } catch (e) {
+      showToast(e.message, true);
+      return;
+    }
+    showPowerScreen("Saydo is restarting", "This page reloads by itself in a few seconds.", avatar, "is-waking");
+    // The old server exits after 300 ms; the new one answers once it has the port.
+    await new Promise((r) => setTimeout(r, 1000));
+    if (await waitForServer(30000)) {
+      location.reload();
+    } else {
+      showStoppedScreen(avatar, Boolean(reply && reply.start_link));
+    }
   });
   on("dream-btn", "click", async (e) => {
     try {

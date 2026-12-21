@@ -377,6 +377,7 @@ run: try {
   await sleep(1200);
   check("Settings has no folder picker", await evaluate(`document.getElementById("settings-dialog").open && !document.querySelector("#settings-dialog #cell-select")`));
   check("Models tab lists the providers", await evaluate(`document.getElementById("stab-models").classList.contains("is-active") && document.querySelectorAll("#provider-list .provider-row").length >= 6`));
+	check("OpenRouter offers Sign in", await evaluate(`Boolean(document.querySelector('[data-provider="openrouter"] [data-provider-sign-in]'))`));
   check("no BYOA wording in the UI", await evaluate(`!/BYOA/.test(document.body.innerText)`));
   await shot("3_settings");
   await click("#stabbtn-skills");

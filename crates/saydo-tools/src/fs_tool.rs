@@ -49,7 +49,9 @@ impl Tool for FsTool {
                     "action": { "type": "string", "enum": ["read", "write", "list", "search"] },
                     "path": { "type": "string", "description": "Workspace-relative path" },
                     "content": { "type": "string", "description": "Content for write action" },
-                    "query": { "type": "string", "description": "Substring query for search action" }
+                    "query": { "type": "string", "description": "Substring query for search action; `path` may be a folder or one file" },
+                    "start_line": { "type": "integer", "description": "Read action: first line to return (1-based). Use with search hits to read long files in parts" },
+                    "end_line": { "type": "integer", "description": "Read action: last line to return (inclusive)" }
                 }
             }),
         }
@@ -75,7 +77,25 @@ impl Tool for FsTool {
                         )));
                     }
                     let content = fs::read_to_string(&safe_path)?;
-                    Ok(ToolOutput::ok(content))
+                    let line_arg = |key| args.get(key).and_then(Value::as_u64);
+                    let (start, end) = (line_arg("start_line"), line_arg("end_line"));
+                    if start.is_none() && end.is_none() {
+                        return Ok(ToolOutput::ok(content));
+                    }
+                    let total = content.lines().count();
+                    let first = start.unwrap_or(1).max(1) as usize;
+                    let last = end.map_or(total, |e| (e as usize).min(total));
+                    let body: Vec<String> = content
+                        .lines()
+                        .enumerate()
+                        .skip(first - 1)
+                        .take((last + 1).saturating_sub(first))
+                        .map(|(idx, line)| format!("{}: {line}", idx + 1))
+                        .collect();
+                    Ok(ToolOutput::ok(format!(
+                        "{raw_path} lines {first}-{last} of {total}:\n{}",
+                        body.join("\n")
+                    )))
                 }
                 "write" => {
                     let raw_path = required_str(&args, "fs", "path")?;
@@ -122,13 +142,34 @@ impl Tool for FsTool {
                     let query = required_str(&args, "fs", "query")?;
                     let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
                     let safe_path = sentinel.authorize_path_read(raw_path)?;
-                    let mut matches = Vec::new();
-                    search_dir(&safe_path, sentinel.workspace_root(), query, &mut matches);
-                    Ok(ToolOutput::ok(if matches.is_empty() {
-                        "no matches".to_owned()
+                    let root = sentinel.workspace_root();
+                    let run = |fold: bool| {
+                        let mut found = Vec::new();
+                        if safe_path.is_file() {
+                            search_file(&safe_path, root, query, fold, &mut found);
+                        } else {
+                            search_dir(&safe_path, root, query, fold, &mut found);
+                        }
+                        found
+                    };
+                    // An exact-case miss retries ignoring case, so "dream" finds "Dream".
+                    let mut matches = run(false);
+                    let mut note = "";
+                    if matches.is_empty() {
+                        matches = run(true);
+                        note = "no exact-case matches; ignoring case:\n";
+                    }
+                    if matches.is_empty() {
+                        return Ok(ToolOutput::ok(format!(
+                            "no matches for {query:?} in {raw_path}, even ignoring case; try a shorter or different query"
+                        )));
+                    }
+                    let more = if matches.len() >= MAX_MATCHES {
+                        format!("\n[stopped at {MAX_MATCHES} matches; narrow `path` or `query`]")
                     } else {
-                        matches.join("\n")
-                    }))
+                        String::new()
+                    };
+                    Ok(ToolOutput::ok(format!("{note}{}{more}", matches.join("\n"))))
                 }
                 other => Err(ToolError::InvalidArgs {
                     tool: "fs".to_owned(),
@@ -204,7 +245,7 @@ fn required_str<'a>(args: &'a Value, tool: &str, key: &str) -> Result<&'a str, T
 
 /// Best-effort recursive substring search: unreadable entries, symlinks, files over
 /// `MAX_FILE_BYTES`, and `target/` / `.git/` directories are skipped.
-fn search_dir(dir: &Path, root: &Path, query: &str, out: &mut Vec<String>) {
+fn search_dir(dir: &Path, root: &Path, query: &str, fold: bool, out: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -223,23 +264,35 @@ fn search_dir(dir: &Path, root: &Path, query: &str, out: &mut Vec<String>) {
         }
         if kind.is_dir() {
             if !matches!(entry.file_name().to_str(), Some(".git" | "target")) {
-                search_dir(&path, root, query, out);
+                search_dir(&path, root, query, fold, out);
             }
             continue;
         }
-        if entry.metadata().map_or(true, |m| m.len() > MAX_FILE_BYTES) {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
+        search_file(&path, root, query, fold, out);
+    }
+}
+
+/// Appends `path:line: text` for each line of one file containing `query` (ignoring case when
+/// `fold`). Files over `MAX_FILE_BYTES` or not valid UTF-8 are skipped.
+fn search_file(path: &Path, root: &Path, query: &str, fold: bool, out: &mut Vec<String>) {
+    if fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE_BYTES) {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let lower = query.to_lowercase();
+    for (idx, line) in text.lines().enumerate() {
+        let hit = if fold {
+            line.to_lowercase().contains(&lower)
+        } else {
+            line.contains(query)
         };
-        let rel = path.strip_prefix(root).unwrap_or(&path);
-        for (idx, line) in text.lines().enumerate() {
-            if line.contains(query) {
-                out.push(format!("{}:{}: {}", rel.display(), idx + 1, line.trim()));
-                if out.len() >= MAX_MATCHES {
-                    return;
-                }
+        if hit {
+            out.push(format!("{}:{}: {}", rel.display(), idx + 1, line.trim()));
+            if out.len() >= MAX_MATCHES {
+                return;
             }
         }
     }
@@ -292,6 +345,49 @@ mod tests {
             .unwrap();
         assert!(found.content.contains("alpha.txt:1: Saydo rocks"));
 
+        // A file path searches that one file instead of finding nothing.
+        let in_file = fs_tool
+            .execute(
+                json!({"action": "search", "path": "notes/alpha.txt", "query": "rocks"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(in_file.content.contains("alpha.txt:1: Saydo rocks"));
+
+        // An exact-case miss retries ignoring case; a total miss names the query and path.
+        let folded = fs_tool
+            .execute(json!({"action": "search", "query": "SAYDO"}), &sentinel)
+            .await
+            .unwrap();
+        assert!(folded.content.starts_with("no exact-case matches; ignoring case:"));
+        assert!(folded.content.contains("alpha.txt:1: Saydo rocks"));
+        let none = fs_tool
+            .execute(json!({"action": "search", "path": "notes", "query": "zebra"}), &sentinel)
+            .await
+            .unwrap();
+        assert!(none.content.contains("no matches for \"zebra\" in notes"));
+
+        // A line range returns only those lines, numbered; an end past the file is clamped.
+        fs_tool
+            .execute(
+                json!({"action": "write", "path": "lines.txt", "content": "one\ntwo\nthree\nfour"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        let part = fs_tool
+            .execute(
+                json!({"action": "read", "path": "lines.txt", "start_line": 2, "end_line": 9}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            part.content,
+            "lines.txt lines 2-4 of 4:\n2: two\n3: three\n4: four"
+        );
+
         let err = fs_tool
             .execute(
                 json!({"action": "read", "path": "../../secret.txt"}),
@@ -317,8 +413,10 @@ mod tests {
             .execute(json!({"action": "search", "query": "needle"}), &sentinel)
             .await
             .unwrap();
-        assert_eq!(found.content.lines().count(), 100);
-        assert!(found.content.lines().all(|l| l.starts_with("many.txt:")));
+        let lines: Vec<&str> = found.content.lines().collect();
+        assert_eq!(lines.len(), 101);
+        assert!(lines[..100].iter().all(|l| l.starts_with("many.txt:")));
+        assert!(lines[100].contains("stopped at 100 matches"));
 
         let read = fs_tool
             .execute(json!({"action": "read", "path": "big.txt"}), &sentinel)
