@@ -275,6 +275,7 @@
                   <span class="mode-label" id="composer-mode-label">Demo (offline)</span>
                   <svg class="mode-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
                 </button>
+								<a class="plan-link" id="chatgpt-plan-link" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener" hidden>Using ChatGPT plan · Manage usage</a>
                 <div class="model-menu" id="model-menu" role="dialog" aria-label="Choose a model" hidden>
                   <div class="model-menu-search">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg>
@@ -501,6 +502,14 @@
     </div>
   </dialog>
 
+	<dialog class="modal-dialog" id="chatgpt-notice" aria-labelledby="chatgpt-notice-title">
+		<form method="dialog" class="dialog-body">
+			<h2 id="chatgpt-notice-title">You’re using your ChatGPT plan</h2>
+			<p>Eligible usage in this app uses your ChatGPT plan. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener">Manage usage</a> in your ChatGPT settings.</p>
+			<div class="inline-actions"><button type="submit" class="btn btn-primary">Got it</button></div>
+		</form>
+	</dialog>
+
   <!-- Settings -->
   <dialog class="modal-dialog modal-wide settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
     <div class="dialog-head settings-head">
@@ -559,7 +568,7 @@
             <p class="muted-line">Looking for providers…</p>
           </div>
           <h4 class="group-title">Local CLIs</h4>
-          <p class="muted-line">They use their own sign-in and plan, and run in this folder.</p>
+          <p class="muted-line">They use their own sign-in and plan, and run in this folder. Sign in once in a terminal: <code>claude auth login</code> for a Claude plan, <code>codex login</code> for a ChatGPT plan. A ChatGPT plan also works without a CLI: use <b>Continue with ChatGPT</b> above.</p>
           <div class="provider-list" id="cli-list"></div>
           <details class="advanced">
             <summary>Advanced</summary>
@@ -970,6 +979,7 @@
 								<option value="gemini-api">Google Gemini</option>
 								<option value="anthropic">Anthropic</option>
 								<option value="openai">OpenAI</option>
+								<option value="chatgpt">ChatGPT</option>
 								<option value="openrouter">OpenRouter</option>
 								<option value="ollama">Ollama (local)</option>
 								<option value="compatible">OpenAI-compatible</option>

@@ -15,7 +15,7 @@ use saydo_core::{
     BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
 };
 use saydo_gemini::{
-    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ByoaPreset, Gemini4Adapter, GeminiApiMode,
+    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ChatGptAdapter, ByoaPreset, Gemini4Adapter, GeminiApiMode,
     MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse,
     OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, catalog, resolve_binary,
 };
@@ -446,6 +446,8 @@ impl BackendRouter {
             Provider::Anthropic => Ok(Box::new(AnthropicAdapter::new(
                 key.ok_or(ProviderError::MissingApiKey)?,
             )?)),
+			// It reads (and refreshes) the signed-in session's token on each call.
+			Provider::ChatGpt => Ok(Box::new(ChatGptAdapter::new()?)),
             _ => {
                 if catalog::needs_key(provider) && key.is_none() {
                     return Err(ProviderError::MissingApiKey);
@@ -761,6 +763,10 @@ impl AppState {
 
     /// The in-memory key of `provider` (the Gemini key for `GeminiApi`).
     pub async fn provider_key(&self, provider: Provider) -> Option<String> {
+		// ChatGPT holds a session, not a key: its current access token stands in.
+		if provider == Provider::ChatGpt {
+			return saydo_gemini::chatgpt::access_token().await.ok();
+		}
         let guard = self.inner.read().await;
         if provider == Provider::GeminiApi {
             return guard.api_key.clone();
@@ -770,11 +776,13 @@ impl AppState {
 
     /// Providers that hold a key now (Gemini included).
     pub async fn keyed_providers(&self) -> Vec<Provider> {
+		let chatgpt = saydo_gemini::chatgpt::signed_in().await;
         let guard = self.inner.read().await;
         Provider::ALL
             .into_iter()
             .filter(|p| match p {
                 Provider::GeminiApi => guard.api_key.is_some(),
+				Provider::ChatGpt => chatgpt,
                 p => guard.provider_keys.contains_key(p),
             })
             .collect()

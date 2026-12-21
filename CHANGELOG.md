@@ -17,6 +17,12 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
 
+## Unreleased
+
+- **Sign in with OpenRouter.** Settings, Models has a **Sign in** button for OpenRouter. It opens OpenRouter's consent page (OAuth with PKCE) and receives a key for the user's account on a one-shot listener on `127.0.0.1`; the key is held in memory like a pasted key and expires after 30 days unless changed on the consent page. Refused when remote access is on.
+- **Sign in with ChatGPT.** A new `chatgpt` provider uses the user's ChatGPT plan through OpenAI's flow for open-source apps: **Continue with ChatGPT** on its row, PKCE with a callback on `127.0.0.1`, registration as `dynamic_agent_client` with the issued client id and a host id saved in `%APPDATA%\saydo\chatgpt.json`, tokens in memory, refreshed under one lock, and revoked on **Disconnect**. Requests go to `POST /v1/responses` (`store: false`, `stream: true`); the model list comes from `/v1/models`. The UI shows the one-time plan notice, "Using ChatGPT plan" with **Manage usage**, and OpenAI's usage-limit wording. Receipts show "your plan" for it.
+- The Local CLIs section names the sign-in commands for a Claude plan (`claude auth login`) and a ChatGPT plan (`codex login`).
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
