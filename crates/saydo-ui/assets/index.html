@@ -88,8 +88,8 @@
         <div class="roster-head">
           <span class="section-label">Teams &amp; agents</span>
           <div class="inline-actions">
-            <button type="button" class="btn-ghost" id="new-team-btn">+ Team</button>
-            <button type="button" class="btn-ghost" id="new-agent-btn">+ Agent</button>
+            <button type="button" class="btn-ghost roster-add" id="new-team-btn" title="New team">+ Team</button>
+            <button type="button" class="btn-ghost roster-add" id="new-agent-btn" title="New agent">+ Agent</button>
           </div>
         </div>
         <label class="sr-only" for="channel-filter">Filter chats</label>
@@ -165,8 +165,8 @@
 
         <div class="topbar-right">
           <button type="button" class="btn-ghost computer-pill" id="computer-status-btn" hidden title="Desktop computer-use mode (double-press Esc to stop and disarm)">Screen: Off</button>
-          <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel"><span class="wide-only">Side panel</span><span class="mobile-only">Panel</span></button>
-          <button type="button" class="btn-ghost" id="theme-toggle-btn" aria-label="Switch to dark mode">Dark</button>
+          <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel" title="Side panel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg></button>
+          <button type="button" class="btn-ghost" id="theme-toggle-btn" aria-label="Switch to dark mode" title="Dark mode"></button>
         </div>
       </header>
 
@@ -177,12 +177,12 @@
             <span id="bot-pill-avatar"></span>
             <span class="bot-pill-text">
               <strong id="active-channel-title" translate="no">Team Room</strong>
-              <span class="bot-pill-role" id="active-channel-subtitle">Ask several agents at once</span>
+              <span class="bot-pill-role" id="active-channel-subtitle"></span>
             </span>
           </button>
           <div class="summary-strip" id="summary-strip" role="status"></div>
           <span class="stage-date" id="stage-date"></span>
-          <button type="button" class="btn-ghost" id="clear-chat-btn" aria-label="Clear chat">Clear<span class="wide-only"> chat</span></button>
+          <button type="button" class="btn-ghost clear-chat" id="clear-chat-btn" aria-label="Clear chat" title="Clear chat"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
         </div>
       </div>
 
@@ -495,12 +495,34 @@
         <div class="cell-new-row">
           <label class="sr-only" for="cell-path-input">Open or create a folder</label>
           <input id="cell-path-input" name="cell_path" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Path to open or create…" />
+          <button type="button" class="btn btn-secondary" id="cell-browse-btn">Browse…</button>
           <button type="button" class="btn btn-secondary" id="cell-open-btn">Open folder</button>
         </div>
         <p class="field-error" id="cell-error" role="alert" hidden></p>
       </div>
     </div>
   </dialog>
+
+	<!-- Folder picker, used by the Folder and team dialogs -->
+	<dialog class="modal-dialog" id="browse-dialog" aria-labelledby="browse-title">
+		<div class="dialog-head">
+			<h2 id="browse-title">Choose a folder</h2>
+			<button type="button" class="btn-ghost" id="browse-close-btn" aria-label="Close folder picker">Close</button>
+		</div>
+		<div class="dialog-body">
+			<p class="muted-line browse-path" id="browse-path"></p>
+			<ul class="browse-list" id="browse-list" aria-label="Folders"></ul>
+			<div class="cell-new-row">
+				<label class="sr-only" for="browse-new-input">New folder name</label>
+				<input id="browse-new-input" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="New folder name…" />
+				<button type="button" class="btn btn-secondary" id="browse-new-btn">New folder</button>
+			</div>
+			<p class="field-error" id="browse-error" role="alert" hidden></p>
+			<div class="inline-actions confirm-actions">
+				<button type="button" class="btn btn-primary" id="browse-pick-btn">Select this folder</button>
+			</div>
+		</div>
+	</dialog>
 
 	<dialog class="modal-dialog" id="chatgpt-notice" aria-labelledby="chatgpt-notice-title">
 		<form method="dialog" class="dialog-body">
@@ -920,6 +942,31 @@
         <label class="field-label" for="team-desc-input">Focus / description</label>
         <input class="input" id="team-desc-input" name="team_desc" type="text" autocomplete="off" placeholder="Reviews auth boundaries and tests" />
       </div>
+		<div>
+			<label class="field-label" for="team-folder-input">Works in</label>
+			<div class="cell-new-row">
+				<input class="input" id="team-folder-input" name="team_folder" type="text" list="team-folder-options" autocomplete="off" spellcheck="false" placeholder="This folder" aria-describedby="team-folder-note" />
+				<button type="button" class="btn btn-secondary" id="team-folder-browse-btn">Browse…</button>
+			</div>
+			<datalist id="team-folder-options"></datalist>
+			<p class="muted-line" id="team-folder-note" hidden></p>
+			<label class="choice" id="team-worktree-choice" hidden>
+				<input type="checkbox" id="team-worktree-input" name="team_worktree" />
+				<span>Own git worktree (branch <code translate="no">saydo/&lt;team&gt;</code> next to the repository)</span>
+			</label>
+		</div>
+		<div class="form-row">
+			<div>
+				<label class="field-label" for="team-provider-input">Model for this team</label>
+				<select class="input" id="team-provider-input" name="team_provider" aria-describedby="team-model-note"></select>
+			</div>
+			<div>
+				<label class="field-label" for="team-model-input">Model</label>
+				<select class="input" id="team-model-input" name="team_model"></select>
+				<input class="input agent-model-custom" id="team-model-custom" name="team_model_custom" type="text" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Model id, such as claude-opus-5-5" aria-label="Model id" hidden />
+			</div>
+		</div>
+		<p class="muted-line" id="team-model-note">A model set here is used by every member while they work in this team. Their own settings stay for direct chats and other teams.</p>
       <fieldset class="choice-set">
         <legend class="field-label">Members (leave all unchecked to include every agent)</legend>
         <div class="team-members-grid" id="team-members-list"></div>

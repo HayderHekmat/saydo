@@ -19,6 +19,20 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-21
+
+### Added
+
+- A team can work in another folder: **Works in** in the team dialog. Files, commands, tool settings, the activity log and attachments use that folder. The chat, the members and the model settings stay in the open folder.
+- When another team already works in the same folder or git repository, the team dialog offers **Own git worktree** (`<repository>-saydo-<team>`, branch `saydo/<team>`). Nothing is created unless it is ticked.
+- **Browse…** in the Folder dialog and the team dialog: a folder picker that lists subfolders and drives and can make a new folder (`GET`/`POST /api/dirs`).
+- **Model for this team**: a provider and model every member uses while working in that team, in place of its own.
+- The sidebar shows the folder each team and agent works in, and lists teams from other folders that work in the open one under **From other folders**.
+
+### Changed
+
+- The UI opens at `http://saydo.localhost:8787/`. The server accepts any `*.localhost` name, which browsers send to this machine without DNS; `127.0.0.1` still works.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
