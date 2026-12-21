@@ -452,7 +452,7 @@ mod tests {
             "db password: hunter22",
             "deploy token=abc123",
             "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
-            "set GITHUB_TOKEN=ghp_0123456789abcdef0123456789",
+            "set GITHUB_TOKEN=ghp_0123456789abcdef0123456789", // gitleaks:allow (fake test value)
             "DB_PASSWORD=x",
             "the key is sk-proj-abcdef0123456789",
             "AKIAIOSFODNN7EXAMPLE is the access key",
