@@ -544,6 +544,7 @@ const PROVIDER_LABELS = {
   "gemini-api": "Google Gemini",
   anthropic: "Anthropic",
   openai: "OpenAI",
+	chatgpt: "ChatGPT",
   openrouter: "OpenRouter",
   ollama: "Ollama",
   compatible: "OpenAI-compatible",
@@ -560,6 +561,7 @@ const PROVIDER_MARKS = {
   "gemini-api": "G",
   anthropic: "A",
   openai: "O",
+	chatgpt: "O",
   openrouter: "R",
   ollama: "L",
   compatible: "C",
@@ -577,10 +579,17 @@ const KEY_HELP = {
   "gemini-api": "Create a key in Google AI Studio, or start Saydo with GEMINI_API_KEY set.",
   anthropic: "Create a key in the Claude Console, or start Saydo with ANTHROPIC_API_KEY set.",
   openai: "Create a key on the OpenAI platform, or start Saydo with OPENAI_API_KEY set.",
-  openrouter: "Create a key on openrouter.ai, or start Saydo with OPENROUTER_API_KEY set.",
+	chatgpt: "Uses your ChatGPT plan (Plus, Pro or a work plan). Manage how much Saydo may use in ChatGPT settings.",
+	openrouter: "Use Sign in, create a key on openrouter.ai, or start Saydo with OPENROUTER_API_KEY set.",
   ollama: "Start Ollama on this computer. Change the address only if it runs elsewhere.",
   compatible: "The base URL of LM Studio, vLLM or a hosted gateway. A key is optional.",
 };
+
+// Providers with a browser sign-in, and the label OpenAI asks for on its button.
+const SIGN_IN_LABELS = { chatgpt: "Continue with ChatGPT", openrouter: "Sign in" };
+const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+// Runs on the user's own plan: no per-call price.
+const onUserPlan = (id) => isCliProvider(id) || id === "chatgpt";
 
 const providerLabel = (id) => PROVIDER_LABELS[id] || id || "";
 const isCliProvider = (id) => ["agy", "gemini-cli", "claude-code", "codex-cli", "custom"].includes(id);
@@ -712,6 +721,7 @@ function activeModelIndicator() {
   }
   const via = providerLabel(sel.provider);
   return {
+		provider: sel.provider,
     label,
     title: `${label}${sel.model ? ` (${sel.model})` : ""} via ${via}${shared ? " (set on the agent)" : ""}`,
     state: "live",
@@ -731,6 +741,7 @@ function updateModeIndicators() {
   modeBtn.title = info.title;
   modeBtn.setAttribute("aria-label", `Model, ${info.label}`);
   document.getElementById("composer-mode-label").textContent = info.label;
+	document.getElementById("chatgpt-plan-link").hidden = info.provider !== "chatgpt";
   const computerBtn = document.getElementById("computer-status-btn");
   const compMode = (state.app && state.app.config && state.app.config.computer_use) || "off";
   computerBtn.hidden = compMode === "off";
@@ -1029,8 +1040,10 @@ function providerDetail(p) {
   if (p.connected) {
     const count = p.models.length;
     const where = p.kind === "local" && p.base_url ? ` · ${p.base_url}` : "";
+		if (p.id === "chatgpt") return `${count} ${count === 1 ? "model" : "models"} · Using ChatGPT plan`;
     return `${count} ${count === 1 ? "model" : "models"}${p.has_key ? " · key in memory" : ""}${where}`;
   }
+	if (p.id === "chatgpt") return "Sign in with your ChatGPT account";
   if (p.id === "ollama") return "Not running on this computer";
   if (p.id === "compatible") return "Add the address of an endpoint";
   return "Add an API key";
@@ -1058,7 +1071,8 @@ function providerRowHtml(p) {
       <p class="provider-detail${p.error ? " is-error" : ""}">${escapeHtml(providerDetail(p))}</p>
     </div>
     <div class="provider-actions">
-      <button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>
+			${SIGN_IN_LABELS[p.id] && !p.has_key ? `<button type="button" class="btn btn-primary btn-sm" data-provider-sign-in="${p.id}">${SIGN_IN_LABELS[p.id]}</button>` : ""}
+			${p.id === "chatgpt" ? (p.has_key ? `<a class="btn-ghost btn-sm" href="${CHATGPT_USAGE_URL}" target="_blank" rel="noopener">Manage usage</a>` : "") : `<button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>`}
       ${removable ? `<button type="button" class="btn-ghost btn-sm" data-provider-remove="${p.id}">Disconnect</button>` : ""}
     </div>
     <form class="provider-form" id="pform-${p.id}" data-provider-form="${p.id}" novalidate hidden>
@@ -1138,7 +1152,54 @@ async function connectProvider(id, form) {
   } catch (err) {
     error.textContent = err.message;
     error.hidden = false;
-  }
+	}
+}
+
+// Shown once, after the first ChatGPT sign-in, as OpenAI's guidelines ask.
+function showChatGptNotice() {
+	if (localStorage.getItem("saydo_chatgpt_notice")) return;
+	const dialog = document.getElementById("chatgpt-notice");
+	dialog.addEventListener("close", () => localStorage.setItem("saydo_chatgpt_notice", "1"), { once: true });
+	dialog.showModal();
+}
+
+// A browser sign-in (OpenRouter, ChatGPT): the server answers the sign-in page and takes the browser back on
+// its own listener; the attempt's status is checked every 2 s until it is no longer waiting.
+async function signInProvider(id, button) {
+	// Opened before the request so the popup blocker sees the click.
+	const win = window.open("", "_blank");
+	const wasDemo = resolvedBackend() === "simulate";
+	try {
+		await withBusyButton(button, "Waiting for sign-in…", async () => {
+			const { url } = await post(`/api/providers/${encodeURIComponent(id)}/sign-in`, {});
+			if (win) {
+				win.opener = null;
+				win.location = url;
+			} else {
+				window.open(url, "_blank", "noopener");
+			}
+			let status = "waiting";
+			while (status === "waiting") {
+				await new Promise((r) => setTimeout(r, 2000));
+				({ status } = await api(`/api/providers/${encodeURIComponent(id)}/sign-in`));
+			}
+			if (status !== "done") throw new Error(status || "Sign-in was not completed.");
+			const entry = (await loadModels(true)).providers.find((p) => p.id === id);
+			if (wasDemo && !mainModel().provider) {
+				state.replyMode = "auto";
+				localStorage.setItem("saydo_reply_mode", "auto");
+				renderAppState(await post("/api/models/main", { provider: id, model: (entry && entry.models[0] && entry.models[0].id) || null }));
+			} else {
+				await refreshState();
+			}
+			await renderProviderSettings(true);
+			showToast(`Signed in to ${providerLabel(id)}`);
+			if (id === "chatgpt") showChatGptNotice();
+		});
+	} catch (err) {
+		win?.close();
+		showToast(err.message, true);
+	}
 }
 
 async function disconnectProvider(id) {
@@ -2684,7 +2745,7 @@ function receiptHtml(m, plan) {
     summary.push([...new Set(m.tier_trajectory)].join(" → "));
   }
   // A local CLI runs on the user's own plan: no per-call price to show.
-  const onPlan = models.length > 0 && models.every((id) => isCliProvider(id.split(":")[0]));
+  const onPlan = models.length > 0 && models.every((id) => onUserPlan(id.split(":")[0]));
   if (onPlan) {
     summary.push("your plan");
   } else if (typeof m.cost_usd === "number") {
@@ -4507,7 +4568,10 @@ function wireEvents() {
     const open = ev.target.closest("[data-provider-open]");
     const cancel = ev.target.closest("[data-provider-cancel]");
     const remove = ev.target.closest("[data-provider-remove]");
-    if (open) {
+		const signIn = ev.target.closest("[data-provider-sign-in]");
+		if (signIn) {
+			signInProvider(signIn.dataset.providerSignIn, signIn);
+		} else if (open) {
       const form = document.getElementById(`pform-${open.dataset.providerOpen}`);
       toggleProviderForm(open.dataset.providerOpen, form.hidden);
     } else if (cancel) {

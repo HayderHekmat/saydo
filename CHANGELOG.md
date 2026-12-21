@@ -17,7 +17,9 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
 
-## [Unreleased]
+## Unreleased
+
+## [0.5.0] - 2026-12-21
 
 ### Added
 
@@ -30,6 +32,21 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 ### Changed
 
 - The UI opens at `http://saydo.localhost:8787/`. The server accepts any `*.localhost` name, which browsers send to this machine without DNS; `127.0.0.1` still works.
+
+## [0.4.0] - 2026-12-21
+
+### Added
+- **Sign in with OpenRouter.** Settings, Models has a **Sign in** button for OpenRouter. It opens OpenRouter's consent page (OAuth with PKCE) and receives a key for the user's account on a one-shot listener on `127.0.0.1`; the key is held in memory like a pasted key and expires after 30 days unless changed on the consent page. Refused when remote access is on.
+- **Sign in with ChatGPT.** A new `chatgpt` provider uses the user's ChatGPT plan through OpenAI's flow for open-source apps: **Continue with ChatGPT** on its row, PKCE with a callback on `127.0.0.1`, registration as `dynamic_agent_client` with the issued client id and a host id saved in `%APPDATA%\saydo\chatgpt.json`, tokens in memory, refreshed under one lock, and revoked on **Disconnect**. Requests go to `POST /v1/responses` (`store: false`, `stream: true`); the model list comes from `/v1/models`. The UI shows the one-time plan notice, "Using ChatGPT plan" with **Manage usage**, and OpenAI's usage-limit wording. Receipts show "your plan" for it.
+- The Local CLIs section names the sign-in commands for a Claude plan (`claude auth login`) and a ChatGPT plan (`codex login`).
+- **Restart** in the UI starts a fresh server on the same address and Cell. The stopped page shows the logo and avatar, reconnects by itself, and on Windows offers a `saydo://` **Start Saydo** link that starts Saydo again.
+- Secrets have their own **Vault** tab in Settings.
+- The Antigravity CLI lists the Gemini 4 models.
+- `fs` search on a file path searches that file, retries ignoring case and says when nothing matched; `fs` read takes `start_line`/`end_line`.
+
+### Fixed
+- Six mascots (cloud, cushion, listener, pill, star, voice-full) had black or dark grey hands, feet or headphones that disappeared on the dark theme. Those parts now use a lighter shade of each mascot's own colour. The helper's dark grey hat is now orange.
+- **Quit** and **Restart** tell the browser to drop its cached files for Saydo (`Clear-Site-Data: "cache"`), and mascot images are revalidated on every load (`Cache-Control: no-cache`), so a new build's images show without a hard refresh. A server stopped with Ctrl+C cannot do this.
 
 ## [0.3.0] - 2026-12-21
 
