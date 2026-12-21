@@ -37,7 +37,7 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 ## [0.2.0] - 2026-12-20
 
 ### Changed
-- **Renamed to Saydo.** This is a breaking rename with no fallback for the old names. The program is `saydo.exe` (crates `saydo-*`), each work folder keeps its data in `.saydo/` and `saydo.json`, environment variables start with `SAYDO_`, and the tool fence agents write is `saydo_tool`. See [Upgrading from Valence](README.md#upgrading-from-valence) for the manual renames.
+- **Renamed to Saydo.** The program is `saydo.exe` (crates `saydo-*`), each work folder keeps its data in `.saydo/` and `saydo.json`, environment variables start with `SAYDO_`, and the tool fence agents write is `saydo_tool`.
 - New look: an obsidian shell with floating white cards (dark cards in the dark theme), Signal Red for the brand and a darker red for filled primary buttons, Inter and JetBrains Mono bundled, and the Saydo mark in the page, the favicon and the desktop overlay.
 - The sidebar has an icon rail with five views wired to existing panels and a settings button at its foot. The views are Team Room, Plans & Approvals (with a count of plans waiting), Audit Log, MCP Servers and Routing & Costs. A voice row shows the voice session state, and agents are grouped as co-workers and advisors.
 - Agent avatars use role mascots ("S" characters, twelve roles matched from the agent role, id and name). The collapsed room activity strip, and an avatar whose image is missing, show a flat "S" badge in the role colour.
@@ -76,4 +76,4 @@ First release, with a prebuilt Windows program.
 - MCP servers (ready-made apps or your own), ready-made skills and **Save as skill**, routines on a schedule, and the code graph through `codebase-memory-mcp`.
 
 ### UI
-- The Valence Instrument design, with a menu split into Chats, Tools and Cell views, live steps, Stop, a message queue and an activity map.
+- The Instrument design, with a menu split into Chats, Tools and Cell views, live steps, Stop, a message queue and an activity map.
