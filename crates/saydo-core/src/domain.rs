@@ -100,6 +100,9 @@ pub enum Provider {
     /// OpenAI Chat Completions API with the configured key.
     #[serde(rename = "openai")]
     OpenAi,
+	/// OpenAI Responses API on the user's ChatGPT plan, after Sign in with ChatGPT.
+	#[serde(rename = "chatgpt")]
+	ChatGpt,
     /// OpenRouter (OpenAI-compatible) with the configured key.
     #[serde(rename = "openrouter")]
     OpenRouter,
@@ -111,10 +114,11 @@ pub enum Provider {
 
 impl Provider {
     /// Every provider, in the order the model menu lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::GeminiApi,
         Self::Anthropic,
         Self::OpenAi,
+		Self::ChatGpt,
         Self::OpenRouter,
         Self::Ollama,
         Self::Compatible,
@@ -132,6 +136,7 @@ impl Provider {
             Self::GeminiApi => "Google Gemini",
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
+			Self::ChatGpt => "ChatGPT",
             Self::OpenRouter => "OpenRouter",
             Self::Ollama => "Ollama",
             Self::Compatible => "OpenAI-compatible",
@@ -150,6 +155,7 @@ impl Provider {
             Self::GeminiApi => "gemini-api",
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
+			Self::ChatGpt => "chatgpt",
             Self::OpenRouter => "openrouter",
             Self::Ollama => "ollama",
             Self::Compatible => "compatible",
@@ -172,8 +178,13 @@ impl Provider {
             ThinkingLevel::High,
         ];
         match self {
-            Self::GeminiApi | Self::Agy | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
-            Self::OpenRouter => UP_TO_HIGH,
+            // `agy` has no extra-high level for Carbon (`gemini-4-carbon-high` is its top).
+            Self::Agy => match model {
+                Some(m) if m.contains("carbon") => UP_TO_HIGH,
+                _ => ALL,
+            },
+            Self::GeminiApi | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
+            Self::OpenRouter | Self::ChatGpt => UP_TO_HIGH,
             Self::OpenAi => match model {
                 Some(m) if !openai_takes_effort(m) => &[],
                 _ => UP_TO_HIGH,
@@ -196,6 +207,12 @@ impl Provider {
         match self {
             // Aliases `claude --model` resolves to the newest model of each family.
             Self::ClaudeCode => &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
+            // `agy` model families; the chosen effort is added as a suffix when it runs.
+            Self::Agy => &[
+                ("gemini-4-neon", "Gemini 4 Neon"),
+                ("gemini-4-carbon", "Gemini 4 Carbon"),
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            ],
             _ => &[],
         }
     }
@@ -268,7 +285,7 @@ pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
     let id = model_id.rsplit('/').next().unwrap_or(model_id);
     // Ollama runs on this machine; a local CLI (`claude-code:...`) runs on the user's plan.
     let free = model_id.split_once(':').is_some_and(|(owner, _)| {
-        owner == "ollama" || Provider::ALL.iter().any(|p| p.is_cli() && p.id() == owner)
+        owner == "ollama" || owner == "chatgpt" || Provider::ALL.iter().any(|p| p.is_cli() && p.id() == owner)
     });
     if free {
         return CostRates {

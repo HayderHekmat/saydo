@@ -107,12 +107,17 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
         .route("/api/quit", post(post_quit))
+        .route("/api/restart", post(post_restart))
         .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
         .route("/api/config", post(post_config))
         .route("/api/models", get(get_models))
         .route("/api/models/main", post(post_main_model))
         .route("/api/providers", post(post_provider))
+		.route(
+			"/api/providers/{provider}/sign-in",
+			get(get_sign_in).post(post_sign_in),
+		)
         .route("/api/providers/{provider}", delete(delete_provider))
         .route("/api/secrets", post(post_secret))
         .route("/api/secrets/{handle}", delete(delete_secret))
@@ -162,13 +167,91 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
 
 /// Stops the server shortly after answering, so the page sees the reply. Started in the
 /// background there is no console to press Ctrl+C in; this is the way out.
-async fn post_quit() -> Json<serde_json::Value> {
+async fn post_quit() -> impl IntoResponse {
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         // ponytail: hard exit, no drain. A running turn's CLI child is left to finish on its own.
         std::process::exit(0);
     });
-    Json(serde_json::json!({ "ok": true }))
+    (
+        clear_browser_cache(),
+        Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) })),
+    )
+}
+
+/// Sent with the Quit and Restart replies: the browser drops its cached files for this origin
+/// (avatars, fonts, scripts), so the next start shows that build's assets. Browsers honour it
+/// only on loopback or HTTPS, and a server stopped with Ctrl+C sends nothing.
+fn clear_browser_cache() -> [(header::HeaderName, &'static str); 1] {
+    [(header::HeaderName::from_static("clear-site-data"), "\"cache\"")]
+}
+
+/// Address, port and login token `serve` runs with, so `post_restart` can start the same server.
+static RESTART_ARGS: std::sync::OnceLock<(String, u16, Option<String>)> = std::sync::OnceLock::new();
+
+/// Starts a fresh `saydo ui` on the same address and active Cell, then exits like `post_quit`.
+/// The new process inherits the log and retries the port until this one lets go of it.
+/// Secrets live only in memory, so the vault starts empty again.
+async fn post_restart(State(state): State<AppState>) -> Result<impl IntoResponse, UiError> {
+    let Some((host, port, token)) = RESTART_ARGS.get() else {
+        return Err(UiError::Forbidden("restart works only in a running Saydo server".to_owned()));
+    };
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["ui", "--no-open", "--host", host, "--port", &port.to_string(), "--dir"])
+        .arg(state.active_cell().await)
+        .stdin(std::process::Stdio::null());
+    if let Some(token) = token {
+        // A random login token would change; keep the one the open tabs already use.
+        command.env("SAYDO_UI_TOKEN", token);
+    }
+    command.spawn()?;
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::process::exit(0);
+    });
+    Ok((
+        clear_browser_cache(),
+        Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) })),
+    ))
+}
+
+/// Whether `saydo://` starts this server again; the stopped page shows a Start link then.
+static START_LINK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Points `saydo://` (per user, `HKCU\Software\Classes`, no admin) at this executable with this
+/// address and Cell, so the stopped page can start Saydo again. The URL itself is ignored: the
+/// link can only start this server. Windows only; elsewhere the page says to run `saydo` instead.
+fn register_start_link(host: &str, port: u16, cell: &std::path::Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let (Ok(exe), Ok(cell)) = (std::env::current_exe(), std::path::absolute(cell)) else {
+        return false;
+    };
+    let command = format!(
+        "\"{}\" ui --background --no-open --host {host} --port {port} --dir \"{}\"",
+        exe.display(),
+        cell.display()
+    );
+    let key = r"HKCU\Software\Classes\saydo";
+    let open = format!(r"{key}\shell\open\command");
+    [
+        vec![key, "/ve", "/d", "URL:Saydo"],
+        vec![key, "/v", "URL Protocol", "/d", ""],
+        vec![open.as_str(), "/ve", "/d", command.as_str()],
+    ]
+    .iter()
+    .all(|args| {
+        std::process::Command::new("reg")
+            .arg("add")
+            .args(args)
+            .arg("/f")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }
 
 /// Starts the embedded Saydo Web UI server on `host:port`.
@@ -210,9 +293,27 @@ pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), U
 	] {
 		tokio::spawn(listed_cli_models(provider, resolve_binary(preset, None)));
 	}
+    let _ = RESTART_ARGS.set((host.to_owned(), port, access.token.clone()));
+    // A remote bind needs a login token the link cannot carry: no Start link then.
+    if access.token.is_none() {
+        let (host, cell) = (host.to_owned(), initial_cell.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = START_LINK.set(register_start_link(&host, port, &cell));
+        });
+    }
     let router = build_router_with(state, access);
     let addr = format!("{host}:{port}");
-    let listener = TcpListener::bind(&addr).await?;
+    // After a restart the old process holds the port for a moment longer.
+    let mut tries = 0;
+    let listener = loop {
+        match TcpListener::bind(&addr).await {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 25 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            other => break other?,
+        }
+    };
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -454,10 +555,8 @@ async fn serve_avatar(AxumPath(name): AxumPath<String>) -> Response {
         Some((_, bytes)) => (
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static("image/webp")),
-                (
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=86400"),
-                ),
+                // Revalidate every time: a cached mascot outlived a new build that changed it.
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
             ],
             *bytes,
         )
@@ -988,6 +1087,11 @@ async fn post_provider(
             "A local CLI uses its own sign-in; run it once in a terminal.".to_owned(),
         ));
     }
+	if provider == Provider::ChatGpt {
+		return Err(UiError::BadRequest(
+			"ChatGPT takes no key: use Continue with ChatGPT.".to_owned(),
+		));
+	}
     let new_key = req
         .api_key
         .map(|k| k.trim().to_owned())
@@ -1037,11 +1141,181 @@ async fn post_provider(
     Ok(Json(provider_entry(&state, &config, provider).await))
 }
 
+/// The latest browser sign-in: its provider, its id and `waiting`, `done` or what went wrong.
+static SIGN_IN: std::sync::Mutex<(Option<Provider>, Uuid, String)> =
+	std::sync::Mutex::new((None, Uuid::nil(), String::new()));
+
+fn set_sign_in(attempt: Uuid, status: &str, only_if_waiting: bool) {
+	if let Ok(mut slot) = SIGN_IN.lock()
+		&& slot.1 == attempt
+		&& (!only_if_waiting || slot.2 == "waiting")
+	{
+		slot.2 = status.to_owned();
+	}
+}
+
+/// What a sign-in callback finishes.
+enum SignInFlow {
+	/// OAuth PKCE that ends in an ordinary key.
+	OpenRouter { verifier: String },
+	/// Sign in with ChatGPT: tokens for the plan session.
+	ChatGpt(saydo_gemini::chatgpt::SignIn),
+}
+
+/// Starts a browser sign-in (OpenRouter or ChatGPT) and answers the page to open. A one-shot
+/// listener on `127.0.0.1` takes the browser back for 5 minutes, checks `state` and finishes
+/// the flow: OpenRouter's key is held in memory like a pasted key, ChatGPT's tokens in the plan
+/// session. `GET` on the same path tells the UI how the latest attempt went.
+async fn post_sign_in(
+	State(state): State<AppState>,
+	AxumPath(provider): AxumPath<Provider>,
+) -> Result<Json<serde_json::Value>, UiError> {
+	use std::sync::{Arc, Mutex};
+	// With remote access the browser runs on another machine and could not reach this listener.
+	if RESTART_ARGS.get().is_some_and(|(_, _, token)| token.is_some()) {
+		return Err(UiError::BadRequest(
+			"Sign-in works only in a browser on this computer.".to_owned(),
+		));
+	}
+	let listener = TcpListener::bind("127.0.0.1:0").await?;
+	let port = listener.local_addr()?.port();
+	let (url, expected, flow) = match provider {
+		Provider::OpenRouter => {
+			// Two random UUIDs: 244 random bits, only unreserved characters.
+			let verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+			let expected = Uuid::new_v4().simple().to_string();
+			// OpenRouter documents `localhost` on any port for local apps.
+			let url = catalog::openrouter_sign_in_url(
+				&format!("http://localhost:{port}/callback"),
+				&catalog::pkce_challenge(&verifier),
+				&expected,
+			);
+			(url, expected, SignInFlow::OpenRouter { verifier })
+		}
+		Provider::ChatGpt => {
+			let attempt = saydo_gemini::chatgpt::start_sign_in(port);
+			(attempt.url.clone(), attempt.state.clone(), SignInFlow::ChatGpt(attempt))
+		}
+		other => {
+			return Err(UiError::BadRequest(format!(
+				"{} has no browser sign-in.",
+				other.label()
+			)));
+		}
+	};
+	let attempt = Uuid::new_v4();
+	if let Ok(mut slot) = SIGN_IN.lock() {
+		*slot = (Some(provider), attempt, "waiting".to_owned());
+	}
+	let label = provider.label();
+	let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+	let done = Arc::new(Mutex::new(Some(done_tx)));
+	let flow = Arc::new(flow);
+	let callback = get(move |Query(q): Query<std::collections::HashMap<String, String>>| {
+		let (state, expected, done, flow) =
+			(state.clone(), expected.clone(), Arc::clone(&done), Arc::clone(&flow));
+		async move {
+			let page = |text: &str| {
+				Html(format!(
+					"<!doctype html><meta charset=utf-8><title>Saydo</title><p style=\"font:16px system-ui;margin:20vh auto;max-width:32em\">{}</p>",
+					text.replace('&', "&amp;").replace('<', "&lt;")
+				))
+			};
+			if q.get("state") != Some(&expected) {
+				return page("Sign-in was not completed. Go back to Saydo and try again.");
+			}
+			// The provider refused or the user declined: the attempt ends here.
+			let code = match (q.get("code"), q.get("error")) {
+				(Some(code), None) => code,
+				(_, error) => {
+					if error.map(String::as_str) == Some("invalid_client") {
+						saydo_gemini::chatgpt::forget_client_id();
+					}
+					let reason = q
+						.get("error_description")
+						.or(error)
+						.map_or("no code was sent", String::as_str);
+					let problem = format!("{label} sign-in failed: {reason}");
+					set_sign_in(attempt, &problem, true);
+					if let Some(tx) = done.lock().ok().and_then(|mut slot| slot.take()) {
+						let _ = tx.send(());
+					}
+					return page(&format!("{problem}. Go back to Saydo and try again."));
+				}
+			};
+			// The code works once; a second visit of this page finds the attempt finished.
+			let Some(tx) = done.lock().ok().and_then(|mut slot| slot.take()) else {
+				return page("This sign-in is already finished. You can close this tab.");
+			};
+			let finished = match flow.as_ref() {
+				SignInFlow::OpenRouter { verifier } => {
+					match catalog::openrouter_key_from_code(code, verifier).await {
+						Ok(key) => {
+							state.set_provider_key(Provider::OpenRouter, Some(key)).await;
+							Ok(())
+						}
+						Err(err) => Err(format!(
+							"OpenRouter did not give a key: {}",
+							provider_problem(&err).trim_end_matches('.')
+						)),
+					}
+				}
+				SignInFlow::ChatGpt(signing) => saydo_gemini::chatgpt::finish_sign_in(
+					signing,
+					code,
+					q.get("client_id").map(String::as_str),
+				)
+				.await
+				.map_err(|err| format!("ChatGPT sign-in failed: {err}")),
+			};
+			let answer = match finished {
+				Ok(()) => {
+					set_sign_in(attempt, "done", false);
+					page(&format!(
+						"Signed in to {label}. You can close this tab and go back to Saydo."
+					))
+				}
+				Err(problem) => {
+					set_sign_in(attempt, &problem, false);
+					page(&format!("{problem}. Go back to Saydo and try again."))
+				}
+			};
+			let _ = tx.send(());
+			answer
+		}
+	});
+	let routes = Router::new()
+		.route("/callback", callback.clone())
+		.route("/auth/callback", callback);
+	let server = axum::serve(listener, routes).with_graceful_shutdown(async {
+		let _ = tokio::time::timeout(std::time::Duration::from_secs(300), done_rx).await;
+	});
+	tokio::spawn(async move {
+		let _ = server.await;
+		set_sign_in(attempt, "Sign-in timed out.", true);
+	});
+	Ok(Json(serde_json::json!({ "url": url })))
+}
+
+/// How the latest sign-in of `provider` went: `waiting`, `done`, an error, or empty for none.
+async fn get_sign_in(AxumPath(provider): AxumPath<Provider>) -> Json<serde_json::Value> {
+	let status = SIGN_IN
+		.lock()
+		.ok()
+		.filter(|slot| slot.0 == Some(provider))
+		.map(|slot| slot.2.clone())
+		.unwrap_or_default();
+	Json(serde_json::json!({ "status": status }))
+}
+
 /// Forgets a provider's key (and a saved address). A main model on it goes back to automatic.
 async fn delete_provider(
     State(state): State<AppState>,
     AxumPath(provider): AxumPath<Provider>,
 ) -> Result<Json<StateResponse>, UiError> {
+	if provider == Provider::ChatGpt {
+		saydo_gemini::chatgpt::sign_out().await;
+	}
     state.set_provider_key(provider, None).await;
     let cell = state.active_cell().await;
     let mut config = load_cell_config(&cell)?;
@@ -3599,6 +3873,58 @@ mod tests {
         (format!("http://{addr}"), dir)
     }
 
+	#[tokio::test]
+	async fn a_sign_in_callback_without_a_code_sets_no_key() {
+		let dir = tempdir().unwrap();
+		let state = AppState::initialize(dir.path()).unwrap();
+		let router = build_router(state.clone());
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let base = format!("http://{}", listener.local_addr().unwrap());
+		tokio::spawn(async move {
+			axum::serve(listener, router).await.unwrap();
+		});
+		let client = reqwest::Client::new();
+		let started: serde_json::Value = client
+			.post(format!("{base}/api/providers/openrouter/sign-in"))
+			.json(&json!({}))
+			.send()
+			.await
+			.unwrap()
+			.json()
+			.await
+			.unwrap();
+		let url = reqwest::Url::parse(started["url"].as_str().unwrap()).unwrap();
+		let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+		assert_eq!(query["code_challenge_method"], "S256");
+		let callback = &query["callback_url"];
+		assert!(callback.starts_with("http://localhost:") && callback.ends_with("/callback"));
+		let callback = callback.replace("localhost", "127.0.0.1");
+		let status = || async {
+			let body: serde_json::Value = client
+				.get(format!("{base}/api/providers/openrouter/sign-in"))
+				.send()
+				.await
+				.unwrap()
+				.json()
+				.await
+				.unwrap();
+			body["status"].as_str().unwrap().to_owned()
+		};
+		let visit = |query: String| {
+			let url = format!("{callback}?{query}");
+			let client = client.clone();
+			async move { client.get(url).send().await.unwrap().text().await.unwrap() }
+		};
+		// A wrong state is ignored and the attempt keeps waiting; it never reaches OpenRouter.
+		assert!(visit("code=x&state=wrong".to_owned()).await.contains("Sign-in was not completed"));
+		assert_eq!(status().await, "waiting");
+		// The right state with an error and no code ends the attempt.
+		let declined = visit(format!("state={}&error=access_denied", query["state"])).await;
+		assert!(declined.contains("OpenRouter sign-in failed: access_denied"));
+		assert_eq!(status().await, "OpenRouter sign-in failed: access_denied");
+		assert!(state.provider_key(Provider::OpenRouter).await.is_none());
+	}
+
     #[tokio::test]
     async fn the_consent_endpoint_answers_a_held_command_once() {
         let dir = tempdir().unwrap();
@@ -3764,7 +4090,7 @@ mod tests {
                 .unwrap();
             assert_eq!(avatar.status(), 200);
             assert_eq!(avatar.headers()["content-type"], "image/webp");
-            assert_eq!(avatar.headers()["cache-control"], "public, max-age=86400");
+            assert_eq!(avatar.headers()["cache-control"], "no-cache");
             assert!(avatar.bytes().await.unwrap().starts_with(b"RIFF"));
         }
         let no_avatar = client
