@@ -193,7 +193,7 @@ The limits are listed in full under [Known limits](#known-limits).
 
 ## Install
 
-Saydo is developed and tested on Windows 11. Linux and macOS are untested.
+Saydo is developed and tested on Windows 11, and releases have a Windows program only. It also builds from source and runs without a display on Linux, where it was tested once (see [On Linux](#on-linux)). macOS is untested.
 
 For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`). Demo mode works without any of them. Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
 
@@ -225,6 +225,20 @@ cargo build --release -p saydo-cli
 ```
 
 The program is then at `target\release\saydo.exe`.
+
+### On Linux
+
+Tested once, on 21 December 2026: Ubuntu 24.04 on WSL2, x86_64, Rust 1.98, no display. A hosted Linux server has not been tried.
+
+```bash
+sudo apt-get install build-essential pkg-config libwayland-dev libpipewire-0.3-dev libegl-dev libgbm-dev libclang-dev
+cargo build --release --locked -p saydo-cli
+```
+
+The program is then at `target/release/saydo` (about 22 MB). The five `lib…-dev` packages are needed by the screen-capture library. The program links against `libgbm`, `libwayland-client`, `libxcb` and `libdrm`, so a machine that only runs it needs those shared libraries too, even with computer use off.
+
+- **Worked:** the UI server (about 12 MB of memory when idle), the login token for [remote access](#use-it-from-another-machine), demo mode, `ledger verify`, and a turn through a custom CLI (a test stub in place of a model) in which the agent ran an allowed command and wrote a file while the Sentinel refused a command off the allow list and a path outside the folder. `cargo test --workspace` passed: 159 tests, with the five Windows-only tests left out.
+- **Not tested:** desktop computer use, a live model call over the network, MCP servers, the code graph and Routines.
 
 Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes how a release is made.
 
