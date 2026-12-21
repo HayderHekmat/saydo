@@ -126,7 +126,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 | **Changes** | Edit files as they go; you review afterwards | **Plan first**: nothing is written or run until you approve the plan |
 | **Proof of what happened** | A chat transcript | A receipt per reply with SHA-256 before and after, the exact diff and exit codes, plus a hash-chained log you can verify with `ledger verify` |
 | **Cost** | One model for the whole task, the bill arrives later | Cheapest model first, a short advisor question instead of escalation, and a spending limit checked before every model call |
-| **Models** | One vendor, or one model per session | Eleven backends, mixed per agent in one team: API keys, Ollama, or the CLI you already pay for (Claude Code, Codex, Gemini CLI, Antigravity) |
+| **Models** | One vendor, or one model per session | Twelve backends, mixed per agent in one team: API keys, Ollama, or the CLI you already pay for (Claude Code, Codex, Gemini CLI, Antigravity) |
 | **Agents** | One agent | Co-workers that act, advisors that only read, a team room where several answer at once, and a second opinion on any answer |
 | **How you work with it** | Text in a terminal or an editor | A browser UI with every step shown live, Stop at any time, a hands-free voice agent and desktop control |
 | **Secrets** | In environment variables the agent can read | `{{SECRET:name}}` placeholders, filled in only for the tool you allowed and scrubbed from the output |
@@ -142,7 +142,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 | :--- | :--- | :--- | :--- |
 | **Platform** | macOS (ChatGPT desktop app); Windows announced | macOS 14 or later; community forks for Windows and Linux | Windows 11, developed and tested there |
 | **Source and price** | Closed; ChatGPT Pro and Business plans | MIT | Apache-2.0, free; you pay only your model provider, or nothing with a local model |
-| **Models** | OpenAI | Several cloud providers and local models | Eleven backends, mixed per agent: API keys, Ollama, or the CLI you already pay for |
+| **Models** | OpenAI | Several cloud providers and local models | Twelve backends, mixed per agent: API keys, Ollama, or the CLI you already pay for |
 | **Screen input** | A live video feed of the desktop | Screen capture while you hold the talk shortcut | A screenshot when an agent asks for one, nothing streamed |
 | **Several agents at once** | Not described | No concurrency or sandboxing ([ADR 0010](docs/adr/0010-concurrent-desktop-control.md)) | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
 | **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, a destructive command held for **Allow once**, and a receipt for every step |
@@ -168,6 +168,7 @@ Use the model you already have. The model chip under the message box lists every
 <kbd>Gemini API</kbd> &nbsp;
 <kbd>Claude (Anthropic API)</kbd> &nbsp;
 <kbd>OpenAI</kbd> &nbsp;
+<kbd>ChatGPT plan (Sign in with ChatGPT)</kbd> &nbsp;
 <kbd>OpenRouter</kbd> &nbsp;
 <kbd>Ollama</kbd> &nbsp;
 <kbd>OpenAI-compatible (LM Studio, vLLM)</kbd> &nbsp;
@@ -256,7 +257,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 
 3. **Approve the plan**, then open **Receipt** under the reply. The demo agent writes no file.
 
-4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. Saydo checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Saydo. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
+4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. For OpenRouter you can press **Sign in** instead: Saydo opens OpenRouter's sign-in page, and after you agree it receives a key for your OpenRouter account (held in memory like a pasted key; sign in again after a restart). Sign-in works only in a browser on the same computer as Saydo. To use a ChatGPT plan (Plus, Pro or a work plan) press **Continue with ChatGPT** on the ChatGPT row: Saydo opens OpenAI's sign-in page, and its requests then count against your plan, shown by "Using ChatGPT plan" under the model chip with a **Manage usage** link to your ChatGPT settings. The sign-in is held in memory: sign in again after a restart (Saydo remembers its registration with OpenAI in `%APPDATA%\saydo\chatgpt.json`, which holds no secret). **Disconnect** signs out and revokes the session. To use a Claude plan, sign in to the `claude` CLI once in a terminal (`claude auth login`) and pick Claude Code as the provider; the `codex` CLI (`codex login`) is the other way to a ChatGPT plan. Saydo checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Saydo. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
 
 5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list. A command that deletes, replaces or ends something is held until you press **Allow once** in the chat, unless a prefix names that form: `git` covers `git push`, not `git push --force`.
 
@@ -299,7 +300,7 @@ Every agent can pin three things. Whatever is left on automatic behaves as befor
 
 | Setting | Automatic | Pinned |
 | :--- | :--- | :--- |
-| Provider | The folder's main model (chosen from the model chip) | `gemini-api`, `anthropic`, `openai`, `openrouter`, `ollama`, `compatible`, `agy`, `gemini-cli`, `claude-code`, `codex-cli` or `custom`. It wins over the main model, except in demo mode. Providers other than Gemini and Anthropic need an exact model id |
+| Provider | The folder's main model (chosen from the model chip) | `gemini-api`, `anthropic`, `openai`, `chatgpt`, `openrouter`, `ollama`, `compatible`, `agy`, `gemini-cli`, `claude-code`, `codex-cli` or `custom`. It wins over the main model, except in demo mode. Providers other than Gemini and Anthropic need an exact model id |
 | Model id | The tier's Gemini 4 model, which changes when the tier steps up | Sent as given. It stays in place when the tier steps up; the tier still drives the steering notes and the advisor |
 | Effort | Follows the tier: low, medium, high | One of the levels the model takes (see below), on every turn |
 
@@ -379,7 +380,7 @@ After each run on the default branch the workflow writes the results into the ta
 | Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 344 crates (1 allowed warning) |
 | Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
 
-Last checked 2026-12-20 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/50690056431)).
+Last checked 2026-12-21 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/50802638420)).
 <!-- security-results:end -->
 
 ## Use it from another machine
@@ -504,6 +505,8 @@ More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`GLOSSARY.md`](GLO
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
 - The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `saydo.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
 - Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
+- Sign in with OpenRouter: the server side was tested against OpenRouter's code exchange (a wrong state and a made-up code are refused), but no real consent was completed and the button was not clicked in a browser. If the consent tab is closed, the button keeps waiting for up to 5 minutes; reload the page to stop it. Each sign-in creates a new key on the OpenRouter account, because Saydo forgets the key when it stops; keys expire after 30 days unless the consent page says otherwise. Saydo offers no sign-in with a Claude.ai account: Anthropic does not permit third-party apps to offer it, so a Claude plan is used through the `claude` CLI.
+- Sign in with ChatGPT follows OpenAI's documentation for open-source apps, but no real ChatGPT account was signed in during development: the sign-in page address, the token exchange, the refresh and the Responses request are built from the documentation and covered by unit tests only. Only the first step was checked against OpenAI: its sign-in page accepts Saydo's registration request. Tools are sent as one `saydo` namespace of functions with `strict: false`, because the flow asks for grouped tools; OpenAI documents no example of that for this flow, and a pinned effort is sent as `reasoning.effort`, so both are untested. If OpenAI refuses a field, its error names it (`error.param`). Saydo does not check the ID token, which OpenAI's documentation asks for, because it uses none of its claims. To make Saydo register with OpenAI again, delete `%APPDATA%\saydo\chatgpt.json`. The plan is billed per request through the Responses API, so the answer arrives in one piece, not word by word.
 - Steps and whole answers arrive live, but an answer is not shown word by word while the model writes it: the model adapters return a reply in one piece.
 - The live view needs one open connection per browser tab (server-sent events). Browsers allow about six connections to one address over plain HTTP, so with many tabs open, or five chats working in one tab, further requests wait.
 - Voice mode uses the browser's own speech recognition and speech output. Edge and Chrome may send the recorded speech to their vendor's speech service to turn it into text, and their online voices receive the text they read aloud. Browsers without speech recognition, such as Firefox, cannot use voice mode.
