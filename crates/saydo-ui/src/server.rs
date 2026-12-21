@@ -128,6 +128,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
         .route("/api/chats/{channel_id}/decline", post(post_chat_decline))
         .route("/api/chats/{channel_id}/stop", post(post_chat_stop))
+        .route("/api/chats/{channel_id}/consent", post(post_chat_consent))
         .route(
             "/api/files",
             post(post_file).layer(axum::extract::DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES)),
@@ -1877,6 +1878,32 @@ async fn post_chat_stop(
     Ok(Json(serde_json::json!({ "stopping": true })))
 }
 
+#[derive(Debug, Deserialize)]
+struct ConsentReq {
+    id: u64,
+    allow: bool,
+}
+
+/// Answers a destructive command that the turn in this chat holds for the person's OK. Only
+/// this endpoint answers; nothing an agent says or writes does.
+async fn post_chat_consent(
+    State(state): State<AppState>,
+    AxumPath(channel_id): AxumPath<String>,
+    Json(req): Json<ConsentReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let channel = sanitize_identifier(&channel_id)?;
+    let cell = state.active_cell().await;
+    if !state
+        .live()
+        .answer_consent(&cell, &channel, req.id, req.allow)
+    {
+        return Err(UiError::BadRequest(
+            "nothing in this chat is waiting for your answer".to_owned(),
+        ));
+    }
+    Ok(Json(serde_json::json!({ "allowed": req.allow })))
+}
+
 async fn post_chat_send(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
@@ -2483,6 +2510,10 @@ async fn send_to_agent(
         .await?
         .with_stop(stop.clone())
         .with_progress(turn_ctx.progress_sink());
+    // A Routine has nobody to answer a card: a destructive command is refused instead.
+    if !req.unattended {
+        orch = orch.with_consent(turn_ctx.consent_sink());
+    }
     let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
 
     turn_ctx.store(&chat_reply(channel, agent, &turn.outcome, plan))?;
@@ -2641,6 +2672,9 @@ async fn send_to_team(
         .await?
         .with_stop(stop.clone())
         .with_progress(turn.progress_sink());
+    if !req.unattended {
+        orch = orch.with_consent(turn.consent_sink());
+    }
     // Advisors stay read-only in team rooms too, and so does everyone while planning.
     let read_only: Vec<String> = targets
         .iter()
@@ -3563,6 +3597,48 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         (format!("http://{addr}"), dir)
+    }
+
+    #[tokio::test]
+    async fn the_consent_endpoint_answers_a_held_command_once() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let router = build_router(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let answer = |id: u64, allow: bool| {
+            client
+                .post(format!("{base}/api/chats/coordinator/consent"))
+                .json(&json!({ "id": id, "allow": allow }))
+                .send()
+        };
+
+        // Nothing waits: refused.
+        let status = answer(1, true).await.unwrap().status();
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+
+        // A turn holds a command; the page learns its id from the snapshot and answers.
+        let cell = state.active_cell().await;
+        let turn = state.live().begin(&cell, "coordinator");
+        let waiting = turn.consent_sink()(saydo_orchestrator::ConsentRequest {
+            actor: "coordinator".to_owned(),
+            tool: "shell".to_owned(),
+            what: "git clean".to_owned(),
+            command: "git clean -fdx".to_owned(),
+        });
+        let (working, _) = state.live().watch(&cell);
+        let id = working[0].consents[0].id;
+        let ok = answer(id, false).await.unwrap();
+        assert!(ok.status().is_success());
+        assert!(!waiting.await);
+        // Answered once.
+        let status = answer(id, true).await.unwrap().status();
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+        drop(turn);
     }
 
     #[tokio::test]
