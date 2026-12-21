@@ -1533,7 +1533,7 @@ fn clip_middle(text: &str, max: usize) -> (String, u64) {
     let cut = total - max;
     let mut out: String = text.chars().take(head).collect();
     out.push_str(&format!(
-        "\n[... {cut} chars elided; narrow the request to see them ...]\n"
+        "\n[... {cut} chars elided; narrow the request to see them, e.g. fs read with start_line/end_line ...]\n"
     ));
     out.extend(text.chars().skip(total - tail));
     (out, cut as u64)
