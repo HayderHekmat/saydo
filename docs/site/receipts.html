@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Plans &amp; receipts — Saydo</title>
+	<meta name="description" content="Read-only plan, human approval, sandboxed execution, and SHA-256 hash-chained receipts with diffs, exit codes, and ledger verify." />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+
+			<nav aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="index.html">Overview</a></li>
+					<li><a href="guide.html">Getting started</a></li>
+					<li><a href="receipts.html" aria-current="page">Plans &amp; receipts</a></li>
+					<li><a href="voice.html">Voice &amp; desktop</a></li>
+					<li><a href="imprint.html">Imprint</a></li>
+				</ul>
+			</nav>
+
+			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+
+			<details class="nav-mobile">
+				<summary aria-label="Toggle navigation menu">Menu</summary>
+				<div class="nav-mobile-panel">
+					<a href="index.html">Overview</a>
+					<a href="guide.html">Getting started</a>
+					<a href="receipts.html" aria-current="page">Plans &amp; receipts</a>
+					<a href="voice.html">Voice &amp; desktop</a>
+					<a href="imprint.html">Imprint</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+				</div>
+			</details>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-header">
+			<div class="wrap page-header-row">
+				<div>
+					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Architecture · Verification</p>
+					<h1>Plans &amp; receipts</h1>
+					<p>Agents propose before they edit. Every completed turn leaves a receipt tied to a hash-chained log inside your workspace folder.</p>
+				</div>
+				<div class="page-mascot mood-verifier">
+					<img
+						src="assets/s-verifier.webp"
+						onerror="this.onerror=null;this.src='../assets/s-verifier.webp'"
+						alt="Saydo Verifier mascot holding a receipt clipboard and magnifying glass"
+						width="184"
+						height="217"
+					/>
+				</div>
+			</div>
+		</header>
+
+		<section class="section" aria-labelledby="pipeline-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="pipeline-heading">From request to verified record</h2>
+					<p class="section-lead">Four explicit stages separate reading, deciding, executing, and auditing.</p>
+				</div>
+
+				<div class="pipeline">
+					<div class="pipeline-stage">
+						<span class="stage-tag">01 · Read-only</span>
+						<h3>Plan</h3>
+						<p>With <strong>Plan first</strong> enabled, the agent reads files without write or command access and drafts numbered steps. On MCP servers, only read-only tools are available.</p>
+					</div>
+
+					<div class="pipeline-stage">
+						<span class="stage-tag">02 · Gate</span>
+						<h3>Human approval</h3>
+						<p>The plan card waits until you click <strong>Approve and run</strong>, <strong>Edit plan</strong> (creating a new revision), or <strong>Decline</strong>. Chats waiting on you are marked <strong>Needs you</strong>.</p>
+					</div>
+
+					<div class="pipeline-stage">
+						<span class="stage-tag">03 · Sandboxed</span>
+						<h3>Execution</h3>
+						<p>Writes stay inside the chosen folder; symlinks that escape are refused. Shell commands require an allowed prefix, and destructive forms pause for <strong>Allow once</strong>.</p>
+					</div>
+
+					<div class="pipeline-stage is-verified">
+						<span class="stage-tag">04 · Verified</span>
+						<h3>SHA-256 receipt</h3>
+						<p>Model, cost, command exit codes, and exact file diffs with SHA-256 hashes before and after are written to the hash-chained log at <code>.saydo/ledger.jsonl</code>.</p>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="screenshots-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="screenshots-heading">What you see in the interface</h2>
+					<p class="section-lead">Every approval happens inline in the conversation, and every receipt stays attached to the reply it documents.</p>
+				</div>
+
+				<div class="grid grid-2">
+					<figure style="margin: 0;">
+						<div class="window-frame">
+							<div class="window-bar">
+								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+								<span class="window-address">Plan card</span>
+								<span class="window-badge">Awaiting approval</span>
+							</div>
+							<div class="window-body">
+								<img src="img/plan.png" onerror="this.onerror=null;this.src='../img/plan.png'" alt="A Saydo plan card waiting for approval, with the buttons Approve and run, Edit plan and Decline" />
+							</div>
+						</div>
+						<figcaption class="figure-caption">A plan card showing proposed steps with <strong>Approve and run</strong>, <strong>Edit plan</strong>, and <strong>Decline</strong>.</figcaption>
+					</figure>
+
+					<figure style="margin: 0;">
+						<div class="window-frame">
+							<div class="window-bar">
+								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+								<span class="window-address">Receipt view</span>
+								<span class="window-badge">SHA-256 diff</span>
+							</div>
+							<div class="window-body">
+								<img src="img/receipt.png" onerror="this.onerror=null;this.src='../img/receipt.png'" alt="A Saydo receipt showing file hashes before and after, the exact diff and a command's exit code" />
+							</div>
+						</div>
+						<figcaption class="figure-caption">Sample receipt showing file hashes before and after, the exact diff, and a command's exit code. The demo agent writes no files.</figcaption>
+					</figure>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="ledger" aria-labelledby="ledger-heading">
+			<div class="wrap wrap-narrow">
+				<div class="section-header">
+					<h2 id="ledger-heading">Verify the hash-chained log</h2>
+					<p class="section-lead">Every model call, tool call, refusal, and receipt is appended to <code>.saydo/ledger.jsonl</code> inside your workspace folder. Each entry chains to the previous entry's hash.</p>
+				</div>
+
+				<p>Run <code>ledger verify</code> to check that the chain has not been altered or truncated:</p>
+
+				<pre><code>cargo run -p saydo-cli -- ledger verify --dir ./demo-cell</code></pre>
+
+				<div class="table-wrap" style="margin-top: 24px;">
+					<table>
+						<thead>
+							<tr>
+								<th>Recorded field</th>
+								<th>What it proves</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td>Model &amp; cost</td>
+								<td>Which provider/model answered and the estimated or reported spend for the reply.</td>
+							</tr>
+							<tr>
+								<td>Command exit code</td>
+								<td>The exit code returned by each allowed shell command the agent ran.</td>
+							</tr>
+							<tr>
+								<td>SHA-256 before &amp; after</td>
+								<td>File digests recorded when a file is written through Saydo's file tool.</td>
+							</tr>
+							<tr>
+								<td>Exact diff</td>
+								<td>Line-by-line patch showing what changed on disk for file tool writes.</td>
+							</tr>
+							<tr>
+								<td>Log entry number</td>
+								<td>Direct link from the receipt card back to the matching entry in <code>.saydo/ledger.jsonl</code>.</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+
+				<div class="callout">
+					<p class="callout-title">Scope of file hashing</p>
+					<p>Files written through Saydo's built-in file tool carry SHA-256 before/after digests and an exact diff. Files modified indirectly by a shell command or an MCP tool are not hashed and have no diff.</p>
+				</div>
+
+				<div class="link-strip">
+					<a href="voice.html">Next: Voice &amp; desktop &rarr;</a>
+					<a href="guide.html">Getting started &rarr;</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap footer-inner">
+			<div class="footer-legal">
+				Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.
+			</div>
+			<nav class="footer-nav" aria-label="Footer">
+				<a href="guide.html">Getting started</a>
+				<a href="receipts.html">Plans &amp; receipts</a>
+				<a href="voice.html">Voice &amp; desktop</a>
+				<a href="imprint.html#privacy">Privacy</a>
+				<a href="imprint.html#imprint">Imprint</a>
+			</nav>
+		</div>
+	</footer>
+</body>
+</html>

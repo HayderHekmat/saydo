@@ -562,15 +562,14 @@ cargo install cargo-audit --locked
 cargo audit
 ```
 
-## Support and commercial help
+## Support Saydo
 
-Saydo stays free and open source, including plans, receipts, voice and every model provider. It has no account and no telemetry. If it is useful to you:
+Saydo is free, open source (Apache-2.0), and local-first—including plans, receipts, voice, and every model provider—with no license keys, no account, and no telemetry. If it is useful to you:
 
-- **Sponsor** the work through [GitHub Sponsors](https://github.com/sponsors/HayderHekmat).
-- **Have tasks done for you:** a monthly retainer reserves hours in which your tasks are run with Saydo and delivered with their receipts.
-- **Support for teams:** a yearly contract with a response time in working hours, for organisations that already run Saydo.
+- [Sponsor on GitHub](https://github.com/sponsors/HayderHekmat)
+- [Become an Early Supporter (€19 one-time on Polar)](https://buy.polar.sh/polar_cl_jfhUNCulcH6whkwhsfKBCe7SjMmVl6sbYDfO81Pjz0l)
 
-For a retainer or a support contract, open a [discussion](https://github.com/HayderHekmat/saydo/discussions) or use the contact on the [project page](https://hayderhekmat.github.io/saydo/).
+For a retainer or team support, open a [discussion](https://github.com/HayderHekmat/saydo/discussions) or use the contact on the [project page](https://hayderhekmat.github.io/saydo/).
 
 ## Contributing
 

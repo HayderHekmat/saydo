@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Voice &amp; desktop — Saydo</title>
+	<meta name="description" content="Hands-free voice mode via your browser's speech API and Windows desktop computer use with explicit trust levels and double-Esc disarm." />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+
+			<nav aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="index.html">Overview</a></li>
+					<li><a href="guide.html">Getting started</a></li>
+					<li><a href="receipts.html">Plans &amp; receipts</a></li>
+					<li><a href="voice.html" aria-current="page">Voice &amp; desktop</a></li>
+					<li><a href="imprint.html">Imprint</a></li>
+				</ul>
+			</nav>
+
+			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+
+			<details class="nav-mobile">
+				<summary aria-label="Toggle navigation menu">Menu</summary>
+				<div class="nav-mobile-panel">
+					<a href="index.html">Overview</a>
+					<a href="guide.html">Getting started</a>
+					<a href="receipts.html">Plans &amp; receipts</a>
+					<a href="voice.html" aria-current="page">Voice &amp; desktop</a>
+					<a href="imprint.html">Imprint</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+				</div>
+			</details>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-header">
+			<div class="wrap page-header-row page-header-row-wide">
+				<div>
+					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Hands-free · Windows</p>
+					<h1>Voice &amp; desktop</h1>
+					<p>Talk instead of type using your browser's built-in speech API, and let agents observe or control Windows desktop windows behind clear trust tiers.</p>
+				</div>
+				<div class="page-header-media">
+					<img
+						src="assets/saydo-desktop-cursor.gif"
+						onerror="this.onerror=null;this.src='../assets/saydo-desktop-cursor.gif'"
+						alt="Saydo agents controlling the Windows desktop and moving a glowing red cursor across windows"
+						width="640"
+						height="360"
+					/>
+				</div>
+			</div>
+		</header>
+
+		<section class="section" aria-labelledby="voice-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="voice-heading">Voice mode in the browser</h2>
+					<p class="section-lead">Press <strong>Voice</strong> under the message box in a browser that supports speech recognition, such as Microsoft Edge or Google Chrome. The microphone stays active until you press <strong>Stop</strong>.</p>
+				</div>
+
+				<div class="grid grid-3">
+					<div class="card">
+						<h3>Auto-send &amp; spoken replies</h3>
+						<p>Requests are sent automatically after a short pause, and replies are read aloud in your chosen language and browser voice.</p>
+					</div>
+					<div class="card">
+						<h3>Talk over &amp; interrupt</h3>
+						<p>Say "stop", "cancel", "wait", or "never mind" to halt speech and running work. Say anything else to redirect or queue the next request.</p>
+					</div>
+					<div class="card">
+						<h3>Wake word &amp; cursor orb</h3>
+						<p>Turn on <strong>Wake word</strong> (<code>saydo</code> by default, e.g. "Hey Saydo") so only commands following it are sent. A cursor marker shows listening state over other windows.</p>
+					</div>
+				</div>
+
+				<div class="callout callout-warn">
+					<p class="callout-title">Audio privacy note</p>
+					<p>Voice mode uses your browser's built-in speech recognition and speech output. Chrome and Edge may send the microphone audio to Google's or Microsoft's speech service. See the <a href="imprint.html#privacy">Privacy statement</a> for details.</p>
+				</div>
+
+				<p style="color: var(--muted); font-size: 0.95rem; max-width: 68ch;">A spoken request goes to the same agents and tools as a typed message—you can create agents and teams, change an agent's model or effort, set goals with <strong>Plan first</strong> on, or issue desktop window commands.</p>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="desktop-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="desktop-heading">Windows desktop control</h2>
+					<p class="section-lead">Desktop vision, cursor control, and keyboard input are built directly into <code>saydo.exe</code>. Choose the level of access under <strong>Settings → Desktop → Computer use</strong>.</p>
+				</div>
+
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Mode</th>
+								<th>Status</th>
+								<th>What agents can do</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>Off</strong></td>
+								<td><span class="pill">Default</span></td>
+								<td>Desktop computer use is disabled.</td>
+							</tr>
+							<tr>
+								<td><strong>Observe only</strong></td>
+								<td><span class="badge-ok">Read-only</span></td>
+								<td>Capture screenshots and inspect monitors, windows, and cursor coordinates. No clicks or typing.</td>
+							</tr>
+							<tr>
+								<td><strong>Dry run</strong></td>
+								<td><span class="badge-warn">Simulated</span></td>
+								<td>Observe plus validate simulated clicks, drags, typing, and hotkeys without moving the real cursor.</td>
+							</tr>
+							<tr>
+								<td><strong>Live control</strong></td>
+								<td><span class="pill">Explicit opt-in</span></td>
+								<td>Focus windows, move, click, drag, scroll, type text, and send hotkeys. Read-only plans and advisors stay limited to Observe.</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+
+				<div class="grid grid-2" style="margin-top: 24px;">
+					<div class="card">
+						<h3>Quick commands</h3>
+						<p>In Dry run or Live control, simple single-agent requests like "pause the video", "mute", "open a new tab", "maximize the window", or "scroll down" execute directly without a full agent turn.</p>
+					</div>
+					<div class="card">
+						<h3>Non-interleaving &amp; emergency stop</h3>
+						<p>Multiple agents can share the desktop without interleaving mouse or keyboard input—each action holds input until complete. Double-press <code>Esc</code> anytime to stop active turns and disarm Live control back to Observe.</p>
+					</div>
+				</div>
+
+				<div class="link-strip">
+					<a href="imprint.html#privacy">Privacy &amp; Imprint &rarr;</a>
+					<a href="guide.html">Getting started &rarr;</a>
+					<a href="receipts.html">Plans &amp; receipts &rarr;</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap footer-inner">
+			<div class="footer-legal">
+				Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.
+			</div>
+			<nav class="footer-nav" aria-label="Footer">
+				<a href="guide.html">Getting started</a>
+				<a href="receipts.html">Plans &amp; receipts</a>
+				<a href="voice.html">Voice &amp; desktop</a>
+				<a href="imprint.html#privacy">Privacy</a>
+				<a href="imprint.html#imprint">Imprint</a>
+			</nav>
+		</div>
+	</footer>
+</body>
+</html>

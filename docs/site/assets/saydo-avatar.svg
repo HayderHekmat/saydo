@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="Saydo agent emblem">
+  <defs>
+    <radialGradient id="tileGlow" cx="50%" cy="44%" r="58%">
+      <stop offset="0%" stop-color="#27272f"/>
+      <stop offset="55%" stop-color="#141418"/>
+      <stop offset="100%" stop-color="#0b0b0e"/>
+    </radialGradient>
+    <linearGradient id="chassisGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34343e"/>
+      <stop offset="48%" stop-color="#2a2a32"/>
+      <stop offset="100%" stop-color="#1b1b22"/>
+    </linearGradient>
+    <linearGradient id="visorGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#050507"/>
+      <stop offset="100%" stop-color="#101016"/>
+    </linearGradient>
+    <linearGradient id="rimHighlight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#71717a"/>
+      <stop offset="50%" stop-color="#52525b"/>
+      <stop offset="100%" stop-color="#3f3f46"/>
+    </linearGradient>
+    <radialGradient id="redHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff2d38" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ff2d38" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="redGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="2.8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer high-contrast tile -->
+  <rect x="6" y="6" width="148" height="148" rx="30" fill="url(#tileGlow)" stroke="#52525b" stroke-width="1.5"/>
+  <rect x="10" y="10" width="140" height="140" rx="26" fill="none" stroke="#27272a" stroke-width="1"/>
+
+  <!-- Corner registration ticks -->
+  <path d="M22 36 V26 Q22 22 26 22 H36" fill="none" stroke="#71717a" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M138 36 V26 Q138 22 134 22 H124" fill="none" stroke="#52525b" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M22 124 V134 Q22 138 26 138 H36" fill="none" stroke="#52525b" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M138 124 V134 Q138 138 134 138 H124" fill="none" stroke="#71717a" stroke-width="1.4" stroke-linecap="round"/>
+
+  <!-- Top sensor beacon -->
+  <circle cx="80" cy="27" r="13" fill="url(#redHalo)"/>
+  <line x1="80" y1="31" x2="80" y2="44" stroke="#71717a" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="80" cy="27" r="4.5" fill="#ff2d38" filter="url(#redGlow)"/>
+  <circle cx="78.8" cy="25.8" r="1.3" fill="#ff8f95"/>
+
+  <!-- Side acoustic lugs -->
+  <rect x="23" y="65" width="10" height="30" rx="4.5" fill="#2a2a32" stroke="#71717a" stroke-width="1.4"/>
+  <line x1="27" y1="74" x2="27" y2="86" stroke="#ff2d38" stroke-width="2" stroke-linecap="round"/>
+  <rect x="127" y="65" width="10" height="30" rx="4.5" fill="#2a2a32" stroke="#71717a" stroke-width="1.4"/>
+  <line x1="133" y1="74" x2="133" y2="86" stroke="#ff2d38" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Geometric chassis / head silhouette -->
+  <rect x="33" y="45" width="94" height="70" rx="19" fill="url(#chassisGrad)" stroke="url(#rimHighlight)" stroke-width="1.75"/>
+  <!-- Crisp top edge highlight -->
+  <path d="M51 47 H109" stroke="#a1a1aa" stroke-width="1" stroke-linecap="round" opacity="0.65"/>
+
+  <!-- Inner visor / aperture -->
+  <rect x="44" y="56" width="72" height="36" rx="11" fill="url(#visorGrad)" stroke="#52525b" stroke-width="1.5"/>
+
+  <!-- Glowing voice/signal bars inside aperture -->
+  <g filter="url(#softGlow)">
+    <rect x="57" y="70" width="4.5" height="9" rx="2.25" fill="#f4f4f5"/>
+    <rect x="66.5" y="63.5" width="4.5" height="22" rx="2.25" fill="#ffffff"/>
+    <rect x="76" y="67.5" width="4.5" height="14" rx="2.25" fill="#f4f4f5"/>
+    <rect x="85.5" y="70.5" width="4.5" height="8" rx="2.25" fill="#d4d4d8"/>
+  </g>
+
+  <!-- Crisp red verification indicator inside visor -->
+  <circle cx="101" cy="74.5" r="9" fill="url(#redHalo)"/>
+  <circle cx="101" cy="74.5" r="3.8" fill="#ff2d38" filter="url(#redGlow)"/>
+  <circle cx="100" cy="73.5" r="1.1" fill="#ffa3a8"/>
+
+  <!-- Lower chin plate with verified chevron -->
+  <path d="M54 103 H67" stroke="#52525b" stroke-width="2" stroke-linecap="round"/>
+  <path d="M73 103 L78 107.5 L88.5 97.5" fill="none" stroke="#ff2d38" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#redGlow)"/>
+  <path d="M94 103 H106" stroke="#52525b" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Base stabilizer bar -->
+  <rect x="52" y="123" width="56" height="6" rx="3" fill="#2a2a32" stroke="#52525b" stroke-width="1.2"/>
+  <rect x="66" y="125" width="28" height="2" rx="1" fill="#71717a"/>
+</svg>

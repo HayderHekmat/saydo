@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Getting started — Saydo</title>
+	<meta name="description" content="Download saydo.exe for Windows, pick a workspace folder, connect your model provider or local CLI, and run your first request." />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<link rel="stylesheet" href="assets/style.css" />
+</head>
+<body class="page-guide">
+	<a class="skip-link" href="#main">Skip to content</a>
+
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+
+			<nav aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="index.html">Overview</a></li>
+					<li><a href="guide.html" aria-current="page">Getting started</a></li>
+					<li><a href="receipts.html">Plans &amp; receipts</a></li>
+					<li><a href="voice.html">Voice &amp; desktop</a></li>
+					<li><a href="imprint.html">Imprint</a></li>
+				</ul>
+			</nav>
+
+			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+
+			<details class="nav-mobile">
+				<summary aria-label="Toggle navigation menu">Menu</summary>
+				<div class="nav-mobile-panel">
+					<a href="index.html">Overview</a>
+					<a href="guide.html" aria-current="page">Getting started</a>
+					<a href="receipts.html">Plans &amp; receipts</a>
+					<a href="voice.html">Voice &amp; desktop</a>
+					<a href="imprint.html">Imprint</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+				</div>
+			</details>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-header">
+			<div class="wrap page-header-row">
+				<div>
+					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Guide · Quick start</p>
+					<h1>Getting started</h1>
+					<p>Saydo is one <code>saydo.exe</code> binary for Windows with no installer, no Node.js, and no Docker. You can be running inside a project folder in three steps.</p>
+				</div>
+				<div class="page-mascot mood-builder">
+					<img
+						src="assets/s-builder.webp"
+						onerror="this.onerror=null;this.src='../assets/s-builder.webp'"
+						alt="Saydo Builder mascot holding a project folder and wrench"
+						width="184"
+						height="217"
+					/>
+				</div>
+			</div>
+		</header>
+
+		<section class="section" aria-labelledby="quickstart-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="quickstart-heading">Three steps to run Saydo</h2>
+					<p class="section-lead">Saydo runs on your machine and serves its interface locally at <code>http://saydo.localhost:8787/</code> (or <code>http://127.0.0.1:8787</code>).</p>
+				</div>
+
+				<ol class="step-list">
+					<li class="step-item is-highlight">
+						<div class="step-num" aria-hidden="true">01</div>
+						<div class="step-body">
+							<h3>Download <code>saydo.exe</code></h3>
+							<p>Open the <a href="https://github.com/HayderHekmat/saydo/releases/latest">latest release on GitHub</a> and download <code>saydo.exe</code>. The zip next to it holds the same binary with <code>LICENSE</code> and <code>NOTICE.md</code>.</p>
+							<p>Optional: verify the SHA-256 hash against <code>SHA256SUMS.txt</code> from the same release:</p>
+							<div class="code-block">
+								<pre><code>(Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()</code></pre>
+								<button type="button" class="copy-btn" aria-label="Copy SHA-256 verification command">Copy</button>
+							</div>
+							<p>The binary is not code-signed yet, so Windows SmartScreen may warn on first start. After checking the hash, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+						</div>
+					</li>
+
+					<li class="step-item">
+						<div class="step-num" aria-hidden="true">02</div>
+						<div class="step-body">
+							<h3>Pick a workspace folder</h3>
+							<p>Double-click <code>saydo.exe</code> to start it in the background with a <code>saydo-cell</code> folder next to it and open your browser. To point it at an existing project folder instead, launch it from PowerShell:</p>
+							<div class="code-block">
+								<pre><code>.\saydo.exe ui --background --dir C:\path\to\your-project</code></pre>
+								<button type="button" class="copy-btn" aria-label="Copy launch command">Copy</button>
+							</div>
+							<p>Everything Saydo stores about that folder—chats, notes, skills, and the activity log—stays inside it as plain files. Agents cannot leave that folder.</p>
+						</div>
+					</li>
+
+					<li class="step-item" id="models">
+						<div class="step-num" aria-hidden="true">03</div>
+						<div class="step-body">
+							<h3>Connect a model or local CLI</h3>
+							<p>Click the model chip under the message box (<code>Ctrl+Shift+M</code>) and choose <strong>Connect a model…</strong>, or open <strong>Settings → Models</strong>. Bring your own key, local server, or installed CLI:</p>
+							<ul class="pill-list" aria-label="Supported model providers">
+								<li class="pill">Gemini API</li>
+								<li class="pill">Claude (Anthropic)</li>
+								<li class="pill">OpenAI</li>
+								<li class="pill">OpenRouter</li>
+								<li class="pill">Ollama</li>
+								<li class="pill">OpenAI-compatible</li>
+								<li class="pill">Claude Code CLI</li>
+								<li class="pill">Codex CLI</li>
+								<li class="pill">Gemini CLI</li>
+								<li class="pill">Antigravity CLI</li>
+							</ul>
+							<p style="margin-top: 12px;">Keys stay in memory only and are never written to disk. You can also set <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, or <code>OPENROUTER_API_KEY</code> before starting Saydo. Installed local CLIs (<code>claude</code>, <code>codex</code>, <code>gemini</code>, <code>agy</code>) are detected automatically.</p>
+						</div>
+					</li>
+				</ol>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="first-run-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="first-run-heading">Walkthrough: your first request</h2>
+					<p class="section-lead">You can try the full plan-and-receipt loop immediately in demo mode, without connecting an API key.</p>
+				</div>
+
+				<div class="grid grid-2" style="margin-bottom: 28px;">
+					<div class="card">
+						<h3>1. Try demo mode with Plan first</h3>
+						<p>Pick <strong>Verifier</strong> in the sidebar, tick <strong>Plan first</strong>, type a request, and press <strong>Send</strong>. The agent inspects read-only and returns a plan card waiting for your approval.</p>
+					</div>
+					<div class="card">
+						<h3>2. Approve and inspect the receipt</h3>
+						<p>Press <strong>Approve and run</strong>, then open <strong>Receipt</strong> beneath the reply. Demo mode writes no files, while real runs record SHA-256 hashes, diffs, and command exit codes.</p>
+					</div>
+					<div class="card">
+						<h3>3. Set allowed command prefixes</h3>
+						<p>Under <strong>Settings → Safety</strong>, list the command prefixes agents may run (for example <code>git</code> or <code>cargo</code>). Anything else is refused, and destructive forms are held for <strong>Allow once</strong>.</p>
+					</div>
+					<div class="card">
+						<h3>4. Work with one agent or a team</h3>
+						<p>Send a task directly to one co-worker, or open the <strong>Team Room</strong> and mention several with <code>@name</code> or <code>@all</code> to compare their responses side by side.</p>
+					</div>
+				</div>
+
+				<figure style="margin: 0;">
+					<div class="window-frame">
+						<div class="window-bar">
+							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+							<span class="window-address">saydo.localhost:8787 · Team Room</span>
+							<span class="window-badge">Local workspace</span>
+						</div>
+						<div class="window-body">
+							<img src="img/team-room.png" onerror="this.onerror=null;this.src='../img/team-room.png'" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" />
+						</div>
+					</div>
+					<figcaption class="figure-caption">The Saydo interface showing the workspace sidebar, agent list, Team Room, and message composer.</figcaption>
+				</figure>
+
+				<div class="link-strip">
+					<a href="receipts.html">Next: Plans &amp; receipts &rarr;</a>
+					<a href="voice.html">Voice &amp; desktop &rarr;</a>
+					<a href="https://github.com/HayderHekmat/saydo/releases/latest">Download latest release &rarr;</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap footer-inner">
+			<div class="footer-legal">
+				Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.
+			</div>
+			<nav class="footer-nav" aria-label="Footer">
+				<a href="guide.html">Getting started</a>
+				<a href="receipts.html">Plans &amp; receipts</a>
+				<a href="voice.html">Voice &amp; desktop</a>
+				<a href="imprint.html#privacy">Privacy</a>
+				<a href="imprint.html#imprint">Imprint</a>
+			</nav>
+		</div>
+	</footer>
+	<script>
+		document.querySelectorAll('.code-block .copy-btn').forEach(function (btn) {
+			btn.addEventListener('click', function () {
+				var code = btn.parentElement.querySelector('code');
+				if (!code) return;
+				var text = code.textContent;
+				var done = function () {
+					btn.textContent = 'Copied';
+					btn.classList.add('is-copied');
+					window.setTimeout(function () {
+						btn.textContent = 'Copy';
+						btn.classList.remove('is-copied');
+					}, 1600);
+				};
+				if (navigator.clipboard && window.isSecureContext) {
+					navigator.clipboard.writeText(text).then(done);
+				} else {
+					var ta = document.createElement('textarea');
+					ta.value = text;
+					ta.style.position = 'fixed';
+					ta.style.opacity = '0';
+					document.body.appendChild(ta);
+					ta.select();
+					try { document.execCommand('copy'); done(); } finally { document.body.removeChild(ta); }
+				}
+			});
+		});
+	</script>
+</body>
+</html>

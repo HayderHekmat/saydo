@@ -1,4 +1,5 @@
 # Shows the Sponsor button on the repository page.
 # The GitHub link works once the account's Sponsors profile is approved.
 github: HayderHekmat
-# polar: <polar-organisation-name>
+custom:
+  - "https://buy.polar.sh/polar_cl_jfhUNCulcH6whkwhsfKBCe7SjMmVl6sbYDfO81Pjz0l"
