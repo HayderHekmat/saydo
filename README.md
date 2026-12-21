@@ -40,7 +40,7 @@ The agents work in one folder that you choose, for example a code repository. Ev
 
 Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
-The menu on the left has an icon rail with five views and, at its foot, **Settings**. The views are **Team Room**, **Plans & Approvals** (with a count of plans waiting for you), **Audit Log**, **MCP Servers** and **Routing & Costs**. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
+The menu on the left has an icon rail with six views and, at its foot, **Settings**, **Restart** and **Quit**. The views are **Team Room**, **Plans & Approvals** (with a count of plans waiting for you), **Audit Log**, **MCP Servers**, **Routing & Costs** and **Vault** (secrets). Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens `saydo.exe`. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
 
 <p align="center">
 <img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
@@ -457,7 +457,7 @@ The same servers can also be written into `saydo.json` by hand:
 Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission.
 
 - A local server (`command`) is started once and kept running between calls. Keep the program outside the folder the agents work in: a server file inside it is not started. On Windows a bare name such as `npx` is also found as `npx.cmd` on PATH.
-- A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret under Settings, Safety with the tool `http` and the server's host as its target.
+- A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret in the **Vault** with the tool `http` and the server's host as its target.
 - `read_only_tools` names the tools that plan mode and advisors may call.
 
 ## Architecture

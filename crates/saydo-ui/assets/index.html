@@ -41,9 +41,17 @@
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
 						<span class="sr-only">Routing &amp; Costs</span>
 					</button>
+					<button type="button" class="nav-item" data-nav="vault" title="Vault">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8"/><path d="m16 7 3 3"/><path d="m18.5 4.5 2 2"/></svg>
+						<span class="sr-only">Vault</span>
+					</button>
 					<button type="button" class="nav-item rail-settings" data-nav="settings" title="Settings">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
 						<span class="sr-only">Settings</span>
+					</button>
+					<button type="button" class="nav-item" id="restart-btn" title="Restart Saydo">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+						<span class="sr-only">Restart Saydo</span>
 					</button>
 					<button type="button" class="nav-item" id="quit-btn" title="Quit Saydo">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
@@ -527,6 +535,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 7.9-7.5 9.5-4.4-1.6-7.5-4.9-7.5-9.5V6z"/></svg>
           <span>Safety</span>
         </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-vault" aria-selected="false" aria-controls="stab-vault" data-stab="vault" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8"/><path d="m16 7 3 3"/><path d="m18.5 4.5 2 2"/></svg>
+          <span>Vault</span>
+        </button>
         <button type="button" class="nav-tab" role="tab" id="stabbtn-skills" aria-selected="false" aria-controls="stab-skills" data-stab="skills" tabindex="-1">
           <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3.5 20.5,8.5 12,13.5 3.5,8.5"/><path d="M3.5 13l8.5 5 8.5-5"/></svg>
           <span>Skills</span>
@@ -705,17 +717,22 @@
       <section class="stab" id="stab-safety" role="tabpanel" aria-labelledby="stabbtn-safety">
         <header class="stab-head">
           <h3>Safety</h3>
-          <p>What agents may run, and the secrets they may use without ever seeing them.</p>
+          <p>What agents may run. Secrets are in the Vault tab.</p>
         </header>
         <form id="allowlist-form" class="stack-form" novalidate>
           <label class="field-label" for="cfg-allowlist">Commands agents may run (one per line; anything else is refused)</label>
           <textarea class="input mono-input" id="cfg-allowlist" name="exec_allowlist" rows="4" autocomplete="off" spellcheck="false" placeholder="cargo test"></textarea>
           <button type="submit" class="btn btn-secondary" id="allowlist-save-btn">Save commands</button>
         </form>
+      </section>
 
+      <section class="stab" id="stab-vault" role="tabpanel" aria-labelledby="stabbtn-vault">
+        <header class="stab-head">
+          <h3>Vault</h3>
+          <p>Secrets agents may use without ever seeing them. Names are shown, values never.</p>
+        </header>
         <div class="sub-block">
-          <h3>Secrets</h3>
-          <p class="muted-line">The model never sees a secret. Agents write <code translate="no">{{SECRET:name}}</code> and the real value is filled in only for the tool and target you allow.</p>
+          <p class="muted-line">The model never sees a secret. Agents write <code translate="no">{{SECRET:name}}</code> and the real value is filled in only for the tool and target you allow. The vault lives in memory only: quitting or restarting Saydo empties it.</p>
           <form id="secret-form" class="stack-form" novalidate>
             <div class="form-row">
               <div>
