@@ -1,0 +1,2 @@
+# Fake test value in the memory tool test, marked gitleaks:allow from 7d007e0 on.
+af6888f9f00f5863460727bab347d5c5f5b5de87:crates/saydo-tools/src/memory_tool.rs:generic-api-key:455
