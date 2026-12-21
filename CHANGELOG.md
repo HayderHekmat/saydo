@@ -23,6 +23,7 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 - **Sign in with ChatGPT.** A new `chatgpt` provider uses the user's ChatGPT plan through OpenAI's flow for open-source apps: **Continue with ChatGPT** on its row, PKCE with a callback on `127.0.0.1`, registration as `dynamic_agent_client` with the issued client id and a host id saved in `%APPDATA%\saydo\chatgpt.json`, tokens in memory, refreshed under one lock, and revoked on **Disconnect**. Requests go to `POST /v1/responses` (`store: false`, `stream: true`); the model list comes from `/v1/models`. The UI shows the one-time plan notice, "Using ChatGPT plan" with **Manage usage**, and OpenAI's usage-limit wording. Receipts show "your plan" for it.
 - The Local CLIs section names the sign-in commands for a Claude plan (`claude auth login`) and a ChatGPT plan (`codex login`).
 - Six mascots (cloud, cushion, listener, pill, star, voice-full) had black or dark grey hands, feet or headphones that disappeared on the dark theme. Those parts now use a lighter shade of each mascot's own colour. The helper's dark grey hat is now orange.
+- **Quit** and **Restart** tell the browser to drop its cached files for Saydo (`Clear-Site-Data: "cache"`), and mascot images are revalidated on every load (`Cache-Control: no-cache`), so a new build's images show without a hard refresh. A server stopped with Ctrl+C cannot do this.
 
 ## [0.3.0] - 2026-12-21
 

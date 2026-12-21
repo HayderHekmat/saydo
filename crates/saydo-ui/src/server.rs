@@ -167,13 +167,23 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
 
 /// Stops the server shortly after answering, so the page sees the reply. Started in the
 /// background there is no console to press Ctrl+C in; this is the way out.
-async fn post_quit() -> Json<serde_json::Value> {
+async fn post_quit() -> impl IntoResponse {
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         // ponytail: hard exit, no drain. A running turn's CLI child is left to finish on its own.
         std::process::exit(0);
     });
-    Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) }))
+    (
+        clear_browser_cache(),
+        Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) })),
+    )
+}
+
+/// Sent with the Quit and Restart replies: the browser drops its cached files for this origin
+/// (avatars, fonts, scripts), so the next start shows that build's assets. Browsers honour it
+/// only on loopback or HTTPS, and a server stopped with Ctrl+C sends nothing.
+fn clear_browser_cache() -> [(header::HeaderName, &'static str); 1] {
+    [(header::HeaderName::from_static("clear-site-data"), "\"cache\"")]
 }
 
 /// Address, port and login token `serve` runs with, so `post_restart` can start the same server.
@@ -182,7 +192,7 @@ static RESTART_ARGS: std::sync::OnceLock<(String, u16, Option<String>)> = std::s
 /// Starts a fresh `saydo ui` on the same address and active Cell, then exits like `post_quit`.
 /// The new process inherits the log and retries the port until this one lets go of it.
 /// Secrets live only in memory, so the vault starts empty again.
-async fn post_restart(State(state): State<AppState>) -> Result<Json<serde_json::Value>, UiError> {
+async fn post_restart(State(state): State<AppState>) -> Result<impl IntoResponse, UiError> {
     let Some((host, port, token)) = RESTART_ARGS.get() else {
         return Err(UiError::Forbidden("restart works only in a running Saydo server".to_owned()));
     };
@@ -200,7 +210,10 @@ async fn post_restart(State(state): State<AppState>) -> Result<Json<serde_json::
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         std::process::exit(0);
     });
-    Ok(Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) })))
+    Ok((
+        clear_browser_cache(),
+        Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) })),
+    ))
 }
 
 /// Whether `saydo://` starts this server again; the stopped page shows a Start link then.
@@ -542,10 +555,8 @@ async fn serve_avatar(AxumPath(name): AxumPath<String>) -> Response {
         Some((_, bytes)) => (
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static("image/webp")),
-                (
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=86400"),
-                ),
+                // Revalidate every time: a cached mascot outlived a new build that changed it.
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
             ],
             *bytes,
         )
@@ -4079,7 +4090,7 @@ mod tests {
                 .unwrap();
             assert_eq!(avatar.status(), 200);
             assert_eq!(avatar.headers()["content-type"], "image/webp");
-            assert_eq!(avatar.headers()["cache-control"], "public, max-age=86400");
+            assert_eq!(avatar.headers()["cache-control"], "no-cache");
             assert!(avatar.bytes().await.unwrap().starts_with(b"RIFF"));
         }
         let no_avatar = client
