@@ -9,8 +9,8 @@ The UI server can run shell commands on the allow list, write files in the Cell 
 ## Decision
 1. Refuse every request whose `Host` header is not a loopback name or address.
 2. Refuse every state-changing request whose `Origin` header names a different host than `Host`.
-3. Refuse to bind a non-loopback address unless `VALENCE_UI_ALLOW_REMOTE=1` is set. In that mode every request must carry a login token (`VALENCE_UI_TOKEN`, or a random one printed at start) as a bearer token, as the login cookie, or once as `?token=`, and its `Host` must be the bind address or a name in `VALENCE_UI_HOSTS`. Rules 1 and 2 stay in force.
-4. Agents cannot write `valence.json`, `.valence/`, `.git` or installed skills, so a prompt-injected agent cannot widen its own permissions.
+3. Refuse to bind a non-loopback address unless `SAYDO_UI_ALLOW_REMOTE=1` is set. In that mode every request must carry a login token (`SAYDO_UI_TOKEN`, or a random one printed at start) as a bearer token, as the login cookie, or once as `?token=`, and its `Host` must be the bind address or a name in `SAYDO_UI_HOSTS`. Rules 1 and 2 stay in force.
+4. Agents cannot write `saydo.json`, `.saydo/`, `.git` or installed skills, so a prompt-injected agent cannot widen its own permissions.
 5. Runs in one Cell overlap. Every ledger handle catches up with the file before it appends, under one process-wide lock, so the chain stays single. A lock per chat keeps the messages of one chat in order, and tidying the memory waits for the runs in its Cell.
 
 ## Consequences
