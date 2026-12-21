@@ -293,18 +293,33 @@ impl SentinelPolicy {
             });
         }
 
-        let allowed = self.grants.iter().any(|g| match g {
-            CapabilityGrant::ExecPrefix { prefix } => command_has_prefix(trimmed, prefix),
-            _ => false,
-        });
+        let marker = destructive_marker(trimmed);
+        let mut matched = false;
+        for g in &self.grants {
+            let CapabilityGrant::ExecPrefix { prefix } = g else {
+                continue;
+            };
+            if !command_has_prefix(trimmed, prefix) {
+                continue;
+            }
+            matched = true;
+            // A destructive form is allowed only by a prefix that names it: `git` does not
+            // cover `git push --force`, `git push --force` does.
+            if marker.is_none_or(|m| prefix_names_marker(prefix, m)) {
+                return Ok(());
+            }
+        }
 
-        if !allowed {
-            return Err(SentinelError::CapabilityDenied {
+        match (matched, marker) {
+            (true, Some(what)) => Err(SentinelError::NeedsConsent {
+                what: what.to_owned(),
+                command: trimmed.to_owned(),
+            }),
+            _ => Err(SentinelError::CapabilityDenied {
                 action: "shell.exec".to_owned(),
                 reason: format!("command `{trimmed}` does not match any granted ExecPrefix"),
-            });
+            }),
         }
-        Ok(())
     }
 
     /// Checks whether outbound HTTP access to `host` is permitted by an `HttpDomain` grant.
@@ -398,6 +413,195 @@ pub(crate) fn command_has_prefix(command: &str, prefix: &str) -> bool {
             || command
                 .strip_prefix(prefix)
                 .is_some_and(|rest| rest.starts_with(char::is_whitespace)))
+}
+
+/// Command forms that delete, replace or end something. A grant must spell the form out
+/// (`git push --force`, not `git`) before such a command runs without asking. A form is the
+/// program, then subcommands or words in order, `--long` flags anywhere, `-x` as a letter in
+/// any cluster of short flags (`-fu`), and `+` for a refspec that forces. The list is of
+/// known forms; it does not read scripts. Inside `cmd`, `powershell`, `pwsh`, `bash` and
+/// `sh` every token is tried as the start of a command, quotes removed.
+const DESTRUCTIVE_FORMS: &[&str] = &[
+    "rm",
+    "rmdir",
+    "rd",
+    "del",
+    "erase",
+    "remove-item",
+    "ri",
+    "git push --force",
+    "git push --force-with-lease",
+    "git push -f",
+    "git push --delete",
+    "git push -d",
+    "git push +",
+    "git reset --hard",
+    "git clean",
+    "git branch -d",
+    "git checkout --",
+    "git checkout .",
+    "git restore",
+    "git stash drop",
+    "git stash clear",
+    // Raised by `git_overrides`, not matched as tokens: `-c`, `--config-env`, `--exec-path`.
+    "git -c",
+    "taskkill",
+    "stop-process",
+    "kill",
+    "pkill",
+    "shutdown",
+    "stop-computer",
+    "restart-computer",
+    "format",
+    "diskpart",
+    "mkfs",
+    "dd",
+];
+
+/// Programs that run the command line given to them.
+const WRAPPERS: &[&str] = &["cmd", "powershell", "pwsh", "bash", "sh"];
+
+/// The program's base name, lowercase, without `.exe`.
+fn program_name(token: &str) -> String {
+    let lower = token.to_ascii_lowercase();
+    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    base.strip_suffix(".exe").unwrap_or(base).to_owned()
+}
+
+/// Git's global options that take the next token as their value and change nothing: dropped,
+/// so the subcommand is the first word after `git`.
+const GIT_VALUE_OPTIONS: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
+
+/// Git's global options that can make any subcommand run something else (an alias, another
+/// `git` binary). A command with one is held as the form `git -c`.
+const GIT_OVERRIDE_OPTIONS: &[&str] = &["-c", "--config-env", "--exec-path"];
+
+/// Splits a command line on whitespace outside quotes and drops the quotes, as the shell tool
+/// does before it runs the command.
+fn split_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c.is_whitespace() => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// Whole tokens of a command line, lowercase, quotes removed, the first reduced to the
+/// program's base name, and git's value-taking global options dropped.
+fn command_tokens(command: &str) -> Vec<String> {
+    let words = split_words(command);
+    let Some((program, rest)) = words.split_first() else {
+        return Vec::new();
+    };
+    let program = program_name(program);
+    let mut tokens = vec![program.clone()];
+    let mut skip_value = false;
+    for word in rest {
+        if skip_value {
+            skip_value = false;
+        } else if program == "git"
+            && GIT_VALUE_OPTIONS.contains(&word.as_str())
+            && tokens.len() == 1
+        {
+            skip_value = true;
+        } else if program == "git"
+            && GIT_VALUE_OPTIONS
+                .iter()
+                .any(|o| word.strip_prefix(o).is_some_and(|v| v.starts_with('=')))
+        {
+            // `--git-dir=.git`: one token, nothing to skip.
+        } else {
+            tokens.push(word.to_ascii_lowercase());
+        }
+    }
+    tokens
+}
+
+/// Whether `command` is `git` with an option that can redirect what any subcommand does.
+fn git_overrides(command: &str) -> bool {
+    let words = split_words(command);
+    words.first().is_some_and(|p| program_name(p) == "git")
+        && words.iter().skip(1).any(|w| {
+            GIT_OVERRIDE_OPTIONS
+                .iter()
+                .any(|o| w == o || w.strip_prefix(o).is_some_and(|v| v.starts_with('=')))
+        })
+}
+
+/// Whether `tokens` run `form` (see `DESTRUCTIVE_FORMS` for how a form reads).
+fn tokens_run_form(tokens: &[String], form: &str) -> bool {
+    let mut form = form.split_whitespace();
+    let Some(program) = form.next() else {
+        return false;
+    };
+    let Some(rest) = tokens
+        .split_first()
+        .filter(|(t, _)| *t == program)
+        .map(|(_, r)| r)
+    else {
+        return false;
+    };
+    let is_flag = |t: &str| t.starts_with('-') || t.starts_with('+');
+    let mut words = rest.iter().filter(|t| !is_flag(t));
+    form.all(|f| {
+        if f == "+" {
+            rest.iter().any(|t| t.starts_with('+'))
+        } else if f.starts_with("--") {
+            rest.iter().any(|t| t.split('=').next() == Some(f))
+        } else if let Some(letter) = f.strip_prefix('-') {
+            rest.iter()
+                .any(|t| t.starts_with('-') && !t.starts_with("--") && t[1..].contains(letter))
+        } else {
+            words.next().is_some_and(|w| w == f)
+        }
+    })
+}
+
+fn find_form(tokens: &[String]) -> Option<&'static str> {
+    DESTRUCTIVE_FORMS
+        .iter()
+        .copied()
+        .find(|form| tokens_run_form(tokens, form))
+}
+
+/// The destructive form `command` runs, if any; inside a wrapper, any command it names.
+fn destructive_marker(command: &str) -> Option<&'static str> {
+    if git_overrides(command) {
+        return Some("git -c");
+    }
+    let tokens = command_tokens(command);
+    if let Some(form) = find_form(&tokens) {
+        return Some(form);
+    }
+    if !tokens
+        .first()
+        .is_some_and(|t| WRAPPERS.contains(&t.as_str()))
+    {
+        return None;
+    }
+    // A quoted inner command is one word here; joining re-splits it on its own spaces.
+    let words = split_words(command);
+    (1..words.len()).find_map(|start| destructive_marker(&words[start..].join(" ")))
+}
+
+/// Whether a granted `prefix` names the destructive `marker` itself, so that whoever wrote
+/// the grant saw the risk.
+fn prefix_names_marker(prefix: &str, marker: &str) -> bool {
+    destructive_marker(prefix) == Some(marker)
 }
 
 /// Whether `host` is `domain` itself or a `.domain` subdomain, ignoring ASCII case. An empty
@@ -660,6 +864,160 @@ mod tests {
         assert!(policy.authorize_exec("cargo test --workspace").is_ok());
         assert!(policy.authorize_exec("cargo test && rm -rf /").is_err());
         assert!(policy.authorize_exec("curl https://evil.example").is_err());
+    }
+
+    #[test]
+    fn a_destructive_form_needs_a_grant_that_names_it() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "cargo".to_owned(),
+        });
+        for cmd in [
+            "git push origin main",
+            "git commit -m restore",
+            "git stash list",
+            "git checkout feature",
+            "git push -u origin main",
+            "git log --format=%H",
+            "cargo clean",
+        ] {
+            assert!(policy.authorize_exec(cmd).is_ok(), "{cmd}");
+        }
+        for (cmd, what) in [
+            ("git push origin main --force", "git push --force"),
+            ("git push -fu origin main", "git push -f"),
+            (
+                "git push --force-with-lease=origin/main",
+                "git push --force-with-lease",
+            ),
+            ("git push origin +main", "git push +"),
+            ("git push origin --delete topic", "git push --delete"),
+            ("git reset --hard HEAD~1", "git reset --hard"),
+            ("git clean -fdx", "git clean"),
+            ("git branch -D topic", "git branch -d"),
+            ("git checkout -- src/lib.rs", "git checkout --"),
+            ("git checkout .", "git checkout ."),
+            ("git stash drop", "git stash drop"),
+        ] {
+            match policy.authorize_exec(cmd) {
+                Err(SentinelError::NeedsConsent { what: w, command }) => {
+                    assert_eq!((w.as_str(), command.as_str()), (what, cmd));
+                }
+                other => panic!("{cmd}: {other:?}"),
+            }
+        }
+
+        // The exact form, once allowed, runs; the program's name alone still does not.
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git push --force".to_owned(),
+        });
+        assert!(
+            policy
+                .authorize_exec("git push --force origin main")
+                .is_ok()
+        );
+        assert!(policy.authorize_exec("git reset --hard").is_err());
+
+        // A grant that is the destructive program itself was written with the risk in view.
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "rm".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: r"C:\Windows\System32\taskkill.exe".to_owned(),
+        });
+        assert!(policy.authorize_exec("rm -rf target").is_ok());
+        assert!(
+            policy
+                .authorize_exec(r"C:\Windows\System32\taskkill.exe /F /IM notepad.exe")
+                .is_ok()
+        );
+        // No prefix allows the program at all: refused, not asked.
+        assert!(matches!(
+            policy.authorize_exec("Remove-Item -Recurse x"),
+            Err(SentinelError::CapabilityDenied { .. })
+        ));
+
+        // Quotes and git's global options hide nothing; a config or exec-path override is a
+        // form of its own, because an alias can make any subcommand destructive.
+        for (cmd, what) in [
+            (r#"git "push" --force"#, "git push --force"),
+            ("git -C . reset --hard", "git reset --hard"),
+            ("git --git-dir .git reset --hard", "git reset --hard"),
+            ("git --work-tree=. clean -fdx", "git clean"),
+            ("git -c core.editor=true push --force", "git -c"),
+            ("git -c alias.z=clean z -fdx", "git -c"),
+            ("git --config-env=user.name=X status", "git -c"),
+            ("git --exec-path=/tmp/x status", "git -c"),
+        ] {
+            match policy.authorize_exec(cmd) {
+                Err(SentinelError::NeedsConsent { what: w, .. }) => assert_eq!(w, what, "{cmd}"),
+                other => panic!("{cmd}: {other:?}"),
+            }
+        }
+        assert!(policy.authorize_exec("git -C . status").is_ok());
+        assert!(policy.authorize_exec("git --git-dir=.git status").is_ok());
+        // A quoted program path is read as the shell tool runs it.
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: r#""C:\Program Files\Git\cmd\git.exe""#.to_owned(),
+        });
+        assert!(
+            policy
+                .authorize_exec(r#""C:\Program Files\Git\cmd\git.exe" status"#)
+                .is_ok()
+        );
+        assert!(matches!(
+            policy.authorize_exec(r#""C:\Program Files\Git\cmd\git.exe" reset --hard"#),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "git reset --hard"
+        ));
+
+        // A shell given a command line is looked into, quotes removed.
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "powershell -Command".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "cmd /c".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "bash -c".to_owned(),
+        });
+        assert!(
+            policy
+                .authorize_exec("powershell -Command Get-ChildItem")
+                .is_ok()
+        );
+        assert!(matches!(
+            policy.authorize_exec(r#"powershell -Command "Remove-Item -Recurse out""#),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "remove-item"
+        ));
+        assert!(matches!(
+            policy.authorize_exec("cmd /c del out.txt"),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "del"
+        ));
+        assert!(matches!(
+            policy.authorize_exec(r#"bash -c "rm -rf x""#),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "rm"
+        ));
+        // Git's option handling and a wrapper inside a wrapper hold too.
+        assert!(matches!(
+            policy.authorize_exec(r#"bash -c "git -C . reset --hard""#),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "git reset --hard"
+        ));
+        assert!(matches!(
+            policy.authorize_exec(r#"cmd /c powershell -Command "Remove-Item x""#),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "remove-item"
+        ));
+        // The whole command, allowed once, names the form it runs.
+        assert!(prefix_names_marker("cmd /c del out.txt", "del"));
+
+        // Read-only turns have no exec grant at all, so they are refused, never asked.
+        assert!(matches!(
+            policy.read_only().authorize_exec("git push --force"),
+            Err(SentinelError::CapabilityDenied { .. })
+        ));
     }
 
     #[test]

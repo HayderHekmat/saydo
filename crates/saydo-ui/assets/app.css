@@ -5092,3 +5092,15 @@ button.pill {
 		border-top: 1px solid var(--border);
 	}
 }
+
+/* A destructive command held for the person: only its buttons answer. */
+.consent-card {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.consent-card .inline-actions {
+  margin-top: 6px;
+}

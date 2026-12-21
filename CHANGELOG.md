@@ -17,6 +17,17 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- **Allow once.** A command of a known destructive form (`rm`, `del`, `Remove-Item`, `git push --force`, `git reset --hard`, `git clean`, `git branch -D`, `git checkout --`, `git restore`, `git stash drop`, `taskkill`, `shutdown`, `format` and the like, a `git -c` or `--exec-path` override, and any of these named in a command line given to `cmd`, `powershell`, `pwsh`, `bash` or `sh`) no longer runs just because its program is on the allow list. In the UI the turn holds it and shows a card under the working row with **Allow once** and **Decline**; nothing an agent says or writes answers it, Stop answers no, and the receipt of an allowed call records `consent: allowed_once` with the form. Allowing `git` covers `git push`, not `git push --force`; a prefix that names the form (`git push --force` itself) still lets it run without asking. On the command line and in Routines, where nobody can answer, the command is refused and the refusal names the prefix to allow under Settings, Safety.
+
+### Changed
+- After the wake word, voice mode plays a short tone and waits for the request; repeating the name or a greeting ("Saydo, Saydo", "hey Saydo") is not sent as the request.
+- The wake word is matched by sound, not spelling: the recognizer's "say do", "say to", "Saito" or "Seido" wakes voice mode, and so does anything one letter away from the word you set.
+- A line in a message, a file or a command's output that reads as one of the prompt's own section tags (`[SYSTEM]`, `[USER]`, `[SAYDO_TOOL_PROTOCOL]`) is escaped before it reaches a local CLI, so a document cannot open a section of its own.
+- The `memory` tool refuses to remember a fact that carries a password, key or token (a known key prefix, a private key, `password:` or `token=` with a value, or a secret registered with Saydo).
+
 ## [0.2.1] - 2026-12-20
 
 ### Added
