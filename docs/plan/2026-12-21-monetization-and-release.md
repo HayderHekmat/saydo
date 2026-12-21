@@ -49,6 +49,7 @@ Before merging this branch to `main`:
 
 To turn on release signing:
 
+0. Check eligibility first. Public-trust identity validation in Azure Artifact Signing has been limited by region, with individuals accepted in fewer countries than organisations; confirm that a sole developer in Germany qualifies. If not, use SignPath Foundation (free code signing for open-source projects) or an ordinary code-signing certificate, and replace the signing step accordingly.
 1. In Azure, create an Artifact Signing account and a public-trust certificate profile (identity validation of the individual or company comes first), and an app registration with the "Artifact Signing Certificate Profile Signer" role on the account.
 2. Add repository secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`.
 3. Add repository variables `SIGNING_ENDPOINT` (for example `https://weu.codesigning.azure.net/`), `SIGNING_ACCOUNT` and `SIGNING_PROFILE`.
