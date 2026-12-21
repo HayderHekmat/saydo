@@ -288,6 +288,85 @@ async function api(url, opts = {}) {
   return data;
 }
 
+const SAYDO_MARK_SVG = `<svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><g fill="#FF2D38"><rect x="20" y="15" width="4" height="12" rx="2"/><rect x="28" y="9" width="4" height="19" rx="2"/><rect x="36" y="12" width="4" height="15" rx="2"/><rect x="44" y="16" width="4" height="8" rx="2"/></g><g fill="none" stroke="#FF2D38" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 21C13 30 20 34 35 34"/><path d="M15 43L28 54L53 29"/></g></svg>`;
+
+/** The Coordinator avatar as an object URL, or null; fetched while the server still answers. */
+async function preloadPowerAvatar() {
+  try {
+    const res = await fetch("/assets/avatars/s-star.webp");
+    return res.ok ? URL.createObjectURL(await res.blob()) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Replaces the page with a full-screen power screen: logo, avatar, title and note. */
+function showPowerScreen(title, note, avatar, mood, actions = "") {
+  document.body.innerHTML = `<main class="power-screen ${mood}">
+    <div class="power-brand">${SAYDO_MARK_SVG}<span translate="no">Saydo</span></div>
+    ${avatar ? `<img class="power-avatar" src="${avatar}" alt="" width="168" height="168" />` : ""}
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(note)}</p>
+    ${actions}
+  </main>`;
+}
+
+/** Polls `/api/state` until the server answers; false after `ms`. */
+async function waitForServer(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    try {
+      // A refused localhost connection can take about 2 s to fail on Windows: cap each try.
+      const res = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(1000) });
+      if (res.ok) return true;
+    } catch {
+      // Not up yet.
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+/** Stopped screen. With `startLink`, Start opens `saydo://start`, which Windows hands to saydo.exe. */
+function showStoppedScreen(avatar, startLink) {
+  const how = startLink ? "Press Start to run it again" : "Start saydo.exe again";
+  showPowerScreen(
+    "Saydo has stopped",
+    `Chats, routines and agents are stopped, and the vault was emptied. ${how}: this page reconnects by itself.`,
+    avatar,
+    "is-asleep",
+    `<div class="power-actions">
+      ${startLink ? `<a class="btn btn-primary" id="start-btn" href="saydo://start">Start Saydo</a>` : ""}
+      <button type="button" class="btn ${startLink ? "btn-secondary" : "btn-primary"}" id="reconnect-btn">Reconnect</button>
+    </div>
+    <p class="power-hint" id="reconnect-note" role="status"></p>`
+  );
+  const note = document.getElementById("reconnect-note");
+  // Watch for the server in the background, so starting Saydo is all it takes.
+  setInterval(async () => {
+    if (await waitForServer(1)) location.reload();
+  }, 3000);
+  const start = document.getElementById("start-btn");
+  if (start) {
+    start.addEventListener("click", () => {
+      note.textContent = "Starting Saydo… If your browser asks, allow it to open saydo.exe.";
+    });
+  }
+  document.getElementById("reconnect-btn").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    note.textContent = "Looking for Saydo…";
+    if (await waitForServer(2500)) {
+      location.reload();
+      return;
+    }
+    btn.disabled = false;
+    note.textContent = startLink
+      ? "Saydo is not running. Press Start Saydo, or double-click saydo.exe."
+      : "Saydo is not running. Double-click saydo.exe to start it; this page reconnects by itself.";
+  });
+}
+
 function post(url, body) {
   return api(url, { method: "POST", body: JSON.stringify(body) });
 }
@@ -781,7 +860,7 @@ function modelMenuGroups(filter) {
 					provider: p.id,
 					model: null,
 					title: "Automatic",
-					detail: p.id === "claude-code" ? "Picks the model by task size · its own sign-in" : "The CLI's own default model · its own sign-in",
+					detail: ["claude-code", "agy"].includes(p.id) ? "Picks the model by task size · its own sign-in" : "The CLI's own default model · its own sign-in",
 				},
 				...p.models.map((m) => ({ provider: p.id, model: m.id, title: m.label, detail: "" })),
 			],
@@ -3919,7 +3998,8 @@ function buildCommandItems() {
     { label: "Settings: models and keys", hint: "Settings", run: () => openSettings("models") },
     { label: "Settings: spending limit and advisor", hint: "Settings", run: () => openSettings("behaviour") },
     { label: "Settings: desktop control", hint: "Settings", run: () => openSettings("desktop") },
-    { label: "Settings: allowed commands and secrets", hint: "Settings", run: () => openSettings("safety") },
+    { label: "Settings: allowed commands", hint: "Settings", run: () => openSettings("safety") },
+    { label: "Vault: secrets", hint: "Settings", run: () => openSettings("vault") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
     { label: "Settings: routines", hint: "Settings", run: () => openSettings("routines") },
     {
@@ -4129,6 +4209,7 @@ function wireEvents() {
     mcp: () => openSettings("integrations"),
     routing: () => openSettings("models"),
     settings: () => openSettings("models"),
+    vault: () => openSettings("vault"),
   };
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-nav]");
@@ -5605,14 +5686,36 @@ function wireEvents() {
   });
 
   on("quit-btn", "click", async () => {
-    if (!confirm("Quit Saydo? Running chats and routines stop too.")) return;
+    if (!confirm("Quit Saydo? Running chats and routines stop, and the vault is emptied.")) return;
+    // The server is gone after quit: fetch the avatar now so the stopped screen can show it.
+    const avatar = await preloadPowerAvatar();
+    let reply;
     try {
-      await post("/api/quit", {});
+      reply = await post("/api/quit", {});
     } catch (e) {
       showToast(e.message, true);
       return;
     }
-    document.body.innerHTML = `<main class="quit-note"><h1>Saydo has stopped</h1><p>You can close this tab. Start it again with saydo.exe.</p></main>`;
+    showStoppedScreen(avatar, Boolean(reply && reply.start_link));
+  });
+  on("restart-btn", "click", async () => {
+    if (!confirm("Restart Saydo? Running chats and routines stop, and the vault is emptied: add your secrets again afterwards.")) return;
+    const avatar = await preloadPowerAvatar();
+    let reply;
+    try {
+      reply = await post("/api/restart", {});
+    } catch (e) {
+      showToast(e.message, true);
+      return;
+    }
+    showPowerScreen("Saydo is restarting", "This page reloads by itself in a few seconds.", avatar, "is-waking");
+    // The old server exits after 300 ms; the new one answers once it has the port.
+    await new Promise((r) => setTimeout(r, 1000));
+    if (await waitForServer(30000)) {
+      location.reload();
+    } else {
+      showStoppedScreen(avatar, Boolean(reply && reply.start_link));
+    }
   });
   on("dream-btn", "click", async (e) => {
     try {

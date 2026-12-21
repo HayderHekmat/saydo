@@ -107,6 +107,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
         .route("/api/quit", post(post_quit))
+        .route("/api/restart", post(post_restart))
         .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
         .route("/api/config", post(post_config))
@@ -168,7 +169,72 @@ async fn post_quit() -> Json<serde_json::Value> {
         // ponytail: hard exit, no drain. A running turn's CLI child is left to finish on its own.
         std::process::exit(0);
     });
-    Json(serde_json::json!({ "ok": true }))
+    Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) }))
+}
+
+/// Address, port and login token `serve` runs with, so `post_restart` can start the same server.
+static RESTART_ARGS: std::sync::OnceLock<(String, u16, Option<String>)> = std::sync::OnceLock::new();
+
+/// Starts a fresh `saydo ui` on the same address and active Cell, then exits like `post_quit`.
+/// The new process inherits the log and retries the port until this one lets go of it.
+/// Secrets live only in memory, so the vault starts empty again.
+async fn post_restart(State(state): State<AppState>) -> Result<Json<serde_json::Value>, UiError> {
+    let Some((host, port, token)) = RESTART_ARGS.get() else {
+        return Err(UiError::Forbidden("restart works only in a running Saydo server".to_owned()));
+    };
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["ui", "--no-open", "--host", host, "--port", &port.to_string(), "--dir"])
+        .arg(state.active_cell().await)
+        .stdin(std::process::Stdio::null());
+    if let Some(token) = token {
+        // A random login token would change; keep the one the open tabs already use.
+        command.env("SAYDO_UI_TOKEN", token);
+    }
+    command.spawn()?;
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::process::exit(0);
+    });
+    Ok(Json(serde_json::json!({ "ok": true, "start_link": START_LINK.get() == Some(&true) })))
+}
+
+/// Whether `saydo://` starts this server again; the stopped page shows a Start link then.
+static START_LINK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Points `saydo://` (per user, `HKCU\Software\Classes`, no admin) at this executable with this
+/// address and Cell, so the stopped page can start Saydo again. The URL itself is ignored: the
+/// link can only start this server. Windows only; elsewhere the page says to run `saydo` instead.
+fn register_start_link(host: &str, port: u16, cell: &std::path::Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let (Ok(exe), Ok(cell)) = (std::env::current_exe(), std::path::absolute(cell)) else {
+        return false;
+    };
+    let command = format!(
+        "\"{}\" ui --background --no-open --host {host} --port {port} --dir \"{}\"",
+        exe.display(),
+        cell.display()
+    );
+    let key = r"HKCU\Software\Classes\saydo";
+    let open = format!(r"{key}\shell\open\command");
+    [
+        vec![key, "/ve", "/d", "URL:Saydo"],
+        vec![key, "/v", "URL Protocol", "/d", ""],
+        vec![open.as_str(), "/ve", "/d", command.as_str()],
+    ]
+    .iter()
+    .all(|args| {
+        std::process::Command::new("reg")
+            .arg("add")
+            .args(args)
+            .arg("/f")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }
 
 /// Starts the embedded Saydo Web UI server on `host:port`.
@@ -210,9 +276,27 @@ pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), U
 	] {
 		tokio::spawn(listed_cli_models(provider, resolve_binary(preset, None)));
 	}
+    let _ = RESTART_ARGS.set((host.to_owned(), port, access.token.clone()));
+    // A remote bind needs a login token the link cannot carry: no Start link then.
+    if access.token.is_none() {
+        let (host, cell) = (host.to_owned(), initial_cell.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = START_LINK.set(register_start_link(&host, port, &cell));
+        });
+    }
     let router = build_router_with(state, access);
     let addr = format!("{host}:{port}");
-    let listener = TcpListener::bind(&addr).await?;
+    // After a restart the old process holds the port for a moment longer.
+    let mut tries = 0;
+    let listener = loop {
+        match TcpListener::bind(&addr).await {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 25 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            other => break other?,
+        }
+    };
     axum::serve(listener, router).await?;
     Ok(())
 }
