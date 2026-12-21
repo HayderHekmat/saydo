@@ -1,0 +1,106 @@
+{
+ "Puzzle 1": {
+  "group": "G24",
+  "from": "G26",
+  "intruder": "c",
+  "atom": "A101",
+  "items": [
+   "A092",
+   "A089",
+   "A101",
+   "A091",
+   "A090"
+  ]
+ },
+ "Puzzle 2": {
+  "group": "G25",
+  "from": "G24",
+  "intruder": "e",
+  "atom": "A090",
+  "items": [
+   "A095",
+   "A094",
+   "A098",
+   "A096",
+   "A090"
+  ]
+ },
+ "Puzzle 3": {
+  "group": "G26",
+  "from": "G24",
+  "intruder": "d",
+  "atom": "A091",
+  "items": [
+   "A101",
+   "A103",
+   "A100",
+   "A091",
+   "A099"
+  ]
+ },
+ "Puzzle 4": {
+  "group": "G27",
+  "from": "G32",
+  "intruder": "b",
+  "atom": "A131",
+  "items": [
+   "A106",
+   "A131",
+   "A104",
+   "A107",
+   "A108"
+  ]
+ },
+ "Puzzle 5": {
+  "group": "G28",
+  "from": "G29",
+  "intruder": "a",
+  "atom": "A119",
+  "items": [
+   "A119",
+   "A110",
+   "A114",
+   "A113",
+   "A111"
+  ]
+ },
+ "Puzzle 6": {
+  "group": "G29",
+  "from": "G28",
+  "intruder": "d",
+  "atom": "A110",
+  "items": [
+   "A119",
+   "A116",
+   "A118",
+   "A110",
+   "A115"
+  ]
+ },
+ "Puzzle 7": {
+  "group": "G30",
+  "from": "G31",
+  "intruder": "c",
+  "atom": "A126",
+  "items": [
+   "A121",
+   "A122",
+   "A126",
+   "A124",
+   "A123"
+  ]
+ },
+ "Puzzle 8": {
+  "group": "G32",
+  "from": "G27",
+  "intruder": "b",
+  "atom": "A107",
+  "items": [
+   "A131",
+   "A107",
+   "A134",
+   "A133",
+   "A132"
+  ]
+ }
+}
