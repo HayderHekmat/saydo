@@ -12,8 +12,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tokio::sync::broadcast;
-use saydo_orchestrator::{LiveProgressEvent, ProgressSink, StopSignal};
+use tokio::sync::{broadcast, oneshot};
+use saydo_orchestrator::{
+    ConsentRequest, ConsentSink, LiveProgressEvent, ProgressSink, StopSignal,
+};
 
 /// Steps a turn keeps for a page that opens or reloads while it runs.
 const BACKLOG: usize = 200;
@@ -31,11 +33,23 @@ pub struct LiveStep {
     pub event: LiveProgressEvent,
 }
 
-/// A chat with a turn running, and what that turn has done so far.
+/// A destructive command a turn holds until the person answers. `id` is unique within the
+/// turn (it is taken from the step numbering).
+#[derive(Debug, Clone, Serialize)]
+pub struct ConsentCard {
+    pub id: u64,
+    pub actor: String,
+    pub what: String,
+    pub command: String,
+}
+
+/// A chat with a turn running, what that turn has done so far, and what it is holding for
+/// the person's OK.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkingChat {
     pub channel: String,
     pub steps: Vec<LiveStep>,
+    pub consents: Vec<ConsentCard>,
 }
 
 /// What an open page is told, as it happens.
@@ -54,6 +68,18 @@ pub enum LiveUpdate {
     },
     /// A message was stored in `channel`.
     Message { channel: String },
+    /// The turn in `channel` holds a destructive command until the person answers.
+    Consent {
+        channel: String,
+        #[serde(flatten)]
+        card: ConsentCard,
+    },
+    /// The person answered; every open page drops the card.
+    ConsentAnswered {
+        channel: String,
+        id: u64,
+        allowed: bool,
+    },
     /// The turn in `channel` ended.
     Finished { channel: String },
     /// A Routine Run into `channel` ended.
@@ -72,6 +98,8 @@ struct Turn {
     stop: StopSignal,
     next_seq: u64,
     steps: VecDeque<LiveStep>,
+    /// Commands waiting for an answer, and the side of the turn that waits for it.
+    consents: Vec<(ConsentCard, oneshot::Sender<bool>)>,
 }
 
 /// The running chat turns of every Cell.
@@ -117,6 +145,7 @@ impl LiveTurns {
                 stop: stop.clone(),
                 next_seq: 1,
                 steps: VecDeque::new(),
+                consents: Vec::new(),
             },
         );
         self.publish(
@@ -161,6 +190,57 @@ impl LiveTurns {
                 step,
             },
         );
+    }
+
+    /// Holds `request` for the turn at `key` until a page answers it. The receiver reads
+    /// `false` when the turn ends first (the sender is dropped with it), or when no turn runs.
+    fn ask(&self, key: &TurnKey, request: ConsentRequest) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        let mut turns = self.turns();
+        let Some(turn) = turns.get_mut(key) else {
+            return rx;
+        };
+        let card = ConsentCard {
+            id: turn.next_seq,
+            actor: request.actor,
+            what: request.what,
+            command: request.command,
+        };
+        turn.next_seq += 1;
+        turn.consents.push((card.clone(), tx));
+        self.publish(
+            &key.0,
+            LiveUpdate::Consent {
+                channel: key.1.clone(),
+                card,
+            },
+        );
+        rx
+    }
+
+    /// Answers the command `id` that the turn in `channel` holds. False when nothing with
+    /// that id waits there: answered already, or the turn ended.
+    #[must_use]
+    pub fn answer_consent(&self, cell: &Path, channel: &str, id: u64, allow: bool) -> bool {
+        let key = (cell.to_path_buf(), channel.to_owned());
+        let mut turns = self.turns();
+        let Some(turn) = turns.get_mut(&key) else {
+            return false;
+        };
+        let Some(pos) = turn.consents.iter().position(|(card, _)| card.id == id) else {
+            return false;
+        };
+        let (_, tx) = turn.consents.remove(pos);
+        let _ = tx.send(allow);
+        self.publish(
+            cell,
+            LiveUpdate::ConsentAnswered {
+                channel: channel.to_owned(),
+                id,
+                allowed: allow,
+            },
+        );
+        true
     }
 
     /// Asks the turn running in `channel` to stop. False when nothing runs there.
@@ -238,6 +318,7 @@ impl LiveTurns {
             .map(|((_, channel), turn)| WorkingChat {
                 channel: channel.clone(),
                 steps: turn.steps.iter().cloned().collect(),
+                consents: turn.consents.iter().map(|(card, _)| card.clone()).collect(),
             })
             .collect();
         working.sort_by(|a, b| a.channel.cmp(&b.channel));
@@ -275,6 +356,17 @@ impl RunningTurn {
         Arc::new(move |event| live.record(&key, event))
     }
 
+    /// A sink that holds a destructive command of this turn until a page answers it, and
+    /// reads "no" when the turn ends first.
+    #[must_use]
+    pub fn consent_sink(&self) -> ConsentSink {
+        let (live, key) = (self.live.clone(), self.key.clone());
+        Arc::new(move |request| {
+            let answer = live.ask(&key, request);
+            Box::pin(async move { answer.await.unwrap_or(false) })
+        })
+    }
+
     /// Stores `msg` in the chat of this turn and shows it on the open pages.
     pub fn store(&self, msg: &ChatMessage) -> Result<(), UiError> {
         append_chat_message(self.cell(), msg)?;
@@ -309,6 +401,71 @@ mod tests {
             ok: None,
             timestamp_ms: Utc::now().timestamp_millis(),
         }
+    }
+
+    fn ask(command: &str) -> ConsentRequest {
+        ConsentRequest {
+            actor: "verifier".to_owned(),
+            tool: "shell".to_owned(),
+            what: "git push --force".to_owned(),
+            command: command.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_command_is_shown_to_a_late_page_answered_once_and_dropped_with_its_turn() {
+        let live = LiveTurns::default();
+        let cell = Path::new("cell");
+        let turn = live.begin(cell, "verifier");
+        let sink = turn.consent_sink();
+        let waiting = sink(ask("git push --force origin main"));
+
+        // A page that opens now sees the card; the feed told the earlier pages.
+        let (working, _feed) = live.watch(cell);
+        assert_eq!(working[0].consents.len(), 1);
+        let id = working[0].consents[0].id;
+        assert_eq!(
+            working[0].consents[0].command,
+            "git push --force origin main"
+        );
+        // The page reads these keys (app.js, `applyLiveUpdate`): the card's fields sit at the
+        // top of the update, next to `type` and `channel`.
+        let shown = serde_json::to_value(LiveUpdate::Consent {
+            channel: "verifier".to_owned(),
+            card: working[0].consents[0].clone(),
+        })
+        .unwrap();
+        assert_eq!(shown["type"], "consent");
+        assert_eq!(shown["channel"], "verifier");
+        assert_eq!(shown["id"], id);
+        assert_eq!(shown["actor"], "verifier");
+        assert_eq!(shown["what"], "git push --force");
+        assert_eq!(shown["command"], "git push --force origin main");
+        let answered = serde_json::to_value(LiveUpdate::ConsentAnswered {
+            channel: "verifier".to_owned(),
+            id,
+            allowed: true,
+        })
+        .unwrap();
+        assert_eq!(answered["type"], "consent_answered");
+        assert_eq!(answered["id"], id);
+        assert_eq!(answered["allowed"], true);
+
+        // Nothing with another id or in another chat answers it.
+        assert!(!live.answer_consent(cell, "verifier", id + 1, true));
+        assert!(!live.answer_consent(cell, "other", id, true));
+        assert!(live.answer_consent(cell, "verifier", id, true));
+        assert!(waiting.await);
+        // Answered once: a second click finds nothing.
+        assert!(!live.answer_consent(cell, "verifier", id, true));
+        assert!(live.watch(cell).0[0].consents.is_empty());
+
+        // A turn that ends (Stop, a crash) answers "no" for everything it still held.
+        let declined = sink(ask("git reset --hard"));
+        drop(turn);
+        assert!(!declined.await);
+        // And nothing can be asked of a turn that is over.
+        assert!(!sink(ask("git clean -fdx")).await);
     }
 
     #[test]

@@ -30,6 +30,8 @@ const state = {
   busySince: new Map(),
   // The steps each working chat has taken so far: channel id -> steps, oldest first.
   liveProgress: new Map(),
+  // Destructive commands each working chat holds for an answer: channel id -> cards.
+  liveConsents: new Map(),
   voiceSpeakFn: null,
   // Chats whose running turn has already been read aloud.
   voiceSpoke: new Set(),
@@ -1971,6 +1973,7 @@ function applyLiveUpdate(update) {
     for (const chat of update.working) {
       working.add(chat.channel);
       state.liveProgress.set(chat.channel, chat.steps);
+      state.liveConsents.set(chat.channel, chat.consents || []);
     }
     state.offline = false;
     // After a reconnect: catch up on what was stored while the stream was down.
@@ -1982,6 +1985,24 @@ function applyLiveUpdate(update) {
   } else if (update.type === "started") {
     working.add(channel);
     state.liveProgress.set(channel, []);
+    state.liveConsents.set(channel, []);
+  } else if (update.type === "consent") {
+    const cards = state.liveConsents.get(channel) ?? [];
+    state.liveConsents.set(channel, cards);
+    if (cards.some((card) => card.id === update.id)) return;
+    cards.push(update);
+    renderPending(channel);
+    // A card waits as long as the turn: say so where the person is, not only in the chat.
+    if (channel !== state.activeChannel) {
+      showToast(`${chatName(channel)} is waiting for your OK to run ${update.command}`);
+    } else if (!state.remote.has(channel)) {
+      state.voiceSpeakFn?.(`${update.actor} asks to run ${update.command}. Allow once, or decline.`, { isThought: true });
+    }
+    return;
+  } else if (update.type === "consent_answered") {
+    state.liveConsents.set(channel, (state.liveConsents.get(channel) ?? []).filter((card) => card.id !== update.id));
+    renderPending(channel);
+    return;
   } else if (update.type === "step") {
     const steps = state.liveProgress.get(channel) ?? [];
     state.liveProgress.set(channel, steps);
@@ -2885,7 +2906,7 @@ function foldSteps(steps = []) {
       answers.push(step);
       lane.answered = true;
       lane.now = "";
-    } else if (step.kind === "thinking") {
+    } else if (step.kind === "thinking" || step.kind === "consent") {
       lane.now = step.summary;
       lane.answered = false;
     } else if (step.kind === "thought") {
@@ -3007,10 +3028,26 @@ function pendingRowHtml(channelId, isNew = false) {
          <div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
          <span class="muted-line" data-pending-text>${escapeHtml(pendingText(channelId))}</span>
          <button type="button" class="link-btn" data-stop-turn ${stopping ? "disabled" : ""}>${stopping ? "Stopping…" : "Stop"}</button></div>
+         <div class="pending-stack" data-live-consents>${consentsHtml(channelId)}</div>
          <div class="live-trace" data-live-trace ${trace ? "" : "hidden"}>${trace}</div>
        </div>
      </div>
    </div>`;
+}
+
+// The destructive commands the turn in `channel` holds until a person answers. Only these
+// buttons answer; nothing an agent says or writes does.
+function consentsHtml(channelId) {
+  return (state.liveConsents.get(channelId) ?? [])
+    .map(
+      (card) => `<div class="consent-card" data-consent="${card.id}">
+      <div class="muted-line"><b>${escapeHtml(card.actor)}</b> wants to run <code>${escapeHtml(card.command)}</code>. <b>${escapeHtml(card.what)}</b> deletes, replaces or ends something.</div>
+      <div class="inline-actions">
+        <button type="button" class="btn btn-danger btn-sm" data-consent-answer="allow">Allow once</button>
+        <button type="button" class="btn-ghost btn-sm" data-consent-answer="decline">Decline</button>
+      </div></div>`
+    )
+    .join("");
 }
 
 // A step arrived for `channel`.
@@ -3047,6 +3084,7 @@ function renderPending(channel) {
     if (!box.querySelector(`[data-answer-seq="${answer.seq}"]`)) box.insertAdjacentHTML("beforeend", liveAnswerHtml(answer));
   }
   row.querySelector("[data-live-drafts]").innerHTML = draftsHtml(lanes);
+  row.querySelector("[data-live-consents]").innerHTML = consentsHtml(channel);
   const trace = row.querySelector("[data-live-trace]");
   trace.innerHTML = lanesHtml(channel, lanes);
   trace.hidden = !trace.innerHTML;
@@ -4513,7 +4551,25 @@ function wireEvents() {
   const idleStatusLine = () =>
     isAwakeNow() ? "Listening continuously… speak anytime" : `Say "${wakeWordText()}" to wake…`;
 
+  // A short tone when the name wakes voice mode, so the person knows when to speak.
+  const wakeChime = () => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 880;
+      gain.gain.value = 0.08;
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.12);
+      osc.onended = () => ctx.close();
+    } catch {
+      // No audio output; the status line still changes.
+    }
+  };
+
   const armWakeWindow = () => {
+    if (wakeEnabled() && Date.now() >= wakeAwakeUntil) wakeChime();
     wakeAwakeUntil = Date.now() + WAKE_WINDOW_MS;
     clearTimeout(wakeSleepTimer);
     if (wakeEnabled()) {
@@ -4531,47 +4587,42 @@ function wireEvents() {
     if (!wakeEnabled() || Date.now() < wakeAwakeUntil) {
       return { awake: true, command: trimmed };
     }
-    const baseWord = normalizeTokens(wakeWordText()) || "saydo";
-    const candidates = [
-      `hey ${baseWord}`,
-      `ok ${baseWord}`,
-      `hi ${baseWord}`,
-      `hallo ${baseWord}`,
-      `يا ${baseWord}`,
-      baseWord,
-      "hey saydo",
-      "ok saydo",
-      "saydo",
-      // Speech recognition often splits the name in two or writes it in Arabic script.
-      "hey say do",
-      "say do",
-      "يا سايدو",
-      "سايدو",
-    ];
+    // The recognizer writes the name as words it knows: "say do", "say to", "Saito", "Seido".
+    // So a run of one to three recognized words, joined, counts when it is the wake word, a
+    // known mishearing of "saydo", or one letter away from either.
+    const baseWord = normalizeTokens(wakeWordText()).replace(/\s+/g, "") || "saydo";
+    const greetings = new Set(["hey", "ok", "hi", "hallo", "hello", "يا"]);
+    const heardAs = new Set(["saydo", "sayto", "saito", "seido", "saido", "zaido", "saydoe", "saydough", "saythough", "sayedo", "سايدو", "سيدو"]);
+    const soundsLikeWake = (joined) =>
+      joined === baseWord ||
+      heardAs.has(joined) ||
+      (joined.length >= 4 && (editDistance(joined, baseWord) <= 1 || editDistance(joined, "saydo") <= 1));
     const norm = normalizeTokens(trimmed);
     const wordsRaw = trimmed.split(/\s+/);
     const wordsNorm = norm.split(" ").filter(Boolean);
-    for (const trig of candidates) {
-      const trigWords = trig.split(" ").filter(Boolean);
-      if (!trigWords.length) continue;
-      for (let i = 0; i + trigWords.length <= wordsNorm.length; i++) {
-        let matched = true;
-        for (let j = 0; j < trigWords.length; j++) {
-          if (wordsNorm[i + j] !== trigWords[j]) {
-            matched = false;
-            break;
+    for (let i = 0; i < wordsNorm.length; i++) {
+      for (let len = 1; len <= 3 && i + len <= wordsNorm.length; len++) {
+        if (!soundsLikeWake(wordsNorm.slice(i, i + len).join(""))) continue;
+        armWakeWindow();
+        // "Saydo... saydo?" or "hey saydo, saydo": repeats of the name and greetings after it
+        // are the person getting the system's attention, not the request.
+        let cut = i + len;
+        while (cut < wordsNorm.length) {
+          if (greetings.has(wordsNorm[cut])) {
+            cut += 1;
+            continue;
           }
+          const again = [1, 2, 3].find((l) => cut + l <= wordsNorm.length && soundsLikeWake(wordsNorm.slice(cut, cut + l).join("")));
+          if (!again) break;
+          cut += again;
         }
-        if (matched) {
-          armWakeWindow();
-          const cutIdx = Math.min(wordsRaw.length, i + trigWords.length);
-          const remainder = wordsRaw
-            .slice(cutIdx)
-            .join(" ")
-            .replace(/^[,.:;!?،؛\s-]+/, "")
-            .trim();
-          return { awake: true, command: remainder };
-        }
+        const cutIdx = Math.min(wordsRaw.length, cut);
+        const remainder = wordsRaw
+          .slice(cutIdx)
+          .join(" ")
+          .replace(/^[,.:;!?،؛\s-]+/, "")
+          .trim();
+        return { awake: true, command: remainder };
       }
     }
     return { awake: false, command: "" };
@@ -4666,6 +4717,19 @@ function wireEvents() {
       );
     }
   });
+
+  // Levenshtein distance; the strings here are one short word each.
+  const editDistance = (a, b) => {
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[b.length];
+  };
 
   const normalizeTokens = (txt) =>
     String(txt || "")
@@ -5256,7 +5320,7 @@ function wireEvents() {
             const wakeCheck = extractWakeCommand(piece);
             if (!wakeCheck.awake) continue;
             if (!wakeCheck.command) {
-              syncVoiceBarState("Listening — go ahead…");
+              syncVoiceBarState("Yes? Listening — go ahead…");
               continue;
             }
             if (isInterruptPhrase(wakeCheck.command)) {
@@ -5449,6 +5513,17 @@ function wireEvents() {
     }
     const stopBtn = ev.target.closest("[data-stop-turn]");
     if (stopBtn) return stopTurn(stopBtn.closest("[data-pending]").dataset.pending, stopBtn);
+    const consentBtn = ev.target.closest("[data-consent-answer]");
+    if (consentBtn) {
+      const card = consentBtn.closest("[data-consent]");
+      const channel = consentBtn.closest("[data-pending]").dataset.pending;
+      for (const button of card.querySelectorAll("button")) button.disabled = true;
+      post(`/api/chats/${encodeURIComponent(channel)}/consent`, {
+        id: Number(card.dataset.consent),
+        allow: consentBtn.dataset.consentAnswer === "allow",
+      }).catch((err) => showToast(err.message, true));
+      return;
+    }
     const copyBtn = ev.target.closest("[data-copy-msg]");
     const editBtn = ev.target.closest("[data-edit-new]");
     const id = copyBtn?.dataset.copyMsg || editBtn?.dataset.editNew;

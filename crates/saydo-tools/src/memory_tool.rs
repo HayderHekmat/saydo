@@ -1,14 +1,14 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use chrono::{DateTime, Utc};
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::Sentinel;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
 /// Single episodic observation recorded in `.saydo/episodes.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +309,12 @@ impl Tool for MemoryTool {
                             reason: "missing string `fact`".to_owned(),
                         }
                     })?;
+                    let whole = format!("{topic} {fact}");
+                    if looks_like_secret(&whole) || sentinel.scrub_observation(&whole) != whole {
+                        return Ok(ToolOutput::err(
+                            "refused: a memory may not hold a password, key or token",
+                        ));
+                    }
                     self.remember_fact(topic, fact)?;
                     Ok(ToolOutput::ok(format!("remembered [{topic}] {fact}")))
                 }
@@ -377,10 +383,116 @@ fn slugify(raw: &str) -> String {
     }
 }
 
+/// Whether `fact` carries a credential: a known key prefix, a private key, or a password or
+/// token given by name. Registered secrets are caught by the vault's scrub instead.
+fn looks_like_secret(fact: &str) -> bool {
+    const KEY_PREFIXES: &[&str] = &[
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "glpat-",
+        "akia",
+        "xoxb-",
+        "xoxp-",
+        "ya29.",
+        "aiza",
+    ];
+    const NAMES: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "token",
+        "secret",
+        "api_key",
+        "apikey",
+        "access_key",
+        "private_key",
+    ];
+    let lower = fact.to_ascii_lowercase();
+    if lower.contains("-----begin ") {
+        return true;
+    }
+    // A real key is long; `sk-learn` is a word.
+    let key_like = |v: &str| v.len() >= 16 && KEY_PREFIXES.iter().any(|p| v.starts_with(p));
+    let mut tokens = lower
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'))
+        .filter(|t| !t.is_empty())
+        .peekable();
+    while let Some(token) = tokens.next() {
+        if key_like(token) {
+            return true;
+        }
+        // `password=hunter2`, `DB_PASSWORD=x`, `token: abc`; a bare "password" in a sentence
+        // is a word.
+        if let Some((name, value)) = token.split_once(['=', ':']) {
+            let named = NAMES.iter().any(|n| name.ends_with(n));
+            if key_like(value) || (named && (!value.is_empty() || tokens.peek().is_some())) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn remember_refuses_passwords_keys_and_registered_secrets() {
+        let dir = tempdir().unwrap();
+        let mem = MemoryTool::new(dir.path());
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.register_secret("gh", "ghs_realvalue123", Vec::new(), Vec::new());
+        for fact in [
+            "db password: hunter22",
+            "deploy token=abc123",
+            "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
+            "set GITHUB_TOKEN=ghp_0123456789abcdef0123456789",
+            "DB_PASSWORD=x",
+            "the key is sk-proj-abcdef0123456789",
+            "AKIAIOSFODNN7EXAMPLE is the access key",
+            "-----BEGIN RSA PRIVATE KEY----- MIIE",
+            "use ghs_realvalue123 for GitHub",
+        ] {
+            let out = mem
+                .execute(
+                    json!({"action": "remember", "topic": "t", "fact": fact}),
+                    &sentinel,
+                )
+                .await
+                .unwrap();
+            assert!(
+                !out.ok && out.content.contains("refused"),
+                "{fact}: {}",
+                out.content
+            );
+        }
+        let ok = mem
+            .execute(
+                json!({"action": "remember", "topic": "t", "fact": "The password reset page is /reset; the token is sent by mail"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(ok.ok, "{}", ok.content);
+        assert!(!looks_like_secret("Likes jazz"));
+        assert!(!looks_like_secret("uses sk-learn for clustering"));
+        // The topic is checked too.
+        let topic = mem
+            .execute(
+                json!({"action": "remember", "topic": "password: hunter2", "fact": "see above"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(!topic.ok);
+        assert!(mem.recall("hunter2").unwrap().is_empty());
+    }
 
     #[test]
     fn dream_deduplicates_promotes_and_drafts_quarantined_skill() {

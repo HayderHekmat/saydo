@@ -145,7 +145,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 | **Models** | OpenAI | Several cloud providers and local models | Eleven backends, mixed per agent: API keys, Ollama, or the CLI you already pay for |
 | **Screen input** | A live video feed of the desktop | Screen capture while you hold the talk shortcut | A screenshot when an agent asks for one, nothing streamed |
 | **Several agents at once** | Not described | No concurrency or sandboxing ([ADR 0010](docs/adr/0010-concurrent-desktop-control.md)) | Several agents on the desktop at the same time; their mouse and keyboard input never interleaves |
-| **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, and a receipt for every step |
+| **Staying in control** | Take over with mouse or keyboard, a stop button, or double `Esc` | Hold-to-talk | Observe, Dry run, Live control; double-press `Esc` to disarm; plan first, a destructive command held for **Allow once**, and a receipt for every step |
 
 **What you can do by voice in Saydo.** Everything a typed request can do, because a spoken request goes to the same agents and tools:
 
@@ -244,7 +244,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 
 4. **Connect a model.** Click the model chip under the message box (Ctrl+Shift+M) and choose **Connect a model…**, or open **Settings**, Models. Paste a key for Gemini, Anthropic, OpenAI or OpenRouter, or give the address of Ollama or an OpenAI-compatible server. Saydo checks the key or address before it keeps it; keys stay in memory only and are never written to disk. You can also set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY` before starting Saydo. Installed local CLIs (`agy`, `gemini`, `claude`, `codex`) are found on their own. The first model you connect becomes the folder's **main model**; pick another one from the chip at any time. An agent with its own provider set keeps it.
 
-5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list.
+5. **Allow the commands** your agents may run under **Settings**, Safety. A command is refused unless it starts with a prefix on that list. A command that deletes, replaces or ends something is held until you press **Allow once** in the chat, unless a prefix names that form: `git` covers `git push`, not `git push --force`.
 
 6. **Give real work.** Type a request to one agent, or open the **Team Room** and mention several with `@name`. While an agent works you can press **Stop**. **Attach** copies files into the folder for the agents to read.
 
@@ -302,7 +302,7 @@ Press **Voice** under the message box to talk to the agent in the open chat. The
 - **Spoken replies.** With **Speak** on (the default), the reply is read aloud. Pick the voice in the voice bar; voices that match the chosen language come first.
 - **Any language.** Choose the listening language, or leave it on automatic to follow the browser. The agent is told to answer in that language.
 - **Talk over it.** The microphone stays open while the agent speaks or works, and its own voice from the speakers is ignored. Say "stop", "cancel", "wait" or "never mind" to end the speech and the work. Anything else either cuts the speech short and becomes the next request, or, while a reply is still running, waits in the queue (**Queued next**).
-- **Wake word.** Turn on **Wake word** to send only what follows the word you set (`saydo` by default, as in "Hey Saydo").
+- **Wake word.** Turn on **Wake word** to send only what follows the word you set (`saydo` by default, as in "Hey Saydo"). The browser's speech recognizer writes the name as words it knows ("say do", "say to", "Saito", "Seido"), and those count as the wake word too; so does anything one letter away from the word you set.
 - **Cursor orb.** A marker next to the mouse pointer on your desktop shows that Saydo is listening and what it heard, so you can follow along while another window is in front.
 - **Fast first reply.** With the `agy` CLI as the main model, starting voice mode warms up a worker so the first answer does not wait for the CLI to start.
 - **Voice and desktop together.** With computer use on, a spoken "pause the video" or "scroll down" runs as a quick command (see below).
@@ -338,7 +338,8 @@ Several agents can work on the desktop at the same time. Their mouse and keyboar
 ## Safety
 
 - Agents work inside one folder. Paths that leave it are refused, including through symlinks.
-- Shell commands must start with a prefix on your allow list. Everything else is refused.
+- Shell commands must start with a prefix on your allow list. Everything else is refused. A command of a known destructive form (`rm`, `del`, `Remove-Item`, `git push --force`, `git reset --hard`, `git clean`, `git branch -D`, `git checkout --`, `git restore`, `git stash drop`, `taskkill`, `shutdown`, `format`..., a `git -c` or `--exec-path` override, and any of these named in a command line handed to `cmd`, `powershell`, `bash` or `sh`) is held until you press **Allow once** on the card in the chat, or runs at once only under a prefix that names the form. Nothing an agent says or writes answers the card; Stop answers no; in a Routine or on the command line, where nobody can answer, the command is refused. Two limits: the list is of known forms and does not read scripts, and the card is answered by a request to the local server, so a program on this machine that can reach `127.0.0.1` could answer it too.
+- A line in a file, a message or a command's output that looks like one of the prompt's own section tags is escaped before it reaches a local CLI, and the `memory` tool refuses to keep a password, key or token.
 - Plan mode and advisors are read-only: no file writes, no commands, no changes to the shared memory, and on an MCP server only the tools marked read-only.
 - Agents cannot edit their own rules: `saydo.json`, `.saydo/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
 - Secrets never reach the model. Agents write `{{SECRET:name}}`; the real value is filled in only for the tool and command you allowed, and is scrubbed from the output.
@@ -519,6 +520,7 @@ Rename-Item valence.json saydo.json
 - A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
 - Changes to agents and teams are serialized inside one running program. Two Saydo programs on the same folder can still overwrite each other's change.
+- The hold before a destructive shell command knows a list of forms and does not read scripts or batch files: `python wipe.py` under an allowed `python` prefix runs at once. The card is answered by a request to the local server without a token, so a program on this machine that can reach `127.0.0.1` could press Allow once. A held command waits until it is answered or the turn is stopped; it does not expire.
 - A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
 
 ## Checks

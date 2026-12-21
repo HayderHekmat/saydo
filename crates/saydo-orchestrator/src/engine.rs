@@ -14,7 +14,7 @@ use saydo_gemini::{
     Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixFrame, Role, SystemSteering,
     ThinkingLevel, ToolCall, ToolResult, ToolSchema, VolatileSuffix,
 };
-use saydo_sentinel::Sentinel;
+use saydo_sentinel::{CapabilityGrant, Sentinel, SentinelError};
 use saydo_tools::{ToolError, ToolRegistry};
 
 /// Name of the engine-intercepted Advisor pseudo-tool.
@@ -260,6 +260,35 @@ impl std::fmt::Debug for ProgressHandle {
     }
 }
 
+/// A destructive command the Sentinel holds until the person allows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsentRequest {
+    /// The agent that asked.
+    pub actor: String,
+    /// The tool it called, `shell` today.
+    pub tool: String,
+    /// The destructive form, such as `git push --force`.
+    pub what: String,
+    /// The whole command, which runs once if allowed.
+    pub command: String,
+}
+
+/// The person's answer, as the UI delivers it. `false` is also what a turn that ends first
+/// reads.
+pub type ConsentAnswer = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
+
+/// Asks the person about a held command; the Sentinel decides, the model never does.
+pub type ConsentSink = Arc<dyn Fn(ConsentRequest) -> ConsentAnswer + Send + Sync>;
+
+#[derive(Clone)]
+struct ConsentHandle(ConsentSink);
+
+impl std::fmt::Debug for ConsentHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ConsentHandle").field(&"..").finish()
+    }
+}
+
 /// Core Saydo runtime uniting `TriElementRouter`, `BudgetBreaker`, `PrefixCompiler`,
 /// `Sentinel`, `ToolRegistry`, `ModelAdapter`, and `EventLedger`.
 #[derive(Debug)]
@@ -273,6 +302,7 @@ pub struct Orchestrator<A: ModelAdapter> {
     config: OrchestratorConfig,
     stop: StopSignal,
     progress: Option<ProgressHandle>,
+    consent: Option<ConsentHandle>,
 }
 
 impl<A: ModelAdapter + 'static> Orchestrator<A> {
@@ -297,7 +327,17 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             config,
             stop: StopSignal::default(),
             progress: None,
+            consent: None,
         }
+    }
+
+    /// Lets a person allow a destructive command once, while the turn waits. Without a sink
+    /// (the command line, a Routine) such a command is refused, and the refusal names the
+    /// prefix to allow under Settings, Safety.
+    #[must_use]
+    pub fn with_consent(mut self, sink: ConsentSink) -> Self {
+        self.consent = Some(ConsentHandle(sink));
+        self
     }
 
     /// Attaches a sink receiving live thinking and tool execution updates for this run and any forked workers.
@@ -839,6 +879,64 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
 
     /// Dispatches one tool call and writes the matching ledger events. A denied or failed call
     /// comes back as a `ToolResult` with `ok = false` so the model can read why.
+    /// Holds a destructive command until the person allows it, then runs it once under a
+    /// grant of exactly that command. Stop, a decline, or nobody to ask refuses it; the model
+    /// reads why and cannot answer for the person.
+    async fn ask_consent(
+        &self,
+        actor: &str,
+        call: &ToolCall,
+        what: String,
+        command: String,
+    ) -> Result<(ToolResult, Option<Value>), ToolError> {
+        let refused = |reason: String| {
+            Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
+                action: "shell.exec".to_owned(),
+                reason,
+            }))
+        };
+        let Some(consent) = &self.consent else {
+            return refused(format!(
+                "`{what}` deletes, replaces or ends something, and nobody is here to allow \
+                 it; allow `{command}` under Settings, Safety"
+            ));
+        };
+        self.emit_progress(
+            "consent",
+            actor,
+            format!("Waiting for your OK to run `{command}` ({what})"),
+            None,
+        );
+        let request = ConsentRequest {
+            actor: actor.to_owned(),
+            tool: call.name.clone(),
+            what: what.clone(),
+            command: command.clone(),
+        };
+        let allowed = tokio::select! {
+            allowed = (consent.0)(request) => allowed,
+            () = self.stop.stopped() => false,
+        };
+        if self.stop.is_stopped() {
+            return refused(format!("stopped before you answered for `{command}`"));
+        }
+        if !allowed {
+            return refused(format!("you did not allow `{command}` ({what})"));
+        }
+        let mut once = self.sentinel.clone();
+        once.grant(CapabilityGrant::ExecPrefix { prefix: command });
+        let (result, receipt) = saydo_tools::with_input_stop(
+            self.stop.watch(),
+            self.tools.dispatch_with_receipt(call, &once),
+        )
+        .await?;
+        // The receipt (and with it the ledger) says that a person allowed this one call.
+        let mut receipt = receipt.unwrap_or_else(|| json!({}));
+        receipt["consent"] = json!("allowed_once");
+        receipt["destructive_form"] = json!(what);
+        Ok((result, Some(receipt)))
+    }
+
     async fn dispatch_logged(
         &mut self,
         actor: &str,
@@ -851,6 +949,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             self.tools.dispatch_with_receipt(call, &self.sentinel),
         )
         .await;
+        let dispatched = match dispatched {
+            Err(ToolError::Sentinel(SentinelError::NeedsConsent { what, command })) => {
+                self.ask_consent(actor, call, what, command).await
+            }
+            other => other,
+        };
         let mut receipt = None;
         let (kind, ok, output, images) = match dispatched {
             Ok((result, made)) => {
@@ -1138,6 +1242,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             worker_cfg.budget_limit = worker_limit;
             let stop = self.stop.clone();
             let progress = self.progress.clone();
+            let consent = self.consent.clone();
 
             join_set.spawn(async move {
                 let mut worker = Orchestrator::new(
@@ -1151,6 +1256,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 .with_stop(stop);
                 if let Some(handle) = progress {
                     worker = worker.with_progress(handle.0);
+                }
+                if let Some(handle) = consent {
+                    worker = worker.with_consent(handle.0);
                 }
                 let result = worker.run_task(&subtask).await;
                 let spent = worker.budget().snapshot();
@@ -1836,6 +1944,140 @@ mod tests {
                 }
             })
         }
+    }
+
+    /// A turn whose script runs `git clean -n` (a destructive form by its name; `-n` only
+    /// lists, so nothing is lost wherever the temp folder lies) with only `git` allowed,
+    /// then answers. What matters is whether the command ran at all.
+    fn held_command_orch(dir: &std::path::Path) -> (StopSignal, Orchestrator<MockScriptedAdapter>) {
+        let mut sentinel = Sentinel::for_workspace(dir).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "git".to_owned(),
+        });
+        let tools = ToolRegistry::with_standard_tools(dir);
+        let frame = mk_frame(&tools);
+        let exec = json!({"action": "exec", "command": "git clean -n"});
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply("", vec![call("1", "shell", exec)]),
+            reply("done", Vec::new()),
+        ]));
+        let stop = StopSignal::default();
+        let orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_stop(stop.clone());
+        (stop, orch)
+    }
+
+    fn tool_events(orch: &Orchestrator<MockScriptedAdapter>) -> Vec<(EventKind, String)> {
+        orch.ledger()
+            .entries()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::ToolAuthorized | EventKind::ToolExecuted | EventKind::ToolDenied
+                )
+            })
+            .map(|e| {
+                let text = e.payload["reason"]
+                    .as_str()
+                    .or_else(|| e.payload["output"].as_str())
+                    .unwrap_or_default();
+                (e.kind, text.to_owned())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_destructive_command_waits_for_the_person_and_runs_once_when_allowed() {
+        let dir = tempdir().unwrap();
+        let (_, orch) = held_command_orch(dir.path());
+        let asked: Arc<std::sync::Mutex<Option<ConsentRequest>>> = Arc::default();
+        let seen = Arc::clone(&asked);
+        let mut orch = orch.with_consent(Arc::new(move |request| {
+            *seen.lock().unwrap() = Some(request);
+            Box::pin(async { true })
+        }));
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-allow", "Drop the stash"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.answer, "done");
+        let asked = asked.lock().unwrap().clone().unwrap();
+        assert_eq!(asked.what, "git clean");
+        assert_eq!(asked.command, "git clean -n");
+        assert_eq!(asked.tool, "shell");
+        // Allowed once: authorized, then run, and the receipt says so.
+        let events = tool_events(&orch);
+        assert_eq!(events[0].0, EventKind::ToolAuthorized);
+        assert_eq!(events[1].0, EventKind::ToolExecuted);
+        assert!(
+            events
+                .iter()
+                .all(|(kind, _)| *kind != EventKind::ToolDenied)
+        );
+        assert_eq!(outcome.receipts[0]["consent"], json!("allowed_once"));
+        assert_eq!(outcome.receipts[0]["destructive_form"], json!("git clean"));
+        // The grant was for this call only: the policy still asks.
+        assert!(matches!(
+            orch.sentinel.authorize_and_resolve_exec("git clean -n"),
+            Err(SentinelError::NeedsConsent { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_declined_or_unattended_destructive_command_is_refused_and_the_model_told() {
+        let dir = tempdir().unwrap();
+        let (_, orch) = held_command_orch(dir.path());
+        let mut orch = orch.with_consent(Arc::new(|_| Box::pin(async { false })));
+        orch.run_task(&TaskSpec::new("t-decline", "Drop the stash"))
+            .await
+            .unwrap();
+        let events = tool_events(&orch);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].0, EventKind::ToolDenied);
+        assert!(events[0].1.contains("you did not allow `git clean -n`"));
+
+        // Nobody to ask (the command line, a Routine): refused, with the prefix to allow.
+        let (_, mut orch) = held_command_orch(dir.path());
+        orch.run_task(&TaskSpec::new("t-nobody", "Drop the stash"))
+            .await
+            .unwrap();
+        let events = tool_events(&orch);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].0, EventKind::ToolDenied);
+        assert!(events[0].1.contains("nobody is here"));
+        assert!(events[0].1.contains("Settings, Safety"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_answers_no_for_a_command_still_waiting() {
+        let dir = tempdir().unwrap();
+        let (stop, orch) = held_command_orch(dir.path());
+        // The person presses Stop as soon as the card appears; the sink never answers.
+        let stopper = stop.clone();
+        let mut orch = orch
+            .with_progress(Arc::new(move |event| {
+                if event.kind == "consent" {
+                    stopper.stop();
+                }
+            }))
+            .with_consent(Arc::new(|_| Box::pin(std::future::pending())));
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-stop-consent", "Drop the stash"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, TaskStatus::Stopped);
+        let events = tool_events(&orch);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].0, EventKind::ToolDenied);
+        assert!(events[0].1.contains("stopped before you answered"));
     }
 
     #[tokio::test]

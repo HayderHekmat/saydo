@@ -61,6 +61,13 @@ Concurrent desktop control (ADR 0010):
 7. Typed fast judgments (done, risky, stale, for me) on the decision model; run each tool block as soon as it has streamed
 8. Per-step clocks in receipts, and a latency baseline before any speed claim
 
+Consent and memory, not built:
+- Consent for more than shell commands: a file write that replaces a file, a desktop `sequence` that closes a window. The hold exists (`Orchestrator::ask_consent`, `LiveTurns::answer_consent`); only the Sentinel's `authorize_exec` raises it today.
+- "Always allow" from the card itself, which would add the exact command to the allow list; today that is a trip to Settings, Safety.
+- Typed actions for Windows applications through UI Automation (Invoke and Value patterns), so an agent can work in a window that is not in front without the input lease (ADR 0010 part 5). Needs a spike per application and a real desktop.
+- Acoustic echo cancellation and an echo gate for voice mode; today an echo is detected by text similarity in the browser.
+- `memory`: a bound on the number of facts, where each fact came from, and a hold on facts proposed right after reading a file or a command's output.
+
 Also open:
 - Run and verify the live Gemini path end to end; persist thought signatures across restarts
 - Run a pinned model and effort against the real `codex` and `gemini` CLIs
