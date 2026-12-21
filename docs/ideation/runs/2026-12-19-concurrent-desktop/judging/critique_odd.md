@@ -102,7 +102,7 @@ Fresh reviewer, 2026-12-19. Code was read through Grep and short reads; files an
 - Win11 Notepad is a packaged, tabbed app that may reuse an existing window (to be verified), so the proposal's own test may fail for reasons unrelated to the idea.
 - Whether a UI Automation client must run on the same desktop (SetThreadDesktop restrictions, per Microsoft Learn) and whether xcap can capture an uncomposed desktop: both to be verified.
 - To avoid unsafe code it needs a PowerShell helper doing `CreateDesktop` and launching on it through P/Invoke, as the cursor overlay does. Whether PowerShell `Add-Type` is allowed under enterprise language-mode policy: to be verified (this also affects the overlay).
-- **Endpoint-protection risk.** Hidden desktops are the hVNC malware technique. Microsoft Defender for Endpoint publishes detections for "suspicious processes running on hidden desktops" (techcommunity.microsoft.com), and MITRE T1564.003 covers hidden windows. A PowerShell helper starting processes on a hidden desktop on a Windows 11 Enterprise machine matches that pattern closely.
+- **Endpoint-protection risk.** Hidden desktops are the hVNC malware technique. Microsoft Defender for Endpoint publishes detections for "suspicious processes running on hidden desktops" (techcommunity.microsoft.com), and MITRE T1564.003 covers hidden windows. A PowerShell helper starting processes on a hidden desktop on a managed Windows 11 machine matches that pattern closely.
 
 **Safety screen.**
 - Windows the user cannot see weaken oversight. The user cannot watch what a scout's apps do, and "user input always wins" cannot apply on a desktop the user has no input to. Stop still ends the scout's agent loop, but not the scout's processes (next bullet).

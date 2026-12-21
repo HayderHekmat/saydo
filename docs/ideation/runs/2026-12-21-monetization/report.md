@@ -216,8 +216,118 @@ What it changes:
 
 Not verified: whether a customer's Google AI Pro subscription may be used through the `agy` CLI on a hosted server (the terms were not read); whether Cloud Run fits a program that keeps its ledger and settings on local disk and runs Routines inside the UI server; the listing terms for partner plugins and the MCP catalogue.
 
+## Render and Docker check, added on 2026-12-21 after the run
+
+Question asked after the run: can Render or Docker serve as the sandbox or small container for a customer's instance? Pages fetched on 2026-12-21: `render.com/pricing`, `render.com/docs/free`, `render.com/docs/disks`, `render.com/docs/docker`, `docker.com/pricing`, `docs.docker.com/ai/sandboxes`, `docs.docker.com/offload`. Not part of the scoring.
+
+| Offer | Price | Fit for Saydo |
+| :- | :- | :- |
+| Render Sandboxes ("isolated VMs for agents") | 0.12 USD per active CPU hour; 0.038 USD per hour of provisioned memory at 1 CPU and 2 GB; snapshots 0.08 USD per GB a month. Suspends by itself when idle, and compute is not billed while suspended. Up to 100 at once on the free Hobby workspace, 5,000 on Pro (25 USD a month). | The closest match to Orgo and Fly.io for one instance per customer. 100 hours awake cost 3.80 USD of memory plus the CPU time really used, at most 12 USD. Wake time, a public address per sandbox and resale terms were not on the pages read. |
+| Render web service, always on | 512 MB and under 1 CPU for 7 USD a month; 1 CPU and 2 GB for 25 USD. Billed by the second. Disk 0.25 USD per GB a month, paid services only. TLS included; custom domains 2 on Hobby, 15 on Pro. | Dearer than a netcup VPS of the same size. The free type has no disk and loses its files when it sleeps, so it cannot hold the ledger. |
+| Docker Sandboxes in Docker's cloud (`sbx flex`) | 0.07 USD per hour for 1 vCPU and 2 GB, 0.14 USD for 2 vCPU and 4 GB; 50 USD starting credit. A sandbox is a microVM. | 100 hours cost 7 USD at the smallest size. Built for running coding agents. Session limits, a public address and resale terms were not on the pages read. |
+| Docker `sbx+` | 20 USD a month: one cloud sandbox around the clock and 30 USD of model use each month (marked as a limited-time offer). | Not a supplier but another competitor: a hosted agent sandbox with the model included at 20 USD. |
+| Docker Offload | No price on the pages read. Pauses after 5 minutes without activity and after 24 hours at the latest. "For individual developers." | Not a host for a customer service. |
+| Docker Engine on an own Linux server | Free and open source. The Docker Desktop subscription rule (250 employees or 10 million USD revenue) concerns the desktop program, not the engine. | Allows several customers' instances as containers on one VPS. See below. |
+
+Neither Render nor Docker's pages mention Windows, privileged containers or running Docker inside a container.
+
+What it changes:
+
+- Neither Render nor Docker lowers the cost found in the host check. For 100 hours awake: Fly.io with 2 GB 2.44 USD, a Render sandbox with 2 GB 3.80 USD plus the CPU time used, Orgo Linux with 8 GB 5.50 USD, Docker's cloud sandbox with 2 GB 7.00 USD. A netcup VPS with 4 GB is 5.86 EUR for the whole month, always on.
+- The cheapest shape examined is the developer's own: several customers as containers on one netcup VPS with Docker Engine. An idle Saydo server takes about 12 MB, so one 8 GB server at 9.50 EUR holds many idle customers. Containers share the host's kernel, and a customer's agent runs shell commands, so this is weaker isolation than a microVM per customer; Saydo's allowlist limits commands but is not a sandbox. Not built and not tested; the repository has no Dockerfile.
+- A second use of these sandboxes is different from hosting: the Saydo server stays on a cheap machine and only the agent's commands run in a sandbox that is created per task. The roadmap lists an operating-system sandbox around `shell` as open. This needs a new execution path in Saydo and was not examined further.
+- Docker's `sbx+` confirms the finding of the Google check: the model-included plan at 20 USD is offered by firms that own the infrastructure.
+
+Docker Sandboxes in more detail, read later the same day (`docker.com/products/docker-sandboxes` and the docs pages for local and cloud, lifecycle, kits, network access, plans and the API). This corrects the table above where it says a public address was not found:
+
+| Point | What the pages say |
+| :- | :- |
+| What it is | One agent session per microVM with its own Linux kernel and a private Docker Engine. Command-line program `sbx`, installed on its own; Docker Desktop is not needed. |
+| Local use | Free, compute is not metered. Hosts: macOS, Windows, and Linux with KVM. |
+| Own agents | "You can package your own agent in a kit": a kit names the image, the start command and the network the agent may reach. Whether any image works was not on the pages read. |
+| Cloud | Keeps running when the user's computer is off. Published services are "accessible through a public HTTPS URL". Runs until a lifetime set at creation; no pause on idle is documented. Stopping pauses the processes and the billing, and files survive. A host failure can lose memory and files. |
+| Network and secrets | Outbound connections are denied unless a rule allows them. "Credentials never enter the VM." |
+| API | A REST API and a Go SDK create sandboxes "from your application"; marked experimental. |
+| Plans | Described as "for individual developers". Resale or use for third parties is not stated; the service agreement was not read. |
+| `sbx+` model | The 30 USD of model use covers GLM-5.3, Kimi K3.1 Pro and DeepSeek V4.1 Flash, not Gemini or Claude. |
+| Not stated | Windows guests, a desktop for computer use, regions, a maturity label for the product. |
+
+- As a host for paying customers it is not ready to build on: always on, the smallest size costs about 50 USD a month (720 hours at 0.07 USD), there is no pause on idle, the API is experimental and the plans are written for single developers.
+- As a way to reach users it is cheap to try: a Saydo kit would let anyone with `sbx` run Saydo locally at no cost inside a microVM, which also gives Saydo the operating-system sandbox its roadmap lists as open. Docker's secret handling does the same job as Saydo's Sentinel one level lower. Not built and not tested; it needs the Linux build, which passed.
+
+## DigitalOcean and UpCloud check, added on 2026-12-21 after the run
+
+DigitalOcean's pricing pages were fetched on 2026-12-21 (`digitalocean.com/pricing` and its pages for Droplets, App Platform, volumes, MicroVMs, Harness Runtime, Functions and startups). UpCloud's pricing page refused the fetch (HTTP 403); its figures below come from web-search summaries of UpCloud's pages and are not confirmed. Not part of the scoring.
+
+| Offer | Price | Fit for Saydo |
+| :- | :- | :- |
+| DigitalOcean Basic Droplet, always on | 1 GiB 6 USD a month, 2 GiB 12 USD, 4 GiB with 2 vCPU 24 USD. Billed by the second with a monthly cap. 1,000 GiB of transfer and more included. | Works, but costs about four times a netcup VPS of the same memory. Whether a powered-off Droplet is still billed is not on the pages read. |
+| DigitalOcean MicroVMs | 0.022 USD per vCPU-hour and 0.0085 USD per GiB-hour, by the second and only while running; "pauses automatically when idle"; storage 0.05 USD per GiB a month, also while paused. | 100 hours awake with 1 vCPU and 2 GiB cost 3.90 USD. The same shape as Render Sandboxes and Fly.io. |
+| DigitalOcean Harness Runtime (agent sandbox) | 0.044 USD per vCPU-hour of CPU really used, 0.0095 USD per GB-hour of allocated memory; the smallest size is listed from 0.0535 USD an hour. Needs a prepaid balance. | CPU cost falls to zero while the agent waits for the model. Pausing stops compute charges; the page does not say it pauses by itself. |
+| DigitalOcean App Platform | Shared container with 512 MiB 5 USD a month, 1 GiB 10 USD, 2 GiB 25 USD. | Scaling to zero and a persistent disk for a container are not on the page read; without a disk the ledger is lost. |
+| DigitalOcean Startups | Applications are paused; a new programme is announced for early 2027. Needs a company website and a business email; "service-based startups" are excluded. | Nothing to apply for today. |
+| UpCloud cloud servers (unconfirmed) | Developer plans "from 3 EUR a month". Billed by the hour, capped at 28 days. Starter and Premium plans are billed whether the server runs or is shut down. Outbound transfer costs nothing under a fair-use policy. | An always-on VPS like netcup's, with no saving from stopping it. The price of the 1 to 4 GB sizes was not found. |
+| UpCloud Windows Server (unconfirmed) | Licence sold by UpCloud, about 13.60 EUR or 14.40 USD a month per CPU core for Standard, charged by the hour. A Microsoft licence-mobility agreement has to be signed first. | A second source for a Windows instance next to Orgo and one.com: two cores add about 27 EUR a month to the server price. |
+
+DigitalOcean's pages do not mention Windows or resale. Its data centres in the EU are Amsterdam and Frankfurt.
+
+What it changes:
+
+- Nothing in the order of cost. For 100 hours awake with 2 GB: Fly.io 2.44 USD, Render sandbox 3.80 USD plus CPU used, DigitalOcean MicroVM 3.90 USD, Docker 7.00 USD. Always on for a month: netcup with 4 GB 5.86 EUR, DigitalOcean with 2 GiB 12 USD.
+- Four suppliers now sell a small machine for agents that pauses when idle (Fly.io, Render, DigitalOcean, Docker) at 2 to 7 USD per 100 hours. The host is not a scarce part, and the choice can follow which one gives each machine a public address and wakes fastest. Neither was on the pages read for Render, DigitalOcean or Docker.
+- UpCloud is the only new lead for Windows, at a licence cost that still puts a Windows plan well above 15 USD.
+
+## microsandbox check, added on 2026-12-21 after the run
+
+Pages fetched on 2026-12-21: `microsandbox.dev/pricing`, `microsandbox.dev`, `docs.microsandbox.dev` (overview and cloud overview) and the GitHub repository `superradcompany/microsandbox` (README, LICENSE). The README was partly summarised by the fetch tool. Not part of the scoring.
+
+| Point | What the pages say |
+| :- | :- |
+| What it is | "A real microvm with its own kernel" that runs standard container images. Started from a program as a child process, with no daemon and no account. The acknowledgements name libkrun. |
+| Licence and state | Apache-2.0. "Still beta software. Expect breaking changes." About 9,500 stars on GitHub. |
+| Hosts for local use | Linux with KVM, Windows with the Windows Hypervisor Platform, macOS on Apple Silicon. |
+| Programming interfaces | TypeScript, Rust (`cargo add microsandbox`), Python, Go, Ruby; an MCP server. |
+| Network and secrets | Private and host-local addresses are blocked by default; outbound traffic can be cut to an allowlist. The sandbox sees a placeholder for a secret, and the real value is put in on the host side for allowed destinations only. |
+| Cloud plans | Free trial with 10 USD of credit, 3 running sandboxes and 1-hour sessions. Builder 20 USD a month with 20 USD of usage included, up to 1,000 running sandboxes, ephemeral or persistent. Teams 200 USD with 200 USD of usage. |
+| Cloud rates, shared | 0.007 USD per vCPU-hour, 0.000375 USD per GiB-hour of memory, 0.0000625 USD per GiB-hour of root disk; volumes 0.15 USD and snapshots 0.08 USD per GiB a month. Billed by the second. "CPU and RAM stop billing when stopped"; a kept root disk is still billed. |
+| Cloud rates, performance | 0.048 USD per vCPU-hour, 0.003 USD per GiB-hour of memory. |
+| Not on the pages read | Whether a sandbox gets a public address (a page on publishing a "Service" exists and was not read), a pause on idle, regions, an availability promise, terms on use for third parties, nested virtualisation on a rented VPS, Windows guests. The repository says the cloud is being launched. |
+
+What it changes:
+
+- It is the cheapest machine examined. One shared vCPU with 2 GiB costs 0.78 USD per 100 hours awake, and about 5.60 USD plus disk for a whole month always on. Fly.io with 2 GB is 2.44 USD per 100 hours; a netcup VPS with 4 GB is 5.86 EUR a month.
+- The fixed cost is the Builder plan at 20 USD a month. Its included usage covers about three customers always on, or about 25 customers at 100 hours each, before anything more is paid.
+- The program itself fits the roadmap's open sandbox around `shell` better than the other offers: it has a Rust crate, needs no daemon, runs on Windows as well as Linux, and its handling of secrets follows the same idea as Saydo's Sentinel. This use needs no cloud and no payment.
+- Against it: it is beta, the cloud is new, and what a "shared" vCPU delivers is not stated. A customer's ledger should not depend on it without backups.
+
+## microsandbox rehearsal on the test machine, added on 2026-12-21
+
+The cloud trial itself has not run: it needs an account and an API key. What ran is the same test on the local microsandbox runtime (`msb` 0.8.7, installed from the release's own script after reading it; the bundle's checksum was verified by that script). Host: the Ubuntu 24.04 test distro on WSL2 with KVM. The sandbox was shaped to the Free plan: image `ubuntu:24.04`, 2 vCPU, 1 GiB, outbound network denied. The Saydo binary is the one from the Linux test (sha256 `f2441aa5…`). Scripts and outputs are in the `wsl-saydo-test` folder on the test machine (`msb3.sh`, `msb3-local.txt`).
+
+| Stage | Result |
+| :- | :- |
+| Create the microVM | 13.5 s the first time (image download), 0.55 s with the image cached. |
+| Get Saydo in | No package install inside the sandbox: the binary and ten shared libraries were copied in (22 MB, 0.6 s). |
+| Outbound network | Blocked from inside the guest, while the forwarded port still worked. |
+| Start Saydo | The UI answered 0.08 to 0.13 s after the start command, 1.3 s after the creation of the sandbox began. |
+| Token gate through the forwarded port | No token 401, wrong token 401, unlisted host name 403, write from another origin 403, right token 200. |
+| Live turn (stub in place of a model) | `uname -a` ran, a file was written, `curl` and `../../etc/passwd` were refused; `ledger verify` passed with 15 entries. |
+| Memory | Saydo 11.6 MB; the whole guest about 100 MB of its 1 GiB. |
+| Stop and start | Stop 0.15 s, start 0.43 s; the files were still there. Saydo's process does not survive a stop and has to be started again; the UI answered 0.6 s after the start began. |
+
+What it shows and what it does not:
+
+- Saydo runs in a microsandbox microVM as it is, within the Free plan's size, with nothing fetched from inside the guest.
+- A sandbox that is stopped when idle would need something that starts Saydo again after each start; microsandbox did not do that by itself in this run.
+- The Origin check in Saydo covers writes only; a read with the right token from another origin is answered. This is how the server is written, not a finding about microsandbox.
+- Not shown: anything about the cloud. The public address, whether the host name reaches Saydo unchanged, the speed of a shared vCPU, the time to create a sandbox there, and the credit used are still open. On the Free plan a stopped sandbox is removed, so stop and start cannot be measured there.
+
 ## Open questions
 
+- Does a microsandbox cloud sandbox get a public address, how fast does a stopped one start, and may it be used for third parties? What does a shared vCPU deliver when an agent builds code?
+- What do UpCloud's smallest servers cost, and what does a Windows server cost there in total? The pricing page has to be read in a browser.
+- Do Render Sandboxes give each sandbox a public address (Docker's cloud sandboxes do), how long does a suspended sandbox take to answer at Render and Docker, and do their terms allow resale?
+- Can Saydo be packaged as a Docker Sandboxes kit, and does its UI answer through the sandbox's published address?
 - May a customer's Google AI Pro subscription be used through `agy` on a hosted server? Read Google's terms before offering it.
 - Can a single founder without a registered company get the Start tier credits?
 - What does one Saydo turn cost on Hydrogen and Neon, before and after the cache-write change of 12 January 2027?
