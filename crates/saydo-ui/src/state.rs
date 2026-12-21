@@ -168,6 +168,120 @@ pub struct TeamProfile {
     /// Operator or agent that created this team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+	/// Folder the team works in. `None` is the folder that holds the team.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub folder: Option<PathBuf>,
+	/// The team's own git worktree of `folder`, when it was saved with one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub worktree: Option<PathBuf>,
+	/// Backend, model and effort every member uses in this team, in place of its own.
+	/// Unset (the default) keeps each member's own choice.
+	#[serde(default, skip_serializing_if = "choice_unset")]
+	pub choice: ModelChoice,
+}
+
+fn choice_unset(choice: &ModelChoice) -> bool {
+	*choice == ModelChoice::default()
+}
+
+impl TeamProfile {
+	/// Where this team's runs read, write and log: its worktree, else its folder, else `home`.
+	#[must_use]
+	pub fn work_dir(&self, home: &Path) -> PathBuf {
+		self.worktree
+			.clone()
+			.or_else(|| self.folder.clone())
+			.unwrap_or_else(|| home.to_path_buf())
+	}
+}
+
+/// `path` as git and people read it: without the `\\?\` prefix Windows canonical paths carry.
+fn plain_path(path: &Path) -> String {
+	let text = path.to_string_lossy();
+	text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+}
+
+/// Runs git in `dir` and returns its trimmed output, or `None` when git fails.
+fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
+	let out = std::process::Command::new("git")
+		.arg("-C")
+		.arg(plain_path(dir))
+		.args(args)
+		.output()
+		.ok()?;
+	out.status
+		.success()
+		.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The top folder of the git checkout holding `dir`, or `None` outside git.
+#[must_use]
+pub fn git_checkout(dir: &Path) -> Option<PathBuf> {
+	let top = git_in(dir, &["rev-parse", "--show-toplevel"])?;
+	fs::canonicalize(top).ok()
+}
+
+/// Names of the teams other than `except` whose runs use `dir`'s folder, or its git checkout.
+#[must_use]
+pub fn teams_sharing(home: &Path, teams: &[TeamProfile], except: &str, dir: &Path) -> Vec<String> {
+	let place = |d: &Path| git_checkout(d).unwrap_or_else(|| d.to_path_buf());
+	let mine = place(dir);
+	teams
+		.iter()
+		.filter(|t| t.id != except && place(&t.work_dir(home)) == mine)
+		.map(|t| t.name.clone())
+		.collect()
+}
+
+/// Makes, or reuses, the git worktree `<checkout>-saydo-<team>` on branch `saydo/<team>`
+/// (new branches start at the checkout's `HEAD`) and returns the folder in it matching `dir`.
+pub fn team_worktree(dir: &Path, team_id: &str) -> Result<PathBuf, UiError> {
+	let checkout = git_checkout(dir).ok_or_else(|| {
+		UiError::BadRequest(
+			"an own worktree needs a git repository, and this folder is not in one".to_owned(),
+		)
+	})?;
+	let inside = dir.strip_prefix(&checkout).unwrap_or(Path::new(""));
+	let name = checkout
+		.file_name()
+		.map(|n| n.to_string_lossy().into_owned())
+		.unwrap_or_default();
+	let tree = checkout.with_file_name(format!("{name}-saydo-{team_id}"));
+	if tree.exists() {
+		// Reuse it only when it is a worktree of this repository, never a stranger's folder.
+		let common = |d: &Path| {
+			git_in(d, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+				.and_then(|p| fs::canonicalize(p).ok())
+		};
+		if git_checkout(&tree).as_deref() != fs::canonicalize(&tree).ok().as_deref()
+			|| common(&tree).is_none()
+			|| common(&tree) != common(&checkout)
+		{
+			return Err(UiError::BadRequest(format!(
+				"`{}` already exists and is not a git worktree",
+				plain_path(&tree)
+			)));
+		}
+	} else {
+		let branch = format!("saydo/{team_id}");
+		let tree_text = plain_path(&tree);
+		let has_branch =
+			git_in(&checkout, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+				.is_some();
+		let args: Vec<&str> = if has_branch {
+			vec!["worktree", "add", &tree_text, &branch]
+		} else {
+			vec!["worktree", "add", "-b", &branch, &tree_text]
+		};
+		if git_in(&checkout, &args).is_none() {
+			return Err(UiError::BadRequest(format!(
+				"git could not make the worktree `{tree_text}` on branch `{branch}`"
+			)));
+		}
+	}
+	fs::canonicalize(tree.join(inside)).map_err(|err| {
+		UiError::BadRequest(format!("the worktree has no folder `{}`: {err}", inside.display()))
+	})
 }
 
 /// Persistent named agent profile stored in `<cell>/.saydo/agents.json`.
@@ -906,15 +1020,21 @@ impl AppState {
         budget_usd: Option<f64>,
         read_only: bool,
     ) -> Result<Orchestrator<A>, UiError> {
-        self.build_orchestrator_with(cell_dir, actor_name, adapter, budget_usd, read_only, false)
+        self.build_orchestrator_with(
+			cell_dir, cell_dir, actor_name, adapter, budget_usd, read_only, false,
+		)
             .await
     }
 
     /// As [`Self::build_orchestrator`]; an `unattended` run (a Routine) gets desktop live
-    /// control lowered to observing, because nobody is there to see it.
+    /// control lowered to observing, because nobody is there to see it. The agents and teams
+    /// tools edit the roster in `roster_dir`, which differs from `cell_dir` for a team that
+    /// works in another folder.
+    #[allow(clippy::too_many_arguments)]
     pub async fn build_orchestrator_with<A: ModelAdapter + 'static>(
         &self,
         cell_dir: &Path,
+		roster_dir: &Path,
         actor_name: impl Into<String>,
         adapter: Arc<A>,
         budget_usd: Option<f64>,
@@ -930,11 +1050,11 @@ impl AppState {
         let mut tools = cell_tools(cell_dir, &cell_cfg);
         let frame = compute_prefix_frame(cell_dir, &tools)?;
         tools.register(crate::agent_tool::AgentsTool::new(
-            cell_dir,
+			roster_dir,
             Some(actor.clone()),
         ));
         tools.register(crate::agent_tool::TeamsTool::new(
-            cell_dir,
+			roster_dir,
             Some(actor.clone()),
         ));
         let ledger = EventLedger::open(cell_dir.join(".saydo").join("ledger.jsonl"))?;
@@ -1212,6 +1332,7 @@ pub fn default_teams() -> Vec<TeamProfile> {
         description: "Ask several agents at once".to_owned(),
         member_ids: Vec::new(),
         created_by: None,
+		..TeamProfile::default()
     }]
 }
 
@@ -1244,22 +1365,22 @@ pub fn save_teams(cell_dir: &Path, teams: &[TeamProfile]) -> Result<(), UiError>
     write_atomic(&path, &serde_json::to_string_pretty(teams)?)
 }
 
-/// Resolves the ordered member agents for `team` (empty `member_ids` includes all agents).
+/// Resolves the ordered member agents for `team` (empty `member_ids` includes all agents),
+/// each with the team's model in place of its own when the team sets one.
 #[must_use]
 pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentProfile> {
-    if team.member_ids.is_empty() {
-        return agents.to_vec();
-    }
     let selected: Vec<AgentProfile> = agents
         .iter()
         .filter(|a| team.member_ids.iter().any(|id| id == &a.id))
         .cloned()
         .collect();
-    if selected.is_empty() {
-        agents.to_vec()
-    } else {
-        selected
-    }
+	let mut members = if selected.is_empty() { agents.to_vec() } else { selected };
+	if !choice_unset(&team.choice) {
+		for member in &mut members {
+			member.choice.clone_from(&team.choice);
+		}
+	}
+	members
 }
 
 /// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.

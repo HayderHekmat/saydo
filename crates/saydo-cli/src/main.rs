@@ -351,9 +351,17 @@ async fn main() -> Result<()> {
     }
 }
 
+/// The address to open: `saydo.localhost` for a loopback bind (browsers send it to this machine
+/// without DNS), else the bind host. Port 80 is left out.
+fn browser_url(host: &str, port: u16) -> String {
+	let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+	let name = if loopback { "saydo.localhost" } else { host };
+	if port == 80 { format!("http://{name}/") } else { format!("http://{name}:{port}/") }
+}
+
 async fn cmd_ui(host: &str, port: u16, dir: PathBuf, no_open: bool) -> Result<()> {
     saydo_ui::ensure_cell_initialized(&dir)?;
-    let url = format!("http://{host}:{port}");
+    let url = browser_url(host, port);
     println!("Saydo UI running at {url}");
     println!("Active Cell          : {}", dir.display());
     println!("Press Ctrl+C to stop.");
@@ -379,7 +387,7 @@ fn cmd_ui_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Result
 }
 
 fn start_in_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Result<()> {
-    let url = format!("http://{host}:{port}");
+    let url = browser_url(host, port);
     if answers(host, port) {
         println!("Saydo is already running at {url}");
         if !no_open {

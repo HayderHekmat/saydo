@@ -187,12 +187,15 @@ function defaultTeamId() {
   return teams()[0]?.id || TEAM;
 }
 
+// A team's members as they run in it: with the team's model in place of their own, as the server does.
 function teamMembers(team) {
   const all = agents();
-  if (!team || !team.member_ids || !team.member_ids.length) return all;
-  const set = new Set(team.member_ids);
-  const selected = all.filter((a) => set.has(a.id));
-  return selected.length ? selected : all;
+	const set = new Set(team?.member_ids || []);
+	const selected = all.filter((a) => set.has(a.id));
+	const members = selected.length ? selected : all;
+	const c = team?.choice;
+	if (!c || !(c.provider || c.model || c.effort)) return members;
+	return members.map((a) => ({ ...a, provider: c.provider || null, model: c.model || null, effort: c.effort || null }));
 }
 
 const localeList = navigator.languages && navigator.languages.length ? navigator.languages : ["en-US"];
@@ -252,8 +255,13 @@ function applyTheme(theme) {
     .getElementById("theme-color-meta")
     .setAttribute("content", "#09090b");
   const btn = document.getElementById("theme-toggle-btn");
-  btn.textContent = state.theme === "dark" ? "Light" : "Dark";
-  btn.setAttribute("aria-label", state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode");
+  const toLight = state.theme === "dark";
+  // Sun in dark mode (go light), moon in light mode (go dark).
+  btn.innerHTML = toLight
+    ? `<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`
+    : `<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>`;
+  btn.setAttribute("aria-label", toLight ? "Switch to light mode" : "Switch to dark mode");
+  btn.title = toLight ? "Light mode" : "Dark mode";
   if (state.viz && state.workspaceOpen && state.activePanel === "map") {
     renderTopologySvg(state.viz);
     renderCacheChartSvg(state.viz);
@@ -1844,7 +1852,7 @@ function syncVoiceHint() {
   const wakeOn = document.getElementById("opt-wake-word")?.checked;
   const word = (document.getElementById("voice-wake-word")?.value || "saydo").trim() || "saydo";
   // Only the wake word needs explaining; the mic button speaks for itself.
-  document.getElementById("voice-hint").textContent = wakeOn ? `Say “${word}” to wake voice mode` : "";
+  document.getElementById("voice-hint").textContent = wakeOn ? `Wake: “${word}”` : "";
 }
 
 async function refreshState() {
@@ -1873,7 +1881,9 @@ function renderAppState(data) {
 
   document.getElementById("stat-folder").textContent = shortenFolderName(data.active_cell);
 	document.getElementById("stat-folder-path").textContent = shortenFolderName(data.active_cell);
-	document.getElementById("stat-folder-path").title = data.active_cell;
+	// The address stays inspectable on hover; the row shows the folder only.
+	document.getElementById("stat-folder-path").title = `${data.active_cell}
+${location.host}`;
 	const prefixes = (data.config.exec_allowlist || []).length;
 	document.getElementById("stat-allowlist").textContent = `${prefixes} ${prefixes === 1 ? "rule" : "rules"}`;
 	const servers = mcpServers().length;
@@ -2148,17 +2158,36 @@ function renderChannels() {
   const previews = state.app?.previews || {};
   const tip = (id, sub) => (previews[id] ? `${sub}\nLast: ${previews[id]}` : sub);
   const filter = document.getElementById("channel-filter").value.trim().toLowerCase();
-  const row = (id, avatar, name, sub, badge, isSub = false) =>
-    filter && !`${name} ${sub} ${previews[id] || ""}`.toLowerCase().includes(filter)
+	// Under each name: the folders that chat reads and writes in. A team has one; an agent works
+	// in the open folder and in the folder of every team it belongs to.
+	const openFolder = plainPath(state.app?.active_cell || "");
+	const teamWhere = (t) => ({ path: plainPath(t.worktree || t.folder) || openFolder, note: t.worktree ? " (worktree)" : "" });
+	const row = (id, avatar, name, sub, badge, isSub = false, wheres = [{ path: openFolder, note: "" }]) => {
+		const elsewhere = wheres.some((w) => w.path !== openFolder);
+		const short = wheres.map((w) => shortenFolderName(w.path) + w.note).join(", ");
+		const full = wheres.map((w) => w.path + w.note).join("\n  ");
+		return filter && !`${name} ${sub} ${short} ${previews[id] || ""}`.toLowerCase().includes(filter)
       ? ""
       : `
-    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(tip(id, sub))}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
+    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(tip(id, `${sub}\nWorks in: ${full}`))}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
       <span class="channel-copy">
         <span class="channel-name" translate="no">${escapeHtml(name)}</span>
+				<span class="channel-where ${elsewhere ? "is-elsewhere" : ""}" translate="no">${escapeHtml(short)}</span>
       </span>
       ${badge}
     </button>`;
+	};
+	// An agent shows the folders of the teams it belongs to; in no team, the open folder.
+	const agentWheres = (a) => {
+		const seen = new Map();
+		for (const t of teams()) {
+			if (!teamMembers(t).some((m) => m.id === a.id)) continue;
+			const w = teamWhere(t);
+			if (!seen.has(w.path)) seen.set(w.path, w);
+		}
+		return seen.size ? [...seen.values()] : [{ path: openFolder, note: "" }];
+	};
 
   const allAgents = agents();
   const topAgents = allAgents.filter((a) => !a.parent_id);
@@ -2183,7 +2212,8 @@ function renderChannels() {
     } else {
       if (isSub) roleBadges.push(`<span class="badge badge-sub">Sub</span>`);
     }
-    return row(a.id, avatarHtml(a, isSub ? "avatar-sm" : ""), a.name, a.role, roleBadges.join(""), isSub);
+    if (!roleBadges.length && a.kind === "advisor" && a.name.toLowerCase() !== "advisor") roleBadges.push(`<span class="role-tag">Advisor</span>`);
+    return row(a.id, avatarHtml(a, isSub ? "avatar-sm" : ""), a.name, a.role, roleBadges.join(""), isSub, agentWheres(a));
   };
 
   let html = `<div class="roster-section-label">Teams</div>`;
@@ -2191,14 +2221,31 @@ function renderChannels() {
     const members = teamMembers(t);
     const countText = !t.member_ids || !t.member_ids.length ? "All" : String(members.length);
     const teamBadge = status(t.id) || `<span class="badge">${escapeHtml(countText)}</span>`;
-    const desc = t.description || `${members.length} ${members.length === 1 ? "agent" : "agents"}`;
-    html += row(t.id, avatarHtml(null), t.name, desc, teamBadge, false);
+	const desc = t.description || `${members.length} ${members.length === 1 ? "agent" : "agents"}`;
+    html += row(t.id, avatarHtml(null), t.name, desc, teamBadge, false, [teamWhere(t)]);
   }
-  for (const [label, advisors] of [["Co-workers", false], ["Advisors", true]]) {
-    const group = topAgents.filter((a) => (a.kind === "advisor") === advisors);
-    if (!group.length) continue;
-    html += `<div class="roster-section-label">${label}</div>`;
-    for (const parent of group) {
+	// Teams another folder holds that work here: a click opens that folder and the team.
+	const linked = (state.app?.linked_teams || []).filter(
+		(t) => !filter || `${t.name} ${t.home}`.toLowerCase().includes(filter)
+	);
+	if (linked.length) {
+		html += `<div class="roster-section-label">From other folders</div>`;
+		html += linked
+			.map(
+				(t) => `
+    <button type="button" class="channel-btn" data-linked-home="${escapeHtml(t.home)}" data-linked-team="${escapeHtml(t.id)}" title="${escapeHtml(`Held by ${t.home}. Click to open that folder.`)}">
+      ${avatarHtml(null)}
+      <span class="channel-copy"><span class="channel-name" translate="no">${escapeHtml(t.name)}</span></span>
+      <span class="badge">${escapeHtml(shortenFolderName(t.home))}</span>
+    </button>`
+			)
+			.join("");
+	}
+  // One Agents list: co-workers first, then advisors, each advisor tagged on its row.
+  const ordered = [...topAgents.filter((a) => a.kind !== "advisor"), ...topAgents.filter((a) => a.kind === "advisor")];
+  if (ordered.length) {
+    html += `<div class="roster-section-label">Agents</div>`;
+    for (const parent of ordered) {
       html += agentRowHtml(parent, false);
       for (const child of childrenByParent.get(parent.id) || []) {
         html += agentRowHtml(child, true);
@@ -2219,6 +2266,17 @@ function renderChannels() {
       selectChannel(btn.dataset.channel);
     });
   });
+	list.querySelectorAll("[data-linked-team]").forEach((btn) => {
+		btn.addEventListener("click", async () => {
+			setMobileSidebar(false);
+			try {
+				await switchCell(btn.dataset.linkedHome);
+				selectChannel(btn.dataset.linkedTeam);
+			} catch (err) {
+				showToast(err.message, true);
+			}
+		});
+	});
   renderActivity();
 }
 
@@ -2260,6 +2318,7 @@ function renderAgentsHierarchy() {
             </div>
           </div>
           <p class="agent-card-focus">Members: ${escapeHtml(rosterNote)}</p>
+		<p class="agent-card-focus">Works in: ${escapeHtml(t.worktree ? `${plainPath(t.worktree)} (own worktree of ${teamFolder(t) || "this folder"})` : teamFolder(t) || "this folder")}</p>
           <div class="agent-card-foot">
             <span class="agent-card-meta">${escapeHtml(meta.join(" · "))}</span>
             <div class="agent-card-actions">
@@ -2504,7 +2563,9 @@ function updateChannelHeader() {
     ? agent.name.toLowerCase() === kindLabel(agent).toLowerCase()
       ? agent.role
       : `${kindLabel(agent)} · ${agent.role}`
-    : team?.description || "Ask several agents at once";
+    : "";
+  // A team's line moves to the tooltip, so the room header stays one quiet row.
+  pill.title = agent ? "" : team?.description || "Ask several agents at once";
   pill.disabled = !agent && !team;
   pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : `Edit ${team?.name || "Team"}`);
 
@@ -2718,6 +2779,9 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
       </div>`;
   }
 
+  // Models copy the "[Name] " tag the room history puts on their earlier replies; the head already names them.
+  const selfTag = `[${m.sender_name}]`;
+  if (m.text.trimStart().startsWith(selfTag)) m = { ...m, text: m.text.trimStart().slice(selfTag.length).trimStart() };
   let badge = "";
   let actions = "";
   let planHead = "";
@@ -2956,7 +3020,7 @@ async function attachFiles(fileList) {
     }
     try {
       files.push(
-        await api(`/api/files?name=${encodeURIComponent(file.name)}`, {
+		await api(`/api/files?${new URLSearchParams({ name: file.name, channel: state.activeChannel })}`, {
           method: "POST",
           headers: { "Content-Type": "application/octet-stream" },
           body: file,
@@ -3942,8 +4006,137 @@ function openTeamDialog(team = null) {
     document.getElementById("team-name-input").value = team.name;
     document.getElementById("team-desc-input").value = team.description || "";
   }
+	const folders = new Set([...(state.app?.known_cells || []), ...teams().map(teamFolder).filter(Boolean)]);
+	document.getElementById("team-folder-options").innerHTML = [...folders]
+		.map((f) => `<option value="${escapeHtml(f)}"></option>`)
+		.join("");
+	document.getElementById("team-folder-input").value = team ? teamFolder(team) : "";
+	document.getElementById("team-worktree-input").checked = Boolean(team && team.worktree);
+	checkTeamFolder();
+	// The provider list is the agent dialog's, with "no override" in place of the folder's model.
+	const providerSel = document.getElementById("team-provider-input");
+	providerSel.innerHTML = document.getElementById("agent-provider-input").innerHTML;
+	providerSel.options[0].textContent = "Each agent's own model";
+	providerSel.value = team?.choice?.provider || "";
+	state.teamModelWanted = team?.choice?.model || "";
+	syncTeamModelFields();
+	loadModels(true)
+		.then(() => {
+			state.teamModelWanted = teamChoice().model || "";
+			syncTeamModelFields();
+		})
+		.catch(() => {});
   document.getElementById("team-dialog").showModal();
   document.getElementById("team-name-input").focus();
+}
+
+// The team's model list follows its provider, like the agent dialog's; no provider is no override.
+function syncTeamModelFields() {
+	const provider = document.getElementById("team-provider-input").value;
+	const modelSel = document.getElementById("team-model-input");
+	const custom = document.getElementById("team-model-custom");
+	const entry = (state.models?.providers || []).find((p) => p.id === provider);
+	const models = entry ? entry.models : [];
+	const keepOther = state.teamModelWanted == null && modelSel.value === AGENT_MODEL_OTHER;
+	const wanted = state.teamModelWanted ?? teamChoice().model ?? "";
+	state.teamModelWanted = null;
+	const listed = models.some((m) => m.id === wanted);
+	const automatic = !provider ? "Each agent's own" : isCliProvider(provider) ? "The CLI's own default" : "Provider's default";
+	modelSel.innerHTML =
+		`<option value="">${escapeHtml(automatic)}</option>` +
+		models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("") +
+		`<option value="${AGENT_MODEL_OTHER}">Other model id…</option>`;
+	modelSel.disabled = !provider;
+	modelSel.value = keepOther || (wanted && !listed) ? AGENT_MODEL_OTHER : wanted;
+	if (wanted && !listed) custom.value = wanted;
+	custom.hidden = !provider || modelSel.value !== AGENT_MODEL_OTHER;
+}
+
+// The team's model override as the server stores it; {} keeps each member's own.
+function teamChoice() {
+	const provider = document.getElementById("team-provider-input").value;
+	if (!provider) return {};
+	const sel = document.getElementById("team-model-input");
+	const model = sel.value === AGENT_MODEL_OTHER ? document.getElementById("team-model-custom").value.trim() : sel.value;
+	return { provider, model: model || null };
+}
+
+// Folder picker: lists subfolders from the server, can create one, calls onPick(path).
+const browser = { path: "", onPick: null };
+
+async function showBrowseListing(data) {
+	browser.path = data.path;
+	document.getElementById("browse-path").textContent = data.path || "Drives";
+	document.getElementById("browse-pick-btn").disabled = !data.path;
+	setFieldError("browse-error", "");
+	const rows = [];
+	if (data.parent) rows.push({ label: "↑ Up", path: data.parent });
+	for (const d of data.dirs) {
+		rows.push({ label: d, path: data.path ? `${data.path.replace(/[\\/]$/, "")}${data.path.includes("\\") ? "\\" : "/"}${d}` : d });
+	}
+	const list = document.getElementById("browse-list");
+	list.innerHTML = rows.length
+		? rows.map((r, i) => `<li><button type="button" data-i="${i}" translate="no">${escapeHtml(r.label)}</button></li>`).join("")
+		: `<li class="muted-line">No subfolders</li>`;
+	list.querySelectorAll("button").forEach((b) => {
+		b.addEventListener("click", () => browseTo(rows[Number(b.dataset.i)].path));
+	});
+}
+
+async function browseTo(path) {
+	try {
+		await showBrowseListing(await api(`/api/dirs?${new URLSearchParams({ path })}`));
+	} catch (err) {
+		setFieldError("browse-error", err.message);
+	}
+}
+
+async function openBrowser(start, onPick) {
+	browser.onPick = onPick;
+	document.getElementById("browse-new-input").value = "";
+	document.getElementById("browse-dialog").showModal();
+	try {
+		await showBrowseListing(await api(`/api/dirs?${new URLSearchParams({ path: plainPath(start || "") })}`));
+	} catch {
+		await browseTo(""); // A typed path that does not exist: start in the open folder.
+	}
+}
+
+// A path as people read it: Windows canonical paths come with a `\\?\` prefix.
+function plainPath(path) {
+	return (path || "").replace(/^\\\\\?\\/, "");
+}
+
+// The folder a team works in, as typed in the dialog; empty is the open folder.
+function teamFolder(team) {
+	return plainPath(team.folder);
+}
+
+// Tells whether other teams already work in the chosen folder, and offers an own worktree then.
+async function checkTeamFolder() {
+	const path = document.getElementById("team-folder-input").value.trim();
+	const note = document.getElementById("team-folder-note");
+	const choice = document.getElementById("team-worktree-choice");
+	const box = document.getElementById("team-worktree-input");
+	let info = { shared_with: [], git: false };
+	try {
+		const query = new URLSearchParams({ path, id: state.editingTeamId || "" });
+		info = await api(`/api/teams/folder?${query}`);
+	} catch (err) {
+		note.textContent = err.message;
+		note.hidden = false;
+		choice.hidden = true;
+		return;
+	}
+	const shared = info.shared_with.length > 0;
+	note.hidden = !shared;
+	note.textContent = !shared
+		? ""
+		: info.git
+			? `${info.shared_with.join(", ")} already work${info.shared_with.length === 1 ? "s" : ""} in this repository.`
+			: `${info.shared_with.join(", ")} already work${info.shared_with.length === 1 ? "s" : ""} here. This folder is not a git repository, so the teams share it.`;
+	choice.hidden = !(info.git && (shared || box.checked));
+	if (choice.hidden) box.checked = false;
 }
 
 async function saveTeam() {
@@ -3961,6 +4154,9 @@ async function saveTeam() {
         name,
         description: document.getElementById("team-desc-input").value.trim(),
         member_ids: memberIds,
+		folder: document.getElementById("team-folder-input").value.trim(),
+		own_worktree: document.getElementById("team-worktree-input").checked,
+		choice: teamChoice(),
       });
       document.getElementById("team-dialog").close();
       await refreshState();
@@ -4395,6 +4591,49 @@ function wireEvents() {
     openTeamDialog();
   });
   on("team-cancel-btn", "click", () => document.getElementById("team-dialog").close());
+	on("team-folder-input", "change", checkTeamFolder);
+	on("team-provider-input", "change", () => {
+		state.teamModelWanted = "";
+		syncTeamModelFields();
+	});
+	on("team-model-input", "change", syncTeamModelFields);
+	on("team-folder-browse-btn", "click", () => {
+		const input = document.getElementById("team-folder-input");
+		openBrowser(input.value.trim(), (path) => {
+			input.value = path;
+			checkTeamFolder();
+		});
+	});
+	on("browse-close-btn", "click", () => document.getElementById("browse-dialog").close());
+	on("browse-pick-btn", "click", async (e) => {
+		if (!browser.path || !browser.onPick) return;
+		try {
+			await withBusyButton(e.currentTarget, "Opening…", () => browser.onPick(browser.path));
+			document.getElementById("browse-dialog").close();
+		} catch (err) {
+			setFieldError("browse-error", err.message);
+		}
+	});
+	on("browse-new-btn", "click", async () => {
+		const input = document.getElementById("browse-new-input");
+		const name = input.value.trim();
+		if (!name) {
+			setFieldError("browse-error", "Type a name for the new folder.", "browse-new-input");
+			return;
+		}
+		try {
+			await showBrowseListing(await post("/api/dirs", { path: browser.path, name }));
+			input.value = "";
+		} catch (err) {
+			setFieldError("browse-error", err.message, "browse-new-input");
+		}
+	});
+	on("browse-new-input", "keydown", (e) => {
+		if (e.key === "Enter") {
+			e.preventDefault();
+			document.getElementById("browse-new-btn").click();
+		}
+	});
   on("team-form", "submit", (e) => {
     e.preventDefault();
     saveTeam();
@@ -5741,6 +5980,14 @@ function wireEvents() {
   on("cell-select", "change", (e) => {
     switchCell(e.target.value).catch((err) => setFieldError("cell-error", err.message, "cell-select"));
   });
+	on("cell-browse-btn", "click", () => {
+		setFieldError("cell-error", "");
+		const typed = document.getElementById("cell-path-input").value.trim();
+		openBrowser(typed || state.app?.active_cell || "", async (path) => {
+			await switchCell(path);
+			document.getElementById("cell-path-input").value = "";
+		});
+	});
   on("cell-open-btn", "click", async (e) => {
     const input = document.getElementById("cell-path-input");
     const val = input.value.trim();

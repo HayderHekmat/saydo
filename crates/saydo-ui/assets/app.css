@@ -526,6 +526,20 @@ kbd {
   white-space: nowrap;
 }
 
+.channel-where {
+	font-size: 0.6875rem;
+	color: var(--muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* A team working outside the open folder stands out. */
+.channel-where.is-elsewhere {
+	color: var(--accent, var(--ink));
+	font-weight: 600;
+}
+
 /* Segmented menu switcher: Chats | Tools | Cell */
 .brand-copy {
 	display: flex;
@@ -2042,8 +2056,42 @@ textarea.mono-input {
 
 .cell-new-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+	grid-auto-columns: auto;
+	grid-auto-flow: column;
   gap: 8px;
+}
+
+.browse-list {
+	list-style: none;
+	margin: 0;
+	padding: 4px;
+	max-height: 320px;
+	overflow-y: auto;
+	border: 1px solid var(--border, #333);
+	border-radius: 8px;
+}
+
+.browse-list button {
+	width: 100%;
+	text-align: left;
+	padding: 6px 10px;
+	background: none;
+	border: 0;
+	border-radius: 6px;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.browse-list button:hover,
+.browse-list button:focus-visible {
+	background: var(--surface-2, rgba(255, 255, 255, 0.06));
+}
+
+.browse-path {
+	font-family: var(--font-mono, monospace);
+	word-break: break-all;
 }
 
 .inline-actions {
@@ -5156,4 +5204,183 @@ button.pill {
 
 .consent-card .inline-actions {
   margin-top: 6px;
+}
+
+/* Polish pass: a compact menu and slim chrome. */
+
+/* Sidebar footer: grows with its content and never shrinks, so the folder name is not cut. */
+.sb-status {
+	flex-shrink: 0;
+	height: auto;
+	overflow: visible;
+	padding: 7px 10px;
+	line-height: 1.4;
+}
+
+.sb-status-host {
+	display: none;
+}
+
+.sb-voice-hint {
+	flex-shrink: 0;
+	font-size: 0.6875rem;
+	line-height: 1.4;
+}
+
+/* Roster: one muted uppercase label per section, rows about 32 px tall. */
+.roster-head {
+	padding: 0 4px 0 6px;
+}
+
+.roster-head .inline-actions {
+	gap: 2px;
+}
+
+.roster-add {
+	height: 24px;
+	padding: 0 6px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted);
+	font-size: 0.75rem;
+	font-weight: 500;
+}
+
+.roster-add:hover {
+	background: var(--surface);
+	color: var(--ink);
+}
+
+.roster-list {
+	gap: 2px;
+}
+
+.roster-section-label {
+	padding: 10px 8px 4px;
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+.channel-btn,
+.channel-btn.is-subagent {
+	min-height: 32px;
+	padding-block: 4px;
+	gap: 8px;
+}
+
+.channel-btn .avatar,
+.channel-btn .avatar.has-img,
+.channel-btn .avatar.avatar-sm.has-img {
+	width: 22px;
+	height: 22px;
+}
+
+.channel-name {
+	font-size: var(--text-sm);
+}
+
+.role-tag {
+	margin-left: auto;
+	font-size: 0.6875rem;
+	color: var(--muted);
+}
+
+/* Top bar: 30 px controls with quiet borders; panel and theme are icon buttons. */
+.topbar {
+	height: 48px;
+}
+
+.cmdk-trigger {
+	height: 30px;
+	border-radius: 8px;
+	border-color: transparent;
+	background: var(--shell-hover);
+}
+
+.cmdk-trigger kbd {
+	font-size: 0.6875rem;
+	border-color: transparent;
+}
+
+.topbar-right {
+	gap: 4px;
+}
+
+.topbar-right .btn,
+.topbar-right .btn-ghost {
+	height: 30px;
+	min-width: 30px;
+	padding: 0 6px;
+	border-color: transparent;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--muted);
+}
+
+.topbar-right .btn:hover,
+.topbar-right .btn-ghost:hover {
+	background: var(--shell-hover);
+	color: var(--ink);
+}
+
+/* Room header: the name leads; the audit status is a small dot and text. */
+.stage-head {
+	padding: 12px 20px 10px;
+}
+
+.stage-head .bot-pill-text strong {
+	font-size: 1.25rem;
+}
+
+.bot-pill-role:empty {
+	display: none;
+}
+
+.summary-strip .pill-ok {
+	gap: 6px;
+	padding: 1px 8px;
+	background: transparent;
+	color: var(--muted);
+	font-weight: 500;
+}
+
+.summary-strip .pill-ok::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--ok);
+}
+
+.summary-strip .pill-ok:hover {
+	color: var(--ink);
+}
+
+.clear-chat {
+	height: 28px;
+	min-width: 28px;
+	padding: 0 4px;
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+}
+
+.clear-chat:hover {
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+	color: var(--danger);
+}
+
+/* Idle room activity: one thin line. */
+.activity-bar summary {
+	min-height: 28px;
+	padding-block: 2px;
+	font-size: 0.75rem;
+}
+
+.activity-bar .member-stack .avatar {
+	width: 18px;
+	height: 18px;
 }
