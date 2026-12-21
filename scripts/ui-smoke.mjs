@@ -308,6 +308,21 @@ run: try {
   check("an unsafe model id is refused in the dialog", await evaluate(`!document.getElementById("agent-error").hidden && state.app.agents.find((a) => a.id === "verifier").model === "gemini-4-neon"`));
   await evaluate(`document.getElementById("agent-dialog").close()`);
 
+	// A team that works in another folder; the dialog names a team already working in a folder.
+	await click("#new-team-btn");
+	await evaluate(`document.getElementById("team-folder-input").value = state.app.active_cell`);
+	await evaluate(`checkTeamFolder()`);
+	await sleep(600);
+	check("team dialog names the team already in a folder", await evaluate(`!document.getElementById("team-folder-note").hidden && document.getElementById("team-folder-note").textContent.includes("Team Room")`));
+	await evaluate(`document.getElementById("team-name-input").value = "Skills Crew"`);
+	await evaluate(`document.getElementById("team-folder-input").value = state.app.active_cell + "/skills"`);
+	await evaluate(`checkTeamFolder()`);
+	await sleep(600);
+	check("another folder is not shared", await evaluate(`document.getElementById("team-folder-note").hidden`));
+	await click("#team-save-btn");
+	await sleep(1200);
+	check("team saved with its folder and its sidebar tooltip names it", await evaluate(`Boolean(teamById("skills-crew")?.folder) && document.querySelector('#channel-list [data-channel="skills-crew"]')?.title.includes("in skills")`));
+
   // New agent as advisor, then remove it again.
   await click("#new-agent-btn");
   await evaluate(`document.getElementById("agent-name-input").value = "Risk Owl"`);

@@ -655,6 +655,8 @@ impl TeamsTool {
             description,
             member_ids,
             created_by,
+			// Only a person picks the folder a team works in: an agent cannot move its own jail.
+			..TeamProfile::default()
         };
         let member_count = if profile.member_ids.is_empty() {
             agents.len()

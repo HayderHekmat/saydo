@@ -5,6 +5,7 @@ use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
     ExecutionBackend, PLAN_DECLINED, RunHistoryEntry, SecretPublicInfo, TeamProfile,
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
+	git_checkout, team_worktree, teams_sharing,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
     compute_prefix_frame, load_agents, load_cell_config, load_chat_messages, load_teams,
     room_memory, roster_writes, sanitize_identifier, save_agents, save_cell_config, save_teams,
@@ -124,6 +125,8 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/agents/{id}", delete(delete_agent))
         .route("/api/agents/{id}/model", post(post_agent_model))
         .route("/api/teams", get(get_teams).post(post_team))
+		.route("/api/teams/folder", get(get_team_folder))
+		.route("/api/dirs", get(get_dirs).post(post_dirs))
         .route("/api/teams/{id}", delete(delete_team))
         .route("/api/chats/{channel_id}", get(get_chat).delete(delete_chat))
         .route("/api/chats/{channel_id}/send", post(post_chat_send))
@@ -399,7 +402,10 @@ async fn guard_access(State(access): State<Access>, request: Request, next: Next
                 let origin_host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
                 !origin_host.eq_ignore_ascii_case(host)
             });
+        // Browsers send every `*.localhost` name (`saydo.localhost`) to this machine themselves,
+        // without DNS, so such a name cannot be rebound to a hostile server.
         let known_host = is_loopback_host(host)
+            || host_name(host).to_ascii_lowercase().ends_with(".localhost")
             || access
                 .hosts
                 .iter()
@@ -559,6 +565,8 @@ struct StateResponse {
     secrets: Vec<SecretPublicInfo>,
     agents: Vec<AgentProfile>,
     teams: Vec<TeamProfile>,
+	/// Teams held by another folder opened in this program that work in this one.
+	linked_teams: Vec<serde_json::Value>,
     /// Chats (a team id or an agent id) whose last message is a plan waiting for approval.
     plans_waiting: Vec<String>,
     /// Chats with a turn running now, in any browser tab.
@@ -589,6 +597,24 @@ struct StateResponse {
     keyed_providers: Vec<Provider>,
     /// Mascot avatar files served under `/assets/avatars/`; the UI asks only for these.
     avatars: Vec<&'static str>,
+}
+
+/// Teams in the other `known` folders whose folder or worktree is `here`, with the folder that
+/// holds each, so the sidebar can link back to them.
+fn linked_teams(here: &std::path::Path, known: &[PathBuf]) -> Vec<serde_json::Value> {
+	known
+		.iter()
+		.filter(|home| home.as_path() != here)
+		.flat_map(|home| {
+			load_teams(home)
+				.unwrap_or_default()
+				.into_iter()
+				.filter(|t| t.folder.as_deref() == Some(here) || t.worktree.as_deref() == Some(here))
+				.map(move |t| {
+					serde_json::json!({ "id": t.id, "name": t.name, "home": clean_display_path(home) })
+				})
+		})
+		.collect()
 }
 
 async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError> {
@@ -661,7 +687,10 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         previews.insert(channel.to_owned(), format!("{who}{line}"));
     }
 
+	let linked_teams = linked_teams(&active_cell, &known_cells);
+
     Ok(StateResponse {
+		linked_teams,
         active_cell: clean_display_path(&active_cell),
         known_cells: known_cells
             .into_iter()
@@ -1612,6 +1641,135 @@ struct UpsertTeamReq {
     description: String,
     #[serde(default)]
     member_ids: Vec<String>,
+	/// Folder the team works in; empty or omitted is the folder that holds the team.
+	#[serde(default)]
+	folder: String,
+	/// Give the team its own git worktree of `folder`.
+	#[serde(default)]
+	own_worktree: bool,
+	/// Model every member uses in this team; omitted or empty keeps each member's own.
+	#[serde(default)]
+	choice: ModelChoice,
+}
+
+/// An existing folder for a team to work in, in the canonical form the locks are keyed by.
+fn team_folder(raw: &str) -> Result<Option<PathBuf>, UiError> {
+	let raw = raw.trim();
+	if raw.is_empty() {
+		return Ok(None);
+	}
+	match fs::canonicalize(raw) {
+		Ok(path) if path.is_dir() => Ok(Some(path)),
+		_ => Err(UiError::BadRequest(format!("`{raw}` is not an existing folder"))),
+	}
+}
+
+#[derive(Debug, Deserialize)]
+struct TeamFolderQuery {
+	path: String,
+	#[serde(default)]
+	id: String,
+}
+
+/// Which other teams already work in a folder (or its git checkout), so the team dialog can
+/// offer an own worktree.
+async fn get_team_folder(
+	State(state): State<AppState>,
+	Query(query): Query<TeamFolderQuery>,
+) -> Result<Json<serde_json::Value>, UiError> {
+	let cell = state.active_cell().await;
+	let dir = team_folder(&query.path)?.unwrap_or_else(|| cell.clone());
+	let shared_with = teams_sharing(&cell, &load_teams(&cell)?, query.id.trim(), &dir);
+	Ok(Json(serde_json::json!({
+		"shared_with": shared_with,
+		"git": git_checkout(&dir).is_some(),
+	})))
+}
+
+#[derive(Debug, Deserialize)]
+struct DirsQuery {
+	/// Folder to list; empty is the open folder, `/` the drives (Windows) or root.
+	#[serde(default)]
+	path: String,
+}
+
+/// The subfolders of one folder, for the folder picker. `parent` is null at the top.
+fn list_dirs(dir: &std::path::Path) -> Result<serde_json::Value, UiError> {
+	let mut dirs: Vec<String> = fs::read_dir(dir)
+		.map_err(|e| UiError::BadRequest(format!("cannot open `{}`: {e}", dir.display())))?
+		.filter_map(Result::ok)
+		.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+		.filter_map(|e| e.file_name().into_string().ok())
+		.collect();
+	dirs.sort_by_key(|d| d.to_lowercase());
+	// A drive root goes up to the drive list ("/"); elsewhere the parent folder.
+	let parent = match dir.parent() {
+		Some(p) => Some(p.display().to_string()),
+		None if cfg!(windows) => Some("/".to_owned()),
+		None => None,
+	};
+	Ok(serde_json::json!({ "path": dir.display().to_string(), "parent": parent, "dirs": dirs }))
+}
+
+/// Lists folders for the picker in the Folder and team dialogs. Same reach as typing a path
+/// into those dialogs, which already opens or creates any folder.
+async fn get_dirs(
+	State(state): State<AppState>,
+	Query(query): Query<DirsQuery>,
+) -> Result<Json<serde_json::Value>, UiError> {
+	let raw = query.path.trim();
+	if cfg!(windows) && raw == "/" {
+		let drives: Vec<String> = (b'A'..=b'Z')
+			.map(|c| format!("{}:\\", c as char))
+			.filter(|d| std::path::Path::new(d).is_dir())
+			.collect();
+		return Ok(Json(serde_json::json!({ "path": "", "parent": null, "dirs": drives })));
+	}
+	let dir = if raw.is_empty() {
+		state.active_cell().await
+	} else {
+		PathBuf::from(raw)
+	};
+	// `C:` alone means the drive's current folder; the picker means the drive root.
+	let dir = if cfg!(windows) && raw.len() == 2 && raw.ends_with(':') {
+		PathBuf::from(format!("{raw}\\"))
+	} else {
+		dir
+	};
+	Ok(Json(list_dirs(&plain_dir(&dir))?))
+}
+
+/// `dir` made absolute, without the `\\?\` prefix Windows' canonical paths carry.
+fn plain_dir(dir: &std::path::Path) -> PathBuf {
+	let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+	let text = canon.display().to_string();
+	PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+#[derive(Debug, Deserialize)]
+struct NewDirReq {
+	path: String,
+	name: String,
+}
+
+/// Creates one subfolder for the picker and lists it.
+async fn post_dirs(Json(req): Json<NewDirReq>) -> Result<Json<serde_json::Value>, UiError> {
+	let name = req.name.trim();
+	if name.is_empty()
+		|| name == "."
+		|| name == ".."
+		|| name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+	{
+		return Err(UiError::BadRequest(format!("`{name}` is not a valid folder name")));
+	}
+	let parent = std::path::Path::new(req.path.trim());
+	if !parent.is_absolute() {
+		return Err(UiError::BadRequest("open a folder first, then create one inside it".to_owned()));
+	}
+	let dir = plain_dir(parent).join(name);
+	fs::create_dir(&dir)
+		.map_err(|e| UiError::BadRequest(format!("cannot create `{}`: {e}", dir.display())))?;
+	Ok(Json(list_dirs(&dir)?))
 }
 
 async fn post_team(
@@ -1653,16 +1811,36 @@ async fn post_team(
             "a team `{id}` already exists; pick another name, or edit that team"
         )));
     }
-    let existing_created_by = teams
-        .iter()
-        .find(|t| t.id == id)
-        .and_then(|t| t.created_by.clone());
+    let existing = teams.iter().find(|t| t.id == id);
+    let existing_created_by = existing.and_then(|t| t.created_by.clone());
+	let folder = team_folder(&req.folder)?;
+	// The jail protects `.saydo/` and `saydo.json` only at the top of a team's folder. From a
+	// folder above this one, the team could rewrite this roster and settings, its own folder included.
+	if let Some(dir) = &folder
+		&& dir != &cell
+		&& cell.starts_with(dir)
+	{
+		return Err(UiError::BadRequest(
+			"a team cannot work in a folder that contains this one".to_owned(),
+		));
+	}
+	// Keep a worktree the team already has for this folder; make one only when asked.
+	let worktree = match existing {
+		Some(t) if t.worktree.is_some() && t.folder == folder && req.own_worktree => {
+			t.worktree.clone()
+		}
+		_ if req.own_worktree => Some(team_worktree(folder.as_deref().unwrap_or(&cell), &id)?),
+		_ => None,
+	};
     let profile = TeamProfile {
         id: id.clone(),
         name: clean_name.to_owned(),
         description: req.description.trim().to_owned(),
         member_ids,
         created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
+		folder,
+		worktree,
+		choice: req.choice.validated().map_err(UiError::BadRequest)?,
     };
     match teams.iter_mut().find(|t| t.id == id) {
         Some(slot) => *slot = profile,
@@ -1787,6 +1965,8 @@ const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 #[derive(Debug, Deserialize)]
 struct AttachQuery {
     name: String,
+	/// Chat the file is for; a team that works in another folder gets it there.
+	channel: Option<String>,
 }
 
 /// The last path component of `raw`, reduced to ASCII letters, digits, `.`, `-` and `_`.
@@ -1843,7 +2023,15 @@ async fn post_file(
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name.as_str(), ""),
     };
-    let cell = state.active_cell().await;
+    let home = state.active_cell().await;
+	// A file for a team that works in another folder goes there, where its agents can read it.
+	let cell = match query.channel.as_deref() {
+		Some(channel) => load_teams(&home)?
+			.iter()
+			.find(|t| t.id == channel)
+			.map_or_else(|| home.clone(), |t| t.work_dir(&home)),
+		None => home,
+	};
     let _run = state.run_shared(&cell).await;
     let sentinel = saydo_sentinel::Sentinel::for_workspace(&cell)?;
     for copy in 1..100 {
@@ -2585,6 +2773,7 @@ async fn send_to_agent(
     let mut orch = state
         .build_orchestrator_with(
             cell,
+			cell,
             agent.id.clone(),
             adapter,
             budget,
@@ -2690,7 +2879,7 @@ fn room_tasks(
             let mut spec = TaskSpec::new(
                 format!("{team_id}-{}-{}", agent.id, Uuid::new_v4()),
                 format!(
-                    "[Agent Role: {name} ({})]\nYou are {name}. {}{advise_only}\nYour earlier replies in this room are marked [{name}].\n\nShared room request: {request}{plan_only}",
+                    "[Agent Role: {name} ({})]\nYou are {name}. {}{advise_only}\nYour earlier replies in this room are marked [{name}]. Do not start your reply with [{name}]: the room already shows who wrote it.\n\nShared room request: {request}{plan_only}",
                     agent.role,
                     agent.system_focus,
                     name = agent.name
@@ -2716,6 +2905,24 @@ async fn send_to_team(
     req: &ChatSendReq,
 ) -> Result<Option<bool>, UiError> {
     let (cell, channel, stop) = (turn.cell(), turn.channel(), &turn.stop);
+	// The chat, the roster and the model settings stay in the folder that holds the team; files,
+	// commands, settings for tools and the activity log are those of the folder it works in.
+	let work = team.work_dir(cell);
+	// Starting a run would make a moved or deleted folder again, empty.
+	if !work.is_dir() {
+		return Err(UiError::BadRequest(format!(
+			"{} works in `{}`, which no longer exists; pick another folder in the team's settings",
+			team.name,
+			clean_display_path(&work)
+		)));
+	}
+	// ponytail: the second read lock is taken after the first, not in path order; a deadlock
+	// needs two folders each waiting for the other's exclusive lock. Order them if that shows up.
+	let _work_run = if work.as_path() == cell {
+		None
+	} else {
+		Some(state.run_shared(&work).await)
+	};
     let plan = req.mode == "plan";
     let targets = room_targets(text, roster, history);
     let mut subtasks = room_tasks(&team.id, &targets, history, text, plan);
@@ -2746,6 +2953,7 @@ async fn send_to_team(
         .await?;
     let mut orch = state
         .build_orchestrator_with(
+			&work,
             cell,
             "coordinator",
             adapter,
@@ -3670,6 +3878,59 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
+
+	#[test]
+	fn a_folder_lists_the_teams_other_folders_hold_that_work_in_it() {
+		let (home, work) = (tempdir().unwrap(), tempdir().unwrap());
+		let (home, work) = (fs::canonicalize(home.path()).unwrap(), fs::canonicalize(work.path()).unwrap());
+		let team = |id: &str, folder: Option<PathBuf>| TeamProfile { id: id.to_owned(), name: id.to_owned(), folder, ..TeamProfile::default() };
+		save_teams(&home, &[team("away", Some(work.clone())), team("stay", None)]).unwrap();
+		let known = vec![home.clone(), work.clone()];
+		let linked = linked_teams(&work, &known);
+		assert_eq!(linked.len(), 1);
+		assert_eq!(linked[0]["id"], "away");
+		assert_eq!(linked[0]["home"], clean_display_path(&home));
+		// The folder that holds the team lists it as its own, not as linked.
+		assert!(linked_teams(&home, &known).is_empty());
+	}
+
+	#[test]
+	fn a_team_model_replaces_each_members_own_only_in_that_team() {
+		let own = ModelChoice { provider: Some(Provider::GeminiApi), ..ModelChoice::default() };
+		let agents = vec![AgentProfile { id: "a".to_owned(), choice: own.clone(), ..AgentProfile::default() }];
+		let opus = ModelChoice {
+			provider: Some(Provider::Anthropic),
+			model: Some("claude-opus-5-5".to_owned()),
+			..ModelChoice::default()
+		};
+		let team_b = TeamProfile { id: "b".to_owned(), choice: opus.clone(), ..TeamProfile::default() };
+		let team_a = TeamProfile { id: "a-team".to_owned(), ..TeamProfile::default() };
+		assert_eq!(team_members(&team_b, &agents)[0].choice, opus);
+		assert_eq!(team_members(&team_a, &agents)[0].choice, own);
+		// Unset is not written, so older rosters and files stay as they were.
+		assert!(!serde_json::to_string(&team_a).unwrap().contains("choice"));
+	}
+
+	#[tokio::test]
+	async fn folder_picker_creates_and_lists_subfolders() {
+		let dir = tempdir().unwrap();
+		let root = dir.path().display().to_string();
+		let made = post_dirs(Json(NewDirReq { path: root.clone(), name: "Beta".to_owned() })).await.unwrap().0;
+		assert!(made["path"].as_str().unwrap().ends_with("Beta"));
+		let _ = post_dirs(Json(NewDirReq { path: root.clone(), name: "alpha".to_owned() })).await.unwrap();
+		fs::write(dir.path().join("file.txt"), "x").unwrap();
+		let listed = list_dirs(&plain_dir(dir.path())).unwrap();
+		assert_eq!(listed["dirs"], json!(["alpha", "Beta"]));
+		assert!(!listed["path"].as_str().unwrap().starts_with(r"\\?\"));
+		for bad in ["", "..", "a/b", r"a\b"] {
+			let req = NewDirReq { path: root.clone(), name: bad.to_owned() };
+			assert!(post_dirs(Json(req)).await.is_err(), "{bad:?} accepted");
+		}
+		let relative = NewDirReq { path: String::new(), name: "x".to_owned() };
+		assert!(post_dirs(Json(relative)).await.is_err());
+		// Existing folder: refused, not overwritten.
+		assert!(post_dirs(Json(NewDirReq { path: root, name: "alpha".to_owned() })).await.is_err());
+	}
 
     async fn spawn_test_server() -> (String, tempfile::TempDir) {
         let dir = tempdir().unwrap();
@@ -4806,6 +5067,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rebind.status(), reqwest::StatusCode::FORBIDDEN);
+        // `saydo.localhost` is this machine to every browser; a name merely ending in it is not.
+        let named = |host: &'static str| client.get(format!("{base}/api/state")).header("Host", host).send();
+        assert_eq!(named("saydo.localhost:8787").await.unwrap().status(), reqwest::StatusCode::OK);
+        assert_eq!(named("saydo.localhost.evil.example").await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+        assert_eq!(named("evil-localhost").await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
         // The event stream is behind the same check: another site cannot listen in.
         let listen = client
             .get(format!("{base}/api/events"))
@@ -4863,6 +5129,157 @@ mod tests {
         assert!(!is_loopback_host("0.0.0.0"));
         assert!(!is_loopback_host("127.0.0.1.evil.example"));
     }
+
+	#[tokio::test]
+	async fn teams_work_in_their_own_folders_at_the_same_time() {
+		let (base, home) = spawn_test_server().await;
+		let client = reqwest::Client::new();
+		let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+		for (name, dir) in [("north", &one), ("south", &two)] {
+			let saved = client
+				.post(format!("{base}/api/teams"))
+				.json(&serde_json::json!({ "name": name, "folder": dir.path() }))
+				.send()
+				.await
+				.unwrap();
+			assert!(saved.status().is_success(), "{}", saved.text().await.unwrap());
+		}
+		let lines = |dir: &Path| {
+			fs::read_to_string(dir.join(".saydo").join("ledger.jsonl"))
+				.map(|text| text.lines().count())
+				.unwrap_or(0)
+		};
+		let home_before = lines(home.path());
+
+		let send = |team: &'static str| {
+			client
+				.post(format!("{base}/api/chats/{team}/send"))
+				.json(&serde_json::json!({ "message": "List the files", "simulate": true }))
+				.send()
+		};
+		let (a, b) = tokio::join!(send("north"), send("south"));
+		assert!(a.unwrap().status().is_success());
+		assert!(b.unwrap().status().is_success());
+
+		// Each team logged its run in the folder it works in; the chats stay with the roster.
+		assert!(lines(one.path()) > 0);
+		assert!(lines(two.path()) > 0);
+		assert_eq!(lines(home.path()), home_before);
+		for team in ["north", "south"] {
+			let chat = format!("{team}.jsonl");
+			assert!(home.path().join(".saydo").join("chats").join(&chat).exists());
+			assert!(!one.path().join(".saydo").join("chats").join(&chat).exists());
+		}
+
+		// A file attached in a team's chat lands where that team works.
+		let saved: serde_json::Value = client
+			.post(format!("{base}/api/files"))
+			.query(&[("name", "notes.txt"), ("channel", "north")])
+			.body(b"hi".to_vec())
+			.send()
+			.await
+			.unwrap()
+			.json()
+			.await
+			.unwrap();
+		assert_eq!(saved["path"], "uploads/notes.txt");
+		assert!(one.path().join("uploads").join("notes.txt").exists());
+
+		// A folder that does not exist is refused.
+		let missing = client
+			.post(format!("{base}/api/teams"))
+			.json(&serde_json::json!({ "name": "lost", "folder": one.path().join("nope") }))
+			.send()
+			.await
+			.unwrap();
+		assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+
+		// Nor a folder above this one: from there a team could rewrite this roster.
+		let above = client
+			.post(format!("{base}/api/teams"))
+			.json(&serde_json::json!({ "name": "above", "folder": home.path().parent().unwrap() }))
+			.send()
+			.await
+			.unwrap();
+		assert_eq!(above.status(), reqwest::StatusCode::BAD_REQUEST);
+	}
+
+	#[tokio::test]
+	async fn a_second_team_in_one_repository_can_get_its_own_worktree() {
+		let (base, _home) = spawn_test_server().await;
+		let client = reqwest::Client::new();
+		let parent = tempfile::tempdir().unwrap();
+		let repo = parent.path().join("repo");
+		fs::create_dir_all(repo.join("src")).unwrap();
+		fs::write(repo.join("src").join("lib.rs"), "").unwrap();
+		let git = |args: &[&str]| {
+			let ok = std::process::Command::new("git")
+				.arg("-C")
+				.arg(&repo)
+				.args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+				.args(args)
+				.status()
+				.unwrap()
+				.success();
+			assert!(ok, "git {args:?}");
+		};
+		git(&["init", "-q"]);
+		git(&["add", "."]);
+		git(&["commit", "-qm", "init"]);
+
+		let save = |body: serde_json::Value| client.post(format!("{base}/api/teams")).json(&body).send();
+		assert!(save(serde_json::json!({ "name": "first", "folder": repo })).await.unwrap().status().is_success());
+
+		// Another folder in the same checkout is shared with the first team.
+		let info: serde_json::Value = client
+			.get(format!("{base}/api/teams/folder"))
+			.query(&[("path", repo.join("src").to_string_lossy().as_ref()), ("id", "second")])
+			.send()
+			.await
+			.unwrap()
+			.json()
+			.await
+			.unwrap();
+		assert_eq!(info["shared_with"], serde_json::json!(["first"]));
+		assert_eq!(info["git"], true);
+
+		let teams: Vec<TeamProfile> = save(serde_json::json!({
+			"name": "second",
+			"folder": repo.join("src"),
+			"own_worktree": true,
+		}))
+		.await
+		.unwrap()
+		.json()
+		.await
+		.unwrap();
+		let second = teams.iter().find(|t| t.id == "second").unwrap();
+		let tree = parent.path().join("repo-saydo-second");
+		assert!(tree.join("src").join("lib.rs").exists());
+		assert_eq!(second.worktree.as_deref(), Some(fs::canonicalize(tree.join("src")).unwrap().as_path()));
+
+		// Saving the team again keeps its worktree instead of making another.
+		let again = save(serde_json::json!({
+			"id": "second",
+			"name": "second",
+			"folder": repo.join("src"),
+			"own_worktree": true,
+		}))
+		.await
+		.unwrap();
+		assert!(again.status().is_success(), "{}", again.text().await.unwrap());
+
+		// The team's run happens in its worktree, not in the repository it came from.
+		let sent = client
+			.post(format!("{base}/api/chats/second/send"))
+			.json(&serde_json::json!({ "message": "List the files", "simulate": true }))
+			.send()
+			.await
+			.unwrap();
+		assert!(sent.status().is_success());
+		assert!(tree.join("src").join(".saydo").join("ledger.jsonl").exists());
+		assert!(!repo.join("src").join(".saydo").exists());
+	}
 
     #[tokio::test]
     async fn an_attached_file_lands_in_uploads_under_a_plain_name() {
