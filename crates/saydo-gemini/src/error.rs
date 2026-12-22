@@ -14,7 +14,7 @@ pub enum ProviderError {
     NoModel(String),
 
     /// Transport or HTTP client failure.
-    #[error("provider HTTP error: {0}")]
+    #[error("provider HTTP error: {}", format_http_error(.0))]
     Http(#[from] reqwest::Error),
 
     /// Upstream API returned a non-success HTTP status.
@@ -55,4 +55,65 @@ pub enum ProviderError {
         /// Timeout ceiling in seconds.
         timeout_secs: u64,
     },
+}
+
+fn clean_url(err: &reqwest::Error) -> Option<String> {
+    let mut url = err.url()?.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    Some(url.to_string())
+}
+
+fn deepest_source(err: &dyn std::error::Error) -> Option<String> {
+    let mut cur = err.source();
+    let mut deepest = None;
+    while let Some(source) = cur {
+        let msg = source.to_string();
+        let trimmed = msg.trim();
+        if !trimmed.is_empty() {
+            deepest = Some(trimmed.to_owned());
+        }
+        cur = source.source();
+    }
+    deepest
+}
+
+fn format_http_error(err: &reqwest::Error) -> String {
+    let url = clean_url(err);
+    let cause = deepest_source(err);
+    if err.is_timeout() {
+        return match url {
+            Some(url) => format!("request timed out waiting for {url}"),
+            None => "request timed out".to_owned(),
+        };
+    }
+    if err.is_connect() {
+        return match (url, cause) {
+            (Some(url), Some(cause)) => format!("could not connect to {url}: {cause}"),
+            (Some(url), None) => format!("could not connect to {url}"),
+            (None, Some(cause)) => format!("could not connect: {cause}"),
+            (None, None) => "could not connect".to_owned(),
+        };
+    }
+    if err.is_redirect() {
+        return match url {
+            Some(url) => format!("redirect blocked for {url}"),
+            None => "redirect blocked".to_owned(),
+        };
+    }
+    if err.is_body() || err.is_decode() {
+        return match (url, cause) {
+            (Some(url), Some(cause)) => format!("response stream interrupted from {url}: {cause}"),
+            (Some(url), None) => format!("response stream interrupted from {url}"),
+            (None, Some(cause)) => format!("response stream interrupted: {cause}"),
+            (None, None) => "response stream interrupted".to_owned(),
+        };
+    }
+    match (cause, url) {
+        (Some(cause), Some(url)) => format!("{cause} ({url})"),
+        (Some(cause), None) => cause,
+        (None, _) => err.to_string(),
+    }
 }

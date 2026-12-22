@@ -84,6 +84,9 @@ A deterministic cryptographic digest uniquely identifying a compiled static prom
 ### `Prefix Frame`
 The immutable, canonically ordered leading region of every prompt—composed of constitutional instructions, loaded skill summaries, and the compact tool index—explicitly separated from conversation turns, steering directives, and volatile runtime telemetry.
 
+### `Provider Catalog`
+The module that validates model provider credentials and endpoints, enforces endpoint safety, probes live model lists, and reports typed connection outcomes without exposing transport details to callers.
+
 ### `Reserved Final Answer`
 A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
 

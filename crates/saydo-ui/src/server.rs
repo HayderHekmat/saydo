@@ -28,13 +28,14 @@ use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use saydo_core::{
-    ElementTier, EventKind, EventLedger, LedgerEntry, ModelChoice, PriorTurn, Provider, TaskSpec,
+    ElementTier, EventKind, EventLedger, KeyMode, LedgerEntry, ModelChoice, PriorTurn, Provider,
+    ProviderKind, TaskSpec,
 };
 use saydo_gemini::{
-    ByoaConfig, ByoaPreset, CliModel, DetectedCli, GeminiApiMode, GeminiDecisionClient,
-    ListedModel, ModelAdapter, ProviderError, ThinkingLevel, agy_model_id, catalog,
-    detect_available_clis, list_claude_models, list_codex_models, prewarm_agy_worker,
-    resolve_binary,
+    ByoaConfig, ByoaPreset, CliModel, ConnectRequest, DetectedCli, EndpointTestResult, FieldUpdate,
+    GeminiApiMode, GeminiDecisionClient, ListedModel, ModelAdapter, ProbeOutcome, ProviderCatalog,
+    ThinkingLevel, agy_model_id, catalog, detect_available_clis, list_claude_models,
+    list_codex_models, prewarm_agy_worker, resolve_binary,
 };
 use saydo_orchestrator::{
     AdvisorMode, CronExpr, ForkReport, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
@@ -120,6 +121,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
 			get(get_sign_in).post(post_sign_in),
 		)
         .route("/api/providers/{provider}", delete(delete_provider))
+        .route("/api/providers/{provider}/test", post(post_test_provider))
         .route("/api/secrets", post(post_secret))
         .route("/api/secrets/{handle}", delete(delete_secret))
         .route("/api/mcp/servers", post(post_mcp_server))
@@ -610,6 +612,8 @@ struct StateResponse {
     byoa_available: bool,
     /// Providers holding a key in memory (the keys themselves never leave the server).
     keyed_providers: Vec<Provider>,
+    /// Static provider metadata (labels, kinds, marks, help copy) available before `/api/models`.
+    providers: Vec<ProviderMeta>,
     /// Mascot avatar files served under `/assets/avatars/`; the UI asks only for these.
     avatars: Vec<&'static str>,
 }
@@ -703,6 +707,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
     }
 
 	let linked_teams = linked_teams(&active_cell, &known_cells);
+    let providers = visible_providers(&config).map(provider_meta).collect();
 
     Ok(StateResponse {
 		linked_teams,
@@ -736,6 +741,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         detected_clis,
         byoa_available,
         keyed_providers: state.keyed_providers().await,
+        providers,
         avatars: AVATARS.iter().map(|(name, _)| *name).collect(),
     })
 }
@@ -850,19 +856,306 @@ async fn post_config(
     Ok(Json(build_state_response(&state).await?))
 }
 
-/// One provider as the model menu and the Models settings show it.
-#[derive(Debug, Serialize)]
-struct ProviderEntry {
+/// UI-only presentation copy for one provider, owned by `saydo-ui` so `saydo-core` stays free of
+/// browser strings. Exhaustively matched over [`Provider`] so new variants cannot drift.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct ProviderUiSpec {
+    /// One- or two-letter monogram shown in the neutral `.mark` tile.
+    mark: &'static str,
+    /// Optional short name for the model chip (`Gemini · Auto`, `Claude · Auto`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    short_label: Option<&'static str>,
+    /// Label used in provider `<select>` dropdowns.
+    select_label: &'static str,
+    /// Help text rendered under the connect form.
+    key_help: &'static str,
+    /// Placeholder address for local or user-configured endpoints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url_placeholder: Option<&'static str>,
+    /// Description shown for the provider's Automatic row in the model menu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_detail: Option<&'static str>,
+    /// Label of the browser sign-in button, if the provider supports one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_label: Option<&'static str>,
+    /// External URL where the user manages plan usage, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_url: Option<&'static str>,
+}
+
+const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
+    match provider {
+        Provider::GeminiApi => ProviderUiSpec {
+            mark: "G",
+            short_label: Some("Gemini"),
+            select_label: "Google Gemini",
+            key_help: "Create a key in Google AI Studio, or start Saydo with GEMINI_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: Some("Hydrogen, Carbon or Neon, by task"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::Anthropic => ProviderUiSpec {
+            mark: "A",
+            short_label: Some("Claude"),
+            select_label: "Anthropic",
+            key_help: "Create a key in the Claude Console, or start Saydo with ANTHROPIC_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: Some("Haiku, Sonnet or Opus, by task"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::OpenAi => ProviderUiSpec {
+            mark: "O",
+            short_label: None,
+            select_label: "OpenAI",
+            key_help: "Create a key on the OpenAI platform, or start Saydo with OPENAI_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::ChatGpt => ProviderUiSpec {
+            mark: "O",
+            short_label: None,
+            select_label: "ChatGPT",
+            key_help: "Uses your ChatGPT plan (Plus, Pro or a work plan). Manage how much Saydo may use in ChatGPT settings.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: Some("Continue with ChatGPT"),
+            usage_url: Some(saydo_gemini::chatgpt::USAGE_URL),
+        },
+        Provider::OpenRouter => ProviderUiSpec {
+            mark: "R",
+            short_label: None,
+            select_label: "OpenRouter",
+            key_help: "Use Sign in, create a key on openrouter.ai, or start Saydo with OPENROUTER_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: Some("Sign in"),
+            usage_url: None,
+        },
+        Provider::OpenCode => ProviderUiSpec {
+            mark: "OC",
+            short_label: None,
+            select_label: "OpenCode",
+            key_help: "Create a key on opencode.ai, or start Saydo with OPENCODE_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::KiloCode => ProviderUiSpec {
+            mark: "KC",
+            short_label: None,
+            select_label: "Kilo Code",
+            key_help: "Create a key at app.kilo.ai, or start Saydo with KILO_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::DeepSeek => ProviderUiSpec {
+            mark: "D",
+            short_label: None,
+            select_label: "DeepSeek",
+            key_help: "Create a key on platform.deepseek.com, or start Saydo with DEEPSEEK_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::Mistral => ProviderUiSpec {
+            mark: "M",
+            short_label: None,
+            select_label: "Mistral",
+            key_help: "Create a key on console.mistral.ai, or start Saydo with MISTRAL_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::XAi => ProviderUiSpec {
+            mark: "X",
+            short_label: None,
+            select_label: "xAI",
+            key_help: "Create a key on console.x.ai, or start Saydo with XAI_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::VercelAiGateway => ProviderUiSpec {
+            mark: "V",
+            short_label: None,
+            select_label: "Vercel AI Gateway",
+            key_help: "Create a key in Vercel AI Gateway, or start Saydo with VERCEL_AI_GATEWAY_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::NvidiaNim => ProviderUiSpec {
+            mark: "NV",
+            short_label: None,
+            select_label: "NVIDIA NIM",
+            key_help: "Create a key on build.nvidia.com/settings/api-keys, or start Saydo with NVIDIA_API_KEY set.",
+            url_placeholder: None,
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::Ollama => ProviderUiSpec {
+            mark: "OL",
+            short_label: None,
+            select_label: "Ollama (local)",
+            key_help: "Start Ollama on this computer. Change the address only if it runs elsewhere.",
+            url_placeholder: Some("http://127.0.0.1:11434/v1"),
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::LmStudio => ProviderUiSpec {
+            mark: "LM",
+            short_label: None,
+            select_label: "LM Studio (local)",
+            key_help: "Start LM Studio's local server on this computer. A key (LMSTUDIO_API_KEY) is optional.",
+            url_placeholder: Some("http://127.0.0.1:1234/v1"),
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::LlamaCpp => ProviderUiSpec {
+            mark: "LC",
+            short_label: None,
+            select_label: "llama.cpp (local)",
+            key_help: "Start llama-server on this computer. A key (LLAMACPP_API_KEY) is optional.",
+            url_placeholder: Some("http://127.0.0.1:8080/v1"),
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::Compatible => ProviderUiSpec {
+            mark: "C",
+            short_label: None,
+            select_label: "OpenAI-compatible",
+            key_help: "The base URL of a vLLM, proxy or hosted OpenAI-compatible gateway. A key is optional.",
+            url_placeholder: Some("http://127.0.0.1:1234/v1"),
+            auto_detail: None,
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::Agy => ProviderUiSpec {
+            mark: "G",
+            short_label: None,
+            select_label: "Antigravity CLI",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("Picks the model by task size · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::GeminiCli => ProviderUiSpec {
+            mark: "G",
+            short_label: None,
+            select_label: "Gemini CLI",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::ClaudeCode => ProviderUiSpec {
+            mark: "A",
+            short_label: None,
+            select_label: "Claude Code",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("Picks the model by task size · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::CodexCli => ProviderUiSpec {
+            mark: "O",
+            short_label: None,
+            select_label: "Codex CLI",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::Custom => ProviderUiSpec {
+            mark: "›",
+            short_label: None,
+            select_label: "Custom CLI",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+    }
+}
+
+const fn provider_kind_str(provider: Provider) -> &'static str {
+    match provider.kind() {
+        ProviderKind::Api => "api",
+        ProviderKind::Local => "local",
+        ProviderKind::Cli => "cli",
+    }
+}
+
+const fn provider_meta(provider: Provider) -> ProviderMeta {
+    ProviderMeta {
+        id: provider,
+        label: provider.label(),
+        kind: provider_kind_str(provider),
+        user_plan: provider.is_cli() || matches!(provider.spec().key_mode, KeyMode::Session),
+        has_default_url: provider.default_base_url().is_some(),
+        ui: provider_ui_spec(provider),
+    }
+}
+
+fn visible_providers(config: &CellConfig) -> impl Iterator<Item = Provider> + '_ {
+    Provider::ALL
+        .into_iter()
+        .filter(|p| *p != Provider::Custom || config.byoa_preset == ByoaPreset::Custom)
+}
+
+/// Static provider metadata sent on `/api/state` so labels and `<select>` options render before
+/// `/api/models` finishes probing live endpoints.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct ProviderMeta {
     id: Provider,
     label: &'static str,
     /// `api` (hosted, key), `local` (a server on this machine or network) or `cli`.
     kind: &'static str,
+    /// Runs on the user's own plan (local CLI or browser sign-in session): no per-call price.
+    user_plan: bool,
+    /// Whether the provider ships a default endpoint URL that clearing the field resets back to.
+    has_default_url: bool,
+    #[serde(flatten)]
+    ui: ProviderUiSpec,
+}
+
+/// One provider as the model menu and the Models settings show it.
+#[derive(Debug, Serialize)]
+struct ProviderEntry {
+    #[serde(flatten)]
+    meta: ProviderMeta,
     /// It can answer now: a key is set, the local server answered, or the CLI was found.
     connected: bool,
     needs_key: bool,
+    /// Whether this provider accepts a pasted API key (true for required and optional keys).
+    accepts_key: bool,
     has_key: bool,
+    /// True when an optional-key provider points at a non-local endpoint with no key loaded.
+    key_missing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
+    /// Whether the folder stores a custom address for this provider (distinct from its default).
+    has_custom_url: bool,
     /// Picks its model per task tier when no model is chosen.
     auto: bool,
     /// Effort levels of the automatic model, lowest first; empty when it has none.
@@ -886,27 +1179,13 @@ struct ModelsResponse {
     providers: Vec<ProviderEntry>,
 }
 
-/// A provider error in words for the settings page.
-fn provider_problem(err: &ProviderError) -> String {
-    match err {
-        ProviderError::ApiStatus {
-            status: 401 | 403, ..
-        } => "The provider rejected this key.".to_owned(),
-        ProviderError::MissingApiKey => "Add a key first.".to_owned(),
-        ProviderError::Http(e) if e.is_timeout() => "No answer within 8 seconds.".to_owned(),
-        ProviderError::Http(e) if e.is_connect() => "Could not reach this address.".to_owned(),
-        ProviderError::ApiStatus { status, .. } => format!("The provider answered {status}."),
-        other => other.to_string().chars().take(200).collect(),
-    }
-}
-
 /// Where a provider is reached: the folder's address, else the usual one.
 fn provider_base_url(config: &CellConfig, provider: Provider) -> Option<String> {
     config
         .base_urls
         .get(&provider)
         .cloned()
-        .or_else(|| catalog::default_base_url(provider).map(str::to_owned))
+        .or_else(|| provider.default_base_url().map(str::to_owned))
 }
 
 /// The model list of the Claude Code or Codex CLI, asked from the CLI itself. Each ask starts
@@ -960,21 +1239,26 @@ async fn provider_entry(
     config: &CellConfig,
     provider: Provider,
 ) -> ProviderEntry {
+    build_provider_entry(state, config, provider, None).await
+}
+
+async fn build_provider_entry(
+    state: &AppState,
+    config: &CellConfig,
+    provider: Provider,
+    prefetched: Option<Vec<ListedModel>>,
+) -> ProviderEntry {
     let key = state.provider_key(provider).await;
+    let has_custom_url = config.base_urls.contains_key(&provider);
     let mut entry = ProviderEntry {
-        id: provider,
-        label: provider.label(),
-        kind: if provider.is_cli() {
-            "cli"
-        } else if catalog::needs_key(provider) {
-            "api"
-        } else {
-            "local"
-        },
+        meta: provider_meta(provider),
         connected: false,
-        needs_key: catalog::needs_key(provider),
+        needs_key: provider.needs_key(),
+        accepts_key: provider.accepts_key(),
         has_key: key.is_some(),
+        key_missing: false,
         base_url: None,
+        has_custom_url,
         auto: provider.tier_model(ElementTier::Hydrogen).is_some(),
         efforts: provider.effort_levels(None),
         models: Vec::new(),
@@ -1013,44 +1297,43 @@ async fn provider_entry(
             .collect();
         return entry;
     }
-    if matches!(provider, Provider::Ollama | Provider::Compatible) {
+    if provider.accepts_base_url() {
         entry.base_url = provider_base_url(config, provider);
     }
-    let listable = match provider {
-        // The key was checked when it was added; the tiers need no network call.
-        Provider::GeminiApi => {
-            entry.connected = key.is_some();
-            listed = [
-                ElementTier::Hydrogen,
-                ElementTier::Carbon,
-                ElementTier::Neon,
-            ]
-            .into_iter()
-            .map(|t| ListedModel {
-                id: t.model_id().to_owned(),
-                label: t.model_id().to_owned(),
-            })
-            .filter(|_| key.is_some())
-            .collect();
-            false
-        }
-        Provider::Compatible => entry.base_url.is_some(),
-        Provider::Ollama => true,
-        _ => key.is_some(),
-    };
-    if listable {
-        let base = provider_base_url(config, provider);
-        match catalog::list_models(provider, key.as_deref(), base.as_deref()).await {
-            Ok(models) => {
-                entry.connected = true;
-                listed = models;
-            }
-            // A local server that is not running is simply not connected.
-            Err(_) if provider == Provider::Ollama && !config.base_urls.contains_key(&provider) => {
-            }
-            Err(err) => {
-                entry.connected = key.is_some();
-                entry.error = Some(provider_problem(&err));
+    entry.key_missing = provider.accepts_key()
+        && !provider.needs_key()
+        && key.is_none()
+        && entry
+            .base_url
+            .as_deref()
+            .is_some_and(|u| !saydo_gemini::is_local_endpoint(u));
+    if let Some(models) = prefetched {
+        entry.connected = true;
+        listed = models;
+    } else {
+        let listable = match provider {
+            Provider::GeminiApi => key.is_some(),
+            Provider::Compatible => entry.base_url.is_some(),
+            p if p.is_local() => true,
+            _ => key.is_some(),
+        };
+        if listable {
+            let base = provider_base_url(config, provider);
+            match ProviderCatalog::new()
+                .probe(provider, key.as_deref(), base.as_deref())
+                .await
+            {
+                ProbeOutcome::Connected(models) => {
+                    entry.connected = true;
+                    listed = models;
+                }
+                // A local server that is not running on its default address is simply not connected.
+                ProbeOutcome::Unreachable(_)
+                    if provider.is_local() && !has_custom_url && key.is_none() => {}
+                other => {
+                    entry.connected = false;
+                    entry.error = other.problem();
+                }
             }
         }
     }
@@ -1067,11 +1350,8 @@ async fn provider_entry(
 /// The providers and models the model menu offers, listed live (keys never leave the server).
 async fn get_models(State(state): State<AppState>) -> Result<Json<ModelsResponse>, UiError> {
     let config = load_cell_config(&state.active_cell().await)?;
-    let shown = Provider::ALL
-        .into_iter()
-        .filter(|p| *p != Provider::Custom || config.byoa_preset == ByoaPreset::Custom);
     let providers = futures_util::future::join_all(
-        shown.map(|provider| provider_entry(&state, &config, provider)),
+        visible_providers(&config).map(|provider| provider_entry(&state, &config, provider)),
     )
     .await;
     Ok(Json(ModelsResponse {
@@ -1102,72 +1382,109 @@ struct ConnectProviderReq {
     /// Address of a local or self-hosted provider.
     #[serde(default)]
     base_url: Option<String>,
+    /// Explicitly forget a stored optional API key without removing the address.
+    #[serde(default)]
+    clear_key: bool,
+    /// Explicitly reset a saved custom URL back to the provider's default address.
+    #[serde(default)]
+    clear_base_url: bool,
 }
 
-/// Checks a key or an address by listing the provider's models, and keeps it only when the
-/// check passes. Keys stay in memory; addresses are saved with the folder.
+/// Checks a key or an address via [`ProviderCatalog::validate_and_connect`], and keeps it only
+/// when validation passes. Keys stay in memory; addresses are saved with the folder.
 async fn post_provider(
     State(state): State<AppState>,
     Json(req): Json<ConnectProviderReq>,
 ) -> Result<Json<ProviderEntry>, UiError> {
     let provider = req.provider;
-    if provider.is_cli() {
-        return Err(UiError::BadRequest(
-            "A local CLI uses its own sign-in; run it once in a terminal.".to_owned(),
-        ));
-    }
-	if provider == Provider::ChatGpt {
-		return Err(UiError::BadRequest(
-			"ChatGPT takes no key: use Continue with ChatGPT.".to_owned(),
-		));
-	}
-    let new_key = req
-        .api_key
-        .map(|k| k.trim().to_owned())
-        .filter(|k| !k.is_empty());
-    if let Some(key) = &new_key {
-        let plausible =
-            key.len() >= 8 && key.len() <= 512 && key.bytes().all(|b| (0x21..=0x7e).contains(&b));
-        if !plausible {
-            return Err(UiError::BadRequest(
-                "That doesn't look like an API key. Paste only the key.".to_owned(),
-            ));
-        }
-    }
-    let key = match new_key.clone() {
-        Some(key) => Some(key),
-        None => state.provider_key(provider).await,
-    };
-    let base_url = match (provider, req.base_url.as_deref().map(str::trim)) {
-        (Provider::Ollama | Provider::Compatible, Some(url)) if !url.is_empty() => {
-            Some(catalog::normalize_base_url(url).map_err(UiError::BadRequest)?)
-        }
-        (Provider::Compatible, _) => {
-            return Err(UiError::BadRequest(
-                "Enter the base URL of the endpoint.".to_owned(),
-            ));
-        }
-        _ => None,
-    };
+    let existing_key = state.provider_key(provider).await;
     let cell = state.active_cell().await;
     let mut config = load_cell_config(&cell)?;
-    let target = base_url
-        .clone()
-        .or_else(|| provider_base_url(&config, provider));
-    if let Some(url) = &target {
-        catalog::check_endpoint(url, key.is_some()).map_err(UiError::BadRequest)?;
-    }
-    catalog::list_models(provider, key.as_deref(), target.as_deref())
+    let previous = provider_base_url(&config, provider);
+    let connected = ProviderCatalog::new()
+        .validate_and_connect(ConnectRequest {
+            provider,
+            new_key: req.api_key.as_deref(),
+            existing_key: existing_key.as_deref(),
+            new_base_url: req.base_url.as_deref(),
+            previous_base_url: previous.as_deref(),
+            clear_key: req.clear_key,
+            clear_base_url: req.clear_base_url,
+        })
         .await
-        .map_err(|err| UiError::BadRequest(provider_problem(&err)))?;
-    if new_key.is_some() {
-        state.set_provider_key(provider, new_key).await;
+        .map_err(|err| UiError::BadRequest(err.message()))?;
+    match connected.key {
+        FieldUpdate::Set(k) => state.set_provider_key(provider, Some(k)).await,
+        FieldUpdate::Clear => state.set_provider_key(provider, None).await,
+        FieldUpdate::Keep => {}
     }
-    if let Some(url) = base_url {
-        config.base_urls.insert(provider, url);
-        save_cell_config(&cell, &config)?;
+    match connected.base_url {
+        FieldUpdate::Set(url) => {
+            config.base_urls.insert(provider, url);
+            save_cell_config(&cell, &config)?;
+        }
+        FieldUpdate::Clear => {
+            if config.base_urls.remove(&provider).is_some() {
+                save_cell_config(&cell, &config)?;
+            }
+        }
+        FieldUpdate::Keep => {}
     }
-    Ok(Json(provider_entry(&state, &config, provider).await))
+    Ok(Json(
+        build_provider_entry(&state, &config, provider, Some(connected.models)).await,
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TestProviderReq {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Runs a deliberate live connectivity test against `provider`, including a minimal chat probe
+/// for OpenAI-compatible endpoints whose `GET /models` may be unauthenticated.
+async fn post_test_provider(
+    State(state): State<AppState>,
+    AxumPath(provider): AxumPath<Provider>,
+    body: Option<Json<TestProviderReq>>,
+) -> Result<Json<EndpointTestResult>, UiError> {
+    let config = load_cell_config(&state.active_cell().await)?;
+    if let Some(preset) = ByoaPreset::from_provider(provider) {
+        let binary = (preset == config.byoa_preset || preset == ByoaPreset::Custom)
+            .then_some(config.byoa_binary.as_deref())
+            .flatten();
+        let found = resolve_binary(preset, binary).is_some();
+        return Ok(Json(EndpointTestResult {
+            ok: found,
+            latency_ms: 0,
+            model_count: 0,
+            tested_model: None,
+            detail: if found {
+                "Found on PATH.".to_owned()
+            } else {
+                "Not found on PATH.".to_owned()
+            },
+        }));
+    }
+    let key = state.provider_key(provider).await;
+    let base = provider_base_url(&config, provider);
+    let preferred = body
+        .and_then(|Json(r)| r.model)
+        .or_else(|| {
+            (config.main_model.provider == Some(provider))
+                .then(|| config.main_model.model.clone())
+                .flatten()
+        });
+    Ok(Json(
+        ProviderCatalog::new()
+            .test_endpoint(
+                provider,
+                key.as_deref(),
+                base.as_deref(),
+                preferred.as_deref(),
+            )
+            .await,
+    ))
 }
 
 /// The latest browser sign-in: its provider, its id and `waiting`, `done` or what went wrong.
@@ -1283,10 +1600,13 @@ async fn post_sign_in(
 							state.set_provider_key(Provider::OpenRouter, Some(key)).await;
 							Ok(())
 						}
-						Err(err) => Err(format!(
-							"OpenRouter did not give a key: {}",
-							provider_problem(&err).trim_end_matches('.')
-						)),
+						Err(err) => {
+							let detail: String = err.to_string().chars().take(200).collect();
+							Err(format!(
+								"OpenRouter did not give a key: {}",
+								detail.trim_end_matches('.')
+							))
+						}
 					}
 				}
 				SignInFlow::ChatGpt(signing) => saydo_gemini::chatgpt::finish_sign_in(
@@ -5173,6 +5493,306 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nvidia_nim_metadata_key_missing_flag_and_test_endpoint_route() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let cell = state.active_cell().await;
+
+        let nv = provider_meta(Provider::NvidiaNim);
+        assert_eq!(nv.id, Provider::NvidiaNim);
+        assert_eq!(nv.ui.mark, "NV");
+        assert_eq!(nv.ui.select_label, "NVIDIA NIM");
+        assert_eq!(Provider::NvidiaNim.key_env(), Some("NVIDIA_API_KEY"));
+        assert_eq!(
+            Provider::NvidiaNim.default_base_url(),
+            Some("https://integrate.api.nvidia.com/v1")
+        );
+
+        let mut cfg = load_cell_config(&cell).unwrap();
+        cfg.base_urls
+            .insert(Provider::Compatible, "https://gw.example.com/v1".to_owned());
+        let remote_no_key =
+            build_provider_entry(&state, &cfg, Provider::Compatible, Some(Vec::new())).await;
+        assert!(remote_no_key.key_missing);
+
+        state
+            .set_provider_key(Provider::Compatible, Some("sk-test".to_owned())) // gitleaks:allow (fake test value)
+            .await;
+        let remote_with_key =
+            build_provider_entry(&state, &cfg, Provider::Compatible, Some(Vec::new())).await;
+        assert!(!remote_with_key.key_missing);
+
+        state.set_provider_key(Provider::Compatible, None).await;
+        cfg.base_urls
+            .insert(Provider::Compatible, "http://127.0.0.1:1234/v1".to_owned());
+        let local_no_key =
+            build_provider_entry(&state, &cfg, Provider::Compatible, Some(Vec::new())).await;
+        assert!(!local_no_key.key_missing);
+
+        // Live POST /api/providers/compatible/test catches 401 behind public /models and passes on SSE 200.
+        let (base, test_dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let unauth_mock = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "demo-chat"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async { (StatusCode::UNAUTHORIZED, Json(json!({"error": "bad key"}))) }),
+            );
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l1, unauth_mock).await.unwrap() });
+        let mut tcfg = load_cell_config(test_dir.path()).unwrap();
+        tcfg.base_urls
+            .insert(Provider::Compatible, format!("http://{addr1}/v1"));
+        save_cell_config(test_dir.path(), &tcfg).unwrap();
+
+        let bad = post_json(
+            &client,
+            format!("{base}/api/providers/compatible/test"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(bad["ok"], false, "{bad}");
+        assert!(bad["detail"].as_str().unwrap().contains("401"), "{bad}");
+
+        let ok_mock = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "demo-chat"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                }),
+            );
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l2, ok_mock).await.unwrap() });
+        tcfg.base_urls
+            .insert(Provider::Compatible, format!("http://{addr2}/v1"));
+        save_cell_config(test_dir.path(), &tcfg).unwrap();
+
+        let good = post_json(
+            &client,
+            format!("{base}/api/providers/compatible/test"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(good["ok"], true, "{good}");
+        assert_eq!(good["tested_model"], "demo-chat");
+    }
+
+    #[tokio::test]
+    async fn lmstudio_custom_url_fetches_once_guards_host_change_and_clears() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let fake = Router::new().route(
+            "/v1/models",
+            get(move || {
+                let hits = hits_clone.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"data": [{"id": "local-coder"}]}))
+                }
+            }),
+        );
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l1, fake).await.unwrap() });
+
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let connect = |body: serde_json::Value| {
+            client
+                .post(format!("{base}/api/providers"))
+                .json(&body)
+                .send()
+        };
+
+        // Non-local provider rejects custom base_url; Ollama rejects API keys.
+        assert_eq!(
+            connect(json!({"provider": "deepseek", "base_url": format!("http://{addr1}/v1")}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            connect(json!({"provider": "ollama", "api_key": "sk-12345678"})) // gitleaks:allow (fake test value)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Connecting LM Studio with a custom URL + key fetches /v1/models once and exposes flags.
+        let entry: serde_json::Value = connect(json!({
+            "provider": "lmstudio",
+            "base_url": format!("http://{addr1}/v1"),
+            "api_key": "sk-local-123456" // gitleaks:allow (fake test value)
+        }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(entry["connected"], true);
+        assert_eq!(entry["accepts_key"], true);
+        assert_eq!(entry["has_custom_url"], true);
+        assert_eq!(entry["has_key"], true);
+
+        // Changing the endpoint origin without re-entering the key is refused.
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let res = connect(json!({
+            "provider": "lmstudio",
+            "base_url": format!("http://{addr2}/v1")
+        }))
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // `/api/state` carries static UI metadata for all visible providers before `/api/models`.
+        let app_state: serde_json::Value = client
+            .get(format!("{base}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let meta = app_state["providers"].as_array().unwrap();
+        assert_eq!(meta.len(), Provider::ALL.len() - 1);
+        let find_meta = |id: &str| meta.iter().find(|p| p["id"] == id).unwrap();
+        let lm_meta = find_meta("lmstudio");
+        assert_eq!(lm_meta["mark"], "LM");
+        assert_eq!(lm_meta["select_label"], "LM Studio (local)");
+        assert_eq!(lm_meta["url_placeholder"], "http://127.0.0.1:1234/v1");
+        assert_eq!(lm_meta["has_default_url"], true);
+        assert!(lm_meta["key_help"].as_str().unwrap().contains("LM Studio"));
+        let chatgpt_meta = find_meta("chatgpt");
+        assert_eq!(chatgpt_meta["sign_in_label"], "Continue with ChatGPT");
+        assert_eq!(chatgpt_meta["usage_url"], saydo_gemini::chatgpt::USAGE_URL);
+        assert_eq!(chatgpt_meta["user_plan"], true);
+        let or_meta = find_meta("openrouter");
+        assert_eq!(or_meta["sign_in_label"], "Sign in");
+        assert_eq!(or_meta["user_plan"], false);
+        assert_eq!(
+            find_meta("gemini-api")["auto_detail"],
+            "Hydrogen, Carbon or Neon, by task"
+        );
+        let cc_meta = find_meta("claude-code");
+        assert_eq!(
+            cc_meta["auto_detail"],
+            "Picks the model by task size · its own sign-in"
+        );
+        assert_eq!(cc_meta["user_plan"], true);
+        assert_eq!(find_meta("compatible")["has_default_url"], false);
+
+        // A 401 from a local custom endpoint surfaces an error and marks connected: false.
+        let unauth = Router::new().route(
+            "/v1/models",
+            get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({"error": "bad_key"}))) }),
+        );
+        let l3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr3 = l3.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l3, unauth).await.unwrap() });
+        let mut cfg = load_cell_config(_dir.path()).unwrap();
+        cfg.base_urls
+            .insert(Provider::LlamaCpp, format!("http://{addr3}/v1"));
+        save_cell_config(_dir.path(), &cfg).unwrap();
+        let probed: serde_json::Value = client
+            .get(format!("{base}/api/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let lc = probed["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "llama-cpp")
+            .unwrap();
+        assert_eq!(lc["connected"], false);
+        assert!(lc["error"].as_str().is_some_and(|e| e.contains("rejected")));
+
+        // Independent `clear_key: true` clears the optional key while keeping the custom URL.
+        let cleared: serde_json::Value = connect(json!({
+            "provider": "lmstudio",
+            "clear_key": true
+        }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(cleared["has_key"], false);
+        assert_eq!(cleared["has_custom_url"], true);
+        assert_eq!(cleared["base_url"], format!("http://{addr1}/v1"));
+
+        // Compatible also supports clearing the optional key without dropping its base_url.
+        let comp: serde_json::Value = connect(json!({
+            "provider": "compatible",
+            "base_url": format!("http://{addr1}/v1"),
+            "api_key": "sk-comp-123456" // gitleaks:allow (fake test value)
+        }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(comp["has_key"], true);
+        let comp_cleared: serde_json::Value = connect(json!({
+            "provider": "compatible",
+            "clear_key": true
+        }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(comp_cleared["has_key"], false);
+        assert_eq!(comp_cleared["has_custom_url"], true);
+        assert_eq!(comp_cleared["base_url"], format!("http://{addr1}/v1"));
+
+        // DELETE forgets both the key and the custom URL.
+        client
+            .delete(format!("{base}/api/providers/lmstudio"))
+            .send()
+            .await
+            .unwrap();
+        let models: serde_json::Value = client
+            .get(format!("{base}/api/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let lm = models["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "lmstudio")
+            .unwrap();
+        assert_eq!(lm["has_custom_url"], false);
+        assert_eq!(lm["has_key"], false);
+    }
+
+    #[tokio::test]
     async fn plan_then_approve_with_review_and_agent_and_template_management() {
         let (base, dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -5698,6 +6318,65 @@ mod tests {
         let last = next["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["sender_kind"], "agent");
         assert_ne!(last["mode"], "stopped");
+    }
+
+    #[tokio::test]
+    async fn stop_then_send_now_runs_next_message_immediately() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        state.set_demo_delay_ms(60_000);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = build_router(state.clone());
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let cell = state.active_cell().await;
+
+        for (channel, first, second) in [
+            ("researcher", "slow first", "urgent follow-up"),
+            ("crew", "@researcher @verifier slow room", "@verifier quick room"),
+        ] {
+            state.set_demo_delay_ms(60_000);
+            let send = format!("{base}/api/chats/{channel}/send");
+            let stop = format!("{base}/api/chats/{channel}/stop");
+            let first_req = {
+                let (client, send) = (client.clone(), send.clone());
+                tokio::spawn(async move {
+                    post_json(&client, send, json!({ "message": first, "simulate": true })).await
+                })
+            };
+            for _ in 0..500 {
+                if state.live().working(&cell).iter().any(|c| c == channel) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            // Stop and immediately dispatch the queued follow-up without hitting stop_count.
+            state.set_demo_delay_ms(0);
+            post_json(&client, stop, json!({})).await;
+            let follow_up = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                post_json(&client, send, json!({ "message": second, "simulate": true })),
+            )
+            .await
+            .expect("follow-up after stop did not finish");
+            let stopped_reply = tokio::time::timeout(std::time::Duration::from_secs(10), first_req)
+                .await
+                .expect("stopped turn did not finish")
+                .unwrap();
+            assert!(
+                stopped_reply["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["mode"] == "stopped")
+            );
+            let last = follow_up["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["sender_kind"], "agent");
+            assert_ne!(last["mode"], "stopped");
+        }
     }
 
     #[tokio::test]

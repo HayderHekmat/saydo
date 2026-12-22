@@ -540,59 +540,39 @@ function renderText(text) {
 
 // ---- Models: what answers, the model menu under the message box, and Settings > Models ----
 
-const PROVIDER_LABELS = {
-  "gemini-api": "Google Gemini",
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-	chatgpt: "ChatGPT",
-  openrouter: "OpenRouter",
-  ollama: "Ollama",
-  compatible: "OpenAI-compatible",
-  agy: "Antigravity CLI",
-  "gemini-cli": "Gemini CLI",
-  "claude-code": "Claude Code",
-  "codex-cli": "Codex CLI",
-  custom: "Custom CLI",
-};
-// Short maker name for the chip ("Claude · Auto").
-const PROVIDER_SHORT = { "gemini-api": "Gemini", anthropic: "Claude" };
-// Monogram per maker, drawn in a neutral tile (no third-party logos).
-const PROVIDER_MARKS = {
-  "gemini-api": "G",
-  anthropic: "A",
-  openai: "O",
-	chatgpt: "O",
-  openrouter: "R",
-  ollama: "L",
-  compatible: "C",
-  agy: "G",
-  "gemini-cli": "G",
-  "claude-code": "A",
-  "codex-cli": "O",
-  custom: "›",
-};
-const AUTO_DETAIL = {
-  "gemini-api": "Hydrogen, Carbon or Neon, by task",
-  anthropic: "Haiku, Sonnet or Opus, by task",
-};
-const KEY_HELP = {
-  "gemini-api": "Create a key in Google AI Studio, or start Saydo with GEMINI_API_KEY set.",
-  anthropic: "Create a key in the Claude Console, or start Saydo with ANTHROPIC_API_KEY set.",
-  openai: "Create a key on the OpenAI platform, or start Saydo with OPENAI_API_KEY set.",
-	chatgpt: "Uses your ChatGPT plan (Plus, Pro or a work plan). Manage how much Saydo may use in ChatGPT settings.",
-	openrouter: "Use Sign in, create a key on openrouter.ai, or start Saydo with OPENROUTER_API_KEY set.",
-  ollama: "Start Ollama on this computer. Change the address only if it runs elsewhere.",
-  compatible: "The base URL of LM Studio, vLLM or a hosted gateway. A key is optional.",
-};
-
-// Providers with a browser sign-in, and the label OpenAI asks for on its button.
-const SIGN_IN_LABELS = { chatgpt: "Continue with ChatGPT", openrouter: "Sign in" };
-const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+function providerCatalogList() {
+  return (state.app && state.app.providers) || (state.models && state.models.providers) || [];
+}
+function providerMeta(id) {
+  if (!id) return null;
+  return (
+    (state.models && state.models.providers.find((p) => p.id === id)) ||
+    (state.app && state.app.providers && state.app.providers.find((p) => p.id === id)) ||
+    null
+  );
+}
 // Runs on the user's own plan: no per-call price.
-const onUserPlan = (id) => isCliProvider(id) || id === "chatgpt";
+const onUserPlan = (id) => Boolean(providerMeta(id)?.user_plan);
 
-const providerLabel = (id) => PROVIDER_LABELS[id] || id || "";
-const isCliProvider = (id) => ["agy", "gemini-cli", "claude-code", "codex-cli", "custom"].includes(id);
+const providerLabel = (id) => providerMeta(id)?.label || id || "";
+const isCliProvider = (id) => providerMeta(id)?.kind === "cli";
+
+function populateProviderSelect(selectEl, emptyLabel, showStatus = false) {
+  if (!selectEl) return;
+  const current = selectEl.value;
+  const live = state.models ? state.models.providers : [];
+  selectEl.innerHTML =
+    `<option value="">${escapeHtml(emptyLabel)}</option>` +
+    providerCatalogList()
+      .map((p) => {
+        const base = p.select_label || p.label;
+        const entry = showStatus ? live.find((m) => m.id === p.id) : null;
+        const text = entry && !entry.connected ? `${base} · not connected` : base;
+        return `<option value="${escapeHtml(p.id)}">${escapeHtml(text)}</option>`;
+      })
+      .join("");
+  selectEl.value = current;
+}
 
 // ---- Model fit: a hint whether a model suits an agent's work, read from names only ----
 // ponytail: keyword guesses on the agent's text and the model id; read capabilities from the
@@ -623,7 +603,7 @@ function modelFit(work, provider, model) {
 	return "";
 }
 const markHtml = (id, big = false) =>
-  `<span class="mark${big ? " mark-lg" : ""}" aria-hidden="true">${escapeHtml(PROVIDER_MARKS[id] || "·")}</span>`;
+  `<span class="mark${big ? " mark-lg" : ""}" aria-hidden="true">${escapeHtml(providerMeta(id)?.mark || "·")}</span>`;
 
 function activeByoaLabel() {
   return (state.app && state.app.config && state.app.config.byoa_preset) || "agy";
@@ -698,7 +678,7 @@ function selectionLabel(sel, tier) {
   if (sel.model) return listedModelLabel(sel.provider, sel.model);
   if (isCliProvider(sel.provider)) return providerLabel(sel.provider);
   if (sel.provider === "gemini-api" && tier) return tierModelLabel(tier);
-  return `${PROVIDER_SHORT[sel.provider] || providerLabel(sel.provider)} · Auto`;
+  return `${providerMeta(sel.provider)?.short_label || providerLabel(sel.provider)} · Auto`;
 }
 
 // The chip shows what this chat will use: an agent's own model wins over the folder's.
@@ -720,8 +700,25 @@ function activeModelIndicator() {
     return { label, title: "Nothing connected. Choose or connect a model.", state: "warn" };
   }
   const via = providerLabel(sel.provider);
+  const entry = state.models?.providers?.find((p) => p.id === sel.provider);
+  if (entry?.key_missing) {
+    return {
+      provider: sel.provider,
+      label: `${label} · No key`,
+      title: `${via} points at a remote endpoint with no API key loaded. Add a key in Settings, Models.`,
+      state: "warn",
+    };
+  }
+  if (entry && !entry.connected) {
+    return {
+      provider: sel.provider,
+      label,
+      title: `${via} is not connected${entry.error ? `: ${entry.error}` : ""}. Open Settings, Models.`,
+      state: "warn",
+    };
+  }
   return {
-		provider: sel.provider,
+    provider: sel.provider,
     label,
     title: `${label}${sel.model ? ` (${sel.model})` : ""} via ${via}${shared ? " (set on the agent)" : ""}`,
     state: "live",
@@ -741,7 +738,10 @@ function updateModeIndicators() {
   modeBtn.title = info.title;
   modeBtn.setAttribute("aria-label", `Model, ${info.label}`);
   document.getElementById("composer-mode-label").textContent = info.label;
-	document.getElementById("chatgpt-plan-link").hidden = info.provider !== "chatgpt";
+  const usageUrl = providerMeta(info.provider)?.usage_url;
+  const planLink = document.getElementById("chatgpt-plan-link");
+  planLink.hidden = !usageUrl;
+  if (usageUrl) planLink.href = usageUrl;
   const computerBtn = document.getElementById("computer-status-btn");
   const compMode = (state.app && state.app.config && state.app.config.computer_use) || "off";
   computerBtn.hidden = compMode === "off";
@@ -834,6 +834,7 @@ function cycleEffort() {
 async function loadModels(force = false) {
   if (!state.models || force) {
     state.models = await api("/api/models");
+    updateModeIndicators();
   }
   return state.models;
 }
@@ -864,7 +865,7 @@ function modelMenuGroups(filter) {
   const providers = state.models ? state.models.providers.filter((p) => p.connected) : [];
   for (const p of providers.filter((p) => p.kind !== "cli")) {
     const items = [];
-    if (p.auto) items.push({ provider: p.id, model: null, title: "Automatic", detail: AUTO_DETAIL[p.id] || "" });
+    if (p.auto) items.push({ provider: p.id, model: null, title: "Automatic", detail: p.auto_detail || "" });
     for (const m of p.models) {
       items.push({ provider: p.id, model: m.id, title: m.label, detail: m.label !== m.id ? m.id : "" });
     }
@@ -879,7 +880,7 @@ function modelMenuGroups(filter) {
 					provider: p.id,
 					model: null,
 					title: "Automatic",
-					detail: ["claude-code", "agy"].includes(p.id) ? "Picks the model by task size · its own sign-in" : "The CLI's own default model · its own sign-in",
+					detail: p.auto_detail || "The CLI's own default model · its own sign-in",
 				},
 				...p.models.map((m) => ({ provider: p.id, model: m.id, title: m.label, detail: "" })),
 			],
@@ -893,10 +894,10 @@ function modelMenuGroups(filter) {
       items: clis.map((p) => ({ provider: p.id, model: null, title: p.label, detail: "Its own sign-in and plan" })),
     });
   }
-  // A chosen model the provider no longer lists stays on top, so it can still be seen.
+  // A chosen model the provider no longer lists stays on top of the providers (after "Default" in an agent's chat).
   const all = groups.flatMap((g) => g.items);
   if (!sel.follow && sel.provider && state.models && !all.some((i) => sameSelection(i, sel))) {
-    groups.unshift({
+    groups.splice(scope.agent ? 1 : 0, 0, {
       id: sel.provider,
       label: "Chosen",
       items: [{ provider: sel.provider, model: sel.model, title: selectionLabel(sel), detail: `${providerLabel(sel.provider)} · not listed now` }],
@@ -1040,44 +1041,50 @@ function providerDetail(p) {
   if (p.connected) {
     const count = p.models.length;
     const where = p.kind === "local" && p.base_url ? ` · ${p.base_url}` : "";
-		if (p.id === "chatgpt") return `${count} ${count === 1 ? "model" : "models"} · Using ChatGPT plan`;
+    if (p.user_plan) return `${count} ${count === 1 ? "model" : "models"} · Using ${p.label} plan`;
+    if (p.key_missing) return `${count} ${count === 1 ? "model" : "models"} · no key loaded${where}`;
     return `${count} ${count === 1 ? "model" : "models"}${p.has_key ? " · key in memory" : ""}${where}`;
   }
-	if (p.id === "chatgpt") return "Sign in with your ChatGPT account";
-  if (p.id === "ollama") return "Not running on this computer";
-  if (p.id === "compatible") return "Add the address of an endpoint";
+  if (p.sign_in_label && !p.accepts_key) return `Sign in with your ${p.label} account`;
+  if (p.kind === "local" && !p.has_default_url) return "Add the address of an endpoint";
+  if (p.kind === "local") return "Not running on this computer";
   return "Add an API key";
 }
 
 function providerRowHtml(p) {
-  const status = p.error ? "Problem" : p.connected ? "Connected" : p.kind === "local" ? "Not running" : "Not connected";
-  const statusClass = p.error ? "is-warn" : p.connected ? "is-ok" : "";
-  const action = p.kind === "local" ? (p.connected ? "Change address" : "Connect") : p.has_key ? "Change key" : "Connect";
-  const removable = p.has_key || (p.kind === "local" && p.id === "compatible" && p.base_url);
+  const noKey = p.connected && p.key_missing;
+  const status = p.error ? "Problem" : noKey ? "No key" : p.connected ? "Connected" : p.kind === "local" ? "Not running" : "Not connected";
+  const statusClass = p.error || noKey ? "is-warn" : p.connected ? "is-ok" : "";
+  const action = noKey ? "Add key" : p.kind === "local" ? (p.connected ? "Change address" : "Connect") : p.has_key ? "Change key" : "Connect";
+  const removable = p.has_key || Boolean(p.has_custom_url);
+  const testable = p.connected || p.has_key || Boolean(p.has_custom_url) || p.kind === "local";
   const keyField =
-    p.needs_key || p.id === "compatible"
+    p.accepts_key
       ? `<label class="field-label" for="pkey-${p.id}">API key${p.needs_key ? "" : " (optional)"}</label>
-         <input class="input" id="pkey-${p.id}" name="api_key" type="password" autocomplete="off" spellcheck="false" placeholder="${p.has_key ? "Leave blank to keep the current key" : "Paste the key"}" />`
+         <input class="input" id="pkey-${p.id}" name="api_key" type="password" autocomplete="off" spellcheck="false" placeholder="${p.has_key ? "Leave blank to keep the current key" : "Paste the key"}" />
+         ${p.has_key && !p.needs_key ? `<label class="choice"><input type="checkbox" name="clear_key" /><span>Remove saved key</span></label>` : ""}`
       : "";
   const urlField =
     p.kind === "local"
       ? `<label class="field-label" for="purl-${p.id}">Address</label>
-         <input class="input" id="purl-${p.id}" name="base_url" type="url" autocomplete="off" spellcheck="false" value="${escapeHtml(p.base_url || "")}" placeholder="http://127.0.0.1:1234/v1" />`
+         <input class="input" id="purl-${p.id}" name="base_url" type="url" autocomplete="off" spellcheck="false" value="${escapeHtml(p.base_url || "")}" placeholder="${escapeHtml(p.url_placeholder || "http://127.0.0.1:1234/v1")}" data-has-custom-url="${p.has_custom_url ? "1" : ""}" data-has-default="${p.has_default_url ? "1" : ""}" />`
       : "";
-  return `<div class="provider-row${p.connected ? " is-connected" : ""}" data-provider="${p.id}">
+  return `<div class="provider-row${p.connected && !noKey ? " is-connected" : ""}" data-provider="${p.id}">
     ${markHtml(p.id, true)}
     <div class="provider-main">
       <div class="provider-name"><span translate="no">${escapeHtml(p.label)}</span><span class="status-pill ${statusClass}">${status}</span></div>
       <p class="provider-detail${p.error ? " is-error" : ""}">${escapeHtml(providerDetail(p))}</p>
     </div>
     <div class="provider-actions">
-			${SIGN_IN_LABELS[p.id] && !p.has_key ? `<button type="button" class="btn btn-primary btn-sm" data-provider-sign-in="${p.id}">${SIGN_IN_LABELS[p.id]}</button>` : ""}
-			${p.id === "chatgpt" ? (p.has_key ? `<a class="btn-ghost btn-sm" href="${CHATGPT_USAGE_URL}" target="_blank" rel="noopener">Manage usage</a>` : "") : `<button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>`}
+      ${p.sign_in_label && !p.has_key ? `<button type="button" class="btn btn-primary btn-sm" data-provider-sign-in="${p.id}">${escapeHtml(p.sign_in_label)}</button>` : ""}
+      ${p.usage_url && p.has_key ? `<a class="btn-ghost btn-sm" href="${escapeHtml(p.usage_url)}" target="_blank" rel="noopener">Manage usage</a>` : ""}
+      ${testable ? `<button type="button" class="btn-ghost btn-sm" data-provider-test="${p.id}">Test</button>` : ""}
+      ${p.accepts_key || p.kind === "local" ? `<button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>` : ""}
       ${removable ? `<button type="button" class="btn-ghost btn-sm" data-provider-remove="${p.id}">Disconnect</button>` : ""}
     </div>
     <form class="provider-form" id="pform-${p.id}" data-provider-form="${p.id}" novalidate hidden>
       ${urlField}${keyField}
-      <p class="setting-hint">${escapeHtml(KEY_HELP[p.id] || "")}</p>
+      <p class="setting-hint">${escapeHtml(p.key_help || "")}</p>
       <p class="field-error" role="alert" hidden></p>
       <div class="inline-actions">
         <button type="submit" class="btn btn-primary btn-sm">Check and save</button>
@@ -1121,10 +1128,42 @@ function toggleProviderForm(id, open) {
   else btn?.focus();
 }
 
+async function testProvider(id, btn) {
+  const row = btn.closest(".provider-row");
+  try {
+    await withBusyButton(btn, "Testing…", async () => {
+      const result = await post(`/api/providers/${encodeURIComponent(id)}/test`, {});
+      if (row) {
+        row.classList.toggle("is-connected", Boolean(result.ok));
+        const pill = row.querySelector(".status-pill");
+        if (pill) {
+          pill.textContent = result.ok ? "Connected" : "Problem";
+          pill.className = `status-pill ${result.ok ? "is-ok" : "is-warn"}`;
+        }
+        const detail = row.querySelector(".provider-detail");
+        if (detail) {
+          detail.textContent = result.detail;
+          detail.classList.toggle("is-error", !result.ok);
+        }
+      }
+      showToast(result.detail, !result.ok);
+    });
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
 async function connectProvider(id, form) {
   const error = form.querySelector(".field-error");
   const key = form.querySelector('[name="api_key"]');
   const url = form.querySelector('[name="base_url"]');
+  const clearKeyEl = form.querySelector('[name="clear_key"]');
+  const rawKey = key ? key.value.trim() : "";
+  const rawUrl = url ? url.value.trim() : "";
+  const clearKey = Boolean(clearKeyEl?.checked) && !rawKey;
+  const clearBaseUrl = Boolean(
+    url && !rawUrl && url.dataset.hasCustomUrl === "1" && url.dataset.hasDefault === "1"
+  );
   error.hidden = true;
   const wasDemo = resolvedBackend() === "simulate";
   const submit = form.querySelector('[type="submit"]');
@@ -1132,15 +1171,18 @@ async function connectProvider(id, form) {
     await withBusyButton(submit, "Checking…", async () => {
       const entry = await post("/api/providers", {
         provider: id,
-        api_key: key && key.value.trim() ? key.value.trim() : null,
-        base_url: url && url.value.trim() ? url.value.trim() : null,
+        api_key: rawKey || null,
+        base_url: rawUrl || null,
+        clear_key: clearKey,
+        clear_base_url: clearBaseUrl,
       });
       if (key) key.value = "";
+      if (clearKeyEl) clearKeyEl.checked = false;
       // The first model connected becomes the folder's model, so the next message uses it.
-      if (wasDemo && !mainModel().provider) {
+      const model = entry.auto ? null : entry.models[0] && entry.models[0].id;
+      if (wasDemo && !mainModel().provider && (entry.auto || model)) {
         state.replyMode = "auto";
         localStorage.setItem("saydo_reply_mode", "auto");
-        const model = entry.auto ? null : entry.models[0] && entry.models[0].id;
         renderAppState(await post("/api/models/main", { provider: id, model: model || null }));
       } else {
         await refreshState();
@@ -1954,6 +1996,9 @@ ${location.host}`;
   document.getElementById("settings-folder").textContent = shortenFolderName(data.active_cell);
   document.getElementById("settings-folder").title = data.active_cell;
   document.getElementById("stat-ledger").textContent = `${fmtInt.format(data.ledger_entries)} events`;
+  if (!document.getElementById("agent-dialog").open) {
+    populateProviderSelect(document.getElementById("agent-provider-input"), "Folder's main model", false);
+  }
   updateModeIndicators();
 
   // A field being edited keeps what the user typed.
@@ -2014,25 +2059,94 @@ ${location.host}`;
 function syncQueuedBar() {
   const bar = document.getElementById("queued-bar");
   const textEl = document.getElementById("queued-bar-text");
-  if (!bar || !textEl) return;
-  const queued = state.queuedCommands.get(state.activeChannel);
-  bar.hidden = !queued;
-  textEl.textContent = queued ? queued.text.replace(/\s+/g, " ").trim() : "";
+  const sendNowBtn = document.getElementById("queued-send-now-btn");
+  if (bar && textEl) {
+    const channel = state.activeChannel;
+    const queued = state.queuedCommands.get(channel);
+    const stopping = state.stopping.has(channel);
+    bar.hidden = !queued;
+    textEl.textContent = queued ? queued.text.replace(/\s+/g, " ").trim() : "";
+    if (sendNowBtn) {
+      sendNowBtn.disabled = stopping;
+      sendNowBtn.textContent = stopping ? "Stopping…" : "Send now";
+    }
+  }
+  syncSendButton();
 }
 
 function syncSendButton() {
   const btn = document.getElementById("chat-send-btn");
   if (!btn) return;
   const label = document.getElementById("chat-send-label");
-  const busy = state.busy.has(state.activeChannel);
-  btn.disabled = false;
-  if (label) {
-    label.textContent = busy ? "Queue" : "Send";
-  } else {
-    btn.textContent = busy ? "Queue" : "Send";
+  const stopBtn = document.getElementById("chat-stop-btn");
+  const stopLabel = document.getElementById("chat-stop-label");
+  const sendNowBtn = document.getElementById("chat-send-now-btn");
+  const actions = btn.closest(".composer-actions");
+  const channel = state.activeChannel;
+  const busy = state.busy.has(channel);
+  const stopping = state.stopping.has(channel);
+  const hasQueued = state.queuedCommands.has(channel);
+  const hasDraft = Boolean(document.getElementById("chat-input")?.value.trim());
+
+  actions?.classList.toggle("is-busy", busy);
+  if (stopBtn) {
+    stopBtn.hidden = !busy;
+    stopBtn.disabled = stopping;
   }
-  btn.title = busy ? "Queue this message to run next as soon as the current turn finishes" : "";
+  if (stopLabel) {
+    stopLabel.textContent = stopping ? "Stopping…" : "Stop";
+  }
+  if (sendNowBtn) {
+    sendNowBtn.hidden = !(busy && hasDraft);
+    sendNowBtn.disabled = stopping;
+    sendNowBtn.textContent = stopping ? "Stopping…" : "Send now";
+  }
+
+  let text = "Send";
+  let title = "";
+  let disabled = false;
+  if (busy && hasQueued && !hasDraft) {
+    text = stopping ? "Stopping…" : "Send now";
+    title = "Stop the running turn and send the queued message now";
+    disabled = stopping;
+  } else if (busy) {
+    text = "Queue";
+    title = "Queue this message to run next as soon as the current turn finishes";
+  }
+  btn.disabled = disabled;
+  if (label) {
+    label.textContent = text;
+  } else {
+    btn.textContent = text;
+  }
+  btn.title = title;
   document.getElementById("chat-messages").setAttribute("aria-busy", String(busy));
+}
+
+function dispatchQueuedCommand(channel) {
+  const queued = state.queuedCommands.get(channel);
+  if (!queued) return;
+  state.queuedCommands.delete(channel);
+  syncQueuedBar();
+  sendMessage(queued.text, {
+    plan: queued.plan,
+    review: queued.review,
+    channel,
+    voiceLang: queued.voiceLang,
+  });
+}
+
+async function sendQueuedNow(channel = state.activeChannel) {
+  if (!state.queuedCommands.has(channel)) return;
+  if (channel === state.activeChannel) setFieldError("chat-error", "");
+  if (!state.busy.has(channel)) {
+    dispatchQueuedCommand(channel);
+    return;
+  }
+  const stopped = await stopTurn(channel, { keepQueued: true });
+  if (!stopped && !state.busy.has(channel) && state.queuedCommands.has(channel)) {
+    dispatchQueuedCommand(channel);
+  }
 }
 
 // The mic stays open while the agent speaks or works, but only a finished phrase that is not the
@@ -2069,7 +2183,7 @@ function enqueueChannelCommand(
 
 function syncRemoteWork() {
   const working = new Set(state.app.working || []);
-  const reload = (id) => id === state.activeChannel && loadChat(id).catch(() => {});
+  const reload = (id) => (id === state.activeChannel ? loadChat(id).catch(() => {}) : Promise.resolve());
   for (const id of [...state.remote]) {
     if (working.has(id)) continue;
     state.remote.delete(id);
@@ -2077,15 +2191,11 @@ function syncRemoteWork() {
     state.busySince.delete(id);
     state.stopping.delete(id);
     state.liveProgress.delete(id);
-    reload(id);
-    const queued = state.queuedCommands.get(id);
-    if (queued) {
-      state.queuedCommands.delete(id);
-      sendMessage(queued.text, {
-        plan: queued.plan,
-        review: queued.review,
-        channel: id,
-        voiceLang: queued.voiceLang,
+    const hasQueued = state.queuedCommands.has(id);
+    const reloaded = reload(id);
+    if (hasQueued) {
+      reloaded.finally(() => {
+        if (!state.busy.has(id)) dispatchQueuedCommand(id);
       });
     }
   }
@@ -2722,9 +2832,10 @@ function diffHtml(diff, sameBytes) {
 function answeredByLabel(modelId) {
   const at = modelId.indexOf(":");
   const owner = at > 0 ? modelId.slice(0, at) : "";
-  if (!PROVIDER_LABELS[owner]) return shortModelName(modelId);
+  const meta = providerMeta(owner);
+  if (!meta) return shortModelName(modelId);
   const model = modelId.slice(at + 1).replace(/^(claude|gemini|codex|agy|custom)(-default)?$/, "");
-  return model ? `${PROVIDER_LABELS[owner]} · ${shortModelName(model)}` : PROVIDER_LABELS[owner];
+  return model ? `${meta.label} · ${shortModelName(model)}` : meta.label;
 }
 
 // The model part alone, for tight spots ("Haiku 4.5"); a default model shows its maker ("Claude Code").
@@ -3319,24 +3430,47 @@ function pendingText(channelId) {
 }
 
 // Asks the server to stop the turn of a chat. The waiting send request then answers with
-// what was done before the stop.
-async function stopTurn(channel, btn = null) {
+// what was done before the stop. Plain Stop restores a queued message back into the input
+// instead of sending it automatically; Send now passes `{ keepQueued: true }`.
+async function stopTurn(channel, btnOrOpts = null) {
+  const isBtn = btnOrOpts && typeof btnOrOpts.nodeType === "number";
+  const btn = isBtn ? btnOrOpts : btnOrOpts?.btn ?? null;
+  const keepQueued = isBtn ? false : Boolean(btnOrOpts?.keepQueued);
   const stopBtn =
     btn || document.querySelector(`[data-pending="${CSS.escape(channel)}"] [data-stop-turn]`);
+  if (state.stopping.has(channel)) return true;
+  if (!keepQueued && state.queuedCommands.has(channel)) {
+    const queued = state.queuedCommands.get(channel);
+    state.queuedCommands.delete(channel);
+    if (channel === state.activeChannel) {
+      const input = document.getElementById("chat-input");
+      if (input) {
+        const current = input.value.trim();
+        input.value = current ? `${queued.text}\n${current}` : queued.text;
+        input.dispatchEvent(new Event("input"));
+      }
+    }
+  }
   state.stopping.add(channel);
   if (stopBtn) {
     stopBtn.disabled = true;
     stopBtn.textContent = "Stopping…";
   }
+  syncQueuedBar();
   try {
     await post(`/api/chats/${encodeURIComponent(channel)}/stop`, {});
+    return true;
   } catch (err) {
     state.stopping.delete(channel);
     if (stopBtn) {
       stopBtn.disabled = false;
       stopBtn.textContent = "Stop";
     }
-    showToast(err.message, true);
+    syncQueuedBar();
+    if (state.busy.has(channel)) {
+      showToast(err.message, true);
+    }
+    return false;
   }
 }
 
@@ -3438,17 +3572,7 @@ async function sendMessage(
     });
     syncQueuedBar();
     state.voiceSyncFn?.();
-    const queued = state.queuedCommands.get(channel);
-    if (queued) {
-      state.queuedCommands.delete(channel);
-      syncQueuedBar();
-      sendMessage(queued.text, {
-        plan: queued.plan,
-        review: queued.review,
-        channel,
-        voiceLang: queued.voiceLang,
-      });
-    }
+    dispatchQueuedCommand(channel);
     scheduleStateRefresh();
   }
 }
@@ -3896,6 +4020,7 @@ function openAgentDialog(agent = null, defaultParentId = null) {
       }),
   ].join("");
 
+  populateProviderSelect(document.getElementById("agent-provider-input"), "Folder's main model", false);
   if (agent) {
     document.getElementById("agent-name-input").value = agent.name;
     document.getElementById("agent-role-input").value = agent.role;
@@ -3937,11 +4062,7 @@ function syncAgentModelFields() {
 	const custom = document.getElementById("agent-model-custom");
   const form = document.getElementById("agent-form");
   const providers = state.models ? state.models.providers : [];
-  for (const opt of providerSel.options) {
-    opt.dataset.label ??= opt.textContent;
-    const entry = providers.find((p) => p.id === opt.value);
-    opt.textContent = entry && !entry.connected ? `${opt.dataset.label} · not connected` : opt.dataset.label;
-  }
+  populateProviderSelect(providerSel, "Folder's main model", true);
   const provider = providerSel.value;
 	const entry = providers.find((p) => p.id === (provider || state.models?.main?.provider));
 	const models = entry ? entry.models : [];
@@ -4074,10 +4195,9 @@ function openTeamDialog(team = null) {
 	document.getElementById("team-folder-input").value = team ? teamFolder(team) : "";
 	document.getElementById("team-worktree-input").checked = Boolean(team && team.worktree);
 	checkTeamFolder();
-	// The provider list is the agent dialog's, with "no override" in place of the folder's model.
+	// Rebuild options cleanly from server metadata so agent connection labels never leak.
 	const providerSel = document.getElementById("team-provider-input");
-	providerSel.innerHTML = document.getElementById("agent-provider-input").innerHTML;
-	providerSel.options[0].textContent = "Each agent's own model";
+	populateProviderSelect(providerSel, "Each agent's own model", false);
 	providerSel.value = team?.choice?.provider || "";
 	state.teamModelWanted = team?.choice?.model || "";
 	syncTeamModelFields();
@@ -4568,10 +4688,13 @@ function wireEvents() {
     const open = ev.target.closest("[data-provider-open]");
     const cancel = ev.target.closest("[data-provider-cancel]");
     const remove = ev.target.closest("[data-provider-remove]");
+    const test = ev.target.closest("[data-provider-test]");
 		const signIn = ev.target.closest("[data-provider-sign-in]");
 		if (signIn) {
 			signInProvider(signIn.dataset.providerSignIn, signIn);
-		} else if (open) {
+		} else if (test) {
+      testProvider(test.dataset.providerTest, test);
+    } else if (open) {
       const form = document.getElementById(`pform-${open.dataset.providerOpen}`);
       toggleProviderForm(open.dataset.providerOpen, form.hidden);
     } else if (cancel) {
@@ -4789,11 +4912,22 @@ function wireEvents() {
   chatInput.addEventListener("input", (ev) => {
     chatInput.style.height = "auto";
     chatInput.style.height = `${Math.min(chatInput.scrollHeight, 160)}px`;
+    if (chatInput.value.trim()) {
+      setFieldError("chat-error", "");
+    }
+    syncSendButton();
     if (ev.isTrusted) {
       state.voiceManualEditFn?.(chatInput.value);
     }
   });
   chatInput.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      if (state.busy.has(state.activeChannel)) {
+        ev.preventDefault();
+        sendNowFromComposer();
+        return;
+      }
+    }
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       document.getElementById("chat-form").requestSubmit();
@@ -5816,6 +5950,9 @@ function wireEvents() {
     state.queuedCommands.delete(state.activeChannel);
     syncQueuedBar();
   });
+  on("queued-send-now-btn", "click", () => sendQueuedNow(state.activeChannel));
+  on("chat-stop-btn", "click", () => stopTurn(state.activeChannel));
+  on("chat-send-now-btn", "click", () => sendNowFromComposer());
 
   if (!SpeechRec) {
     setVoiceIndicator("error", "This browser has no speech recognition");
@@ -5928,13 +6065,9 @@ function wireEvents() {
     }
   });
 
-  on("chat-form", "submit", (e) => {
-    e.preventDefault();
+  function takeComposerMessage() {
     let msg = chatInput.value.trim();
-    if (!msg) {
-      setFieldError("chat-error", "Type a message first.", "chat-input");
-      return;
-    }
+    if (!msg) return null;
     const files = attached();
     if (files.length) {
       msg += `\n\nAttached in the work folder: ${files.map((f) => f.path).join(", ")}`;
@@ -5946,20 +6079,61 @@ function wireEvents() {
     chatInput.style.height = "auto";
     // "Plan a goal" changes the placeholder; put the usual one back.
     updateChannelHeader();
+    syncSendButton();
+    return {
+      text: msg,
+      plan: document.getElementById("opt-plan").checked,
+      review: document.getElementById("opt-review").checked,
+      voiceLang: state.voiceLangFn?.() ?? null,
+    };
+  }
+
+  function sendNowFromComposer() {
     const channel = state.activeChannel;
-    const plan = document.getElementById("opt-plan").checked;
-    const review = document.getElementById("opt-review").checked;
-    const voiceLang = state.voiceLangFn?.() ?? null;
-    if (state.busy.has(channel)) {
-      enqueueChannelCommand(channel, {
-        text: msg,
-        plan,
-        review,
-        voiceLang,
+    const taken = takeComposerMessage();
+    if (taken) {
+      if (!state.busy.has(channel)) {
+        sendMessage(taken.text, {
+          plan: taken.plan,
+          review: taken.review,
+          channel,
+          voiceLang: taken.voiceLang,
         });
+        return;
+      }
+      enqueueChannelCommand(channel, taken);
+      sendQueuedNow(channel);
       return;
     }
-    sendMessage(msg, { plan, review, channel, voiceLang });
+    if (state.queuedCommands.has(channel)) {
+      sendQueuedNow(channel);
+      return;
+    }
+    setFieldError("chat-error", "Type a message first.", "chat-input");
+  }
+
+  on("chat-form", "submit", (e) => {
+    e.preventDefault();
+    const channel = state.activeChannel;
+    if (!chatInput.value.trim() && state.busy.has(channel) && state.queuedCommands.has(channel)) {
+      sendQueuedNow(channel);
+      return;
+    }
+    const taken = takeComposerMessage();
+    if (!taken) {
+      setFieldError("chat-error", "Type a message first.", "chat-input");
+      return;
+    }
+    if (state.busy.has(channel)) {
+      enqueueChannelCommand(channel, taken);
+      return;
+    }
+    sendMessage(taken.text, {
+      plan: taken.plan,
+      review: taken.review,
+      channel,
+      voiceLang: taken.voiceLang,
+    });
   });
 
   on("viz-refresh-btn", "click", (e) => {

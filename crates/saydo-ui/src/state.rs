@@ -17,7 +17,7 @@ use saydo_core::{
 use saydo_gemini::{
     AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ChatGptAdapter, ByoaPreset, Gemini4Adapter, GeminiApiMode,
     MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse,
-    OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, catalog, resolve_binary,
+    OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, resolve_binary,
 };
 use saydo_orchestrator::{
     AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome, TaskStatus,
@@ -489,8 +489,7 @@ pub struct RunHistoryEntry {
 pub(crate) struct RuntimeState {
     pub active_cell: PathBuf,
     pub known_cells: Vec<PathBuf>,
-    pub api_key: Option<String>,
-    /// Keys of the other hosted providers, in memory only.
+    /// In-memory API keys for every provider (including Gemini).
     pub provider_keys: HashMap<Provider, String>,
     pub vault_secrets: Vec<StoredSecret>,
     pub recent_runs: Vec<RunHistoryEntry>,
@@ -563,7 +562,7 @@ impl BackendRouter {
 			// It reads (and refreshes) the signed-in session's token on each call.
 			Provider::ChatGpt => Ok(Box::new(ChatGptAdapter::new()?)),
             _ => {
-                if catalog::needs_key(provider) && key.is_none() {
+                if provider.needs_key() && key.is_none() {
                     return Err(ProviderError::MissingApiKey);
                 }
                 let base = self
@@ -571,7 +570,7 @@ impl BackendRouter {
                     .base_urls
                     .get(&provider)
                     .map(String::as_str)
-                    .or(catalog::default_base_url(provider))
+                    .or(provider.default_base_url())
                     .ok_or_else(|| ProviderError::NoModel(provider.label().to_owned()))?;
                 Ok(Box::new(OpenAiCompatAdapter::new(provider, base, key)?))
             }
@@ -650,17 +649,15 @@ impl AppState {
                 .map(|k| k.trim().to_owned())
                 .filter(|k| !k.is_empty())
         };
-        let api_key = env_key("GEMINI_API_KEY");
-        let provider_keys = [Provider::Anthropic, Provider::OpenAi, Provider::OpenRouter]
+        let provider_keys = Provider::ALL
             .into_iter()
-            .filter_map(|p| Some((p, env_key(catalog::key_env(p)?)?)))
+            .filter_map(|p| Some((p, env_key(p.key_env()?)?)))
             .collect();
 
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
                 known_cells: vec![canonical.clone()],
                 active_cell: canonical,
-                api_key,
                 provider_keys,
                 vault_secrets: Vec::new(),
                 recent_runs: Vec::new(),
@@ -746,11 +743,10 @@ impl AppState {
             }));
         }
 
-        let (api_key, keys) = {
-            let guard = self.inner.read().await;
-            (guard.api_key.clone(), guard.provider_keys.clone())
-        };
-        let gemini = api_key
+        let keys = self.inner.read().await.provider_keys.clone();
+        let gemini = keys
+            .get(&Provider::GeminiApi)
+            .cloned()
             .map(|key| Gemini4Adapter::new(key, mode))
             .transpose()?;
         let config = load_cell_config(cell)?;
@@ -850,7 +846,7 @@ impl AppState {
         (
             guard.active_cell.clone(),
             guard.known_cells.clone(),
-            guard.api_key.is_some(),
+            guard.provider_keys.contains_key(&Provider::GeminiApi),
             secrets,
             guard.recent_runs.clone(),
         )
@@ -858,45 +854,33 @@ impl AppState {
 
     /// Returns the currently configured Gemini API key (if any).
     pub async fn api_key(&self) -> Option<String> {
-        self.inner.read().await.api_key.clone()
+        self.provider_key(Provider::GeminiApi).await
     }
 
-    /// Updates the in-memory host API key (empty string clears; `None` preserves existing).
+    /// Updates the in-memory host Gemini API key (empty string clears; `None` preserves existing).
     pub async fn set_api_key(&self, api_key: Option<String>) {
-        let Some(raw) = api_key else {
-            return;
-        };
-        let mut guard = self.inner.write().await;
-        let trimmed = raw.trim().to_owned();
-        guard.api_key = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        };
+        if let Some(raw) = api_key {
+            self.set_provider_key(Provider::GeminiApi, Some(raw)).await;
+        }
     }
 
-    /// The in-memory key of `provider` (the Gemini key for `GeminiApi`).
+    /// The in-memory key of `provider` (Gemini included).
     pub async fn provider_key(&self, provider: Provider) -> Option<String> {
-		// ChatGPT holds a session, not a key: its current access token stands in.
-		if provider == Provider::ChatGpt {
-			return saydo_gemini::chatgpt::access_token().await.ok();
-		}
-        let guard = self.inner.read().await;
-        if provider == Provider::GeminiApi {
-            return guard.api_key.clone();
+        // ChatGPT holds a session, not a key: its current access token stands in.
+        if provider == Provider::ChatGpt {
+            return saydo_gemini::chatgpt::access_token().await.ok();
         }
-        guard.provider_keys.get(&provider).cloned()
+        self.inner.read().await.provider_keys.get(&provider).cloned()
     }
 
     /// Providers that hold a key now (Gemini included).
     pub async fn keyed_providers(&self) -> Vec<Provider> {
-		let chatgpt = saydo_gemini::chatgpt::signed_in().await;
+        let chatgpt = saydo_gemini::chatgpt::signed_in().await;
         let guard = self.inner.read().await;
         Provider::ALL
             .into_iter()
             .filter(|p| match p {
-                Provider::GeminiApi => guard.api_key.is_some(),
-				Provider::ChatGpt => chatgpt,
+                Provider::ChatGpt => chatgpt,
                 p => guard.provider_keys.contains_key(p),
             })
             .collect()
@@ -906,9 +890,7 @@ impl AppState {
     pub async fn set_provider_key(&self, provider: Provider, key: Option<String>) {
         let key = key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
         let mut guard = self.inner.write().await;
-        if provider == Provider::GeminiApi {
-            guard.api_key = key;
-        } else if let Some(key) = key {
+        if let Some(key) = key {
             guard.provider_keys.insert(provider, key);
         } else {
             guard.provider_keys.remove(&provider);
@@ -1801,5 +1783,34 @@ mod tests {
         let loaded = load_agents(dir.path()).unwrap();
         assert_eq!(loaded[0].system_focus, default_agents()[0].system_focus);
         assert_eq!(loaded[1].system_focus, "My own focus");
+    }
+
+    #[tokio::test]
+    async fn unified_provider_keys_keep_gemini_and_other_providers_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+
+        state.set_provider_key(Provider::GeminiApi, None).await;
+        assert!(state.api_key().await.is_none());
+
+        state.set_api_key(Some("  AIza-test-123  ".to_owned())).await; // gitleaks:allow (fake test value)
+        assert_eq!(state.api_key().await.as_deref(), Some("AIza-test-123")); // gitleaks:allow (fake test value)
+        assert_eq!(
+            state.provider_key(Provider::GeminiApi).await.as_deref(),
+            Some("AIza-test-123") // gitleaks:allow (fake test value)
+        );
+        assert!(state.keyed_providers().await.contains(&Provider::GeminiApi));
+
+        // `set_api_key(None)` preserves existing key; `Some("")` clears it.
+        state.set_api_key(None).await;
+        assert_eq!(state.api_key().await.as_deref(), Some("AIza-test-123")); // gitleaks:allow (fake test value)
+        state.set_api_key(Some("   ".to_owned())).await;
+        assert!(state.api_key().await.is_none());
+        assert!(!state.keyed_providers().await.contains(&Provider::GeminiApi));
+
+        state
+            .set_provider_key(Provider::GeminiApi, Some("AIza-via-map".to_owned())) // gitleaks:allow (fake test value)
+            .await;
+        assert_eq!(state.api_key().await.as_deref(), Some("AIza-via-map")); // gitleaks:allow (fake test value)
     }
 }

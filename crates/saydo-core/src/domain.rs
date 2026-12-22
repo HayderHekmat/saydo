@@ -106,21 +106,98 @@ pub enum Provider {
     /// OpenRouter (OpenAI-compatible) with the configured key.
     #[serde(rename = "openrouter")]
     OpenRouter,
+    /// OpenCode inference API (OpenAI-compatible) with the configured key.
+    #[serde(rename = "opencode")]
+    OpenCode,
+    /// Kilo Code AI Gateway (OpenAI-compatible) with the configured key.
+    #[serde(rename = "kilo-code")]
+    KiloCode,
+    /// DeepSeek API (OpenAI-compatible) with the configured key.
+    #[serde(rename = "deepseek")]
+    DeepSeek,
+    /// Mistral API (OpenAI-compatible) with the configured key.
+    #[serde(rename = "mistral")]
+    Mistral,
+    /// xAI API (OpenAI-compatible) with the configured key.
+    #[serde(rename = "xai")]
+    XAi,
+    /// Vercel AI Gateway (OpenAI-compatible) with the configured key.
+    #[serde(rename = "vercel-ai-gateway")]
+    VercelAiGateway,
+    /// NVIDIA NIM hosted API (OpenAI-compatible) with the configured key.
+    #[serde(rename = "nvidia-nim")]
+    NvidiaNim,
     /// A local Ollama server (OpenAI-compatible, no key).
     Ollama,
+    /// A local LM Studio server (OpenAI-compatible, optional key).
+    #[serde(rename = "lmstudio")]
+    LmStudio,
+    /// A local llama.cpp server (OpenAI-compatible, optional key).
+    #[serde(rename = "llama-cpp")]
+    LlamaCpp,
     /// Any other OpenAI-compatible endpoint (LM Studio, vLLM, a hosted gateway).
     Compatible,
 }
 
+/// High-level transport category of a [`Provider`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// Hosted HTTP API.
+    Api,
+    /// Local or user-configured OpenAI-compatible HTTP server.
+    Local,
+    /// Locally installed CLI binary.
+    Cli,
+}
+
+/// How a [`Provider`] authenticates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMode {
+    /// Requires an API key before answering.
+    Required,
+    /// Accepts an optional API key (local or compatible servers).
+    Optional,
+    /// Uses a browser sign-in session rather than a pasted API key.
+    Session,
+    /// Takes no API key (Ollama or local CLIs).
+    None,
+}
+
+/// Static metadata describing one [`Provider`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderSpec {
+    /// Wire and serde id (`gemini-api`, `kilo-code`, ...).
+    pub id: &'static str,
+    /// Display name shown in the UI.
+    pub label: &'static str,
+    /// Transport category.
+    pub kind: ProviderKind,
+    /// Authentication mode.
+    pub key_mode: KeyMode,
+    /// Environment variable read for the API key at start-up.
+    pub key_env: Option<&'static str>,
+    /// Fixed API root of a hosted provider, or default loopback address of a local server.
+    pub default_base_url: Option<&'static str>,
+}
+
 impl Provider {
     /// Every provider, in the order the model menu lists them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 21] = [
         Self::GeminiApi,
         Self::Anthropic,
         Self::OpenAi,
-		Self::ChatGpt,
+        Self::ChatGpt,
         Self::OpenRouter,
+        Self::OpenCode,
+        Self::KiloCode,
+        Self::DeepSeek,
+        Self::Mistral,
+        Self::XAi,
+        Self::VercelAiGateway,
+        Self::NvidiaNim,
         Self::Ollama,
+        Self::LmStudio,
+        Self::LlamaCpp,
         Self::Compatible,
         Self::Agy,
         Self::GeminiCli,
@@ -129,42 +206,227 @@ impl Provider {
         Self::Custom,
     ];
 
+    /// Single static descriptor for this provider.
+    #[must_use]
+    pub const fn spec(self) -> &'static ProviderSpec {
+        match self {
+            Self::GeminiApi => &ProviderSpec {
+                id: "gemini-api",
+                label: "Google Gemini",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("GEMINI_API_KEY"),
+                default_base_url: Some("https://generativelanguage.googleapis.com/v1beta"),
+            },
+            Self::Anthropic => &ProviderSpec {
+                id: "anthropic",
+                label: "Anthropic",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("ANTHROPIC_API_KEY"),
+                default_base_url: Some("https://api.anthropic.com/v1"),
+            },
+            Self::OpenAi => &ProviderSpec {
+                id: "openai",
+                label: "OpenAI",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("OPENAI_API_KEY"),
+                default_base_url: Some("https://api.openai.com/v1"),
+            },
+            Self::ChatGpt => &ProviderSpec {
+                id: "chatgpt",
+                label: "ChatGPT",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Session,
+                key_env: None,
+                default_base_url: Some("https://api.openai.com/v1"),
+            },
+            Self::OpenRouter => &ProviderSpec {
+                id: "openrouter",
+                label: "OpenRouter",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("OPENROUTER_API_KEY"),
+                default_base_url: Some("https://openrouter.ai/api/v1"),
+            },
+            Self::OpenCode => &ProviderSpec {
+                id: "opencode",
+                label: "OpenCode",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("OPENCODE_API_KEY"),
+                default_base_url: Some("https://opencode.ai/inference/openai/v1"),
+            },
+            Self::KiloCode => &ProviderSpec {
+                id: "kilo-code",
+                label: "Kilo Code",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("KILO_API_KEY"),
+                default_base_url: Some("https://ai-gateway.kilo.ai/api/v1"),
+            },
+            Self::DeepSeek => &ProviderSpec {
+                id: "deepseek",
+                label: "DeepSeek",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("DEEPSEEK_API_KEY"),
+                default_base_url: Some("https://api.deepseek.com/v1"),
+            },
+            Self::Mistral => &ProviderSpec {
+                id: "mistral",
+                label: "Mistral",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("MISTRAL_API_KEY"),
+                default_base_url: Some("https://api.mistral.ai/v1"),
+            },
+            Self::XAi => &ProviderSpec {
+                id: "xai",
+                label: "xAI",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("XAI_API_KEY"),
+                default_base_url: Some("https://api.x.ai/v1"),
+            },
+            Self::VercelAiGateway => &ProviderSpec {
+                id: "vercel-ai-gateway",
+                label: "Vercel AI Gateway",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("VERCEL_AI_GATEWAY_API_KEY"),
+                default_base_url: Some("https://ai-gateway.vercel.sh/v1"),
+            },
+            Self::NvidiaNim => &ProviderSpec {
+                id: "nvidia-nim",
+                label: "NVIDIA NIM",
+                kind: ProviderKind::Api,
+                key_mode: KeyMode::Required,
+                key_env: Some("NVIDIA_API_KEY"),
+                default_base_url: Some("https://integrate.api.nvidia.com/v1"),
+            },
+            Self::Ollama => &ProviderSpec {
+                id: "ollama",
+                label: "Ollama",
+                kind: ProviderKind::Local,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: Some("http://127.0.0.1:11434/v1"),
+            },
+            Self::LmStudio => &ProviderSpec {
+                id: "lmstudio",
+                label: "LM Studio",
+                kind: ProviderKind::Local,
+                key_mode: KeyMode::Optional,
+                key_env: Some("LMSTUDIO_API_KEY"),
+                default_base_url: Some("http://127.0.0.1:1234/v1"),
+            },
+            Self::LlamaCpp => &ProviderSpec {
+                id: "llama-cpp",
+                label: "llama.cpp",
+                kind: ProviderKind::Local,
+                key_mode: KeyMode::Optional,
+                key_env: Some("LLAMACPP_API_KEY"),
+                default_base_url: Some("http://127.0.0.1:8080/v1"),
+            },
+            Self::Compatible => &ProviderSpec {
+                id: "compatible",
+                label: "OpenAI-compatible",
+                kind: ProviderKind::Local,
+                key_mode: KeyMode::Optional,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::Agy => &ProviderSpec {
+                id: "agy",
+                label: "Antigravity CLI",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::GeminiCli => &ProviderSpec {
+                id: "gemini-cli",
+                label: "Gemini CLI",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::ClaudeCode => &ProviderSpec {
+                id: "claude-code",
+                label: "Claude Code",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::CodexCli => &ProviderSpec {
+                id: "codex-cli",
+                label: "Codex CLI",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::Custom => &ProviderSpec {
+                id: "custom",
+                label: "Custom CLI",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+        }
+    }
+
     /// Name shown in the UI.
     #[must_use]
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::GeminiApi => "Google Gemini",
-            Self::Anthropic => "Anthropic",
-            Self::OpenAi => "OpenAI",
-			Self::ChatGpt => "ChatGPT",
-            Self::OpenRouter => "OpenRouter",
-            Self::Ollama => "Ollama",
-            Self::Compatible => "OpenAI-compatible",
-            Self::Agy => "Antigravity CLI",
-            Self::GeminiCli => "Gemini CLI",
-            Self::ClaudeCode => "Claude Code",
-            Self::CodexCli => "Codex CLI",
-            Self::Custom => "Custom CLI",
-        }
+        self.spec().label
     }
 
     /// Id used on the wire (`gemini-api`, `claude-code`, ...), same as serde.
     #[must_use]
     pub const fn id(self) -> &'static str {
-        match self {
-            Self::GeminiApi => "gemini-api",
-            Self::Anthropic => "anthropic",
-            Self::OpenAi => "openai",
-			Self::ChatGpt => "chatgpt",
-            Self::OpenRouter => "openrouter",
-            Self::Ollama => "ollama",
-            Self::Compatible => "compatible",
-            Self::Agy => "agy",
-            Self::GeminiCli => "gemini-cli",
-            Self::ClaudeCode => "claude-code",
-            Self::CodexCli => "codex-cli",
-            Self::Custom => "custom",
-        }
+        self.spec().id
+    }
+
+    /// High-level transport category (`api`, `local`, or `cli`).
+    #[must_use]
+    pub const fn kind(self) -> ProviderKind {
+        self.spec().kind
+    }
+
+    /// Environment variable read for this provider's API key at start-up.
+    #[must_use]
+    pub const fn key_env(self) -> Option<&'static str> {
+        self.spec().key_env
+    }
+
+    /// Fixed API root of a hosted provider, or default loopback address of a local server.
+    #[must_use]
+    pub const fn default_base_url(self) -> Option<&'static str> {
+        self.spec().default_base_url
+    }
+
+    /// Whether the provider requires a key or active session before answering.
+    #[must_use]
+    pub const fn needs_key(self) -> bool {
+        matches!(self.spec().key_mode, KeyMode::Required | KeyMode::Session)
+    }
+
+    /// Whether a pasted API key is accepted by this provider.
+    #[must_use]
+    pub const fn accepts_key(self) -> bool {
+        matches!(self.spec().key_mode, KeyMode::Required | KeyMode::Optional)
+    }
+
+    /// Whether a user-supplied base URL is accepted by this provider.
+    #[must_use]
+    pub const fn accepts_base_url(self) -> bool {
+        matches!(self.spec().kind, ProviderKind::Local)
     }
 
     /// Effort levels `model` takes on this provider (`None`: the provider's automatic model),
@@ -189,7 +451,18 @@ impl Provider {
                 Some(m) if !openai_takes_effort(m) => &[],
                 _ => UP_TO_HIGH,
             },
-            Self::GeminiCli | Self::Ollama | Self::Compatible => &[],
+            Self::GeminiCli
+            | Self::OpenCode
+            | Self::KiloCode
+            | Self::DeepSeek
+            | Self::Mistral
+            | Self::XAi
+            | Self::VercelAiGateway
+            | Self::NvidiaNim
+            | Self::Ollama
+            | Self::LmStudio
+            | Self::LlamaCpp
+            | Self::Compatible => &[],
             Self::Anthropic => match model {
                 None => ALL,
                 // `xhigh` arrived with Claude Opus 4.7.
@@ -220,10 +493,14 @@ impl Provider {
     /// A local CLI that signs in on its own; Saydo holds no key for it.
     #[must_use]
     pub const fn is_cli(self) -> bool {
-        matches!(
-            self,
-            Self::Agy | Self::GeminiCli | Self::ClaudeCode | Self::CodexCli | Self::Custom
-        )
+        matches!(self.spec().kind, ProviderKind::Cli)
+    }
+
+    /// A local HTTP server with a default loopback address (no API key required).
+    #[must_use]
+    pub const fn is_local(self) -> bool {
+        matches!(self.spec().kind, ProviderKind::Local)
+            && self.spec().default_base_url.is_some()
     }
 
     /// Model used at each tier when the choice names no model. `None` means the provider has
@@ -270,8 +547,9 @@ pub fn openai_takes_effort(model: &str) -> bool {
 }
 
 /// Price of one call of `model_id`. Gemini tier models and models without a known price use
-/// the tier's rates, so the spending limit never runs blind. A local Ollama model and a model
-/// behind a local CLI (`claude-code:...`, which runs on the user's plan) are free.
+/// the tier's rates, so the spending limit never runs blind. Local/LAN endpoints and local CLIs
+/// carry their provider prefix (`ollama:...`, `compatible:...`, `claude-code:...`) and are free;
+/// remote HTTPS endpoints stay unprefixed.
 // ponytail: fixed table of the current Claude models; unknown hosted models are charged at the
 // tier's Gemini rates as an estimate. Read prices from the provider's model list if that matters.
 #[must_use]
@@ -283,9 +561,12 @@ pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
         output_per_million: output,
     };
     let id = model_id.rsplit('/').next().unwrap_or(model_id);
-    // Ollama runs on this machine; a local CLI (`claude-code:...`) runs on the user's plan.
+    // Local/LAN servers and local CLIs (plus ChatGPT plan) carry their provider prefix.
     let free = model_id.split_once(':').is_some_and(|(owner, _)| {
-        owner == "ollama" || owner == "chatgpt" || Provider::ALL.iter().any(|p| p.is_cli() && p.id() == owner)
+        owner == "chatgpt"
+            || Provider::ALL
+                .iter()
+                .any(|p| matches!(p.kind(), ProviderKind::Cli | ProviderKind::Local) && p.id() == owner)
     });
     if free {
         return CostRates {
@@ -602,6 +883,10 @@ mod tests {
             "claude-code:claude-haiku-5-5",
             "agy:gemini-4-hydrogen-low",
             "ollama:qwen3:30b",
+            "lmstudio:qwen3-coder",
+            "llama-cpp:llama-3.3",
+            "compatible:local-model",
+            "chatgpt:gpt-5",
         ] {
             assert_eq!(
                 rates_for_model(free, tier).output_per_million,
@@ -609,12 +894,38 @@ mod tests {
                 "{free}"
             );
         }
+        // Every provider spec is self-consistent, matches serde, and has a unique id.
+        let mut ids = std::collections::HashSet::new();
+        for provider in Provider::ALL {
+            let spec = provider.spec();
+            let quoted = serde_json::to_string(&provider).unwrap();
+            assert_eq!(quoted, format!("\"{}\"", spec.id));
+            assert!(ids.insert(spec.id), "duplicate id {}", spec.id);
+            assert!(!spec.label.is_empty(), "empty label for {}", spec.id);
+            match spec.kind {
+                ProviderKind::Api => {
+                    assert!(spec.default_base_url.is_some(), "{} missing base URL", spec.id);
+                    if spec.key_mode == KeyMode::Required {
+                        assert!(spec.key_env.is_some(), "{} missing key_env", spec.id);
+                    }
+                }
+                ProviderKind::Local => {
+                    assert_ne!(spec.key_mode, KeyMode::Required, "{} should not require key", spec.id);
+                }
+                ProviderKind::Cli => {
+                    assert_eq!(spec.key_mode, KeyMode::None);
+                    assert!(spec.key_env.is_none());
+                    assert!(spec.default_base_url.is_none());
+                }
+            }
+        }
         assert_eq!(
             rates_for_model("claude-sonnet-5-5", tier).output_per_million,
             10.0
         );
-        // An OpenRouter id with a colon is not a CLI.
+        // An OpenRouter id with a colon is not a CLI; an unprefixed remote local-family model is billed.
         assert!(rates_for_model("vendor/model:free", tier).output_per_million > 0.0);
+        assert!(rates_for_model("qwen3", tier).output_per_million > 0.0);
     }
 
     #[test]

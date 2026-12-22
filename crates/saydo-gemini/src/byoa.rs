@@ -349,18 +349,12 @@ impl ByoaPreset {
     #[must_use]
     pub const fn from_provider(provider: Provider) -> Option<Self> {
         match provider {
-            Provider::GeminiApi
-            | Provider::Anthropic
-            | Provider::OpenAi
-			| Provider::ChatGpt
-            | Provider::OpenRouter
-            | Provider::Ollama
-            | Provider::Compatible => None,
             Provider::Agy => Some(Self::Agy),
             Provider::GeminiCli => Some(Self::GeminiCli),
             Provider::ClaudeCode => Some(Self::ClaudeCode),
             Provider::CodexCli => Some(Self::CodexCli),
             Provider::Custom => Some(Self::Custom),
+            _ => None,
         }
     }
 

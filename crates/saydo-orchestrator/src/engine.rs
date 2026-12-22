@@ -376,17 +376,38 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         }))
     }
 
-    /// Calls the model, passing its text on as drafts while it writes when someone watches.
+    /// A sink that shows a short live status line (e.g. reasoning progress) as a `"thinking"`
+    /// step of `actor`, or `None` when nobody watches.
+    fn status_sink(&self, actor: &str) -> Option<saydo_gemini::StatusSink> {
+        let handle = self.progress.clone()?;
+        let (actor, sentinel) = (actor.to_owned(), self.sentinel.clone());
+        Some(Arc::new(move |text: &str| {
+            (handle.0)(LiveProgressEvent {
+                kind: "thinking".to_owned(),
+                actor: actor.clone(),
+                summary: sentinel.scrub_observation(text),
+                ok: None,
+                timestamp_ms: Utc::now().timestamp_millis(),
+            });
+        }))
+    }
+
+    /// Calls the model, passing its text on as drafts and live status lines while it runs when
+    /// someone watches.
     async fn generate_live(
         &self,
         actor: &str,
         request: &ModelRequest,
     ) -> Result<saydo_gemini::ModelResponse, saydo_gemini::ProviderError> {
-        match self.draft_sink(actor) {
-            Some(sink) => {
-                saydo_gemini::with_draft_sink(sink, self.adapter.generate(request)).await
+        match (self.draft_sink(actor), self.status_sink(actor)) {
+            (Some(draft), Some(status)) => {
+                saydo_gemini::with_status_sink(
+                    status,
+                    saydo_gemini::with_draft_sink(draft, self.adapter.generate(request)),
+                )
+                .await
             }
-            None => self.adapter.generate(request).await,
+            _ => self.adapter.generate(request).await,
         }
     }
 

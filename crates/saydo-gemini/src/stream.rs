@@ -10,16 +10,27 @@ use std::time::{Duration, Instant};
 /// Receives the whole visible text written so far (not just the new piece).
 pub type DraftSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Receives a short live status line (e.g. "Reasoning… (420 chars)") while a call runs.
+pub type StatusSink = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Shortest gap between two drafts passed on, so a page redraws a few times a second.
 const DRAFT_EVERY: Duration = Duration::from_millis(120);
+/// Shortest gap between two throttled status updates.
+const STATUS_EVERY: Duration = Duration::from_millis(500);
 
 tokio::task_local! {
     static DRAFT_SINK: DraftSink;
+    static STATUS_SINK: StatusSink;
 }
 
 /// Runs `call` with `sink` receiving the text of any model call made inside it.
 pub async fn with_draft_sink<F: Future>(sink: DraftSink, call: F) -> F::Output {
     DRAFT_SINK.scope(sink, call).await
+}
+
+/// Runs `call` with `sink` receiving live status lines of any model call made inside it.
+pub async fn with_status_sink<F: Future>(sink: StatusSink, call: F) -> F::Output {
+    STATUS_SINK.scope(sink, call).await
 }
 
 /// Collects streamed text and passes the visible part on, at most every [`DRAFT_EVERY`].
@@ -63,6 +74,63 @@ impl DraftWriter {
             self.last = Some(Instant::now());
             sink(visible);
         }
+    }
+}
+
+/// Reports short live status transitions while a model call runs (e.g. connected, reasoning).
+pub struct StatusWriter {
+    sink: Option<StatusSink>,
+    last_text: String,
+    last: Option<Instant>,
+}
+
+impl std::fmt::Debug for StatusWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusWriter")
+            .field("listening", &self.sink.is_some())
+            .field("last_text", &self.last_text)
+            .finish()
+    }
+}
+
+impl StatusWriter {
+    /// A status writer for the current call; it does nothing when nobody listens.
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            sink: STATUS_SINK.try_with(Arc::clone).ok(),
+            last_text: String::new(),
+            last: None,
+        }
+    }
+
+    /// Emits `status` immediately unless nobody listens, it is empty, or it repeats the last line.
+    pub fn set(&mut self, status: &str) {
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        if status.is_empty() || status == self.last_text {
+            return;
+        }
+        status.clone_into(&mut self.last_text);
+        self.last = Some(Instant::now());
+        sink(status);
+    }
+
+    /// Emits `status` at most once per [`STATUS_EVERY`], skipping empty or duplicate lines.
+    pub fn update(&mut self, status: &str) {
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        if status.is_empty() || status == self.last_text {
+            return;
+        }
+        if self.last.is_some_and(|at| at.elapsed() < STATUS_EVERY) {
+            return;
+        }
+        status.clone_into(&mut self.last_text);
+        self.last = Some(Instant::now());
+        sink(status);
     }
 }
 
@@ -119,5 +187,26 @@ mod tests {
         DraftWriter::current().push("ignored");
         // The second piece falls inside the 120 ms gap.
         assert_eq!(*seen.lock().unwrap(), vec!["Hello".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn status_writer_sets_dedups_throttles_and_ignores_outside_scope() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&seen);
+        let sink: StatusSink = Arc::new(move |text| log.lock().unwrap().push(text.to_owned()));
+        with_status_sink(sink, async {
+            let mut writer = StatusWriter::current();
+            writer.set("Connected");
+            writer.set("Connected");
+            writer.update("Reasoning… (10 chars)");
+            writer.set("Preparing tool call…");
+            writer.set("");
+        })
+        .await;
+        StatusWriter::current().set("ignored");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["Connected".to_owned(), "Preparing tool call…".to_owned()]
+        );
     }
 }
