@@ -241,6 +241,47 @@ fn estimate_tokens(text: &str) -> u64 {
     (text.len() as u64).div_ceil(4)
 }
 
+/// Result of checking a request's leading prefix against the previous turn in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixDrift {
+    /// Fingerprint of the current request's leading prefix (`system` + `tools`).
+    pub fingerprint: String,
+    /// Previous fingerprint when the session had a prior turn with a different prefix.
+    pub drifted_from: Option<String>,
+}
+
+/// Tracks per-session leading prefix fingerprints to flag silent KV-cache busts.
+// ponytail: single Mutex map; fine for local proxy sessions, bound/evict if long-running with many IDs.
+#[derive(Debug, Default)]
+pub struct PrefixDriftGuard {
+    last: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl PrefixDriftGuard {
+    /// Creates an empty drift tracker.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Computes a deterministic SHA-256 fingerprint for `prefix_bytes` and reports drift
+    /// if `session` previously sent a different leading prefix.
+    pub fn check(&self, session: &str, prefix_bytes: &[u8]) -> PrefixDrift {
+        let fingerprint = sha256_hex(prefix_bytes);
+        let mut map = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let drifted_from = map
+            .insert(session.to_owned(), fingerprint.clone())
+            .filter(|prev| prev != &fingerprint);
+        PrefixDrift {
+            fingerprint,
+            drifted_from,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +344,20 @@ mod tests {
                 .iter()
                 .any(|m| m.text.contains("SYSTEM_STEERING"))
         );
+    }
+
+    #[test]
+    fn prefix_drift_guard_detects_changed_leading_prefix_per_session() {
+        let guard = PrefixDriftGuard::new();
+        let a1 = guard.check("s1", br#"{"system":"stable"}"#);
+        let a2 = guard.check("s1", br#"{"system":"stable"}"#);
+        let b1 = guard.check("s2", br#"{"system":"other"}"#);
+        let a3 = guard.check("s1", br#"{"system":"stable 2026-12-22"}"#);
+
+        assert_eq!(a1.drifted_from, None);
+        assert_eq!(a2.drifted_from, None);
+        assert_eq!(a2.fingerprint, a1.fingerprint);
+        assert_eq!(b1.drifted_from, None);
+        assert_eq!(a3.drifted_from, Some(a1.fingerprint));
     }
 }

@@ -19,13 +19,28 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-22
+
+### Added
+
+- **SaydoClaw** (`AgentKind::SaydoClaw`): OpenClaw-style personal autonomous assistant with custom `s-saydoclaw.webp` / `s-claw.webp` mascots, on-demand `.saydo/IDENTITY.md`, `USER.md`, and `HEARTBEAT.md` context loading, and automatic virtual scheduled routines (`heartbeat-md`, `cron: <5-field expr>` first line or hourly by default) gated by Sentinel.
+- **Library** templates (`library.rs`, `library` CLI subcommands, and Library modal): reusable **Agent**, **Team**, **Goal**, and **Workflow** templates with built-in presets, custom/imported templates in `library.json`, team member provisioning, paused bundled schedules, quarantined draft skills, secret scrubbing, and provider-pin stripping.
+- **Provider health & loopback proxy** (`saydo-gemini/src/health.rs`, `saydo-ui/src/proxy.rs`): per-provider circuit breaker with HTTP 429/5xx and TTFT-stall detection, optional loopback budget/vault proxy with prefix-cache drift headers, and zero-plaintext `saydo://v1/import` deep-link preview (`GET /api/import/preview`).
+- **Team Room custom avatar slot**: renders `team-room.webp` in both the sidebar (`28px`) and chat header (`40px`) when embedded, falling back cleanly to the tinted people-icon badge.
+- Refreshed `README.md`, `GLOSSARY.md`, `docs/site/`, and all `docs/img/` screenshots & `demo.gif` in the matte obsidian dark theme (including new `saydoclaw.png` and `library.png`).
+
+### Changed
+
+- **Matte obsidian dark-mode & layout polish**: centered shared `820px` chat/composer column, borderless tonal pills, removed bright red composer focus ring, right-aligned user headers above bubbles, `11px` borderless `Receipt` lines, hover-only subtle `Save as skill`/`Save as workflow` actions on substantive replies, matching `gemini-helium · Low` model display format, uniform `40px` single-line sidebar rows (`28px` avatars, `14px` names), `28px` mark / `16.5px` wordmark lockup, `40px` header mascot with unboxed `13px` role subtitle, `76px` single-agent / `52px` single-row Team Room hero mascots, matching `32×32px` top-right icon buttons, even `Chats | Tools | Cell` track, compact `+ Team` / `+ Agent` pills, toned-down `All` and footer model pills, non-underlined Library secondary links, and wider `Sentinel Firewall` node in the Map call graph.
+- Replaced `ZeroClaw` wording with `OpenClaw` across UI, backend, and docs, and removed `jj` coupled next to `git` in user-facing copy and docs.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
 
 - Embedded **Coder** agent (`AgentKind::Coder`) with its own `s-coder.webp` mascot avatar, **Code** / **Ask** (read-only) / **Debug** / **Review** (read-only) modes in the composer, left icon rail button, `Ctrl+Alt+C` shortcut, `Ctrl+K` command, **+ Add Coder** sidebar row for existing folders, and **Coder** type in **+ Agent**.
 - Targeted `fs.edit` action with unique-match enforcement, `Sentinel` write-policy gating, and SHA-256 + unified-diff receipts.
-- Lightweight `vcs` tool (`status`, `diff`, `log`, and single-file `restore`) backed by the installed `jj` or `git` executable (no extra crates), plus a clickable status pill and inline diff/status/log drawer in Coder's bar (`GET /api/vcs`, `vcs` summary on `GET /api/state`).
+- Lightweight `vcs` tool (`status`, `diff`, `log`, and single-file `restore`) backed by the installed `git` executable (no extra crates), plus a clickable status pill and inline diff/status/log drawer in Coder's bar (`GET /api/vcs`, `vcs` summary on `GET /api/state`).
 - Optional folder-level `.saydo/RULES.md` (or `RULES.md`) loaded into the prompt prefix frame with a `RULES.md` indicator in Coder's bar.
 - Loop-break steering (after 3 identical tool calls and outputs) and a single verify-after-edit nudge on `TaskSpec::verify_after_edit` (enabled for Coder in `code`/`debug` modes).
 - Live Antigravity CLI (`agy models`) discovery on startup and `/api/models`, grouping effort-suffixed families including **Gemini Helium**, **Orchestrator (Neon)**, **Orchestrator (Carbon)**, **Claude Opus 5.5**, and **Claude Sonnet 5.5**.

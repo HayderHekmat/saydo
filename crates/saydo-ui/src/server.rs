@@ -1,4 +1,8 @@
 use crate::error::UiError;
+use crate::library::{
+    self, ApplyTemplateReq, ApplyTemplateResp, LibraryTemplate, LibraryTemplateView,
+    SaveFromEntityReq, TemplateOrigin,
+};
 use crate::live::{LiveUpdate, RunningTurn};
 use crate::routines::{self, Routine, RoutineRun, RunStatus};
 use crate::state::{
@@ -7,8 +11,9 @@ use crate::state::{
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
 	git_checkout, team_worktree, teams_sharing,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
-    compute_prefix_frame, has_rules_md, is_coder_agent, load_agents, load_cell_config,
-    load_chat_messages, load_teams, room_memory, roster_writes, sanitize_identifier, save_agents,
+    compute_prefix_frame, has_rules_md, heartbeat_routine, is_coder_agent, is_saydoclaw_agent,
+    load_agents, load_cell_config, load_chat_messages, load_saydoclaw_context, load_teams,
+    room_memory, roster_writes, sanitize_identifier, save_agents,
     save_cell_config, save_teams, team_members,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
@@ -123,6 +128,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
 		)
         .route("/api/providers/{provider}", delete(delete_provider))
         .route("/api/providers/{provider}/test", post(post_test_provider))
+        .route("/api/import/preview", get(get_import_preview))
         .route("/api/secrets", post(post_secret))
         .route("/api/secrets/{handle}", delete(delete_secret))
         .route("/api/mcp/servers", post(post_mcp_server))
@@ -162,6 +168,16 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/routines/preview", post(post_routine_preview))
         .route("/api/routines/{id}", delete(delete_routine))
         .route("/api/routines/{id}/run", post(post_routine_run))
+        .route("/api/library", get(get_library).post(post_library))
+        .route("/api/library/import", post(post_library_import))
+        .route("/api/library/from-agent/{id}", post(post_library_from_agent))
+        .route("/api/library/from-team/{id}", post(post_library_from_team))
+        .route(
+            "/api/library/from-routine/{id}",
+            post(post_library_from_routine),
+        )
+        .route("/api/library/{id}", delete(delete_library_item))
+        .route("/api/library/{id}/apply", post(post_library_apply))
         .route("/api/codegraph/index", post(post_code_graph_index))
         .route("/api/vcs", get(get_vcs))
         .route("/api/screenshots/{name}", get(get_screenshot))
@@ -170,6 +186,16 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/cursor/state", post(post_cursor_state))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
+}
+
+/// Preview a `saydo://v1/import?...` deep link without writing config or accepting plaintext secrets.
+async fn get_import_preview(
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<crate::proxy::ImportProposal>, (StatusCode, Json<serde_json::Value>)> {
+    let uri = params.get("uri").map(String::as_str).unwrap_or("");
+    crate::proxy::parse_import_link(uri)
+        .map(Json)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))))
 }
 
 /// Stops the server shortly after answering, so the page sees the reply. Started in the
@@ -595,6 +621,8 @@ struct StateResponse {
     previews: std::collections::HashMap<String, String>,
     active_skills: usize,
     draft_skills: usize,
+    library_templates: usize,
+    saved_templates: usize,
     ledger_entries: usize,
     ledger_verified: bool,
     prefix_fingerprint: String,
@@ -621,7 +649,7 @@ struct StateResponse {
     avatars: Vec<&'static str>,
     /// True when `.saydo/RULES.md` or `RULES.md` is present and loaded into the prefix frame.
     has_rules_md: bool,
-    /// Lightweight git/jj repository summary for the active folder, if inside one.
+    /// Lightweight git repository summary for the active folder, if inside one.
     #[serde(skip_serializing_if = "Option::is_none")]
     vcs: Option<VcsSummary>,
 }
@@ -656,6 +684,12 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
     let skills = SkillTool::new(&active_cell).discover()?;
     let active_skills = skills.iter().filter(|s| !s.quarantined).count();
     let draft_skills = skills.iter().filter(|s| s.quarantined).count();
+    let library_all = library::load_all_templates(state.library_path())?;
+    let library_templates = library_all.len();
+    let saved_templates = library_all
+        .iter()
+        .filter(|t| t.origin == TemplateOrigin::Custom)
+        .count();
 
     let frame = compute_prefix_frame(&active_cell, &cell_tools(&active_cell, &config))?;
 
@@ -740,6 +774,8 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         previews,
         active_skills,
         draft_skills,
+        library_templates,
+        saved_templates,
         ledger_entries,
         ledger_verified,
         prefix_fingerprint: frame.fingerprint,
@@ -3313,6 +3349,16 @@ async fn send_to_agent(
         return Ok(None);
     };
     task.prompt.push_str(&extras);
+    if is_saydoclaw_agent(agent) {
+        // Applies even to existing agents switched to `saydo_claw` in the UI.
+        task.prompt.push_str(
+            "\n\n[SAYDOCLAW MODE]\nYou are SaydoClaw, a personal autonomous assistant in the OpenClaw style (not a generic tool-list bot). Be crisp, direct, and conversational with zero filler. When asked what you can do, reply in 2-4 plain lines (workspace tasks, remembering facts/preferences, recurring heartbeat checks, and staying safely scoped under Sentinel)—do not dump the raw tool catalog. Avoid wrapping inline code in bold asterisks.",
+        );
+        let claw = load_saydoclaw_context(cell);
+        if !claw.is_empty() {
+            task.prompt.push_str(&claw);
+        }
+    }
     let reviewer = if req.review && !plan {
         pick_reviewer(agents, agent)
     } else {
@@ -4003,6 +4049,132 @@ async fn post_skill_template(
     Ok(Json(SkillTool::new(&cell).discover()?))
 }
 
+async fn get_library(State(state): State<AppState>) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let cell = state.active_cell().await;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn post_library(
+    State(state): State<AppState>,
+    Json(mut body): Json<serde_json::Value>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let update_id = body
+        .as_object_mut()
+        .and_then(|map| map.remove("update_id"))
+        .and_then(|v| v.as_str().map(str::to_owned));
+    let template: LibraryTemplate = serde_json::from_value(body)?;
+    let raw_secrets = state.raw_secret_values().await;
+    library::upsert_custom_template(
+        state.library_path(),
+        template,
+        update_id.as_deref(),
+        &raw_secrets,
+    )?;
+    let cell = state.active_cell().await;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn post_library_import(
+    State(state): State<AppState>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let raw_secrets = state.raw_secret_values().await;
+    library::import_templates(state.library_path(), body, &raw_secrets)?;
+    let cell = state.active_cell().await;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn post_library_from_agent(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<SaveFromEntityReq>>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let clean_id = sanitize_identifier(&id)?;
+    let cell = state.active_cell().await;
+    let agent = load_agents(&cell)?
+        .into_iter()
+        .find(|a| a.id == clean_id)
+        .ok_or_else(|| UiError::NotFound(format!("agent `{clean_id}` not found")))?;
+    let opts = req.map(|Json(r)| r).unwrap_or_default();
+    let raw_secrets = state.raw_secret_values().await;
+    library::upsert_custom_template(
+        state.library_path(),
+        library::template_from_agent(&agent, &opts),
+        None,
+        &raw_secrets,
+    )?;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn post_library_from_team(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<SaveFromEntityReq>>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let clean_id = sanitize_identifier(&id)?;
+    let cell = state.active_cell().await;
+    let agents = load_agents(&cell)?;
+    let team = load_teams(&cell)?
+        .into_iter()
+        .find(|t| t.id == clean_id)
+        .ok_or_else(|| UiError::NotFound(format!("team `{clean_id}` not found")))?;
+    let opts = req.map(|Json(r)| r).unwrap_or_default();
+    let raw_secrets = state.raw_secret_values().await;
+    library::upsert_custom_template(
+        state.library_path(),
+        library::template_from_team(&team, &agents, &opts),
+        None,
+        &raw_secrets,
+    )?;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn post_library_from_routine(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<SaveFromEntityReq>>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let cell = state.active_cell().await;
+    let routine = load_cell_config(&cell)?
+        .routines
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| UiError::NotFound(format!("routine `{id}` not found")))?;
+    let opts = req.map(|Json(r)| r).unwrap_or_default();
+    let raw_secrets = state.raw_secret_values().await;
+    library::upsert_custom_template(
+        state.library_path(),
+        library::template_from_routine(&routine, &opts),
+        None,
+        &raw_secrets,
+    )?;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn delete_library_item(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    library::delete_custom_template(state.library_path(), &id)?;
+    let cell = state.active_cell().await;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
+async fn post_library_apply(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<ApplyTemplateReq>>,
+) -> Result<Json<ApplyTemplateResp>, UiError> {
+    let cell = state.active_cell().await;
+    let opts = req.map(|Json(r)| r).unwrap_or_default();
+    Ok(Json(library::apply_template(
+        &cell,
+        state.library_path(),
+        &id,
+        opts,
+    )?))
+}
+
 #[derive(Debug, Serialize)]
 struct LedgerResp {
     verified: bool,
@@ -4228,7 +4400,15 @@ async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
     let Ok(config) = load_cell_config(&cell) else {
         return;
     };
-    match routines::due_runs(&cell, &config.routines, now).await {
+    let mut scheduled = config.routines;
+    if !scheduled.iter().any(|r| r.id == "heartbeat-md")
+        && let Ok(agents) = load_agents(&cell)
+        && let Some(target) = agents.into_iter().find(is_saydoclaw_agent).map(|a| a.id)
+        && let Some(hb) = heartbeat_routine(&cell, &target)
+    {
+        scheduled.push(hb);
+    }
+    match routines::due_runs(&cell, &scheduled, now).await {
         Ok(starts) => {
             for (routine, run) in starts {
                 tokio::spawn(run_routine(state.clone(), cell.clone(), routine, run));
@@ -5908,7 +6088,7 @@ mod tests {
         )
         .await;
         let agents = agents.as_array().unwrap();
-        assert_eq!(agents.len(), 6);
+        assert_eq!(agents.len(), 7);
         assert_eq!(agents[2]["id"], "verifier");
         assert_eq!(agents[2]["kind"], "advisor");
         assert_eq!(agents[2]["icon"], "eye");
@@ -5920,7 +6100,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(after_delete.as_array().unwrap().len(), 5);
+        assert_eq!(after_delete.as_array().unwrap().len(), 6);
 
         // Skill templates: list, install, and the skill is active.
         let templates: serde_json::Value = client
@@ -7102,7 +7282,7 @@ mod tests {
         );
         assert_eq!(ids("mail me@researcher.example"), ["coordinator"]);
         assert_eq!(ids("nobody named"), ["coordinator"]);
-        assert_eq!(ids("@all hands").len(), 6);
+        assert_eq!(ids("@all hands").len(), 7);
     }
 
     #[test]
@@ -7161,5 +7341,284 @@ mod tests {
             let body: serde_json::Value = res.json().await.unwrap();
             assert_eq!(body["ok"], true);
         }
+    }
+
+    #[tokio::test]
+    async fn library_endpoints_save_import_apply_and_carry_across_cells() {
+        let (base, dir_a) = spawn_test_server().await;
+        let dir_b = tempdir().unwrap();
+        let client = reqwest::Client::new();
+
+        // List built-in catalog.
+        let list: serde_json::Value = client
+            .get(format!("{base}/api/library"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 20);
+
+        // State reports library counts.
+        let st: serde_json::Value = client
+            .get(format!("{base}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st["library_templates"], 20);
+        assert_eq!(st["saved_templates"], 0);
+
+        // Create a custom agent and team in Folder A.
+        post_json(
+            &client,
+            format!("{base}/api/agents"),
+            json!({
+                "name": "Policy Hawk",
+                "role": "Checks policy rules",
+                "default_tier": "neon",
+                "system_focus": "Inspect policy files.",
+                "kind": "advisor",
+                "budget_usd": 0.9
+            }),
+        )
+        .await;
+        post_json(
+            &client,
+            format!("{base}/api/teams"),
+            json!({
+                "name": "Hawk Squad",
+                "description": "Policy reviews",
+                "member_ids": ["policy-hawk", "verifier"],
+                "folder": dir_a.path().display().to_string()
+            }),
+        )
+        .await;
+
+        // Snapshot agent and team into Library.
+        let after_ag = post_json(
+            &client,
+            format!("{base}/api/library/from-agent/policy-hawk"),
+            json!({ "title": "Policy Hawk Template" }),
+        )
+        .await;
+        assert!(
+            after_ag
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["title"] == "Policy Hawk Template" && t["origin"] == "custom")
+        );
+
+        let after_tm = post_json(
+            &client,
+            format!("{base}/api/library/from-team/hawk-squad"),
+            json!({ "title": "Hawk Squad Template" }),
+        )
+        .await;
+        let team_tpl_id = after_tm
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["title"] == "Hawk Squad Template")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Add a routine in Folder A and save it to Library as a workflow.
+        let rt_resp = post_json(
+            &client,
+            format!("{base}/api/routines"),
+            json!({
+                "name": "Policy Sweep",
+                "cron": "0 8 * * 1-5",
+                "target": "verifier",
+                "task": "Review policy files",
+                "enabled": true
+            }),
+        )
+        .await;
+        let rt_id = rt_resp["routines"][0]["id"].as_str().unwrap().to_owned();
+        let after_rt = post_json(
+            &client,
+            format!("{base}/api/library/from-routine/{rt_id}"),
+            json!({}),
+        )
+        .await;
+        assert!(
+            after_rt
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["title"] == "Policy Sweep" && t["kind"] == "workflow")
+        );
+
+        // Save custom goal and workflow via POST /api/library.
+        let after_goal = post_json(
+            &client,
+            format!("{base}/api/library"),
+            json!({
+                "title": "Check Docs",
+                "summary": "Review README",
+                "kind": "goal",
+                "spec": {
+                    "prompt": "Check {{doc_path}} for drift.",
+                    "success_criteria": ["Links work"],
+                    "plan_first": true,
+                    "second_opinion": false
+                }
+            }),
+        )
+        .await;
+        let goal_id = after_goal
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["title"] == "Check Docs")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let after_wf = post_json(
+            &client,
+            format!("{base}/api/library"),
+            json!({
+                "title": "Quick Audit",
+                "summary": "Two-step check",
+                "kind": "workflow",
+                "spec": {
+                    "target": "crew",
+                    "steps": [
+                        { "title": "Inspect", "actor": "researcher", "instruction": "List files." },
+                        { "title": "Verify", "actor": "verifier", "instruction": "Run tests." }
+                    ]
+                }
+            }),
+        )
+        .await;
+        let wf_id = after_wf
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["title"] == "Quick Audit")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Import JSON bundle.
+        let after_imp = post_json(
+            &client,
+            format!("{base}/api/library/import"),
+            json!({
+                "templates": [{
+                    "title": "Imported Goal",
+                    "kind": "goal",
+                    "spec": { "prompt": "Audit {{module}}", "plan_first": true }
+                }]
+            }),
+        )
+        .await;
+        assert!(
+            after_imp
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["title"] == "Imported Goal")
+        );
+
+        // Switch active cell to fresh Folder B and apply saved Team template.
+        post_json(
+            &client,
+            format!("{base}/api/cell/select"),
+            json!({ "path": dir_b.path().display().to_string() }),
+        )
+        .await;
+
+        let applied_team = post_json(
+            &client,
+            format!("{base}/api/library/{team_tpl_id}/apply"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(applied_team["channel_id"], "hawk-squad");
+
+        let agents_b: serde_json::Value = client
+            .get(format!("{base}/api/agents"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            agents_b
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == "policy-hawk")
+        );
+        let teams_b: serde_json::Value = client
+            .get(format!("{base}/api/teams"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let hawk_b = teams_b
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "hawk-squad")
+            .unwrap();
+        assert!(hawk_b["folder"].is_null());
+
+        // Apply custom workflow with install_routine: true -> routine is paused.
+        let applied_wf = post_json(
+            &client,
+            format!("{base}/api/library/{wf_id}/apply"),
+            json!({ "install_routine": true }),
+        )
+        .await;
+        assert!(applied_wf["installed_routine_id"].is_string());
+        let rt_b: serde_json::Value = client
+            .get(format!("{base}/api/routines"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rt_b["routines"].as_array().unwrap().len(), 1);
+        assert_eq!(rt_b["routines"][0]["enabled"], false);
+
+        // DELETE refuses built-in (400) and removes custom (200).
+        let del_builtin = client
+            .delete(format!("{base}/api/library/security-auditor"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_builtin.status(), StatusCode::BAD_REQUEST);
+
+        let del_custom = client
+            .delete(format!("{base}/api/library/{goal_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_custom.status(), StatusCode::OK);
+        let remaining: serde_json::Value = del_custom.json().await.unwrap();
+        assert!(
+            remaining
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["id"] != goal_id)
+        );
     }
 }

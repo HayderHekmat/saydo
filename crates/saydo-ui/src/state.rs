@@ -150,8 +150,10 @@ pub enum AgentKind {
     Coworker,
     /// Gives a second opinion: reads only, never writes or runs commands.
     Advisor,
-    /// Embedded coding agent: targeted edits, git/jj tool, coding modes, and verify nudge.
+    /// Embedded coding agent: targeted edits, git tool, coding modes, and verify nudge.
     Coder,
+    /// Embedded autonomous assistant (OpenClaw-style): workspace identity, memory, routines, Sentinel.
+    SaydoClaw,
 }
 
 /// Persistent named Team (shared room with an optional subset of agents) in `<cell>/.saydo/teams.json`.
@@ -510,6 +512,8 @@ pub struct AppState {
     /// Pause before each simulated answer, in milliseconds (`SAYDO_DEMO_DELAY_MS`). It lets
     /// a demo run take time like a real one, for example to try Stop offline.
     demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Operator-owned template library JSON path (`library.json`).
+    library_path: Arc<PathBuf>,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -656,6 +660,7 @@ impl AppState {
             .filter_map(|p| Some((p, env_key(p.key_env()?)?)))
             .collect();
 
+        let library_path = Arc::new(crate::library::default_library_path(&canonical));
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
                 known_cells: vec![canonical.clone()],
@@ -674,6 +679,7 @@ impl AppState {
                     .unwrap_or(0)
                     .into(),
             ),
+            library_path,
         })
     }
 
@@ -687,6 +693,24 @@ impl AppState {
     #[must_use]
     pub fn live(&self) -> &LiveTurns {
         &self.live
+    }
+
+    /// Path to the operator's persistent template library (`library.json`).
+    #[must_use]
+    pub fn library_path(&self) -> &Path {
+        &self.library_path
+    }
+
+    /// Reads raw in-memory secret values strictly for host-side scrubbing before writing
+    /// portable files such as `library.json`. Never serialized or returned to the UI.
+    pub async fn raw_secret_values(&self) -> Vec<String> {
+        self.inner
+            .read()
+            .await
+            .vault_secrets
+            .iter()
+            .map(|s| s.value.clone())
+            .collect()
     }
 
     /// Reads the current active Cell path.
@@ -1041,14 +1065,14 @@ impl AppState {
         let actor = actor_name.into();
         let mut tools = cell_tools(cell_dir, &cell_cfg);
         let frame = compute_prefix_frame(cell_dir, &tools)?;
-        tools.register(crate::agent_tool::AgentsTool::new(
-			roster_dir,
-            Some(actor.clone()),
-        ));
-        tools.register(crate::agent_tool::TeamsTool::new(
-			roster_dir,
-            Some(actor.clone()),
-        ));
+        tools.register(
+            crate::agent_tool::AgentsTool::new(roster_dir, Some(actor.clone()))
+                .with_library_path(self.library_path()),
+        );
+        tools.register(
+            crate::agent_tool::TeamsTool::new(roster_dir, Some(actor.clone()))
+                .with_library_path(self.library_path()),
+        );
         let ledger = EventLedger::open(cell_dir.join(".saydo").join("ledger.jsonl"))?;
         let config = OrchestratorConfig {
             advisor: cell_cfg.advisor,
@@ -1239,7 +1263,33 @@ pub fn default_agents() -> Vec<AgentProfile> {
             choice: ModelChoice::default(),
         },
         coder_agent_profile(),
+        saydoclaw_agent_profile(),
     ]
+}
+
+/// Built-in OpenClaw-style autonomous assistant profile using Saydo's native tools and Sentinel.
+#[must_use]
+pub fn saydoclaw_agent_profile() -> AgentProfile {
+    AgentProfile {
+        id: "saydoclaw".to_owned(),
+        name: "SaydoClaw".to_owned(),
+        role: "Personal assistant".to_owned(),
+        default_tier: Some(ElementTier::Hydrogen),
+        system_focus: "Act and speak like OpenClaw: direct, capable, crisp, zero filler. You are the user's personal autonomous workspace assistant—not a tool-catalog bot. Never dump raw tool names when asked what you can do; answer in 2–4 plain lines covering workspace help, persistent memory, recurring heartbeat checks, and Sentinel safety. Respect `.saydo/SOUL.md`, `RULES.md`, `IDENTITY.md`, `USER.md`, and `HEARTBEAT.md`. Inspect before changing, keep shell commands allowlisted, ask before destructive or out-of-scope actions, and never repeat an unchanged failing call."
+            .to_owned(),
+        budget_usd: 1.0,
+        kind: AgentKind::SaydoClaw,
+        icon: "s-saydoclaw".to_owned(),
+        parent_id: None,
+        created_by: None,
+        choice: ModelChoice::default(),
+    }
+}
+
+/// True when `agent` uses the SaydoClaw workflow (`SaydoClaw` kind, `saydoclaw` id, or `s-saydoclaw` icon).
+#[must_use]
+pub fn is_saydoclaw_agent(agent: &AgentProfile) -> bool {
+    agent.kind == AgentKind::SaydoClaw || agent.id == "saydoclaw" || agent.icon == "s-saydoclaw"
 }
 
 /// Built-in embedded coding agent profile (inspired by pi, zed, zerostack, and gitagent).
@@ -1250,7 +1300,7 @@ pub fn coder_agent_profile() -> AgentProfile {
         name: "Coder".to_owned(),
         role: "Embedded coding agent: edits, runs, verifies".to_owned(),
         default_tier: None,
-        system_focus: "Explore with `fs` (`list`, `search`, `read` with line ranges). Make small, exact changes with `fs` (`edit` before `write`). Use `vcs` (`status`, `diff`, `log`, `restore`) for git/jj inspection or single-file undo. After editing, run an allowlisted `shell` check or test to verify, or state plainly if no check is allowlisted. Never repeat an unchanged failing call; change approach. Report exact files changed and command results."
+        system_focus: "Explore with `fs` (`list`, `search`, `read` with line ranges). Make small, exact changes with `fs` (`edit` before `write`). Use `vcs` (`status`, `diff`, `log`, `restore`) for git inspection or single-file undo. After editing, run an allowlisted `shell` check or test to verify, or state plainly if no check is allowlisted. Never repeat an unchanged failing call; change approach. Report exact files changed and command results."
             .to_owned(),
         budget_usd: 1.0,
         kind: AgentKind::Coder,
@@ -1267,11 +1317,72 @@ pub fn is_coder_agent(agent: &AgentProfile) -> bool {
     agent.kind == AgentKind::Coder || agent.id == "coder" || agent.icon == "s-coder"
 }
 
+/// Reads an optional markdown file from `.saydo/<name>`, falling back to `<name>`.
+fn load_optional_md(cell_dir: &Path, name: &str) -> String {
+    fs::read_to_string(cell_dir.join(".saydo").join(name))
+        .or_else(|_| fs::read_to_string(cell_dir.join(name)))
+        .unwrap_or_default()
+}
+
 /// Reads optional git-native repo rules from `.saydo/RULES.md`, falling back to `RULES.md`.
 fn load_rules_md(cell_dir: &Path) -> String {
-    fs::read_to_string(cell_dir.join(".saydo").join("RULES.md"))
-        .or_else(|_| fs::read_to_string(cell_dir.join("RULES.md")))
-        .unwrap_or_default()
+    load_optional_md(cell_dir, "RULES.md")
+}
+
+/// OpenClaw-style workspace identity files loaded on demand only for `SaydoClaw` turns.
+/// `SOUL.md` and `RULES.md` are already in the cached prefix frame.
+// ponytail: fixed 1,200-char cap per file, read on demand; cache if workspace files grow hot.
+#[must_use]
+pub fn load_saydoclaw_context(cell_dir: &Path) -> String {
+    let mut out = String::new();
+    for (name, label) in [
+        ("IDENTITY.md", "IDENTITY"),
+        ("USER.md", "USER"),
+        ("HEARTBEAT.md", "HEARTBEAT"),
+    ] {
+        let raw = load_optional_md(cell_dir, name);
+        let body: String = raw.trim().chars().take(1_200).collect();
+        if !body.is_empty() {
+            out.push_str("\n\n[");
+            out.push_str(label);
+            out.push_str("]\n");
+            out.push_str(&body);
+        }
+    }
+    out
+}
+
+/// Turns an optional `HEARTBEAT.md` (`.saydo/HEARTBEAT.md` or root `HEARTBEAT.md`) into a
+/// virtual Saydo `Routine` targeting `target`. An optional first line `cron: <5-field expr>`
+/// overrides the default hourly schedule (`0 * * * *`).
+// ponytail: one virtual routine per cell; edit or delete HEARTBEAT.md directly to change/stop it.
+#[must_use]
+pub fn heartbeat_routine(cell_dir: &Path, target: &str) -> Option<crate::routines::Routine> {
+    let raw = load_optional_md(cell_dir, "HEARTBEAT.md");
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (cron, task) = match trimmed.split_once('\n') {
+        Some((first, rest)) => match first.trim().strip_prefix("cron:").map(str::trim) {
+            Some(expr) if saydo_orchestrator::CronExpr::parse(expr).is_ok() => (expr, rest.trim()),
+            _ => ("0 * * * *", trimmed),
+        },
+        None => ("0 * * * *", trimmed),
+    };
+    if task.is_empty() {
+        return None;
+    }
+    Some(crate::routines::Routine {
+        id: "heartbeat-md".to_owned(),
+        name: "Heartbeat (HEARTBEAT.md)".to_owned(),
+        cron: cron.to_owned(),
+        target: target.to_owned(),
+        task: task.chars().take(1_200).collect(),
+        enabled: true,
+        budget_usd: None,
+        paused_reason: None,
+    })
 }
 
 /// True when the Cell has a non-empty `.saydo/RULES.md` or `RULES.md`.
@@ -1839,6 +1950,24 @@ mod tests {
         ensure_cell_initialized(dir.path()).unwrap();
         let agents = load_agents(dir.path()).unwrap();
         assert!(agents.iter().any(|a| is_coder_agent(a) && a.icon == "s-coder"));
+        assert!(agents.iter().any(is_saydoclaw_agent));
+        let initial_claw = load_saydoclaw_context(dir.path());
+        assert!(initial_claw.contains("[USER]") && !initial_claw.contains("[IDENTITY]"));
+        fs::write(dir.path().join("IDENTITY.md"), "Name: Claw").unwrap();
+        assert!(load_saydoclaw_context(dir.path()).contains("[IDENTITY]\nName: Claw"));
+        fs::write(dir.path().join(".saydo").join("IDENTITY.md"), "Name: SaydoClaw").unwrap();
+        let claw_ctx = load_saydoclaw_context(dir.path());
+        assert!(claw_ctx.contains("Name: SaydoClaw") && !claw_ctx.contains("Name: Claw"));
+        assert!(heartbeat_routine(dir.path(), "saydoclaw").is_none());
+        fs::write(
+            dir.path().join(".saydo").join("HEARTBEAT.md"),
+            "cron: */15 * * * *\nCheck status.",
+        )
+        .unwrap();
+        let hb = heartbeat_routine(dir.path(), "saydoclaw").unwrap();
+        assert_eq!(hb.cron, "*/15 * * * *");
+        assert_eq!(hb.task, "Check status.");
+        assert_eq!(hb.target, "saydoclaw");
         assert!(!has_rules_md(dir.path()));
 
         let tools = cell_tools(dir.path(), &CellConfig::default());

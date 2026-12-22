@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod chatgpt;
 pub mod decision;
 pub mod error;
+pub mod health;
 pub mod openai;
 pub mod prefix;
 pub mod stream;
@@ -29,8 +30,14 @@ pub use catalog::{
 pub use chatgpt::ChatGptAdapter;
 pub use decision::{DesktopRouteDecision, GeminiDecisionClient};
 pub use error::ProviderError;
+pub use health::{
+    CircuitBreaker, CircuitState, DEFAULT_COOLDOWN, DEFAULT_FAILURE_THRESHOLD, DEFAULT_TTFT_LIMIT,
+};
 pub use openai::OpenAiCompatAdapter;
-pub use prefix::{CacheAdvisory, CompiledPrompt, PrefixCompiler, PrefixFrame, VolatileSuffix};
+pub use prefix::{
+    CacheAdvisory, CompiledPrompt, PrefixCompiler, PrefixDrift, PrefixDriftGuard, PrefixFrame,
+    VolatileSuffix,
+};
 pub use stream::{DraftSink, DraftWriter, StatusSink, StatusWriter, with_draft_sink, with_status_sink};
 pub use types::{
     GeminiApiMode, ImageAttachment, Message, ModelRequest, ModelResponse, Role, SystemSteering,

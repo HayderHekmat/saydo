@@ -59,6 +59,11 @@ const state = {
   attachments: new Map(),
   editingAgentId: null,
   editingTeamId: null,
+  library: [],
+  libraryTab: "all",
+  editingLibraryId: null,
+  editingLibrarySnapshot: null,
+  activeWorkflow: null,
   // Active mode for the embedded Coder agent (`code`, `ask`, `debug`, `review`).
   coderMode: localStorage.getItem("saydo_coder_mode") || "code",
   // `/api/models` as last listed, and the rows of the open model menu.
@@ -94,9 +99,11 @@ const AVATAR_ROLES = {
   explorer: { file: "s-explorer.webp", color: "#EA580C", bg: "rgba(234,88,12,0.14)" },
   listener: { file: "s-listener.webp", color: "#7C3AED", bg: "rgba(124,58,237,0.14)" },
   planner: { file: "s-planner.webp", color: "#16A34A", bg: "rgba(22,163,74,0.14)" },
-  helper: { file: "s-helper.webp", color: "#0EA5E9", bg: "rgba(14,165,233,0.14)" },
+  helper: { file: "s-helper.webp", color: "#F59E0B", bg: "rgba(245,158,11,0.14)" },
   shield: { file: "s-shield.webp", color: "#1E1E24", bg: "rgba(30,30,36,0.12)" },
   coder: { file: "s-coder.webp", color: "#334155", bg: "rgba(51,65,85,0.14)" },
+  saydoclaw: { file: "s-saydoclaw.webp", color: "#DC2626", bg: "rgba(220,38,38,0.14)" },
+  claw: { file: "s-claw.webp", color: "#EF4444", bg: "rgba(239,68,68,0.14)" },
   cushion: { file: "s-cushion.webp", color: "#FF5D73", bg: "rgba(255,93,115,0.14)" },
   cloud: { file: "s-cloud.webp", color: "#14B8A6", bg: "rgba(20,184,166,0.14)" },
   star: { file: "s-star.webp", color: "#FACC15", bg: "rgba(250,204,21,0.16)" },
@@ -128,6 +135,7 @@ function resolveAvatarRole(agent) {
   if (/voice|tts|mic/.test(key)) return "voice";
   if (/star|lead|chief|primary|coordinat/.test(key) && avatarEmbedded("star")) return "star";
   if (/plan|architect/.test(key)) return "planner";
+  if ((agent?.kind === "saydo_claw" || /saydoclaw|openclaw|\bclaw\b/.test(key)) && avatarEmbedded("saydoclaw")) return "saydoclaw";
   if ((agent?.kind === "coder" || /coder|builder|editor|embedded/.test(key)) && avatarEmbedded("coder")) return "coder";
   if (/audit|analyst|review|code/.test(key)) return "analyst";
   if (/helper|assist|advisor/.test(key)) return "helper";
@@ -144,6 +152,10 @@ const AVATAR_BADGE = `<svg class="avatar-s" viewBox="0 0 32 32" aria-hidden="tru
 
 function avatarHtml(agent, extraClass = "") {
   if (!agent) {
+    const teamImg = !/avatar-badge/.test(extraClass) && (state.app?.avatars || []).includes("team-room.webp");
+    if (teamImg) {
+      return `<span class="avatar tone-team has-img ${extraClass}"><img src="/assets/avatars/team-room.webp" alt="" decoding="async" /></span>`;
+    }
     return `<span class="avatar tone-team ${extraClass}">${iconSvg("users")}</span>`;
   }
   const role = resolveAvatarRole(agent);
@@ -159,7 +171,13 @@ document.addEventListener(
   "error",
   (event) => {
     const img = event.target;
-    if (!(img instanceof HTMLImageElement) || !img.parentElement?.classList.contains("avatar-role")) return;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.parentElement?.classList.contains("tone-team")) {
+      img.parentElement.classList.remove("has-img");
+      img.outerHTML = iconSvg("users");
+      return;
+    }
+    if (!img.parentElement?.classList.contains("avatar-role")) return;
     img.parentElement.classList.remove("has-img");
     img.outerHTML = AVATAR_BADGE;
   },
@@ -669,11 +687,18 @@ function listedModelLabel(provider, model) {
 	return isCliProvider(provider) ? `${providerLabel(provider)} · ${label}` : label;
 }
 
-// Dated Claude ids read as a name: claude-haiku-4-5-20251001 is "Haiku 4.5". Others pass through.
+// Dated Claude ids read as a name: claude-haiku-4-5-20251001 is "Haiku 4.5".
+// Effort-suffixed ids read as "gemini-helium · Low". Others pass through.
 function shortModelName(id) {
-  const m = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id || "");
-  if (!m) return id;
-  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+  const raw = String(id || "");
+  const m = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(raw);
+  if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+  const eff = /^(.*)-(low|medium|high|xhigh|extra)$/.exec(raw);
+  if (eff && eff[1]) {
+    const label = EFFORT_LABELS[eff[2] === "xhigh" ? "extra" : eff[2]];
+    return label ? `${eff[1]} · ${label}` : raw;
+  }
+  return raw;
 }
 
 function selectionLabel(sel, tier) {
@@ -1627,6 +1652,7 @@ function routineRowHtml(r) {
     <div class="provider-actions">
       <input type="checkbox" class="switch" role="switch" data-rt-toggle="${id}"${r.enabled ? " checked" : ""} aria-label="${name} on" />
       <button type="button" class="btn btn-secondary btn-sm" data-rt-run="${id}" aria-label="Run ${name} now"${running ? " disabled" : ""}>Run now</button>
+      <button type="button" class="btn-ghost btn-sm" data-rt-save-lib="${id}" aria-label="Save ${name} to library">Save to library</button>
       <button type="button" class="btn-ghost btn-sm" data-rt-edit="${id}" aria-label="Edit ${name}">Edit</button>
       <button type="button" class="btn-ghost btn-sm" data-rt-remove="${id}" aria-label="Remove ${name}">Remove</button>
     </div>
@@ -1998,6 +2024,12 @@ ${location.host}`;
 	const servers = mcpServers().length;
 	document.getElementById("stat-mcp").textContent = `${servers} ${servers === 1 ? "server" : "servers"}`;
 	document.getElementById("stat-mcp").classList.toggle("sb-meta-ok", servers > 0);
+	const libEl = document.getElementById("stat-library");
+	if (libEl) {
+		const total = data.library_templates || 0;
+		const saved = data.saved_templates || 0;
+		libEl.textContent = saved ? `${total} · ${saved} saved` : `${total} templates`;
+	}
 	renderSummary();
   document.getElementById("settings-folder").textContent = shortenFolderName(data.active_cell);
   document.getElementById("settings-folder").title = data.active_cell;
@@ -2324,11 +2356,41 @@ function scheduleStateRefresh() {
 function kindLabel(agent) {
   if (agent.kind === "advisor") return "Advisor";
   if (agent.kind === "coder") return "Coder";
+  if (agent.kind === "saydo_claw") return "SaydoClaw";
   return "Co-worker";
 }
 
 function isCoderAgent(agent) {
   return Boolean(agent && (agent.kind === "coder" || agent.id === "coder" || agent.icon === "s-coder"));
+}
+
+function isSaydoClawAgent(agent) {
+  return Boolean(agent && (agent.kind === "saydo_claw" || agent.id === "saydoclaw" || agent.icon === "s-saydoclaw"));
+}
+
+async function openOrCreateSaydoClaw() {
+  const existing = agents().find(isSaydoClawAgent);
+  if (existing) {
+    selectChannel(existing.id);
+    return;
+  }
+  try {
+    await post("/api/agents", {
+      id: "saydoclaw",
+      name: "SaydoClaw",
+      role: "Personal assistant",
+      default_tier: "hydrogen",
+      system_focus:
+        "Act and speak like OpenClaw: direct, capable, crisp, zero filler. You are the user's personal autonomous workspace assistant—not a tool-catalog bot. Never dump raw tool names when asked what you can do; answer in 2–4 plain lines covering workspace help, persistent memory, recurring heartbeat checks, and Sentinel safety. Respect `.saydo/SOUL.md`, `RULES.md`, `IDENTITY.md`, `USER.md`, and `HEARTBEAT.md`. Inspect before changing, keep shell commands allowlisted, ask before destructive or out-of-scope actions, and never repeat an unchanged failing call.",
+      budget_usd: 1.0,
+      kind: "saydo_claw",
+      icon: "s-saydoclaw",
+    });
+    await refreshState();
+    selectChannel("saydoclaw");
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 async function openOrCreateCoder() {
@@ -2343,7 +2405,7 @@ async function openOrCreateCoder() {
       name: "Coder",
       role: "Embedded coding agent: edits, runs, verifies",
       system_focus:
-        "Explore with `fs` (`list`, `search`, `read` with line ranges). Make small, exact changes with `fs` (`edit` before `write`). Use `vcs` (`status`, `diff`, `log`, `restore`) for git/jj inspection or single-file undo. After editing, run an allowlisted `shell` check or test to verify, or state plainly if no check is allowlisted. Never repeat an unchanged failing call; change approach. Report exact files changed and command results.",
+        "Explore with `fs` (`list`, `search`, `read` with line ranges). Make small, exact changes with `fs` (`edit` before `write`). Use `vcs` (`status`, `diff`, `log`, `restore`) for git inspection or single-file undo. After editing, run an allowlisted `shell` check or test to verify, or state plainly if no check is allowlisted. Never repeat an unchanged failing call; change approach. Report exact files changed and command results.",
       budget_usd: 1.0,
       kind: "coder",
       icon: "s-coder",
@@ -2466,6 +2528,9 @@ function renderChannels() {
 		const elsewhere = wheres.some((w) => w.path !== openFolder);
 		const short = wheres.map((w) => shortenFolderName(w.path) + w.note).join(", ");
 		const full = wheres.map((w) => w.path + w.note).join("\n  ");
+		const subLine = elsewhere
+			? `<span class="channel-where is-elsewhere" translate="no">${escapeHtml(short)}</span>`
+			: "";
 		return filter && !`${name} ${sub} ${short} ${previews[id] || ""}`.toLowerCase().includes(filter)
       ? ""
       : `
@@ -2473,7 +2538,7 @@ function renderChannels() {
       ${avatar}
       <span class="channel-copy">
         <span class="channel-name" translate="no">${escapeHtml(name)}</span>
-				<span class="channel-where ${elsewhere ? "is-elsewhere" : ""}" translate="no">${escapeHtml(short)}</span>
+        ${subLine}
       </span>
       ${badge}
     </button>`;
@@ -2558,6 +2623,9 @@ function renderChannels() {
   if (!allAgents.some(isCoderAgent)) {
     html += `<button type="button" class="channel-btn" id="sidebar-add-coder-btn" title="Add the embedded Coder agent (Ctrl+Alt+C)">${avatarHtml({ id: "coder", name: "Coder", role: "coder", kind: "coder", icon: "s-coder" }, "avatar-sm")}<span class="channel-copy"><span class="channel-name">Add Coder</span><span class="channel-where">Ctrl+Alt+C</span></span><span class="badge">+</span></button>`;
   }
+  if (!allAgents.some(isSaydoClawAgent)) {
+    html += `<button type="button" class="channel-btn" id="sidebar-add-saydoclaw-btn" title="Add SaydoClaw (OpenClaw-style assistant)">${avatarHtml({ id: "saydoclaw", name: "SaydoClaw", role: "saydo_claw", kind: "saydo_claw", icon: "s-saydoclaw" }, "avatar-sm")}<span class="channel-copy"><span class="channel-name">Add SaydoClaw</span><span class="channel-where">Claw</span></span><span class="badge">+</span></button>`;
+  }
   // The list is rebuilt whenever a chat starts or finishes: keyboard focus stays where it was.
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.channel : null;
   list.innerHTML = html || `<p class="muted-line roster-empty">No chat matches.</p>`;
@@ -2572,6 +2640,10 @@ function renderChannels() {
   document.getElementById("sidebar-add-coder-btn")?.addEventListener("click", () => {
     setMobileSidebar(false);
     openOrCreateCoder();
+  });
+  document.getElementById("sidebar-add-saydoclaw-btn")?.addEventListener("click", () => {
+    setMobileSidebar(false);
+    openOrCreateSaydoClaw();
   });
 	list.querySelectorAll("[data-linked-team]").forEach((btn) => {
 		btn.addEventListener("click", async () => {
@@ -2630,6 +2702,7 @@ function renderAgentsHierarchy() {
             <span class="agent-card-meta">${escapeHtml(meta.join(" · "))}</span>
             <div class="agent-card-actions">
               <button type="button" class="link-btn" data-open-team="${escapeHtml(t.id)}">Open</button>
+              <button type="button" class="link-btn" data-template-team="${escapeHtml(t.id)}">Save to library</button>
               <button type="button" class="link-btn" data-edit-team="${escapeHtml(t.id)}">Edit</button>
             </div>
           </div>
@@ -2645,6 +2718,15 @@ function renderAgentsHierarchy() {
       if (t) openTeamDialog(t);
     });
   });
+  teamsHost.querySelectorAll("[data-template-team]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      withBusyButton(btn, "Saving…", async () => {
+        state.library = await post(`/api/library/from-team/${encodeURIComponent(btn.dataset.templateTeam)}`, {});
+        await refreshState();
+        showToast("Team saved to library");
+      }).catch((err) => showToast(err.message, true));
+    });
+  });
 
   const hintEl = document.getElementById("agents-hint");
   const hasCoder = all.some(isCoderAgent);
@@ -2658,6 +2740,15 @@ function renderAgentsHierarchy() {
     );
     document.getElementById("add-coder-preset-btn")?.addEventListener("click", (ev) => {
       withBusyButton(ev.currentTarget, "Adding…", openOrCreateCoder);
+    });
+  }
+  if (!all.some(isSaydoClawAgent)) {
+    hintEl.insertAdjacentHTML(
+      "beforeend",
+      ` <button type="button" class="link-btn" id="add-saydoclaw-preset-btn">Add SaydoClaw</button>`
+    );
+    document.getElementById("add-saydoclaw-preset-btn")?.addEventListener("click", (ev) => {
+      withBusyButton(ev.currentTarget, "Adding…", openOrCreateSaydoClaw);
     });
   }
 
@@ -2710,6 +2801,7 @@ function renderAgentsHierarchy() {
           <div class="agent-card-actions">
             <button type="button" class="link-btn" data-agent-chat="${escapeHtml(agent.id)}">Chat</button>
             ${isSub ? "" : `<button type="button" class="link-btn" data-add-subagent="${escapeHtml(agent.id)}">+ Sub-agent</button>`}
+            <button type="button" class="link-btn" data-template-agent="${escapeHtml(agent.id)}">Save to library</button>
             <button type="button" class="link-btn" data-edit-agent="${escapeHtml(agent.id)}">Edit</button>
           </div>
         </div>
@@ -2745,6 +2837,15 @@ function renderAgentsHierarchy() {
       if (target) openAgentDialog(target);
     });
   });
+  host.querySelectorAll("[data-template-agent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      withBusyButton(btn, "Saving…", async () => {
+        state.library = await post(`/api/library/from-agent/${encodeURIComponent(btn.dataset.templateAgent)}`, {});
+        await refreshState();
+        showToast("Agent saved to library");
+      }).catch((err) => showToast(err.message, true));
+    });
+  });
 }
 
 // Room activity: who is working, which plans wait for the person, who is idle.
@@ -2770,7 +2871,10 @@ function renderActivity() {
   if (count("waiting")) parts.push(`${count("waiting")} ${count("waiting") === 1 ? "plan needs" : "plans need"} you`);
   if (state.offline) parts.unshift("Not connected, trying again");
   document.getElementById("activity-summary").textContent = parts.join(" · ") || "All idle";
-  document.getElementById("room-activity").classList.toggle("needs-you", count("waiting") > 0);
+  const activityEl = document.getElementById("room-activity");
+  const isAllIdle = parts.length === 0;
+  activityEl.classList.toggle("needs-you", count("waiting") > 0);
+  activityEl.classList.toggle("is-idle", isAllIdle);
   const activeTeam = teamById(state.activeChannel);
   const stackAgents = activeTeam ? teamMembers(activeTeam) : agents();
   const anyTeamBusy = teams().some((t) => state.busy.has(t.id));
@@ -2928,11 +3032,8 @@ function emptyStateHtml(agent, team = null) {
       ];
   const title = agent ? `What should ${agent.name} work on?` : `What should ${team?.name || "the team"} work on?`;
   const faces = agent
-    ? avatarHtml(agent, "avatar-lg")
-    : roster
-        .slice(0, 5)
-        .map((a) => avatarHtml(a, "avatar-lg"))
-        .join("");
+    ? avatarHtml(agent, "avatar-lg hero-avatar-single")
+    : roster.map((a) => avatarHtml(a, "avatar-lg hero-avatar-team")).join("");
   const blurb = agent
     ? agent.kind === "advisor"
       ? `${agent.name} is an advisor: it reads and gives a second opinion, and never changes files.`
@@ -2946,8 +3047,8 @@ function emptyStateHtml(agent, team = null) {
           <p class="muted-line">${escapeHtml(blurb)}</p>
           ${
             agent && agent.kind === "advisor"
-              ? ""
-              : `<button type="button" class="btn btn-primary" data-plan-goal title="You describe the outcome and get a plan to approve. Nothing changes before that.">Plan a goal</button>`
+              ? `<div class="inline-actions"><button type="button" class="btn btn-secondary" data-open-library="goal">From library</button></div>`
+              : `<div class="inline-actions"><button type="button" class="btn btn-primary" data-plan-goal title="You describe the outcome and get a plan to approve. Nothing changes before that.">Plan a goal</button><button type="button" class="btn btn-secondary" data-open-library="goal">From library</button></div>`
           }
         </div>
         <div class="hero-faces" aria-hidden="true">${faces}</div>
@@ -2981,7 +3082,7 @@ function diffHtml(diff, sameBytes) {
   return `<details class="receipt-diff"><summary>Exact diff · ${fmtInt.format(changed)} changed ${changed === 1 ? "line" : "lines"}</summary><pre>${body}</pre></details>`;
 }
 
-// "claude-code:claude-opus-5-5" -> "Claude Code · claude-opus-5-5"; a plain id stays as it is.
+// "claude-code:claude-opus-5-5" -> "Claude Code · Opus 5.5"; a plain id stays as it is.
 function answeredByLabel(modelId) {
   const at = modelId.indexOf(":");
   const owner = at > 0 ? modelId.slice(0, at) : "";
@@ -2991,10 +3092,14 @@ function answeredByLabel(modelId) {
   return model ? `${meta.label} · ${shortModelName(model)}` : meta.label;
 }
 
-// The model part alone, for tight spots ("Haiku 4.5"); a default model shows its maker ("Claude Code").
+// The model part alone, for tight spots ("Haiku 4.5", "gemini-helium · Low"); a default model
+// shows its maker ("Claude Code").
 function modelShortLabel(modelId) {
-  const label = answeredByLabel(modelId);
-  return label.includes(" · ") ? label.split(" · ").pop() : label;
+  const at = modelId.indexOf(":");
+  const meta = at > 0 ? providerMeta(modelId.slice(0, at)) : null;
+  if (!meta) return shortModelName(modelId);
+  const model = modelId.slice(at + 1).replace(/^(claude|gemini|codex|agy|custom)(-default)?$/, "");
+  return model ? shortModelName(model) : meta.label;
 }
 
 function receiptHtml(m, plan) {
@@ -3004,7 +3109,7 @@ function receiptHtml(m, plan) {
   if (routeTag) {
     summary.push(routeTag);
   } else if (models.length) {
-    summary.push(models.map(answeredByLabel).join(" → "));
+    summary.push(models.map(modelShortLabel).join(" → "));
   } else if (m.tier_trajectory && m.tier_trajectory.length) {
     summary.push([...new Set(m.tier_trajectory)].join(" → "));
   }
@@ -3085,6 +3190,14 @@ function receiptHtml(m, plan) {
     </details>`;
 }
 
+function isSubstantiveReply(m) {
+  if (!m) return false;
+  if (m.tool_events && m.tool_events.length > 0) return true;
+  if ((m.receipts || []).some((r) => ["file", "command", "agent", "team", "computer"].includes(r.kind))) return true;
+  const text = (m.text || "").trim();
+  return text.length >= 160 || text.includes("\n");
+}
+
 function messageHtml(m, isLastAgentMessage, plan, canSave) {
   const time = escapeHtml(fmtTime.format(new Date(m.timestamp)));
   if (m.sender_kind === "system") {
@@ -3095,11 +3208,12 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   if (m.sender_kind === "user") {
     return `
       <div class="msg-row is-user" data-msg="${escapeHtml(m.id)}">
+        <div class="msg-head">
+          <span class="msg-tools">${copy}<button type="button" class="link-btn" data-edit-new="${escapeHtml(m.id)}" title="Put this message back in the box to change and send again">Edit as new</button><button type="button" class="link-btn" data-save-goal="${escapeHtml(m.id)}" title="Save this request as a reusable goal template in Library">Save as goal</button></span>
+          <span>${escapeHtml(m.sender_name || "You")}</span><span>${time}</span>
+        </div>
         <div class="msg-bubble">
           <div class="msg-body">${renderText(m.text)}</div>
-        </div>
-        <div class="msg-head"><span>${escapeHtml(m.sender_name || "You")}</span><span>${time}</span>
-          <span class="msg-tools">${copy}<button type="button" class="link-btn" data-edit-new="${escapeHtml(m.id)}" title="Put this message back in the box to change and send again">Edit as new</button></span>
         </div>
       </div>`;
   }
@@ -3131,10 +3245,11 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
     badge = `<span class="badge ${approved ? "badge-ok" : "badge-warn"}">Second opinion · ${approved ? "approved" : "changes asked"}</span>`;
   } else if (m.mode === "stopped") {
     badge = `<span class="badge badge-warn">Stopped</span>`;
-  } else if (canSave) {
+  } else if (canSave && isSubstantiveReply(m)) {
     actions = `
-      <div class="msg-actions">
+      <div class="msg-actions msg-actions-subtle">
         <button type="button" class="link-btn" data-save-skill="${escapeHtml(m.id)}" title="Keep the way this was done as a skill the agents can reuse">Save as skill</button>
+        <button type="button" class="link-btn" data-save-workflow="${escapeHtml(m.id)}" title="Save the steps from this chat as a workflow template in Library">Save as workflow</button>
       </div>`;
   }
 
@@ -3222,6 +3337,9 @@ async function loadChat(channelId) {
       input.placeholder = "Describe the outcome. You get a plan to approve before anything changes…";
       input.focus();
     });
+    container.querySelector("[data-open-library]")?.addEventListener("click", (ev) => {
+      openLibraryDialog(ev.currentTarget.dataset.openLibrary || "goal");
+    });
     return;
   }
 
@@ -3258,8 +3376,21 @@ async function loadChat(channelId) {
       if (opened.has(detailsKey(el))) el.open = true;
     });
   }
-  container.querySelector("[data-approve-plan]")?.addEventListener("click", () => {
-    sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
+  container.querySelector("[data-approve-plan]")?.addEventListener("click", async () => {
+    const resume = state.activeWorkflow?.waitingApproval && state.activeWorkflow.channel === channelId;
+    if (resume) {
+      state.activeWorkflow.waitingApproval = false;
+      syncWorkflowBar();
+    }
+    await sendMessage(APPROVE_TEXT, { review: document.getElementById("opt-review").checked });
+    if (resume && state.activeWorkflow && state.activeWorkflow.channel === channelId) {
+      const lastMsg = state.shown[state.shown.length - 1];
+      if (lastMsg?.mode === "stopped") {
+        cancelWorkflow();
+      } else {
+        await advanceWorkflow();
+      }
+    }
   });
   // Edit: the person says what to change and gets a new revision, still as a plan.
   container.querySelector("[data-edit-plan]")?.addEventListener("click", () => {
@@ -3270,6 +3401,7 @@ async function loadChat(channelId) {
     input.focus();
   });
   container.querySelector("[data-decline-plan]")?.addEventListener("click", async (e) => {
+    if (state.activeWorkflow?.channel === channelId) cancelWorkflow();
     try {
       await withBusyButton(e.currentTarget, "Declining…", () =>
         post(`/api/chats/${encodeURIComponent(channelId)}/decline`, {})
@@ -3287,6 +3419,30 @@ async function loadChat(channelId) {
       .reverse()
       .find((m) => m.sender_kind === "user" && m.text.trim() !== APPROVE_TEXT);
     saveAsSkill(asked ? asked.text : "", answer.text);
+  });
+  container.querySelector("[data-save-workflow]")?.addEventListener("click", () => {
+    const steps = messages
+      .filter((m) => m.sender_kind === "user" && m.text.trim() && m.text.trim() !== APPROVE_TEXT)
+      .slice(-8)
+      .map((m, idx) => ({
+        title: `Step ${idx + 1}`,
+        actor: "",
+        instruction: m.text.trim(),
+        mode: "",
+        review: false,
+      }));
+    openLibraryEditor(
+      {
+        title: "",
+        summary: `Workflow saved from ${chatName(channelId)}`,
+        category: "Saved workflows",
+        kind: "workflow",
+        skills: [],
+        spec: { target: channelId, steps: steps.length ? steps : [{ title: "Step 1", actor: "", instruction: "", mode: "", review: false }] },
+      },
+      "workflow",
+      true
+    );
   });
   // Back in a chat that is still waiting for its reply: show the "working" row again.
   if (state.busy.has(channelId)) {
@@ -3308,6 +3464,677 @@ function saveAsSkill(request, answer) {
   const form = document.getElementById("skill-draft-form");
   form.scrollIntoView({ block: "nearest" });
   document.getElementById("skill-name").focus();
+}
+
+// ---- Library: reusable agent, team, goal, and workflow templates ----
+
+const LIB_KIND_LABEL = {
+  agent: "Agent",
+  team: "Team",
+  goal: "Goal",
+  workflow: "Workflow",
+};
+
+function templateById(id) {
+  return (state.library || []).find((t) => t.id === id) || null;
+}
+
+async function loadLibrary() {
+  state.library = await api("/api/library");
+  renderLibrary();
+  return state.library;
+}
+
+function setLibraryTab(tab) {
+  state.libraryTab = tab || "all";
+  document.querySelectorAll("[data-lib-tab]").forEach((btn) => {
+    const active = btn.dataset.libTab === state.libraryTab;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+  });
+  renderLibrary();
+}
+
+function openLibraryDialog(tab = "all") {
+  closeModelMenu(false);
+  document.getElementById("lib-import-form").hidden = true;
+  document.getElementById("lib-import-btn").setAttribute("aria-expanded", "false");
+  setFieldError("lib-import-error", "");
+  setLibraryTab(tab);
+  const dlg = document.getElementById("library-dialog");
+  if (!dlg.open) dlg.showModal();
+  loadLibrary().catch((e) => showToast(e.message, true));
+}
+
+function libraryMetaParts(t) {
+  const parts = [];
+  if (t.category) parts.push(t.category);
+  if (t.kind === "agent" && t.spec) {
+    parts.push(t.spec.kind === "advisor" ? "Advisor · read-only" : t.spec.kind === "coder" ? "Coder" : t.spec.kind === "saydo_claw" ? "SaydoClaw" : "Co-worker");
+    if (t.spec.default_tier) parts.push(tierBadgeLabel(t.spec.default_tier));
+  } else if (t.kind === "team" && t.spec) {
+    const n = (t.spec.members || []).length;
+    parts.push(`${n} ${n === 1 ? "member" : "members"}`);
+  } else if (t.kind === "goal" && t.spec) {
+    if (t.spec.plan_first) parts.push("Plan first");
+    if (t.spec.second_opinion) parts.push("Second opinion");
+  } else if (t.kind === "workflow" && t.spec) {
+    const n = (t.spec.steps || []).length;
+    parts.push(`${n} ${n === 1 ? "step" : "steps"}`);
+  }
+  if ((t.skills || []).length) parts.push(`Skills: ${t.skills.join(", ")}`);
+  if ((t.custom_skills || []).length) parts.push(`${t.custom_skills.length} draft skill(s)`);
+  if (t.routine) parts.push(`Schedule: ${describeCron(t.routine.cron)}`);
+  return parts;
+}
+
+function libraryDetailsHtml(t) {
+  if (t.kind === "team" && (t.spec?.members || []).length) {
+    const items = t.spec.members
+      .map((m) => `<li><strong>${escapeHtml(m.name)}</strong> — ${escapeHtml(m.role)}</li>`)
+      .join("");
+    return `<details class="lib-details"><summary>Members</summary><ul class="lib-details-body">${items}</ul></details>`;
+  }
+  if (t.kind === "goal" && (t.spec?.success_criteria || []).length) {
+    const items = t.spec.success_criteria.map((c) => `<li>${escapeHtml(c)}</li>`).join("");
+    return `<details class="lib-details"><summary>Done when</summary><ul class="lib-details-body">${items}</ul></details>`;
+  }
+  if (t.kind === "workflow" && (t.spec?.steps || []).length) {
+    const items = t.spec.steps
+      .map((s) => `<li><strong>${escapeHtml(s.title)}</strong>${s.actor ? ` @${escapeHtml(s.actor)}` : ""}${s.mode === "plan" ? " (plan first)" : ""} — ${escapeHtml(s.instruction)}</li>`)
+      .join("");
+    return `<details class="lib-details"><summary>Steps</summary><ol class="lib-details-body">${items}</ol></details>`;
+  }
+  return "";
+}
+
+function libraryCardHtml(t) {
+  const id = escapeHtml(t.id);
+  const custom = t.origin === "custom";
+  const badges = [`<span class="badge badge-tier">${escapeHtml(LIB_KIND_LABEL[t.kind] || t.kind)}</span>`];
+  if (custom) badges.push(`<span class="badge">Saved</span>`);
+  if (t.installed) badges.push(`<span class="badge badge-ok">Added</span>`);
+
+  const primary = [];
+  if (t.kind === "agent") {
+    if (t.installed && t.installed_channel) {
+      primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-open="${escapeHtml(t.installed_channel)}">Open chat</button>`);
+    } else {
+      primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Add agent</button>`);
+    }
+    primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-customize="${id}">Customize…</button>`);
+    if (t.routine && t.installed && t.installed_channel) {
+      primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-routine="${id}">Add paused routine</button>`);
+    }
+  } else if (t.kind === "team") {
+    if (t.installed && t.installed_channel) {
+      primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-open="${escapeHtml(t.installed_channel)}">Open room</button>`);
+    } else {
+      primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Add team</button>`);
+    }
+    primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-customize="${id}">Customize…</button>`);
+  } else if (t.kind === "goal") {
+    primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Use goal</button>`);
+  } else if (t.kind === "workflow") {
+    primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-run-wf="${id}">Run steps</button>`);
+    primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-load-wf="${id}">Use in chat</button>`);
+    primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-routine="${id}">Add paused routine</button>`);
+  }
+
+  const secondary = [
+    `<button type="button" class="link-btn" data-lib-copy="${id}">Copy JSON</button>`,
+    `<button type="button" class="link-btn" data-lib-dup="${id}">Duplicate</button>`,
+  ];
+  if (custom) {
+    secondary.push(`<button type="button" class="link-btn" data-lib-edit="${id}">Edit</button>`);
+    secondary.push(`<button type="button" class="link-btn" data-lib-delete="${id}">Remove</button>`);
+  }
+
+  const meta = libraryMetaParts(t);
+  return `
+    <article class="library-card">
+      <div class="library-card-head">
+        <h3 class="library-card-title">${escapeHtml(t.title)}</h3>
+        <div class="library-card-badges">${badges.join("")}</div>
+      </div>
+      ${t.summary ? `<p class="library-card-summary">${escapeHtml(t.summary)}</p>` : ""}
+      ${meta.length ? `<div class="library-card-meta">${meta.map((p) => `<span>${escapeHtml(p)}</span>`).join("")}</div>` : ""}
+      ${libraryDetailsHtml(t)}
+      <div class="library-card-actions">${primary.join("")}${secondary.join("")}</div>
+    </article>`;
+}
+
+function renderLibrary() {
+  const list = document.getElementById("lib-list");
+  const empty = document.getElementById("lib-empty");
+  if (!list || !empty) return;
+  const q = (document.getElementById("lib-search")?.value || "").trim().toLowerCase();
+  const tab = state.libraryTab || "all";
+  const rows = (state.library || []).filter((t) => {
+    if (tab === "saved" && t.origin !== "custom") return false;
+    if (tab !== "all" && tab !== "saved" && t.kind !== tab) return false;
+    if (!q) return true;
+    const hay = `${t.title} ${t.summary} ${t.category} ${t.id} ${(t.skills || []).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+  list.innerHTML = rows.map(libraryCardHtml).join("");
+  empty.hidden = rows.length > 0;
+}
+
+function syncWorkflowBar() {
+  const bar = document.getElementById("workflow-bar");
+  const textEl = document.getElementById("workflow-bar-text");
+  if (!bar || !textEl) return;
+  const wf = state.activeWorkflow;
+  bar.hidden = !wf;
+  if (!wf) return;
+  const stepNum = Math.min(wf.index + 1, wf.steps.length);
+  const current = wf.steps[wf.index];
+  if (wf.waitingApproval) {
+    textEl.textContent = `${wf.title} — approve plan to continue to step ${stepNum} of ${wf.steps.length}`;
+  } else if (current) {
+    textEl.textContent = `${wf.title} — step ${stepNum} of ${wf.steps.length}: ${current.title}`;
+  } else {
+    textEl.textContent = wf.title;
+  }
+}
+
+function cancelWorkflow() {
+  state.activeWorkflow = null;
+  syncWorkflowBar();
+}
+
+async function advanceWorkflow() {
+  const wf = state.activeWorkflow;
+  if (!wf) return;
+  if (wf.index >= wf.steps.length) {
+    const title = wf.title;
+    cancelWorkflow();
+    showToast(`Workflow “${title}” finished`);
+    return;
+  }
+  const step = wf.steps[wf.index];
+  const isTeam = Boolean(teamById(wf.channel));
+  const actorPrefix = isTeam && step.actor ? `@${step.actor} ` : "";
+  const prompt = `${actorPrefix}${step.title}: ${step.instruction}`;
+  syncWorkflowBar();
+  await sendMessage(prompt, {
+    plan: step.mode === "plan",
+    review: Boolean(step.review),
+    channel: wf.channel,
+  });
+  if (state.activeWorkflow !== wf) return;
+  const lastMsg = state.shownChannel === wf.channel ? state.shown[state.shown.length - 1] : null;
+  if (lastMsg?.mode === "stopped") {
+    cancelWorkflow();
+    return;
+  }
+  wf.index += 1;
+  if (step.mode === "plan" && wf.index < wf.steps.length) {
+    wf.waitingApproval = true;
+    syncWorkflowBar();
+    return;
+  }
+  await advanceWorkflow();
+}
+
+async function runWorkflowSteps(title, channel, steps) {
+  if (!steps || !steps.length) return;
+  if (state.busy.has(channel)) {
+    showToast("Wait for the current turn in that chat to finish first.", true);
+    return;
+  }
+  state.activeWorkflow = { title, channel, steps: steps.slice(), index: 0, waitingApproval: false };
+  selectChannel(channel);
+  await advanceWorkflow();
+}
+
+function loadGoalIntoComposer(channelId, composer) {
+  if (channelId) selectChannel(channelId);
+  const input = document.getElementById("chat-input");
+  input.value = composer.prompt;
+  document.getElementById("opt-plan").checked = Boolean(composer.plan_first);
+  document.getElementById("opt-review").checked = Boolean(composer.second_opinion);
+  input.dispatchEvent(new Event("input"));
+  input.focus();
+  const match = /\{\{[^}]+\}\}/.exec(input.value);
+  if (match) {
+    input.setSelectionRange(match.index, match.index + match[0].length);
+  }
+}
+
+async function applyLibraryTemplate(id, { mode = "apply", installRoutine = false } = {}) {
+  const tpl = templateById(id);
+  const res = await post(`/api/library/${encodeURIComponent(id)}/apply`, {
+    install_routine: installRoutine,
+  });
+  await refreshState();
+  await loadLibrary();
+  if (res.drafted_skills && res.drafted_skills.length) {
+    showToast(`Added with ${res.drafted_skills.length} draft skill(s) — review in Settings, Skills.`);
+  } else {
+    showToast(res.message);
+  }
+  if (installRoutine && (tpl?.kind === "workflow" || tpl?.kind === "agent")) {
+    return res;
+  }
+  const dlg = document.getElementById("library-dialog");
+  if (res.kind === "agent" || res.kind === "team") {
+    if (dlg.open) dlg.close();
+    if (res.channel_id) selectChannel(res.channel_id);
+  } else if (res.kind === "goal" && res.composer) {
+    if (dlg.open) dlg.close();
+    loadGoalIntoComposer(res.channel_id, res.composer);
+  } else if (res.kind === "workflow" && res.workflow) {
+    if (dlg.open) dlg.close();
+    const channel = res.channel_id || defaultTeamId();
+    if (mode === "load") {
+      selectChannel(channel);
+      const input = document.getElementById("chat-input");
+      input.value = res.workflow.compiled_prompt;
+      input.dispatchEvent(new Event("input"));
+      input.focus();
+    } else {
+      await runWorkflowSteps(tpl?.title || "Workflow", channel, res.workflow.steps);
+    }
+  }
+  return res;
+}
+
+function populateTargetSelect(sel, includeEmpty = true) {
+  const topAgents = agents().filter((a) => !a.parent_id);
+  const teamList = teams();
+  const opt = (x) => `<option value="${escapeHtml(x.id)}">${escapeHtml(x.name)}</option>`;
+  sel.innerHTML =
+    (includeEmpty ? `<option value="">Current chat</option>` : "") +
+    (teamList.length ? `<optgroup label="Teams">${teamList.map(opt).join("")}</optgroup>` : "") +
+    (topAgents.length ? `<optgroup label="Agents">${topAgents.map(opt).join("")}</optgroup>` : "");
+}
+
+function syncLibraryEditorKind() {
+  const kind = document.getElementById("lib-ed-kind").value;
+  document.querySelectorAll("[data-lib-kind]").forEach((sec) => {
+    sec.hidden = sec.dataset.libKind !== kind;
+  });
+}
+
+function renderWorkflowStepRows(steps) {
+  const host = document.getElementById("lib-wf-steps");
+  const rows = steps && steps.length ? steps : [{ title: "Step 1", actor: "", instruction: "", mode: "", review: false }];
+  host.innerHTML = rows
+    .map(
+      (s, i) => `
+      <div class="lib-wf-step-card" data-wf-step>
+        <div class="lib-wf-step-head">
+          <span class="field-label">Step ${i + 1}</span>
+          ${rows.length > 1 ? `<button type="button" class="link-btn" data-wf-remove="${i}">Remove step</button>` : ""}
+        </div>
+        <div class="form-row">
+          <input class="input" data-wf-title type="text" placeholder="Step title" value="${escapeHtml(s.title || "")}" />
+          <input class="input" data-wf-actor type="text" placeholder="@agent id (optional)" value="${escapeHtml(s.actor || "")}" />
+        </div>
+        <textarea class="input" data-wf-instruction rows="2" placeholder="What should happen in this step?">${escapeHtml(s.instruction || "")}</textarea>
+        <div class="lib-wf-step-opts">
+          <label class="check-row"><input type="checkbox" data-wf-plan${s.mode === "plan" ? " checked" : ""} /><span>Plan first</span></label>
+          <label class="check-row"><input type="checkbox" data-wf-review${s.review ? " checked" : ""} /><span>Second opinion</span></label>
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+function readWorkflowStepRows() {
+  return [...document.querySelectorAll("[data-wf-step]")].map((card, i) => ({
+    title: card.querySelector("[data-wf-title]").value.trim() || `Step ${i + 1}`,
+    actor: card.querySelector("[data-wf-actor]").value.trim().replace(/^@/, "") || null,
+    instruction: card.querySelector("[data-wf-instruction]").value.trim(),
+    mode: card.querySelector("[data-wf-plan]").checked ? "plan" : "",
+    review: card.querySelector("[data-wf-review]").checked,
+  }));
+}
+
+function openLibraryEditor(template = null, presetKind = "agent", isNew = false) {
+  const editing = template && !isNew && template.origin === "custom";
+  state.editingLibraryId = editing ? template.id : null;
+  state.editingLibrarySnapshot = template
+    ? {
+        custom_skills: template.custom_skills || [],
+        starters: template.starters || [],
+        teamMembers: template.kind === "team" ? template.spec?.members || [] : null,
+        budget_usd: template.routine?.budget_usd ?? null,
+      }
+    : null;
+  const form = document.getElementById("lib-editor-form");
+  form.reset();
+  setFieldError("lib-editor-error", "");
+  document.getElementById("lib-editor-title").textContent = editing ? `Edit ${template.title}` : "New template";
+
+  const kind = template ? template.kind : presetKind;
+  const kindSel = document.getElementById("lib-ed-kind");
+  kindSel.value = kind;
+  kindSel.disabled = editing;
+  syncLibraryEditorKind();
+
+  document.getElementById("lib-ed-title").value = template ? `${template.title}${isNew && template.id ? " (copy)" : ""}` : "";
+  document.getElementById("lib-ed-summary").value = template?.summary || "";
+  document.getElementById("lib-ed-category").value = template?.category || "";
+
+  populateTargetSelect(document.getElementById("lib-gl-target"), true);
+  populateTargetSelect(document.getElementById("lib-wf-target"), true);
+
+  const memberHost = document.getElementById("lib-tm-members");
+  const snapMembers = template?.kind === "team" ? template.spec?.members || [] : [];
+  const snapSet = new Set(snapMembers.map((m) => m.slug));
+  const noteEl = document.getElementById("lib-tm-note");
+  if (editing && kind === "team" && snapMembers.length) {
+    noteEl.hidden = false;
+    noteEl.textContent = `Keeping snapshotted members (${snapMembers.map((m) => m.name).join(", ")}) unless you select agents below.`;
+  } else {
+    noteEl.hidden = true;
+  }
+  memberHost.innerHTML = agents()
+    .map(
+      (a) =>
+        `<label class="choice"><input type="checkbox" name="lib_tm_member" value="${escapeHtml(a.id)}"${snapSet.has(a.id) ? " checked" : ""} /><span><strong translate="no">${escapeHtml(a.name)}</strong></span></label>`
+    )
+    .join("");
+
+  const skillSet = new Set(template?.skills || []);
+  form.querySelectorAll('input[name="lib_skill"]').forEach((box) => {
+    box.checked = skillSet.has(box.value);
+  });
+
+  if (kind === "agent" && template?.spec) {
+    document.getElementById("lib-ag-name").value = template.spec.name || "";
+    document.getElementById("lib-ag-role").value = template.spec.role || "";
+    document.getElementById("lib-ag-kind").value = template.spec.kind || "coworker";
+    document.getElementById("lib-ag-tier").value = template.spec.default_tier || "";
+    document.getElementById("lib-ag-effort").value = template.spec.effort || "";
+    document.getElementById("lib-ag-budget").value = template.spec.budget_usd ?? 0.75;
+    document.getElementById("lib-ag-focus").value = template.spec.system_focus || "";
+  } else if (kind === "team" && template?.spec) {
+    document.getElementById("lib-tm-name").value = template.spec.name || "";
+    document.getElementById("lib-tm-desc").value = template.spec.description || "";
+  } else if (kind === "goal" && template?.spec) {
+    document.getElementById("lib-gl-prompt").value = template.spec.prompt || "";
+    document.getElementById("lib-gl-criteria").value = (template.spec.success_criteria || []).join("\n");
+    document.getElementById("lib-gl-target").value = template.spec.target || "";
+    document.getElementById("lib-gl-plan").checked = template.spec.plan_first !== false;
+    document.getElementById("lib-gl-review").checked = Boolean(template.spec.second_opinion);
+  } else if (kind === "workflow" && template?.spec) {
+    document.getElementById("lib-wf-target").value = template.spec.target || "";
+    renderWorkflowStepRows(template.spec.steps || []);
+  }
+  if (kind !== "workflow" || !template?.spec) {
+    renderWorkflowStepRows([]);
+  }
+
+  const hasRt = Boolean(template?.routine);
+  document.getElementById("lib-ed-has-routine").checked = hasRt;
+  document.getElementById("lib-ed-routine-fields").hidden = !hasRt;
+  document.getElementById("lib-rt-name").value = template?.routine?.name || "";
+  document.getElementById("lib-rt-cron").value = template?.routine?.cron || "0 9 * * 1-5";
+  document.getElementById("lib-rt-task").value = template?.routine?.task || "";
+
+  const dlg = document.getElementById("library-editor-dialog");
+  if (!dlg.open) dlg.showModal();
+  document.getElementById("lib-ed-title").focus();
+}
+
+async function saveLibraryEditor() {
+  const form = document.getElementById("lib-editor-form");
+  setFieldError("lib-editor-error", "");
+  const kind = document.getElementById("lib-ed-kind").value;
+  const title = document.getElementById("lib-ed-title").value.trim();
+  if (!title) return setFieldError("lib-editor-error", "Give the template a title.", "lib-ed-title");
+
+  const skills = [...form.querySelectorAll('input[name="lib_skill"]:checked')].map((b) => b.value);
+  const routine = document.getElementById("lib-ed-has-routine").checked
+    ? {
+        name: document.getElementById("lib-rt-name").value.trim() || title,
+        cron: document.getElementById("lib-rt-cron").value.trim() || "0 9 * * 1-5",
+        task: document.getElementById("lib-rt-task").value.trim(),
+        budget_usd: state.editingLibrarySnapshot?.budget_usd ?? null,
+      }
+    : null;
+  if (routine && !routine.task) {
+    return setFieldError("lib-editor-error", "Say what the paused schedule should do.", "lib-rt-task");
+  }
+
+  let spec = null;
+  if (kind === "agent") {
+    const name = document.getElementById("lib-ag-name").value.trim() || title;
+    const role = document.getElementById("lib-ag-role").value.trim();
+    const system_focus = document.getElementById("lib-ag-focus").value.trim();
+    const budget_usd = parseFloat(document.getElementById("lib-ag-budget").value);
+    if (!role) return setFieldError("lib-editor-error", "Say in a few words what the agent does.", "lib-ag-role");
+    if (!system_focus) return setFieldError("lib-editor-error", "Add instructions for the agent.", "lib-ag-focus");
+    spec = {
+      slug: "",
+      name,
+      role,
+      system_focus,
+      kind: document.getElementById("lib-ag-kind").value,
+      default_tier: document.getElementById("lib-ag-tier").value || null,
+      model: null,
+      effort: document.getElementById("lib-ag-effort").value || null,
+      budget_usd: Number.isFinite(budget_usd) && budget_usd > 0 ? budget_usd : 0.75,
+      icon: "",
+    };
+  } else if (kind === "team") {
+    const name = document.getElementById("lib-tm-name").value.trim() || title;
+    const checkedIds = [...form.querySelectorAll('input[name="lib_tm_member"]:checked')].map((el) => el.value);
+    const snap = state.editingLibrarySnapshot?.teamMembers || [];
+    const members = checkedIds.length
+      ? checkedIds
+          .map((id) => {
+            const live = agentById(id);
+            if (live) {
+              return {
+                slug: live.id,
+                name: live.name,
+                role: live.role,
+                system_focus: live.system_focus,
+                kind: live.kind,
+                default_tier: live.default_tier || null,
+                model: live.model || null,
+                effort: live.effort || null,
+                budget_usd: live.budget_usd,
+                icon: live.icon || "",
+              };
+            }
+            return snap.find((m) => m.slug === id) || null;
+          })
+          .filter(Boolean)
+      : snap;
+    spec = {
+      name,
+      description: document.getElementById("lib-tm-desc").value.trim(),
+      members,
+    };
+  } else if (kind === "goal") {
+    const prompt = document.getElementById("lib-gl-prompt").value.trim();
+    if (!prompt) return setFieldError("lib-editor-error", "Write the goal prompt.", "lib-gl-prompt");
+    spec = {
+      prompt,
+      success_criteria: document
+        .getElementById("lib-gl-criteria")
+        .value.split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      target: document.getElementById("lib-gl-target").value || null,
+      plan_first: document.getElementById("lib-gl-plan").checked,
+      second_opinion: document.getElementById("lib-gl-review").checked,
+    };
+  } else if (kind === "workflow") {
+    const steps = readWorkflowStepRows();
+    if (!steps.length || steps.some((s) => !s.instruction)) {
+      return setFieldError("lib-editor-error", "Every workflow step needs an instruction.");
+    }
+    spec = {
+      target: document.getElementById("lib-wf-target").value || null,
+      steps,
+    };
+  }
+
+  const payload = {
+    id: state.editingLibraryId || "",
+    title,
+    summary: document.getElementById("lib-ed-summary").value.trim(),
+    category: document.getElementById("lib-ed-category").value.trim(),
+    skills,
+    custom_skills: state.editingLibrarySnapshot?.custom_skills || [],
+    routine,
+    starters: state.editingLibrarySnapshot?.starters || [],
+    kind,
+    spec,
+  };
+  if (state.editingLibraryId) payload.update_id = state.editingLibraryId;
+
+  try {
+    await withBusyButton(document.getElementById("lib-editor-save-btn"), "Saving…", async () => {
+      state.library = await post("/api/library", payload);
+      document.getElementById("library-editor-dialog").close();
+      await refreshState();
+      renderLibrary();
+      showToast(state.editingLibraryId ? "Template updated" : "Template saved to library");
+    });
+  } catch (err) {
+    setFieldError("lib-editor-error", err.message);
+  }
+}
+
+function populateAgentTemplateSelect() {
+  const sel = document.getElementById("agent-template-select");
+  if (!sel) return;
+  const fill = () => {
+    const items = (state.library || []).filter((t) => t.kind === "agent");
+    sel.innerHTML =
+      `<option value="">Blank agent</option>` +
+      items.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.title)}${t.origin === "custom" ? " (Saved)" : ""}</option>`).join("");
+  };
+  fill();
+  loadLibrary().then(fill).catch(() => {});
+}
+
+function applyAgentTemplateToForm(id) {
+  const tpl = templateById(id);
+  if (!tpl || tpl.kind !== "agent" || !tpl.spec) return;
+  const form = document.getElementById("agent-form");
+  const bp = tpl.spec;
+  document.getElementById("agent-name-input").value = bp.name || "";
+  document.getElementById("agent-role-input").value = bp.role || "";
+  document.getElementById("agent-focus-input").value = bp.system_focus || "";
+  document.getElementById("agent-tier-input").value = bp.default_tier || "";
+  document.getElementById("agent-budget-input").value = bp.budget_usd ?? 0.75;
+  form.elements.agent_kind.value = bp.kind || "coworker";
+  form.elements.agent_effort.value = bp.effort || "";
+  if (bp.icon) {
+    const radio = form.querySelector(`input[name="agent_icon"][value="${CSS.escape(bp.icon)}"]`);
+    if (radio) radio.checked = true;
+  }
+  state.agentModelWanted = bp.model || "";
+  syncAgentModelFields();
+}
+
+function populateTeamTemplateSelect() {
+  const sel = document.getElementById("team-template-select");
+  if (!sel) return;
+  const fill = () => {
+    const items = (state.library || []).filter((t) => t.kind === "team");
+    sel.innerHTML =
+      `<option value="">Blank team</option>` +
+      items.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.title)}${t.origin === "custom" ? " (Saved)" : ""}</option>`).join("");
+  };
+  fill();
+  loadLibrary().then(fill).catch(() => {});
+}
+
+function applyTeamTemplateToForm(id) {
+  const tpl = templateById(id);
+  if (!tpl || tpl.kind !== "team" || !tpl.spec) return;
+  const bp = tpl.spec;
+  document.getElementById("team-name-input").value = bp.name || "";
+  document.getElementById("team-desc-input").value = bp.description || "";
+  const wanted = new Set((bp.members || []).map((m) => m.slug));
+  document.querySelectorAll('input[name="team_member"]').forEach((box) => {
+    box.checked = wanted.has(box.value);
+  });
+}
+
+async function saveCurrentAgentFormToLibrary() {
+  const p = agentPayload();
+  if (!p.name) return setFieldError("agent-error", "Give the agent a name before saving it as a template.", "agent-name-input");
+  if (!p.role) return setFieldError("agent-error", "Say in a few words what it does.", "agent-role-input");
+  if (!p.system_focus) return setFieldError("agent-error", "Add a line of instructions.", "agent-focus-input");
+  setFieldError("agent-error", "");
+  try {
+    await withBusyButton(document.getElementById("agent-save-template-btn"), "Saving…", async () => {
+      state.library = await post("/api/library", {
+        title: p.name,
+        summary: p.role,
+        category: "Saved agents",
+        skills: [],
+        kind: "agent",
+        spec: {
+          slug: "",
+          name: p.name,
+          role: p.role,
+          system_focus: p.system_focus,
+          kind: p.kind,
+          default_tier: p.default_tier,
+          model: p.model,
+          effort: p.effort,
+          budget_usd: Number.isFinite(p.budget_usd) && p.budget_usd > 0 ? p.budget_usd : 0.75,
+          icon: p.icon,
+        },
+      });
+      await refreshState();
+      populateAgentTemplateSelect();
+      showToast(`Saved ${p.name} to library`);
+    });
+  } catch (err) {
+    setFieldError("agent-error", err.message);
+  }
+}
+
+async function saveCurrentTeamFormToLibrary() {
+  const name = document.getElementById("team-name-input").value.trim();
+  if (!name) return setFieldError("team-error", "Give the team a name before saving it as a template.", "team-name-input");
+  setFieldError("team-error", "");
+  const selectedIds = Array.from(document.querySelectorAll('input[name="team_member"]:checked')).map((el) => el.value);
+  const memberProfiles = selectedIds.length ? selectedIds.map(agentById).filter(Boolean) : agents().filter((a) => !a.parent_id);
+  const members = memberProfiles.map((a) => ({
+    slug: a.id,
+    name: a.name,
+    role: a.role,
+    system_focus: a.system_focus,
+    kind: a.kind,
+    default_tier: a.default_tier || null,
+    model: a.model || null,
+    effort: a.effort || null,
+    budget_usd: a.budget_usd,
+    icon: a.icon || "",
+  }));
+  const description = document.getElementById("team-desc-input").value.trim();
+  try {
+    await withBusyButton(document.getElementById("team-save-template-btn"), "Saving…", async () => {
+      state.library = await post("/api/library", {
+        title: name,
+        summary: description || `${members.length} ${members.length === 1 ? "member" : "members"}`,
+        category: "Saved teams",
+        skills: [],
+        kind: "team",
+        spec: { name, description, members },
+      });
+      await refreshState();
+      populateTeamTemplateSelect();
+      showToast(`Saved team ${name} to library`);
+    });
+  } catch (err) {
+    setFieldError("team-error", err.message);
+  }
 }
 
 const MAX_ATTACH_FILES = 8;
@@ -3592,6 +4419,9 @@ async function stopTurn(channel, btnOrOpts = null) {
   const stopBtn =
     btn || document.querySelector(`[data-pending="${CSS.escape(channel)}"] [data-stop-turn]`);
   if (state.stopping.has(channel)) return true;
+  if (!keepQueued && state.activeWorkflow?.channel === channel) {
+    cancelWorkflow();
+  }
   if (!keepQueued && state.queuedCommands.has(channel)) {
     const queued = state.queuedCommands.get(channel);
     state.queuedCommands.delete(channel);
@@ -3792,21 +4622,21 @@ function renderTopologySvg(viz) {
   const tools = viz.nodes.filter((n) => n.category === "tool");
 
   const colNodes = [
-    { x: 10, list: actors },
-    { x: 150, list: tiers },
-    { x: 290, list: sentinel },
-    { x: 424, list: tools },
+    { x: 10, w: 122, list: actors },
+    { x: 150, w: 122, list: tiers },
+    { x: 290, w: 138, list: sentinel },
+    { x: 446, w: 122, list: tools },
   ];
 
   const maxRows = Math.max(actors.length, tiers.length, tools.length, 1);
   const height = Math.max(240, maxRows * 60 + 24);
-  const width = 556;
+  const width = 578;
   const positions = new Map();
 
-  colNodes.forEach(({ x, list }) => {
+  colNodes.forEach(({ x, w, list }) => {
     const gap = height / (list.length + 1);
     list.forEach((node, idx) => {
-      positions.set(node.id, { x, y: Math.round(gap * (idx + 1) - 21), w: 122, h: 42, node });
+      positions.set(node.id, { x, y: Math.round(gap * (idx + 1) - 21), w, h: 42, node });
     });
   });
 
@@ -3837,7 +4667,8 @@ function renderTopologySvg(viz) {
       const idle = node.category === "tool" && node.hits === 0 ? ` opacity="0.6"` : "";
       const label = node.category === "tier" ? modelShortLabel(node.label) : node.label;
       // About 6.6 px per character at 11.5 px: cut with an ellipsis before the border.
-      const shown = label.length > 16 ? `${label.slice(0, 15)}…` : label;
+      const maxChars = Math.floor((w - 14) / 6.6);
+      const shown = label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
       return `
         <g class="topo-node" tabindex="0" role="button"${idle} aria-label="${escapeHtml(`${label}: ${node.detail}`)}" data-node-id="${escapeHtml(node.id)}">
           <title>${escapeHtml(`${node.label}: ${node.detail}`)}</title>
@@ -4141,6 +4972,7 @@ function openAgentDialog(agent = null, defaultParentId = null) {
       ? "New sub-agent"
       : "New agent";
   document.getElementById("agent-delete-btn").hidden = !agent;
+  populateAgentTemplateSelect();
 
   const parentSel = document.getElementById("agent-parent-input");
   const candidates = agents().filter((a) => !agent || a.id !== agent.id);
@@ -4285,7 +5117,9 @@ function syncAgentPreview() {
 			? "Advisor · Read-only"
 			: p.kind === "coder"
 				? "Coder · Read & Write"
-				: "Co-worker · Read & Write";
+				: p.kind === "saydo_claw"
+					? "SaydoClaw · Supervised"
+					: "Co-worker · Read & Write";
 	badge.classList.toggle("is-advisor", p.kind === "advisor");
 	const lines = Object.entries(p)
 		.filter(([k]) => k !== "id")
@@ -4330,6 +5164,7 @@ function openTeamDialog(team = null) {
   setFieldError("team-error", "");
   document.getElementById("team-dialog-title").textContent = team ? `Edit ${team.name}` : "New team";
   document.getElementById("team-delete-btn").hidden = !team || teams().length <= 1;
+  populateTeamTemplateSelect();
 
   const selected = new Set((team && team.member_ids) || []);
   document.getElementById("team-members-list").innerHTML = agents()
@@ -4522,8 +5357,11 @@ function buildCommandItems() {
       run: () => selectChannel(a.id),
     })),
     { label: agents().some(isCoderAgent) ? "Open Coder" : "Add and open Coder", hint: "Ctrl+Alt+C", run: () => openOrCreateCoder() },
+    { label: agents().some(isSaydoClawAgent) ? "Open SaydoClaw" : "Add and open SaydoClaw", hint: "Claw", run: () => openOrCreateSaydoClaw() },
     { label: "New team", hint: "Team", run: () => openTeamDialog() },
     { label: "New agent", hint: "Team", run: () => openAgentDialog() },
+    { label: "Library: browse templates", hint: "Templates", run: () => openLibraryDialog("all") },
+    { label: "Library: new template", hint: "Templates", run: () => openLibraryEditor(null, "agent") },
     { label: "Agents and sub-agents", hint: "Side panel", run: () => setWorkspaceDrawer(true, "agents") },
     { label: "Shared notes", hint: "Side panel", run: () => setWorkspaceDrawer(true, "canvas") },
     { label: "Activity map and costs", hint: "Side panel", run: () => setWorkspaceDrawer(true, "map") },
@@ -4747,6 +5585,7 @@ function wireEvents() {
       if (waiting.length) selectChannel(waiting[0]);
       else showToast("No plan is waiting for approval.");
     },
+    library: () => openLibraryDialog("all"),
     audit: () => setWorkspaceDrawer(true, "activity"),
     mcp: () => openSettings("integrations"),
     routing: () => openSettings("models"),
@@ -4766,6 +5605,10 @@ function wireEvents() {
   on("open-agents-btn", "click", () => {
     setMobileSidebar(false);
     setWorkspaceDrawer(true, "agents");
+  });
+  on("open-library-btn", "click", () => {
+    setMobileSidebar(false);
+    openLibraryDialog("all");
   });
   on("panel-new-team-btn", "click", () => openTeamDialog());
   on("panel-new-agent-btn", "click", () => openAgentDialog());
@@ -4943,6 +5786,12 @@ function wireEvents() {
     openTeamDialog();
   });
   on("team-cancel-btn", "click", () => document.getElementById("team-dialog").close());
+  on("team-template-select", "change", (e) => applyTeamTemplateToForm(e.target.value));
+  on("team-browse-lib-btn", "click", () => {
+    document.getElementById("team-dialog").close();
+    openLibraryDialog("team");
+  });
+  on("team-save-template-btn", "click", saveCurrentTeamFormToLibrary);
 	on("team-folder-input", "change", checkTeamFolder);
 	on("team-provider-input", "change", () => {
 		state.teamModelWanted = "";
@@ -5017,6 +5866,12 @@ function wireEvents() {
     if (team) openTeamDialog(team);
   });
   on("agent-cancel-btn", "click", () => document.getElementById("agent-dialog").close());
+  on("agent-template-select", "change", (e) => applyAgentTemplateToForm(e.target.value));
+  on("agent-browse-lib-btn", "click", () => {
+    document.getElementById("agent-dialog").close();
+    openLibraryDialog("agent");
+  });
+  on("agent-save-template-btn", "click", saveCurrentAgentFormToLibrary);
 	// A model belongs to its provider: switching provider starts from that provider's default.
 	on("agent-provider-input", "change", () => {
 		state.agentModelWanted = "";
@@ -6234,9 +7089,31 @@ function wireEvents() {
     }
     const copyBtn = ev.target.closest("[data-copy-msg]");
     const editBtn = ev.target.closest("[data-edit-new]");
-    const id = copyBtn?.dataset.copyMsg || editBtn?.dataset.editNew;
+    const saveGoalBtn = ev.target.closest("[data-save-goal]");
+    const id = copyBtn?.dataset.copyMsg || editBtn?.dataset.editNew || saveGoalBtn?.dataset.saveGoal;
     const message = state.shown.find((m) => m.id === id);
     if (!message) return;
+    if (saveGoalBtn) {
+      openLibraryEditor(
+        {
+          title: message.text.trim().split("\n")[0].slice(0, 60),
+          summary: `Goal saved from ${chatName(state.activeChannel)}`,
+          category: "Saved goals",
+          kind: "goal",
+          skills: [],
+          spec: {
+            prompt: message.text.trim(),
+            success_criteria: [],
+            target: state.activeChannel,
+            plan_first: true,
+            second_opinion: false,
+          },
+        },
+        "goal",
+        true
+      );
+      return;
+    }
     if (editBtn) {
       chatInput.value = message.text;
       chatInput.dispatchEvent(new Event("input"));
@@ -6569,11 +7446,18 @@ function wireEvents() {
   });
   on("rt-list", "click", (ev) => {
     const run = ev.target.closest("[data-rt-run]");
+    const saveLib = ev.target.closest("[data-rt-save-lib]");
     const edit = ev.target.closest("[data-rt-edit]");
     const remove = ev.target.closest("[data-rt-remove]");
     const open = ev.target.closest("[data-rt-open]");
     if (run) {
       withBusyButton(run, "Starting…", () => runRoutineNow(run.dataset.rtRun)).catch((e) => showToast(e.message, true));
+    } else if (saveLib) {
+      withBusyButton(saveLib, "Saving…", async () => {
+        state.library = await post(`/api/library/from-routine/${encodeURIComponent(saveLib.dataset.rtSaveLib)}`, {});
+        await refreshState();
+        showToast("Routine saved to library as workflow");
+      }).catch((e) => showToast(e.message, true));
     } else if (edit) {
       openRoutineForm(routineById(edit.dataset.rtEdit));
     } else if (remove) {
@@ -6600,6 +7484,159 @@ function wireEvents() {
         toggle.checked = !toggle.checked;
         showToast(e.message, true);
       });
+  });
+
+  // Library dialog and template editor.
+  on("workflow-cancel-btn", "click", () => {
+    cancelWorkflow();
+    showToast("Workflow cancelled");
+  });
+  on("lib-close-btn", "click", () => document.getElementById("library-dialog").close());
+  on("lib-new-btn", "click", () => {
+    const tab = state.libraryTab;
+    const preset = ["agent", "team", "goal", "workflow"].includes(tab) ? tab : "agent";
+    openLibraryEditor(null, preset);
+  });
+  on("lib-import-btn", "click", () => {
+    const form = document.getElementById("lib-import-form");
+    const open = form.hidden;
+    form.hidden = !open;
+    document.getElementById("lib-import-btn").setAttribute("aria-expanded", String(open));
+    setFieldError("lib-import-error", "");
+    if (open) document.getElementById("lib-import-json").focus();
+  });
+  on("lib-import-cancel-btn", "click", () => {
+    document.getElementById("lib-import-form").hidden = true;
+    document.getElementById("lib-import-btn").setAttribute("aria-expanded", "false");
+  });
+  on("lib-import-form", "submit", async (ev) => {
+    ev.preventDefault();
+    setFieldError("lib-import-error", "");
+    let parsed;
+    try {
+      parsed = JSON.parse(document.getElementById("lib-import-json").value);
+    } catch (err) {
+      return setFieldError("lib-import-error", `Invalid JSON: ${err.message}`, "lib-import-json");
+    }
+    try {
+      await withBusyButton(document.getElementById("lib-import-submit-btn"), "Importing…", async () => {
+        state.library = await post("/api/library/import", parsed);
+        document.getElementById("lib-import-json").value = "";
+        document.getElementById("lib-import-form").hidden = true;
+        document.getElementById("lib-import-btn").setAttribute("aria-expanded", "false");
+        await refreshState();
+        renderLibrary();
+        showToast("Imported into library");
+      });
+    } catch (err) {
+      setFieldError("lib-import-error", err.message);
+    }
+  });
+  on("lib-search", "input", renderLibrary);
+  on("lib-tabs", "click", (ev) => {
+    const tab = ev.target.closest("[data-lib-tab]");
+    if (tab) setLibraryTab(tab.dataset.libTab);
+  });
+  on("lib-list", "click", (ev) => {
+    const openBtn = ev.target.closest("[data-lib-open]");
+    const applyBtn = ev.target.closest("[data-lib-apply]");
+    const custBtn = ev.target.closest("[data-lib-customize]");
+    const runWfBtn = ev.target.closest("[data-lib-run-wf]");
+    const loadWfBtn = ev.target.closest("[data-lib-load-wf]");
+    const rtBtn = ev.target.closest("[data-lib-routine]");
+    const copyBtn = ev.target.closest("[data-lib-copy]");
+    const dupBtn = ev.target.closest("[data-lib-dup]");
+    const editBtn = ev.target.closest("[data-lib-edit]");
+    const delBtn = ev.target.closest("[data-lib-delete]");
+    if (openBtn) {
+      document.getElementById("library-dialog").close();
+      selectChannel(openBtn.dataset.libOpen);
+    } else if (applyBtn) {
+      withBusyButton(applyBtn, "Adding…", () => applyLibraryTemplate(applyBtn.dataset.libApply)).catch((e) => showToast(e.message, true));
+    } else if (custBtn) {
+      const tpl = templateById(custBtn.dataset.libCustomize);
+      if (!tpl) return;
+      document.getElementById("library-dialog").close();
+      if (tpl.kind === "agent") {
+        openAgentDialog();
+        applyAgentTemplateToForm(tpl.id);
+      } else if (tpl.kind === "team") {
+        openTeamDialog();
+        applyTeamTemplateToForm(tpl.id);
+      }
+    } else if (runWfBtn) {
+      withBusyButton(runWfBtn, "Starting…", () => applyLibraryTemplate(runWfBtn.dataset.libRunWf, { mode: "run" })).catch((e) => showToast(e.message, true));
+    } else if (loadWfBtn) {
+      withBusyButton(loadWfBtn, "Loading…", () => applyLibraryTemplate(loadWfBtn.dataset.libLoadWf, { mode: "load" })).catch((e) => showToast(e.message, true));
+    } else if (rtBtn) {
+      withBusyButton(rtBtn, "Adding…", async () => {
+        const tpl = templateById(rtBtn.dataset.libRoutine);
+        if (tpl && (tpl.kind === "agent" || tpl.kind === "team") && tpl.installed && tpl.installed_channel && tpl.routine) {
+          await post("/api/routines", {
+            id: "",
+            name: tpl.routine.name,
+            cron: tpl.routine.cron,
+            target: tpl.installed_channel,
+            task: tpl.routine.task,
+            enabled: false,
+            budget_usd: tpl.routine.budget_usd ?? null,
+          });
+          showToast(`Added paused routine “${tpl.routine.name}” in Settings, Routines.`);
+          return;
+        }
+        await applyLibraryTemplate(rtBtn.dataset.libRoutine, { installRoutine: true });
+      }).catch((e) => showToast(e.message, true));
+    } else if (copyBtn) {
+      const tpl = templateById(copyBtn.dataset.libCopy);
+      if (!tpl) return;
+      const { installed, installed_channel, ...clean } = tpl;
+      navigator.clipboard
+        .writeText(JSON.stringify(clean, null, 2))
+        .then(() => showToast("Template JSON copied"))
+        .catch(() => showToast("Copying needs a secure page: localhost or HTTPS.", true));
+    } else if (dupBtn) {
+      const tpl = templateById(dupBtn.dataset.libDup);
+      if (tpl) openLibraryEditor(tpl, tpl.kind, true);
+    } else if (editBtn) {
+      const tpl = templateById(editBtn.dataset.libEdit);
+      if (tpl) openLibraryEditor(tpl, tpl.kind, false);
+    } else if (delBtn) {
+      const tpl = templateById(delBtn.dataset.libDelete);
+      if (!tpl) return;
+      openConfirmDialog(
+        `Remove ${tpl.title}?`,
+        "The saved template leaves your library. Agents and teams already added stay in their folders.",
+        "Remove template",
+        async () => {
+          state.library = await api(`/api/library/${encodeURIComponent(tpl.id)}`, { method: "DELETE" });
+          await refreshState();
+          renderLibrary();
+          showToast(`Removed ${tpl.title}`);
+        }
+      );
+    }
+  });
+  on("lib-editor-close-btn", "click", () => document.getElementById("library-editor-dialog").close());
+  on("lib-editor-cancel-btn", "click", () => document.getElementById("library-editor-dialog").close());
+  on("lib-ed-kind", "change", syncLibraryEditorKind);
+  on("lib-ed-has-routine", "change", (ev) => {
+    document.getElementById("lib-ed-routine-fields").hidden = !ev.currentTarget.checked;
+  });
+  on("lib-wf-add-step-btn", "click", () => {
+    const steps = readWorkflowStepRows();
+    steps.push({ title: `Step ${steps.length + 1}`, actor: "", instruction: "", mode: "", review: false });
+    renderWorkflowStepRows(steps);
+  });
+  on("lib-wf-steps", "click", (ev) => {
+    const rm = ev.target.closest("[data-wf-remove]");
+    if (!rm) return;
+    const steps = readWorkflowStepRows();
+    steps.splice(Number(rm.dataset.wfRemove), 1);
+    renderWorkflowStepRows(steps);
+  });
+  on("lib-editor-form", "submit", (ev) => {
+    ev.preventDefault();
+    saveLibraryEditor();
   });
 }
 
