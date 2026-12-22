@@ -83,6 +83,9 @@ try {
 		await sleep(250);
 	}
 	await sleep(800);
+	// Capture the README media in the matte dark theme.
+	await evaluate(`document.documentElement.dataset.theme = "dark"; localStorage.setItem("saydo_theme", "dark");`);
+	await sleep(250);
 
 	// Team Room, opening screen.
 	await still("team-room.png");

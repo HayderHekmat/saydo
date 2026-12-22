@@ -33,6 +33,10 @@
 						<span class="sr-only">Plans &amp; Approvals</span>
 						<span class="nav-count" id="nav-plans-count" hidden></span>
 					</button>
+					<button type="button" class="nav-item" data-nav="library" title="Library">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8"/><path d="M8 11h5"/></svg>
+						<span class="sr-only">Library</span>
+					</button>
 					<button type="button" class="nav-item" data-nav="audit" title="Audit Log">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
 						<span class="sr-only">Audit Log</span>
@@ -101,8 +105,12 @@
 				<nav class="roster-list" id="channel-list" aria-label="Agents"></nav>
       </div>
 
-			<!-- Tools: routines, MCP, agents, activity -->
+			<!-- Tools: library, routines, MCP, agents, activity -->
 			<div class="sb-panel" id="sb-tools" role="tabpanel" aria-labelledby="sbtab-tools" hidden>
+				<button type="button" class="sb-card" id="open-library-btn" title="Browse and save agent, team, goal, and workflow templates">
+					<span class="foot-label">Library</span>
+					<span class="foot-meta" id="stat-library">0 templates</span>
+				</button>
 				<button type="button" class="sb-card" id="open-routines-btn">
 					<span class="foot-label">Routines</span>
 					<span class="foot-meta">Schedule</span>
@@ -214,6 +222,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
           Jump to latest
         </button>
+        <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
         <form class="composer-box" id="chat-form" novalidate>
           <div class="coder-bar" id="coder-bar" hidden>
             <div class="coder-modes" role="radiogroup" aria-label="Coding mode">
@@ -235,7 +244,6 @@
             </div>
             <pre class="coder-vcs-body receipt-diff" id="coder-vcs-body" translate="no"></pre>
           </div>
-          <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
           <div class="attach-strip is-hidden" id="attach-strip" aria-label="Attached files"></div>
           <div class="voice-bar is-hidden" id="voice-bar">
             <div class="voice-bar-head">
@@ -263,6 +271,13 @@
                 <input type="checkbox" id="opt-wake-word" /> Wake word
               </label>
               <input type="text" id="voice-wake-word" class="voice-wake-input" value="saydo" aria-label="Wake word" title="Say this word to wake voice control (e.g. Hey Saydo)" hidden />
+            </div>
+          </div>
+          <div class="queued-bar workflow-bar" id="workflow-bar" role="status" hidden>
+            <span class="queued-bar-label">Workflow:</span>
+            <span class="queued-bar-text" id="workflow-bar-text"></span>
+            <div class="queued-bar-actions">
+              <button type="button" class="btn-ghost queued-cancel-btn" id="workflow-cancel-btn">Cancel workflow</button>
             </div>
           </div>
           <div class="queued-bar" id="queued-bar" role="status" hidden>
@@ -966,6 +981,15 @@
         <button type="button" class="btn-ghost" id="team-cancel-btn" aria-label="Close">Close</button>
       </div>
       <div>
+        <label class="field-label" for="team-template-select">Start from template</label>
+        <div class="cell-new-row">
+          <select class="input" id="team-template-select" name="team_template">
+            <option value="">Blank team</option>
+          </select>
+          <button type="button" class="btn btn-secondary" id="team-browse-lib-btn">Library…</button>
+        </div>
+      </div>
+      <div>
         <label class="field-label" for="team-name-input">Team name</label>
         <input class="input" id="team-name-input" name="team_name" type="text" autocomplete="off" spellcheck="false" placeholder="Security Squad" required />
       </div>
@@ -1005,6 +1029,7 @@
       <p class="field-error" id="team-error" role="alert" hidden></p>
       <div class="inline-actions confirm-actions">
         <button type="button" class="btn btn-danger" id="team-delete-btn" hidden>Remove team</button>
+        <button type="button" class="btn btn-secondary" id="team-save-template-btn">Save to library</button>
         <button type="submit" class="btn btn-primary" id="team-save-btn">Save team</button>
       </div>
     </form>
@@ -1021,6 +1046,15 @@
 				<button type="button" class="btn-ghost" id="agent-cancel-btn" aria-label="Close">Close</button>
 			</div>
 			<div class="agent-config-main stack-form">
+				<section class="config-card">
+					<label class="field-label" for="agent-template-select">Start from template</label>
+					<div class="cell-new-row">
+						<select class="input" id="agent-template-select" name="agent_template">
+							<option value="">Blank agent</option>
+						</select>
+						<button type="button" class="btn btn-secondary" id="agent-browse-lib-btn">Library…</button>
+					</div>
+				</section>
 				<section class="config-card">
 					<h3 class="config-card-title">Identity</h3>
 					<div class="form-row">
@@ -1090,7 +1124,9 @@
 						<label class="choice"><input type="radio" name="agent_kind" value="coworker" checked />
 							<span><strong>Co-worker</strong> does the work: reads, writes and runs allowed commands.</span></label>
 						<label class="choice"><input type="radio" name="agent_kind" value="coder" />
-							<span><strong>Coder</strong> embedded coding agent: targeted edits, git/jj, and verify nudge.</span></label>
+							<span><strong>Coder</strong> embedded coding agent: targeted edits, git, and verify nudge.</span></label>
+						<label class="choice"><input type="radio" name="agent_kind" value="saydo_claw" />
+							<span><strong>SaydoClaw</strong> OpenClaw-style assistant: identity/heartbeat notes, memory, routines, Sentinel.</span></label>
 						<label class="choice"><input type="radio" name="agent_kind" value="advisor" />
 							<span><strong>Advisor</strong> gives a second opinion: reads only, never changes anything.</span></label>
 					</fieldset>
@@ -1116,11 +1152,230 @@
 				<p class="field-error" id="agent-error" role="alert" hidden></p>
 				<div class="inline-actions confirm-actions">
 					<button type="button" class="btn btn-danger" id="agent-delete-btn" hidden>Remove agent</button>
+					<button type="button" class="btn btn-secondary" id="agent-save-template-btn">Save to library</button>
 					<button type="submit" class="btn btn-primary" id="agent-save-btn">Save agent</button>
 				</div>
 			</div>
 		</form>
 	</dialog>
+
+  <!-- Library: reusable agent, team, goal, and workflow templates -->
+  <dialog class="modal-dialog modal-wide library-dialog" id="library-dialog" aria-labelledby="library-title">
+    <div class="dialog-head settings-head">
+      <div class="head-text">
+        <h2 id="library-title">Library</h2>
+        <p class="head-sub">Ready-made and saved templates for agents, teams, goals, and workflows.</p>
+      </div>
+      <div class="inline-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="lib-import-btn" aria-expanded="false" aria-controls="lib-import-form">Import JSON</button>
+        <button type="button" class="btn btn-primary btn-sm" id="lib-new-btn">New template</button>
+        <button type="button" class="icon-btn" id="lib-close-btn" aria-label="Close library">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="library-body">
+      <div class="library-toolbar">
+        <div class="segmented" role="tablist" aria-label="Template kinds" id="lib-tabs">
+          <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-lib-tab="all">All</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="agent" tabindex="-1">Agents</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="team" tabindex="-1">Teams</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="goal" tabindex="-1">Goals</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="workflow" tabindex="-1">Workflows</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="saved" tabindex="-1">Saved</button>
+        </div>
+        <label class="sr-only" for="lib-search">Search library</label>
+        <input class="input library-search" id="lib-search" type="search" placeholder="Search templates" autocomplete="off" />
+      </div>
+      <form class="provider-form" id="lib-import-form" novalidate hidden>
+        <label class="field-label" for="lib-import-json">Paste one template JSON object, an array, or a bundle with <code>templates</code></label>
+        <textarea class="input mono-input" id="lib-import-json" rows="5" autocomplete="off" spellcheck="false" placeholder='{"title": "My goal", "kind": "goal", "spec": {"prompt": "Check {{area}}"}}'></textarea>
+        <p class="field-error" id="lib-import-error" role="alert" hidden></p>
+        <div class="inline-actions">
+          <button type="submit" class="btn btn-primary btn-sm" id="lib-import-submit-btn">Import to library</button>
+          <button type="button" class="btn-ghost btn-sm" id="lib-import-cancel-btn">Cancel</button>
+        </div>
+      </form>
+      <div class="library-list" id="lib-list"></div>
+      <p class="muted-line" id="lib-empty" hidden>No templates match.</p>
+    </div>
+  </dialog>
+
+  <!-- Create or edit a custom Library template -->
+  <dialog class="modal-dialog modal-wide library-editor-dialog" id="library-editor-dialog" aria-labelledby="lib-editor-title">
+    <form id="lib-editor-form" class="stack-form" novalidate>
+      <div class="dialog-head">
+        <h2 id="lib-editor-title">New template</h2>
+        <button type="button" class="btn-ghost" id="lib-editor-close-btn" aria-label="Close template editor">Close</button>
+      </div>
+      <div class="form-row">
+        <div>
+          <label class="field-label" for="lib-ed-kind">Kind</label>
+          <select class="input" id="lib-ed-kind" name="kind">
+            <option value="agent">Agent</option>
+            <option value="team">Team</option>
+            <option value="goal">Goal</option>
+            <option value="workflow">Workflow</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="lib-ed-category">Category</label>
+          <input class="input" id="lib-ed-category" type="text" autocomplete="off" placeholder="Engineering" />
+        </div>
+      </div>
+      <div class="form-row">
+        <div>
+          <label class="field-label" for="lib-ed-title">Title</label>
+          <input class="input" id="lib-ed-title" type="text" autocomplete="off" placeholder="Security Auditor" required />
+        </div>
+        <div>
+          <label class="field-label" for="lib-ed-summary">One-line summary</label>
+          <input class="input" id="lib-ed-summary" type="text" autocomplete="off" placeholder="What this template helps you do" />
+        </div>
+      </div>
+
+      <div class="sub-block" data-lib-kind="agent">
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="lib-ag-name">Agent name</label>
+            <input class="input" id="lib-ag-name" type="text" autocomplete="off" placeholder="Reviewer" />
+          </div>
+          <div>
+            <label class="field-label" for="lib-ag-role">What it does</label>
+            <input class="input" id="lib-ag-role" type="text" autocomplete="off" placeholder="Reviews diffs and tests" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="lib-ag-kind">Type</label>
+            <select class="input" id="lib-ag-kind">
+              <option value="coworker">Co-worker (reads &amp; writes)</option>
+              <option value="coder">Coder (edits &amp; checks)</option>
+              <option value="saydo_claw">SaydoClaw (autonomous assistant)</option>
+              <option value="advisor">Advisor (read-only)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="lib-ag-tier">Tier</label>
+            <select class="input" id="lib-ag-tier">
+              <option value="">Automatic</option>
+              <option value="hydrogen">Hydrogen</option>
+              <option value="carbon">Carbon</option>
+              <option value="neon">Neon</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="lib-ag-effort">Reasoning effort</label>
+            <select class="input" id="lib-ag-effort">
+              <option value="">Default</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="extra">Extra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="lib-ag-budget">Spending limit (USD)</label>
+            <input class="input" id="lib-ag-budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="lib-ag-focus">System rules &amp; instructions</label>
+          <textarea class="input mono-input" id="lib-ag-focus" rows="3" placeholder="Check edge cases first. Be brief."></textarea>
+        </div>
+      </div>
+
+      <div class="sub-block" data-lib-kind="team" hidden>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="lib-tm-name">Team name</label>
+            <input class="input" id="lib-tm-name" type="text" autocomplete="off" placeholder="Review Squad" />
+          </div>
+          <div>
+            <label class="field-label" for="lib-tm-desc">Focus / description</label>
+            <input class="input" id="lib-tm-desc" type="text" autocomplete="off" placeholder="Reviews changes and checks tests" />
+          </div>
+        </div>
+        <fieldset class="choice-set">
+          <legend class="field-label">Members to snapshot from this folder</legend>
+          <p class="muted-line" id="lib-tm-note" hidden></p>
+          <div class="team-members-grid" id="lib-tm-members"></div>
+        </fieldset>
+      </div>
+
+      <div class="sub-block" data-lib-kind="goal" hidden>
+        <div>
+          <label class="field-label" for="lib-gl-prompt">Goal prompt (use <code>{{name}}</code> for fill-in spots)</label>
+          <textarea class="input" id="lib-gl-prompt" rows="3" placeholder="Implement {{feature}} using small test-first steps."></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="lib-gl-criteria">Done when (one check per line)</label>
+          <textarea class="input" id="lib-gl-criteria" rows="3" placeholder="Tests cover the new behaviour&#10;Formatting and lints pass"></textarea>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="lib-gl-target">Suggested chat (optional)</label>
+            <select class="input" id="lib-gl-target"></select>
+          </div>
+          <div class="lib-toggle-col">
+            <label class="check-row"><input type="checkbox" id="lib-gl-plan" checked /><span>Start in Plan first</span></label>
+            <label class="check-row"><input type="checkbox" id="lib-gl-review" /><span>Ask for a second opinion</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="sub-block" data-lib-kind="workflow" hidden>
+        <div>
+          <label class="field-label" for="lib-wf-target">Default chat (optional)</label>
+          <select class="input" id="lib-wf-target"></select>
+        </div>
+        <div class="panel-bar">
+          <span class="field-label">Steps</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="lib-wf-add-step-btn">Add step</button>
+        </div>
+        <div class="lib-wf-steps" id="lib-wf-steps"></div>
+      </div>
+
+      <div class="sub-block">
+        <fieldset class="choice-set">
+          <legend class="field-label">Ready-made skills to include (optional)</legend>
+          <div class="team-members-grid" id="lib-ed-skills">
+            <label class="choice"><input type="checkbox" name="lib_skill" value="tdd" /><span><code>tdd</code></span></label>
+            <label class="choice"><input type="checkbox" name="lib_skill" value="diagnosing-bugs" /><span><code>diagnosing-bugs</code></span></label>
+            <label class="choice"><input type="checkbox" name="lib_skill" value="grilling" /><span><code>grilling</code></span></label>
+            <label class="choice"><input type="checkbox" name="lib_skill" value="code-review" /><span><code>code-review</code></span></label>
+            <label class="choice"><input type="checkbox" name="lib_skill" value="domain-modeling" /><span><code>domain-modeling</code></span></label>
+            <label class="choice"><input type="checkbox" name="lib_skill" value="research" /><span><code>research</code></span></label>
+          </div>
+        </fieldset>
+        <label class="check-row"><input type="checkbox" id="lib-ed-has-routine" /><span>Include a paused schedule</span></label>
+        <div class="stack-form" id="lib-ed-routine-fields" hidden>
+          <div class="form-row">
+            <div>
+              <label class="field-label" for="lib-rt-name">Routine name</label>
+              <input class="input" id="lib-rt-name" type="text" maxlength="80" placeholder="Morning briefing" />
+            </div>
+            <div>
+              <label class="field-label" for="lib-rt-cron">Schedule (5-field cron)</label>
+              <input class="input mono-input" id="lib-rt-cron" type="text" placeholder="0 9 * * 1-5" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="lib-rt-task">Routine task</label>
+            <textarea class="input" id="lib-rt-task" rows="2" placeholder="Summarize recent changes and open plans."></textarea>
+          </div>
+        </div>
+      </div>
+
+      <p class="field-error" id="lib-editor-error" role="alert" hidden></p>
+      <div class="inline-actions confirm-actions">
+        <button type="button" class="btn-ghost" id="lib-editor-cancel-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="lib-editor-save-btn">Save template</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Quick commands -->
   <dialog class="modal-dialog" id="cmdk-dialog" aria-labelledby="cmdk-title">

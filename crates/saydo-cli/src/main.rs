@@ -165,6 +165,11 @@ enum Commands {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
+    /// Browse, apply, export, or import Library templates (agents, teams, goals, workflows).
+    Library {
+        #[command(subcommand)]
+        action: LibraryAction,
+    },
     /// Show Cell health, ledger status, skills count, and memory summary.
     Status {
         /// Cell directory.
@@ -191,6 +196,49 @@ enum LedgerAction {
         dir: PathBuf,
         #[arg(long, default_value = "trajectory.jsonl")]
         out: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LibraryAction {
+    /// List ready-made and saved templates in the Library.
+    List {
+        /// Optional filter: agent, team, goal, or workflow.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Apply a Library template to a Cell.
+    Apply {
+        /// Template ID to apply.
+        id: String,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Optional custom display name when adding an agent or team.
+        #[arg(long)]
+        name: Option<String>,
+        /// Also add the template's schedule (or a default weekday schedule) paused in saydo.json.
+        #[arg(long)]
+        routine: bool,
+    },
+    /// Export one Library template as JSON to stdout.
+    Export {
+        /// Template ID to export.
+        id: String,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Import one template JSON object, array, or `{ "templates": [...] }` file into the Library.
+    Import {
+        /// Path to the JSON file to import.
+        file: PathBuf,
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
     },
 }
 
@@ -347,6 +395,7 @@ async fn main() -> Result<()> {
             prompt,
         }) => cmd_heartbeat(&dir, once, simulate, export_sidecar, &tz, &cron, &prompt).await,
         Some(Commands::Template { slug, dir }) => cmd_template(slug.as_deref(), &dir),
+        Some(Commands::Library { action }) => cmd_library(action),
         Some(Commands::Status { dir }) => cmd_status(&dir),
     }
 }
@@ -486,6 +535,97 @@ fn cmd_template(slug: Option<&str>, dir: &Path) -> Result<()> {
     fs::write(skill_dir.join("SKILL.md"), text)?;
     println!("Installed skill `{slug}` into {}", skill_dir.display());
     Ok(())
+}
+
+fn cmd_library(action: LibraryAction) -> Result<()> {
+    match action {
+        LibraryAction::List { kind, dir } => {
+            let lib = saydo_ui::default_library_path(&dir);
+            let want = kind
+                .as_deref()
+                .map(|k| k.trim().to_ascii_lowercase())
+                .filter(|k| !k.is_empty());
+            if let Some(ref k) = want
+                && !matches!(k.as_str(), "agent" | "team" | "goal" | "workflow")
+            {
+                bail!("invalid kind `{k}`; expected agent, team, goal, or workflow");
+            }
+            for tpl in saydo_ui::load_all_templates(&lib)? {
+                let t_kind = tpl.payload.kind().as_str();
+                if want.as_deref().is_some_and(|k| k != t_kind) {
+                    continue;
+                }
+                let origin = match tpl.origin {
+                    saydo_ui::TemplateOrigin::BuiltIn => "built-in",
+                    saydo_ui::TemplateOrigin::Custom => "saved",
+                };
+                println!(
+                    "{:<28} {:<9} {:<8} {}",
+                    tpl.id, t_kind, origin, tpl.title
+                );
+            }
+            Ok(())
+        }
+        LibraryAction::Apply {
+            id,
+            dir,
+            name,
+            routine,
+        } => {
+            saydo_ui::ensure_cell_initialized(&dir)?;
+            let lib = saydo_ui::default_library_path(&dir);
+            let res = saydo_ui::apply_template(
+                &dir,
+                &lib,
+                &id,
+                saydo_ui::ApplyTemplateReq {
+                    name,
+                    install_routine: routine,
+                },
+            )?;
+            println!("{}", res.message);
+            if !res.installed_skills.is_empty() {
+                println!("Installed skills : {}", res.installed_skills.join(", "));
+            }
+            if !res.drafted_skills.is_empty() {
+                println!(
+                    "Drafted skills   : {} (review in Settings, Skills)",
+                    res.drafted_skills.join(", ")
+                );
+            }
+            if let Some(rt_id) = &res.installed_routine_id {
+                println!("Paused routine   : {rt_id}");
+            }
+            if let Some(composer) = &res.composer {
+                println!("\n{}", composer.prompt);
+            }
+            if let Some(wf) = &res.workflow {
+                println!("\n{}", wf.compiled_prompt);
+            }
+            Ok(())
+        }
+        LibraryAction::Export { id, dir } => {
+            let lib = saydo_ui::default_library_path(&dir);
+            let tpl = saydo_ui::load_all_templates(&lib)?
+                .into_iter()
+                .find(|t| t.id == id)
+                .with_context(|| format!("library template `{id}` not found"))?;
+            println!("{}", serde_json::to_string_pretty(&tpl)?);
+            Ok(())
+        }
+        LibraryAction::Import { file, dir } => {
+            let lib = saydo_ui::default_library_path(&dir);
+            let raw = fs::read_to_string(&file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let value: serde_json::Value = serde_json::from_str(&raw)
+                .with_context(|| format!("invalid JSON in {}", file.display()))?;
+            let imported = saydo_ui::import_templates(&lib, value, &[])?;
+            for tpl in imported {
+                println!("Imported `{}` ({})", tpl.id, tpl.payload.kind().as_str());
+            }
+            Ok(())
+        }
+    }
 }
 
 fn build_byoa_adapter(dir: &Path, preset: ByoaPreset, byoa_bin: Option<String>) -> ByoaCliAdapter {

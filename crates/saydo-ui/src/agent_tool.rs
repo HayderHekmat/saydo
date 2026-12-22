@@ -1,9 +1,14 @@
+use crate::library::{
+    SaveFromEntityReq, TemplatePayload, agent_profile_from_blueprint, default_library_path,
+    install_template_skills, load_all_templates, slugify_template_id, template_from_agent,
+    template_from_team, upsert_custom_template,
+};
 use crate::state::{
     AgentKind, AgentProfile, TeamProfile, load_agents, load_teams, roster_writes,
     sanitize_identifier, save_agents, save_teams,
 };
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use saydo_core::{ElementTier, ModelChoice};
 use saydo_gemini::{ToolDescriptor, ToolSchema};
 use saydo_sentinel::Sentinel;
@@ -15,16 +20,27 @@ use saydo_tools::{Tool, ToolError, ToolFuture, ToolOutput};
 pub struct AgentsTool {
     cell_dir: PathBuf,
     actor: Option<String>,
+    library_path: PathBuf,
 }
 
 impl AgentsTool {
     /// Creates an `AgentsTool` bound to `cell_dir` and optional calling actor id.
     #[must_use]
     pub fn new(cell_dir: impl Into<PathBuf>, actor: Option<String>) -> Self {
+        let cell_dir = cell_dir.into();
+        let library_path = default_library_path(&cell_dir);
         Self {
-            cell_dir: cell_dir.into(),
+            cell_dir,
             actor,
+            library_path,
         }
+    }
+
+    /// Overrides the library JSON path used for `templates`, `create` from template, and `save_template`.
+    #[must_use]
+    pub fn with_library_path(mut self, library_path: impl AsRef<Path>) -> Self {
+        self.library_path = library_path.as_ref().to_path_buf();
+        self
     }
 
     fn tool_err(reason: impl Into<String>) -> ToolError {
@@ -103,8 +119,11 @@ impl AgentsTool {
             "coworker" | "co-worker" | "worker" => Ok(AgentKind::Coworker),
             "advisor" | "read_only" | "read-only" => Ok(AgentKind::Advisor),
             "coder" | "embedded" | "coding" => Ok(AgentKind::Coder),
+            "saydoclaw" | "saydo_claw" | "saydo-claw" | "claw" | "openclaw" => {
+                Ok(AgentKind::SaydoClaw)
+            }
             other => Err(Self::tool_err(format!(
-                "invalid kind `{other}`; expected coworker, advisor, or coder"
+                "invalid kind `{other}`; expected coworker, advisor, coder, or saydo_claw"
             ))),
         }
     }
@@ -132,6 +151,7 @@ impl AgentsTool {
             AgentKind::Coworker => "coworker",
             AgentKind::Advisor => "advisor",
             AgentKind::Coder => "coder",
+            AgentKind::SaydoClaw => "saydo_claw",
         }
     }
 
@@ -173,35 +193,154 @@ impl AgentsTool {
         Ok(ToolOutput::ok(lines.join("\n")))
     }
 
+    fn handle_templates(&self) -> Result<ToolOutput, ToolError> {
+        let all = load_all_templates(&self.library_path).map_err(Self::map_ui_err)?;
+        let items: Vec<String> = all
+            .into_iter()
+            .filter_map(|tpl| match tpl.payload {
+                TemplatePayload::Agent(bp) => Some(format!(
+                    "- {} (id={}, {}, tier={}): {}",
+                    tpl.title,
+                    tpl.id,
+                    Self::kind_str(bp.kind),
+                    Self::tier_str(bp.default_tier),
+                    tpl.summary
+                )),
+                _ => None,
+            })
+            .collect();
+        if items.is_empty() {
+            return Ok(ToolOutput::ok("No agent templates in library."));
+        }
+        Ok(ToolOutput::ok(format!(
+            "{} agent template(s) in library:\n{}",
+            items.len(),
+            items.join("\n")
+        )))
+    }
+
+    fn handle_save_template(
+        &self,
+        args: &Value,
+        sentinel: &Sentinel,
+    ) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot save templates",
+            ));
+        }
+        let raw_id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .or(self.actor.as_deref())
+            .ok_or_else(|| Self::tool_err("`save_template` requires `id`"))?;
+        let id = sanitize_identifier(raw_id).map_err(Self::map_ui_err)?;
+        let agents = load_agents(&self.cell_dir).map_err(Self::map_ui_err)?;
+        let agent = agents
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| Self::tool_err(format!("agent `{id}` not found")))?;
+        let req = SaveFromEntityReq {
+            id: None,
+            title: args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            summary: args
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            category: args
+                .get("category")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            skills: Vec::new(),
+        };
+        let saved = upsert_custom_template(
+            &self.library_path,
+            template_from_agent(agent, &req),
+            None,
+            &[],
+        )
+        .map_err(Self::map_ui_err)?;
+        Ok(ToolOutput::ok(format!(
+            "Saved agent `{}` to library as template `{}` (id={})",
+            agent.name, saved.title, saved.id
+        )))
+    }
+
     fn handle_create(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
         if sentinel.is_read_only() {
             return Ok(ToolOutput::err(
                 "read-only mode (plan mode or advisor): cannot create agents",
             ));
         }
+        let tpl = match args
+            .get("template")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_tpl) => {
+                let tpl_id = sanitize_identifier(raw_tpl).map_err(Self::map_ui_err)?;
+                let found = load_all_templates(&self.library_path)
+                    .map_err(Self::map_ui_err)?
+                    .into_iter()
+                    .find(|t| t.id == tpl_id)
+                    .ok_or_else(|| {
+                        Self::tool_err(format!("agent template `{tpl_id}` not found"))
+                    })?;
+                match found.payload {
+                    TemplatePayload::Agent(bp) => {
+                        Some((bp, found.skills, found.custom_skills))
+                    }
+                    _ => {
+                        return Err(Self::tool_err(format!(
+                            "library template `{tpl_id}` is not an agent template"
+                        )));
+                    }
+                }
+            }
+            None => None,
+        };
+
         let name = args
             .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.name.as_str()))
             .ok_or_else(|| Self::tool_err("`create` requires non-empty `name`"))?;
         let role = args
             .get("role")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.role.as_str()))
             .ok_or_else(|| Self::tool_err("`create` requires non-empty `role`"))?;
         let system_focus = args
             .get("system_focus")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.system_focus.as_str()))
             .unwrap_or(role)
             .to_owned();
 
         let id = match args.get("id").and_then(Value::as_str) {
             Some(explicit) => Self::slugify_id(explicit)?,
-            None => Self::slugify_id(name)?,
+            None => match &tpl {
+                Some((bp, _, _))
+                    if args
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty())
+                        && !bp.slug.is_empty() =>
+                {
+                    Self::slugify_id(&bp.slug)?
+                }
+                _ => Self::slugify_id(name)?,
+            },
         };
         if id == "crew" {
             return Err(Self::tool_err(
@@ -211,29 +350,41 @@ impl AgentsTool {
 
         let kind = match args.get("kind").and_then(Value::as_str) {
             Some(raw) => Self::parse_kind(raw)?,
-            None => AgentKind::Coworker,
+            None => tpl
+                .as_ref()
+                .map_or(AgentKind::Coworker, |(bp, _, _)| bp.kind),
         };
         let default_tier = match args.get("default_tier").and_then(Value::as_str) {
             Some(raw) if !raw.trim().is_empty() && !raw.eq_ignore_ascii_case("auto") => {
                 Some(Self::parse_tier(raw)?)
             }
-            _ => None,
+            Some(_) => None,
+            None => tpl.as_ref().and_then(|(bp, _, _)| bp.default_tier),
         };
         let budget_usd = args
             .get("budget_usd")
             .and_then(Value::as_f64)
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.budget_usd))
             .unwrap_or(0.75)
             .clamp(0.05, 5.0);
-        let mut choice = ModelChoice::default();
+        let mut choice = ModelChoice {
+            provider: None,
+            model: tpl.as_ref().and_then(|(bp, _, _)| bp.model.clone()),
+            effort: tpl.as_ref().and_then(|(bp, _, _)| bp.effort),
+        };
         Self::apply_choice(args, &mut choice)?;
         let icon = match args.get("icon").and_then(Value::as_str) {
             Some(raw) if !raw.trim().is_empty() => {
                 sanitize_identifier(raw).map_err(Self::map_ui_err)?
             }
-            _ => match kind {
-                AgentKind::Advisor => "lightbulb".to_owned(),
-                AgentKind::Coder => "s-coder".to_owned(),
-                AgentKind::Coworker => "bot".to_owned(),
+            _ => match tpl.as_ref().filter(|(bp, _, _)| !bp.icon.is_empty()) {
+                Some((bp, _, _)) => bp.icon.clone(),
+                None => match kind {
+                    AgentKind::Advisor => "lightbulb".to_owned(),
+                    AgentKind::Coder => "s-coder".to_owned(),
+                    AgentKind::SaydoClaw => "s-saydoclaw".to_owned(),
+                    AgentKind::Coworker => "bot".to_owned(),
+                },
             },
         };
 
@@ -300,6 +451,10 @@ impl AgentsTool {
         };
         agents.push(profile.clone());
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
+        if let Some((_, skills, custom_skills)) = &tpl {
+            let _ = install_template_skills(&self.cell_dir, skills, custom_skills)
+                .map_err(Self::map_ui_err)?;
+        }
 
         let label = if let Some(parent) = &parent_id {
             format!(
@@ -475,13 +630,15 @@ impl Tool for AgentsTool {
     fn descriptor(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "agents".to_owned(),
-            summary: "List, create, update, or remove persistent Team agents and nested sub-agents in the Saydo UI."
+            summary: "List, browse templates, create, update, remove, or save persistent Team agents as templates in the Saydo Library."
                 .to_owned(),
             actions: vec![
                 "list".to_owned(),
+                "templates".to_owned(),
                 "create".to_owned(),
                 "update".to_owned(),
                 "remove".to_owned(),
+                "save_template".to_owned(),
             ],
         }
     }
@@ -489,20 +646,23 @@ impl Tool for AgentsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "agents".to_owned(),
-            description: "Manage persistent Team agents and nested sub-agents in `.saydo/agents.json` (immediately visible in the Saydo UI sidebar and Agents panel)."
+            description: "Manage persistent Team agents and nested sub-agents in `.saydo/agents.json` and save or apply Library agent templates."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "update", "remove"]
+                        "enum": ["list", "templates", "create", "update", "remove", "save_template"]
                     },
-                    "id": { "type": "string", "description": "Target agent id (update/remove or explicit create id)" },
+                    "template": { "type": "string", "description": "Library agent template id to start from (for `create`)" },
+                    "title": { "type": "string", "description": "Optional library template title (for `save_template`)" },
+                    "summary": { "type": "string", "description": "Optional library template summary (for `save_template`)" },
+                    "id": { "type": "string", "description": "Target agent id (update/remove/save_template or explicit create id)" },
                     "name": { "type": "string", "description": "Display name, e.g. Security Advisor" },
                     "role": { "type": "string", "description": "Short role description" },
                     "system_focus": { "type": "string", "description": "Detailed agent instructions" },
-                    "kind": { "type": "string", "enum": ["coworker", "advisor", "coder"] },
+                    "kind": { "type": "string", "enum": ["coworker", "advisor", "coder", "saydo_claw"] },
                     "default_tier": { "type": "string", "enum": ["auto", "hydrogen", "carbon", "neon"] },
                     "model": { "type": "string", "description": "Exact model id to pin, or `auto` to follow the tier. A pinned model is not swapped on escalation." },
                     "effort": { "type": "string", "enum": ["auto", "low", "medium", "high", "extra"], "description": "Fixed reasoning effort, or `auto` to follow the tier." },
@@ -524,9 +684,11 @@ impl Tool for AgentsTool {
                 .ok_or_else(|| Self::tool_err("missing required string field `action`"))?;
             match action {
                 "list" => self.handle_list(),
+                "templates" => self.handle_templates(),
                 "create" => self.handle_create(&args, sentinel),
                 "update" => self.handle_update(&args, sentinel),
                 "remove" => self.handle_remove(&args, sentinel),
+                "save_template" => self.handle_save_template(&args, sentinel),
                 other => Err(Self::tool_err(format!("unsupported action `{other}`"))),
             }
         })
@@ -539,16 +701,27 @@ impl Tool for AgentsTool {
 pub struct TeamsTool {
     cell_dir: PathBuf,
     actor: Option<String>,
+    library_path: PathBuf,
 }
 
 impl TeamsTool {
     /// Creates a `TeamsTool` bound to `cell_dir` and optional calling actor id.
     #[must_use]
     pub fn new(cell_dir: impl Into<PathBuf>, actor: Option<String>) -> Self {
+        let cell_dir = cell_dir.into();
+        let library_path = default_library_path(&cell_dir);
         Self {
-            cell_dir: cell_dir.into(),
+            cell_dir,
             actor,
+            library_path,
         }
+    }
+
+    /// Overrides the library JSON path used for `templates`, `create` from template, and `save_template`.
+    #[must_use]
+    pub fn with_library_path(mut self, library_path: impl AsRef<Path>) -> Self {
+        self.library_path = library_path.as_ref().to_path_buf();
+        self
     }
 
     fn err(reason: impl Into<String>) -> ToolError {
@@ -610,43 +783,189 @@ impl TeamsTool {
         Ok(ToolOutput::ok(lines.join("\n")))
     }
 
+    fn handle_templates(&self) -> Result<ToolOutput, ToolError> {
+        let all = load_all_templates(&self.library_path).map_err(Self::map_ui)?;
+        let items: Vec<String> = all
+            .into_iter()
+            .filter_map(|tpl| match tpl.payload {
+                TemplatePayload::Team(bp) => Some(format!(
+                    "- {} (id={}, {} member(s)): {}",
+                    tpl.title,
+                    tpl.id,
+                    bp.members.len(),
+                    tpl.summary
+                )),
+                _ => None,
+            })
+            .collect();
+        if items.is_empty() {
+            return Ok(ToolOutput::ok("No team templates in library."));
+        }
+        Ok(ToolOutput::ok(format!(
+            "{} team template(s) in library:\n{}",
+            items.len(),
+            items.join("\n")
+        )))
+    }
+
+    fn handle_save_template(
+        &self,
+        args: &Value,
+        sentinel: &Sentinel,
+    ) -> Result<ToolOutput, ToolError> {
+        if sentinel.is_read_only() {
+            return Ok(ToolOutput::err(
+                "read-only mode (plan mode or advisor): cannot save templates",
+            ));
+        }
+        let raw_id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Self::err("`save_template` requires `id`"))?;
+        let id = sanitize_identifier(raw_id).map_err(Self::map_ui)?;
+        let agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
+        let teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
+        let team = teams
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| Self::err(format!("team `{id}` not found")))?;
+        let req = SaveFromEntityReq {
+            id: None,
+            title: args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            summary: args
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            category: args
+                .get("category")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            skills: Vec::new(),
+        };
+        let saved = upsert_custom_template(
+            &self.library_path,
+            template_from_team(team, &agents, &req),
+            None,
+            &[],
+        )
+        .map_err(Self::map_ui)?;
+        Ok(ToolOutput::ok(format!(
+            "Saved team `{}` to library as template `{}` (id={})",
+            team.name, saved.title, saved.id
+        )))
+    }
+
     fn handle_create(&self, args: &Value, sentinel: &Sentinel) -> Result<ToolOutput, ToolError> {
         if sentinel.is_read_only() {
             return Ok(ToolOutput::err(
                 "read-only mode (plan mode or advisor): cannot create teams",
             ));
         }
+        let tpl = match args
+            .get("template")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_tpl) => {
+                let tpl_id = sanitize_identifier(raw_tpl).map_err(Self::map_ui)?;
+                let found = load_all_templates(&self.library_path)
+                    .map_err(Self::map_ui)?
+                    .into_iter()
+                    .find(|t| t.id == tpl_id)
+                    .ok_or_else(|| Self::err(format!("team template `{tpl_id}` not found")))?;
+                match found.payload {
+                    TemplatePayload::Team(bp) => Some((bp, found.skills, found.custom_skills)),
+                    _ => {
+                        return Err(Self::err(format!(
+                            "library template `{tpl_id}` is not a team template"
+                        )));
+                    }
+                }
+            }
+            None => None,
+        };
+
         let name = args
             .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.name.as_str()))
             .ok_or_else(|| Self::err("`create` requires non-empty `name`"))?;
         let description = args
             .get("description")
             .and_then(Value::as_str)
             .map(str::trim)
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.description.as_str()))
             .unwrap_or("")
             .to_owned();
-        let id = match args.get("id").and_then(Value::as_str) {
+        let base_id = match args.get("id").and_then(Value::as_str) {
             Some(explicit) => AgentsTool::slugify_id(explicit)?,
             None => AgentsTool::slugify_id(name)?,
         };
 
         let _roster = roster_writes();
-        let agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
+        let mut agents = load_agents(&self.cell_dir).map_err(Self::map_ui)?;
+        let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
+        let id = if tpl.is_some() && agents.iter().any(|a| a.id == base_id) {
+            format!("{base_id}-team")
+        } else {
+            base_id
+        };
         if agents.iter().any(|a| a.id == id) {
             return Err(Self::err(format!(
                 "id `{id}` is already used by an agent; choose another name"
             )));
         }
-        let mut teams = load_teams(&self.cell_dir).map_err(Self::map_ui)?;
         if teams.iter().any(|t| t.id == id) {
             return Ok(ToolOutput::err(format!(
                 "team `{id}` already exists; use action=`update` to modify it"
             )));
         }
-        let member_ids = Self::parse_members(args, &agents)?.unwrap_or_default();
+
+        let explicit_members = Self::parse_members(args, &agents)?;
+        let member_ids = if let Some(members) = explicit_members {
+            members
+        } else if let Some((bp, skills, custom_skills)) = &tpl {
+            let mut provisioned = Vec::new();
+            let mut agents_changed = false;
+            for member_bp in &bp.members {
+                let wanted_slug = if member_bp.slug.trim().is_empty() {
+                    slugify_template_id(&member_bp.name)
+                } else {
+                    slugify_template_id(&member_bp.slug)
+                };
+                if wanted_slug == "crew"
+                    || wanted_slug == id
+                    || teams.iter().any(|t| t.id == wanted_slug)
+                {
+                    continue;
+                }
+                if !agents.iter().any(|a| a.id == wanted_slug) {
+                    agents.push(agent_profile_from_blueprint(
+                        wanted_slug.clone(),
+                        member_bp.name.clone(),
+                        member_bp,
+                    ));
+                    agents_changed = true;
+                }
+                if !provisioned.contains(&wanted_slug) {
+                    provisioned.push(wanted_slug);
+                }
+            }
+            if agents_changed {
+                save_agents(&self.cell_dir, &agents).map_err(Self::map_ui)?;
+            }
+            let _ = install_template_skills(&self.cell_dir, skills, custom_skills)
+                .map_err(Self::map_ui)?;
+            provisioned
+        } else {
+            Vec::new()
+        };
         let created_by = self
             .actor
             .as_deref()
@@ -775,13 +1094,15 @@ impl Tool for TeamsTool {
     fn descriptor(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "teams".to_owned(),
-            summary: "List, create, rename, configure members of, or remove persistent named Teams in the Saydo UI."
+            summary: "List, browse templates, create, rename, configure members of, remove, or save persistent named Teams as templates in the Saydo Library."
                 .to_owned(),
             actions: vec![
                 "list".to_owned(),
+                "templates".to_owned(),
                 "create".to_owned(),
                 "update".to_owned(),
                 "remove".to_owned(),
+                "save_template".to_owned(),
             ],
         }
     }
@@ -789,16 +1110,19 @@ impl Tool for TeamsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "teams".to_owned(),
-            description: "Manage persistent named Teams (multi-agent chat rooms with optional member subsets) in `.saydo/teams.json`."
+            description: "Manage persistent named Teams in `.saydo/teams.json` and save or apply Library team templates."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "update", "remove"]
+                        "enum": ["list", "templates", "create", "update", "remove", "save_template"]
                     },
-                    "id": { "type": "string", "description": "Target team id (update/remove or explicit create id; `crew` is the default team)" },
+                    "template": { "type": "string", "description": "Library team template id to start from (for `create`)" },
+                    "title": { "type": "string", "description": "Optional library template title (for `save_template`)" },
+                    "summary": { "type": "string", "description": "Optional library template summary (for `save_template`)" },
+                    "id": { "type": "string", "description": "Target team id (update/remove/save_template or explicit create id; `crew` is the default team)" },
                     "name": { "type": "string", "description": "Team display name, e.g. Security Squad" },
                     "description": { "type": "string", "description": "Short summary of the team's focus" },
                     "member_ids": {
@@ -820,9 +1144,11 @@ impl Tool for TeamsTool {
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
             match action {
                 "list" => self.handle_list(),
+                "templates" => self.handle_templates(),
                 "create" => self.handle_create(&args, sentinel),
                 "update" => self.handle_update(&args, sentinel),
                 "remove" => self.handle_remove(&args, sentinel),
+                "save_template" => self.handle_save_template(&args, sentinel),
                 other => Err(Self::err(format!("unsupported action `{other}`"))),
             }
         })
@@ -1029,5 +1355,111 @@ mod tests {
             .await
             .unwrap();
         assert!(removed.ok);
+    }
+
+    #[tokio::test]
+    async fn agents_and_teams_tools_list_create_from_and_save_library_templates() {
+        let dir = tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let lib = dir.path().join(".saydo").join("library.json");
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let read_only = sentinel.read_only();
+
+        let agents_tool =
+            AgentsTool::new(dir.path(), Some("coordinator".to_owned())).with_library_path(&lib);
+        let teams_tool =
+            TeamsTool::new(dir.path(), Some("coordinator".to_owned())).with_library_path(&lib);
+
+        // Listing templates works even in read-only mode.
+        let ag_tpls = agents_tool
+            .execute(json!({ "action": "templates" }), &read_only)
+            .await
+            .unwrap();
+        assert!(ag_tpls.ok, "{}", ag_tpls.content);
+        assert!(ag_tpls.content.contains("security-auditor"));
+
+        let tm_tpls = teams_tool
+            .execute(json!({ "action": "templates" }), &read_only)
+            .await
+            .unwrap();
+        assert!(tm_tpls.ok, "{}", tm_tpls.content);
+        assert!(tm_tpls.content.contains("team-red-blue"));
+
+        // Creating an agent from a template installs its bundled skill.
+        let created_ag = agents_tool
+            .execute(
+                json!({ "action": "create", "template": "security-auditor" }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(created_ag.ok, "{}", created_ag.content);
+        assert!(dir.path().join("skills/code-review/SKILL.md").exists());
+
+        // Creating a team from a template provisions any missing members (e.g. test-engineer in team-feature-pod).
+        let created_tm = teams_tool
+            .execute(
+                json!({ "action": "create", "template": "team-feature-pod" }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(created_tm.ok, "{}", created_tm.content);
+        assert!(
+            load_agents(dir.path())
+                .unwrap()
+                .iter()
+                .any(|a| a.id == "test-engineer")
+        );
+
+        // Saving templates is refused in read-only mode and works when writable.
+        assert!(
+            !agents_tool
+                .execute(
+                    json!({ "action": "save_template", "id": "security-auditor" }),
+                    &read_only
+                )
+                .await
+                .unwrap()
+                .ok
+        );
+        assert!(
+            !teams_tool
+                .execute(
+                    json!({ "action": "save_template", "id": "feature-delivery-pod" }),
+                    &read_only
+                )
+                .await
+                .unwrap()
+                .ok
+        );
+
+        let saved_ag = agents_tool
+            .execute(
+                json!({
+                    "action": "save_template",
+                    "id": "security-auditor",
+                    "title": "Saved Auditor"
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(saved_ag.ok, "{}", saved_ag.content);
+        assert!(saved_ag.content.contains("Saved Auditor"));
+
+        let saved_tm = teams_tool
+            .execute(
+                json!({
+                    "action": "save_template",
+                    "id": "feature-delivery-pod",
+                    "title": "Saved Pod"
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(saved_tm.ok, "{}", saved_tm.content);
+        assert!(saved_tm.content.contains("Saved Pod"));
     }
 }

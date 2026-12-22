@@ -10,6 +10,9 @@ The boundary separating agent orchestration from external model providers. Any m
 ### `Advisor`
 Two related things with one purpose, a second opinion from a stronger model without moving the whole task to it. As a **consult**, a working agent asks one short question through the `advisor` pseudo-tool and gets one compact answer; consults are capped per task and charged to their own budget line. As an **agent kind**, an advisor is a team member that only reads and reviews, and never changes files.
 
+### `Agent Template`
+A reusable blueprint for an agent—its role, instructions, kind, tier, spending limit, skills, and optional paused Routine—without chat history, folder paths, or credentials.
+
 ### `Budget Breaker`
 A hard expenditure circuit breaker enforcing maximum dollar and total-token ceilings both per individual worker and across an entire task tree. It trips before a model invocation can exceed its ceiling.
 
@@ -26,7 +29,7 @@ A structural index of the code in a Cell (symbols, callers, dependencies) served
 One of four minimal prompt modes for the embedded `Coder` agent (`code`, `ask`, `debug`, `review`). `ask` and `review` run under a read-only Sentinel Policy; `code` and `debug` allow targeted `fs.edit` writes and nudge once for verification after editing.
 
 ### `VCS Tool`
-The lightweight `vcs` tool (`status`, `diff`, `log`, `restore`) backed by the installed `jj` or `git` executable with no bundled `jj-lib` or `gitoxide` crates. Read actions work in read-only turns; `restore` accepts one Sentinel-authorized relative file path and records a file receipt.
+The lightweight `vcs` tool (`status`, `diff`, `log`, `restore`) backed by the installed `git` executable with no bundled `gitoxide` crate. Read actions work in read-only turns; `restore` accepts one Sentinel-authorized relative file path and records a file receipt.
 
 ### `Context Compaction`
 Dropping old tool output from the conversation once it grows past a threshold, while keeping the most recent messages and every decision the model made. No model call is spent on it.
@@ -49,6 +52,9 @@ An append-only, cryptographically hash-chained sequence of domain events recordi
 ### `Goal Lineage`
 The hierarchical chain connecting an individual task back through its parent task, parent goal, and overarching mission so every worker understands why its bounded action exists.
 
+### `Goal Template`
+A reusable outcome description with acceptance criteria and review settings, loaded in Plan Mode so nothing changes before operator approval.
+
 ### `Heartbeat`
 A zero-idle waking schedule that evaluates due periodic tasks against current time and remaining budget, invoking the orchestrator only when work is genuinely due and burning zero tokens while idle. It is the clock that starts due Routines; people never see the word.
 
@@ -62,6 +68,9 @@ _Avoid_: cron (that is one way to write a Schedule, not the thing itself)
 
 ### `Routine Run`
 One time a Routine fell due: started, finished, failed, or missed because Saydo was not running or the previous Run still waited for the chat.
+
+### `Library`
+The operator's collection of ready-made and saved Templates—for agents, teams, goals, and workflows—usable across folders.
 
 ### `Live Turn`
 A chat turn that is running now. `LiveTurns` knows which chats have one, holds the signal that stops each, keeps the numbered steps each has taken so far, and feeds all of it to the open pages as it happens. The interface calls a step a "step" and the list of them the working row.
@@ -113,6 +122,12 @@ A ready-made Skill Capsule shipped inside the binary. The operator installs it b
 
 ### `Surrogate Handle`
 An opaque placeholder token exposed to the model in place of a real credential. The host resolves it solely at an authorized execution boundary and never permits the underlying secret value to enter prompt context or observations.
+
+### `Team Template`
+A reusable blueprint for a named team room carrying the blueprints of its member agents, skills, and optional paused Routine, without folder or worktree paths.
+
+### `Workflow Template`
+A reusable multi-step sequence of instructions—optionally addressing specific agents, bundling skills, or carrying a paused Routine—run step by step in a chat or on a schedule.
 
 ### `System Steering`
 An append-only mid-run policy or escalation directive inserted after the conversation history rather than mutating the leading instructions, preserving prefix cache alignment while shifting subsequent model behavior.
