@@ -19,6 +19,22 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- Nine new model providers (21 backends total): **OpenCode**, **Kilo Code**, **DeepSeek**, **Mistral**, **xAI**, **Vercel AI Gateway**, **NVIDIA NIM** (loads `NVIDIA_API_KEY` on startup and filters out non-chat models), **LM Studio**, and **llama.cpp**.
+- **SSE streaming and live status for OpenAI-compatible providers**: responses stream live drafts, show `Connected` and `Reasoning…` status for reasoning models (`reasoning_content`/`reasoning`), keep reasoning text if a model stops before a final answer, and write secret-free `[openai]` timing lines to `.saydo/saydo.log`.
+- **Composer `Stop` and `Send now` controls**: a `Stop` button stays reachable in the composer while a turn runs (restoring any queued message back into the input box instead of auto-sending it), and `Send now` on the queued bar and composer (`Ctrl+Enter`) stops the running turn and sends the next message immediately.
+- **Live endpoint `Test` button** (`POST /api/providers/{provider}/test`) in **Settings, Models**: checks `/models` and runs a minimal streaming chat probe on OpenAI-compatible endpoints so rejected keys (`401`/`403`), missing models (`404`), and stalled backends are caught upfront.
+- Independent optional-key clearing (**Remove saved key** checkbox), custom local URL reset to default, and an amber **No key** indicator when a remote OpenAI-compatible endpoint has no key loaded.
+
+### Changed
+
+- Unified provider metadata behind `ProviderSpec`, `ProviderUiSpec`, and `ProviderCatalog`, removing duplicated JS/HTML provider maps and consolidating API key storage in `provider_keys`.
+- Unified endpoint locality pricing (`EndpointLocality` / `is_local_endpoint`) so loopback and private-LAN endpoints price at `$0.00` while remote HTTPS endpoints use standard rates, and fixed fallback token estimation to use a fixed 1,000-token allowance per screenshot instead of base64 byte length.
+- Improved `ProviderError::Http` to report timeout, connection, redirect, and stream errors clearly while stripping URL query strings and credentials.
+
 ## [0.5.1] - 2026-12-21
 
 ### Added

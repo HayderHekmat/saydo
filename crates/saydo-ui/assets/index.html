@@ -244,7 +244,10 @@
           <div class="queued-bar" id="queued-bar" role="status" hidden>
             <span class="queued-bar-label">Queued next:</span>
             <span class="queued-bar-text" id="queued-bar-text"></span>
-            <button type="button" class="btn-ghost queued-cancel-btn" id="queued-cancel-btn">Cancel</button>
+            <div class="queued-bar-actions">
+              <button type="button" class="btn-ghost queued-send-now-btn" id="queued-send-now-btn" title="Stop the running turn and send this message now">Send now</button>
+              <button type="button" class="btn-ghost queued-cancel-btn" id="queued-cancel-btn">Cancel</button>
+            </div>
           </div>
           <label class="sr-only" for="chat-input">Message</label>
           <textarea
@@ -294,6 +297,10 @@
                 <svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3M8 22h8"/></svg>
                 <span id="voice-btn-label">Voice</span>
               </button>
+              <button type="button" class="btn btn-stop" id="chat-stop-btn" title="Stop the running turn" hidden>
+                <span id="chat-stop-label">Stop</span>
+              </button>
+              <button type="button" class="btn btn-send-now" id="chat-send-now-btn" title="Stop the running turn and send this message now (Ctrl+Enter)" hidden>Send now</button>
               <button type="submit" class="btn btn-primary" id="chat-send-btn">
                 <span id="chat-send-label">Send</span>
                 <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
@@ -1021,21 +1028,7 @@
 					<div class="form-row">
 						<div>
 							<label class="field-label" for="agent-provider-input">Provider</label>
-							<select class="input" id="agent-provider-input" name="agent_provider">
-								<option value="">Folder's main model</option>
-								<option value="gemini-api">Google Gemini</option>
-								<option value="anthropic">Anthropic</option>
-								<option value="openai">OpenAI</option>
-								<option value="chatgpt">ChatGPT</option>
-								<option value="openrouter">OpenRouter</option>
-								<option value="ollama">Ollama (local)</option>
-								<option value="compatible">OpenAI-compatible</option>
-								<option value="agy">Antigravity CLI</option>
-								<option value="gemini-cli">Gemini CLI</option>
-								<option value="claude-code">Claude Code</option>
-								<option value="codex-cli">Codex CLI</option>
-								<option value="custom">Custom CLI</option>
-							</select>
+							<select class="input" id="agent-provider-input" name="agent_provider"></select>
 						</div>
 						<div>
 							<label class="field-label" for="agent-model-input">Model</label>

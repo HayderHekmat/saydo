@@ -123,9 +123,31 @@ run: try {
       await evaluate(`state.liveSource.readyState === EventSource.OPEN && Boolean(document.querySelector("[data-live-trace] .step.is-run"))`)
     );
     check(
-      "a message sent while the chat works is queued, not dropped",
+      "composer offers Stop while busy",
+      await evaluate(`!document.getElementById("chat-stop-btn").hidden
+        && document.getElementById("chat-stop-label").textContent === "Stop"
+        && document.getElementById("chat-send-now-btn").hidden`)
+    );
+    check(
+      "typing while busy shows Send now in the composer",
+      await evaluate(`(() => {
+        const input = document.getElementById("chat-input");
+        input.value = "Draft while busy";
+        input.dispatchEvent(new Event("input"));
+        const shown = !document.getElementById("chat-send-now-btn").hidden
+          && document.getElementById("chat-send-label").textContent === "Queue";
+        input.value = "";
+        input.dispatchEvent(new Event("input"));
+        return shown && document.getElementById("chat-send-now-btn").hidden;
+      })()`)
+    );
+    check(
+      "a message sent while the chat works is queued with Send now, not dropped",
       await evaluate(`(sendMessage("and then the tests"), state.queuedCommands.get("verifier")?.text === "and then the tests"
-        && !document.getElementById("queued-bar").hidden)`)
+        && !document.getElementById("queued-bar").hidden
+        && !document.getElementById("queued-send-now-btn").disabled
+        && document.getElementById("queued-send-now-btn").textContent === "Send now"
+        && document.getElementById("chat-send-label").textContent === "Send now")`)
     );
     await evaluate(`(state.queuedCommands.delete("verifier"), syncQueuedBar())`);
     await shot("8_working");
@@ -134,23 +156,61 @@ run: try {
     await sleep(1500);
     check(
       "a reload keeps the turn and shows it working",
-      await evaluate(`Boolean(document.querySelector("[data-stop-turn]")) && document.getElementById("chat-send-label").textContent === "Queue"`)
+      await evaluate(`Boolean(document.querySelector("[data-stop-turn]")) && document.getElementById("chat-send-label").textContent === "Queue" && !document.getElementById("chat-stop-btn").hidden`)
     );
     check(
       "the reloaded page gets the steps taken so far",
       await evaluate(`state.liveProgress.get("verifier").length > 0 && Boolean(document.querySelector("[data-live-trace] .step"))`)
     );
-    await click("[data-stop-turn]");
+    // Plain Stop with a queued message must stop the turn and restore the queued text to the input.
+    await evaluate(`sendMessage("Hold this draft")`);
+    await click("#chat-stop-btn");
     await sleep(300);
-    check("Stop is acknowledged at once", await evaluate(`document.querySelector("[data-stop-turn]")?.textContent === "Stopping…" || !document.querySelector("[data-pending]")`));
+    check(
+      "Stop is acknowledged at once and restores the queued draft",
+      await evaluate(`(document.querySelector("[data-stop-turn]")?.textContent === "Stopping…" || !document.querySelector("[data-pending]"))
+        && !state.queuedCommands.has("verifier")
+        && document.getElementById("chat-input").value === "Hold this draft"`)
+    );
     await sleep(3000);
     check(
-      "the stopped turn leaves a note and frees the chat",
+      "the stopped turn leaves a note and frees the chat without auto-sending the restored draft",
       await evaluate(`!document.querySelector("[data-pending]")
         && [...document.querySelectorAll(".msg-row.is-stopped .badge")].some((b) => b.textContent === "Stopped")
-        && document.getElementById("chat-send-label").textContent === "Send"`)
+        && document.getElementById("chat-send-label").textContent === "Send"
+        && document.getElementById("chat-stop-btn").hidden
+        && document.getElementById("chat-input").value === "Hold this draft"`)
     );
     await shot("8b_stopped");
+    // Send now on the queued bar stops the running turn and dispatches the queued message right away.
+    await evaluate(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "First slow turn";
+      input.dispatchEvent(new Event("input"));
+      document.getElementById("chat-form").requestSubmit();
+    })()`);
+    await sleep(1200);
+    await evaluate(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "Urgent queued turn";
+      input.dispatchEvent(new Event("input"));
+      document.getElementById("chat-form").requestSubmit();
+    })()`);
+    await sleep(200);
+    check(
+      "queued bar offers Send now before interrupting",
+      await evaluate(`!document.getElementById("queued-bar").hidden && state.queuedCommands.get("verifier")?.text === "Urgent queued turn"`)
+    );
+    await click("#queued-send-now-btn");
+    await sleep(2500);
+    check(
+      "Send now stops the previous turn and dispatches the queued message immediately",
+      await evaluate(`!state.queuedCommands.has("verifier")
+        && [...document.querySelectorAll(".msg-row.is-user .msg-body")].some((el) => el.textContent.includes("Urgent queued turn"))`)
+    );
+    await sleep(500);
+    await click("#chat-stop-btn");
+    await sleep(1500);
     break run;
   }
 
@@ -321,7 +381,7 @@ run: try {
 	check("another folder is not shared", await evaluate(`document.getElementById("team-folder-note").hidden`));
 	await click("#team-save-btn");
 	await sleep(1200);
-	check("team saved with its folder and its sidebar tooltip names it", await evaluate(`Boolean(teamById("skills-crew")?.folder) && document.querySelector('#channel-list [data-channel="skills-crew"]')?.title.includes("in skills")`));
+	check("team saved with its folder and its sidebar tooltip names it", await evaluate(`(() => { const el = document.querySelector('#channel-list [data-channel="skills-crew"]'); return Boolean(teamById("skills-crew")?.folder) && Boolean(el?.title.includes("Works in:")) && Boolean(el?.title.includes("skills")) && el?.querySelector(".channel-where")?.textContent === "skills"; })()`));
 
   // New agent as advisor, then remove it again.
   await click("#new-agent-btn");
@@ -660,7 +720,7 @@ run: try {
       const narrowed = document.querySelectorAll("#channel-list [data-channel]").length === 1;
       filter.value = "";
       filter.dispatchEvent(new Event("input"));
-      return tip.startsWith("Checks the work and runs the tests\\nLast: ") && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
+      return tip.startsWith("Checks the work and runs the tests\\n") && tip.includes("\\nLast: ") && narrowed && document.querySelectorAll("#channel-list [data-channel]").length > 1;
     })()`)
   );
   await shot("4b_attached");
