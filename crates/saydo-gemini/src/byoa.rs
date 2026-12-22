@@ -455,6 +455,92 @@ pub struct CliModel {
 	pub efforts: &'static [ThinkingLevel],
 }
 
+/// Asks the Antigravity CLI (`agy models`) which models it currently offers.
+/// `None` when the CLI does not answer within 15 seconds or returns no parseable lines.
+pub async fn list_agy_models(exe: &Path) -> Option<Vec<CliModel>> {
+    let output = timeout(
+        Duration::from_secs(15),
+        Command::new(exe)
+            .arg("models")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let listed = agy_models_from(&text);
+    (!listed.is_empty()).then_some(listed)
+}
+
+/// Parses tab-separated `<id>\t<label>` lines from `agy models`, grouping matching
+/// `-low`/`-medium`/`-high`/`-xhigh` effort variants into one menu row in first-seen order.
+fn agy_models_from(stdout: &str) -> Vec<CliModel> {
+    const SUFFIXES: [(&str, &str, ThinkingLevel); 4] = [
+        ("-low", " (Low)", ThinkingLevel::Low),
+        ("-medium", " (Medium)", ThinkingLevel::Medium),
+        ("-high", " (High)", ThinkingLevel::High),
+        ("-xhigh", " (XHigh)", ThinkingLevel::Extra),
+    ];
+    let mut rows: Vec<(String, String, Vec<ThinkingLevel>)> = Vec::new();
+    for line in stdout.lines() {
+        let Some((raw_id, raw_label)) = line.split_once('\t') else {
+            continue;
+        };
+        let (id, label) = (raw_id.trim(), raw_label.trim());
+        if id.is_empty() || id.starts_with('-') || label.is_empty() {
+            continue;
+        }
+        let mut grouped = None;
+        for (id_sfx, lbl_sfx, level) in SUFFIXES {
+            if let (Some(base_id), Some(base_lbl)) =
+                (id.strip_suffix(id_sfx), label.strip_suffix(lbl_sfx))
+                && !base_id.is_empty()
+                && !base_lbl.is_empty()
+            {
+                grouped = Some((base_id, base_lbl, level));
+                break;
+            }
+        }
+        let (family_id, family_label, effort) = match grouped {
+            Some((b_id, b_lbl, level)) => (b_id, b_lbl, Some(level)),
+            None => (id, label, None),
+        };
+        if let Some((_, _, efforts)) = rows.iter_mut().find(|(k, _, _)| k == family_id) {
+            if let Some(level) = effort
+                && !efforts.contains(&level)
+            {
+                efforts.push(level);
+            }
+        } else {
+            rows.push((
+                family_id.to_owned(),
+                family_label.to_owned(),
+                effort.into_iter().collect(),
+            ));
+        }
+    }
+    rows.into_iter()
+        .map(|(id, label, supported)| {
+            let takes = ThinkingLevel::ALL
+                .iter()
+                .take_while(|level| supported.contains(level))
+                .count();
+            CliModel {
+                id,
+                label,
+                efforts: &ThinkingLevel::ALL[..takes],
+            }
+        })
+        .collect()
+}
+
 /// Asks the Claude Code CLI which models it offers, the same list its own `/model` menu shows.
 /// Sends the stream-json `initialize` control request, which answers without calling a model.
 /// `None` when the CLI does not answer within 30 seconds or answers without a list.
@@ -734,18 +820,28 @@ impl ByoaCliAdapter {
             .clone()
             .map(|model| {
                 // A family picked from the `agy` model menu gets the effort as its suffix.
-                let tier = match model.as_str() {
-                    "gemini-4-hydrogen" => Some(ElementTier::Hydrogen),
-                    "gemini-4-carbon" => Some(ElementTier::Carbon),
-                    "gemini-4-neon" => Some(ElementTier::Neon),
-                    _ => None,
-                };
-                match tier {
-                    Some(tier) if self.config.preset == ByoaPreset::Agy => {
-                        agy_model_id(tier, level).to_owned()
+                if self.config.preset == ByoaPreset::Agy {
+                    let tier = match model.as_str() {
+                        "gemini-4-hydrogen" => Some(ElementTier::Hydrogen),
+                        "gemini-4-carbon" => Some(ElementTier::Carbon),
+                        "gemini-4-neon" => Some(ElementTier::Neon),
+                        _ => None,
+                    };
+                    if let Some(tier) = tier {
+                        return agy_model_id(tier, level).to_owned();
                     }
-                    _ => model,
+                    if model == "gemini-helium" {
+                        return format!("{model}-{}", level.as_str());
+                    }
+                    if matches!(model.as_str(), "claude-opus-5-5" | "claude-sonnet-5-5") {
+                        let clamped = match level {
+                            ThinkingLevel::Extra => ThinkingLevel::High,
+                            other => other,
+                        };
+                        return format!("{model}-{}", clamped.as_str());
+                    }
                 }
+                model
             })
             .or_else(|| match self.config.preset {
                 ByoaPreset::Agy | ByoaPreset::Custom => {
@@ -2121,5 +2217,66 @@ mod tests {
         assert!(delta_t2.contains("Move cursor right"));
         assert!(!delta_t2.contains("Open Google"));
         assert!(!delta_t2.contains("[RUNTIME_TAIL"));
+    }
+
+    #[test]
+    fn agy_models_from_groups_effort_families_and_resolves_pinned_ids() {
+        let sample = "\
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-xhigh\tGemini Neon (XHigh)
+gemini-4-neon-medium\tGemini Neon (Medium)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-4-carbon-high\tGemini Carbon (High)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-4-carbon-low\tGemini Carbon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-xhigh\tGemini Helium (XHigh)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-low\tGemini Helium (Low)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)
+claude-opus-5-5-low\tClaude Opus 5.5 (Low)
+";
+        let models = agy_models_from(sample);
+        assert_eq!(models.len(), 5);
+        assert_eq!(models[0].id, "gemini-4-neon");
+        assert_eq!(models[0].efforts, &ThinkingLevel::ALL);
+        assert_eq!(models[1].id, "gemini-4-carbon");
+        assert_eq!(models[1].efforts.len(), 3);
+        assert_eq!(models[2].id, "gemini-helium");
+        assert_eq!(models[2].efforts, &ThinkingLevel::ALL);
+        assert_eq!(models[3].id, "gemini-pro-orchestrator-neon");
+        assert!(models[3].efforts.is_empty());
+        assert_eq!(models[4].id, "claude-opus-5-5");
+        assert_eq!(models[4].efforts.len(), 3);
+
+        let adapter = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::Agy));
+        let req_for = |model: &str, effort: ThinkingLevel| ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: effort,
+            system_prefix: String::new(),
+            prefix_fingerprint: String::new(),
+            messages: Vec::new(),
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: saydo_core::ModelChoice {
+                provider: Some(saydo_core::Provider::Agy),
+                model: Some(model.to_owned()),
+                effort: Some(effort),
+            },
+        };
+        assert_eq!(
+            adapter.cli_model(&req_for("gemini-helium", ThinkingLevel::Extra)).as_deref(),
+            Some("gemini-helium-xhigh")
+        );
+        assert_eq!(
+            adapter.cli_model(&req_for("claude-opus-5-5", ThinkingLevel::Extra)).as_deref(),
+            Some("claude-opus-5-5-high")
+        );
+        assert_eq!(
+            adapter.cli_model(&req_for("gemini-pro-orchestrator-neon", ThinkingLevel::Medium)).as_deref(),
+            Some("gemini-pro-orchestrator-neon")
+        );
     }
 }

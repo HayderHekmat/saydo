@@ -11,7 +11,7 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Maximum number of `search` matches returned.
 const MAX_MATCHES: usize = 100;
 
-/// Unified jailed filesystem tool (`read`, `write`, `list`, `search`).
+/// Unified jailed filesystem tool (`read`, `write`, `edit`, `list`, `search`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FsTool;
 
@@ -31,6 +31,7 @@ impl Tool for FsTool {
             actions: vec![
                 "read".to_owned(),
                 "write".to_owned(),
+                "edit".to_owned(),
                 "list".to_owned(),
                 "search".to_owned(),
             ],
@@ -40,15 +41,18 @@ impl Tool for FsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "fs".to_owned(),
-            description: "Perform jailed filesystem actions (`read`, `write`, `list`, `search`)."
+            description: "Perform jailed filesystem actions (`read`, `write`, `edit`, `list`, `search`). Prefer `edit` over `write` for targeted changes to existing files."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["read", "write", "list", "search"] },
+                    "action": { "type": "string", "enum": ["read", "write", "edit", "list", "search"] },
                     "path": { "type": "string", "description": "Workspace-relative path" },
                     "content": { "type": "string", "description": "Content for write action" },
+                    "old_text": { "type": "string", "description": "Edit action: exact text to replace (must match uniquely unless `replace_all` is true)" },
+                    "new_text": { "type": "string", "description": "Edit action: replacement text" },
+                    "replace_all": { "type": "boolean", "description": "Edit action: replace every occurrence of `old_text` instead of requiring a unique match" },
                     "query": { "type": "string", "description": "Substring query for search action; `path` may be a folder or one file" },
                     "start_line": { "type": "integer", "description": "Read action: first line to return (1-based). Use with search hits to read long files in parts" },
                     "end_line": { "type": "integer", "description": "Read action: last line to return (inclusive)" }
@@ -125,6 +129,65 @@ impl Tool for FsTool {
                             .with_receipt(receipt),
                     )
                 }
+                "edit" => {
+                    let raw_path = required_str(&args, "fs", "path")?;
+                    let old_text = required_str(&args, "fs", "old_text")?;
+                    let new_text = required_str(&args, "fs", "new_text")?;
+                    if old_text.is_empty() {
+                        return Err(ToolError::InvalidArgs {
+                            tool: "fs".to_owned(),
+                            reason: "`old_text` must not be empty".to_owned(),
+                        });
+                    }
+                    let replace_all = args
+                        .get("replace_all")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let safe_path = sentinel.authorize_path_write(raw_path)?;
+                    if !safe_path.exists() {
+                        return Ok(ToolOutput::err(format!(
+                            "{raw_path} does not exist; use `write` to create a new file"
+                        )));
+                    }
+                    let size = fs::metadata(&safe_path)?.len();
+                    if size > MAX_FILE_BYTES {
+                        return Ok(ToolOutput::err(format!(
+                            "{raw_path} is {size} bytes, over the {MAX_FILE_BYTES} byte edit limit"
+                        )));
+                    }
+                    let current = fs::read_to_string(&safe_path)?;
+                    let count = current.matches(old_text).count();
+                    if count == 0 {
+                        return Ok(ToolOutput::err(format!(
+                            "`old_text` was not found in {raw_path}; read the relevant lines first and match them exactly"
+                        )));
+                    }
+                    if !replace_all && count > 1 {
+                        return Ok(ToolOutput::err(format!(
+                            "`old_text` matches {count} places in {raw_path}; include more surrounding lines to match uniquely, or pass `replace_all: true`"
+                        )));
+                    }
+                    let updated = if replace_all {
+                        current.replace(old_text, new_text)
+                    } else {
+                        current.replacen(old_text, new_text, 1)
+                    };
+                    let diff = change_diff(&current, &updated);
+                    fs::write(&safe_path, &updated)?;
+                    let receipt = json!({
+                        "kind": "file",
+                        "path": raw_path,
+                        "before_sha256": sha256_hex(current.as_bytes()),
+                        "after_sha256": sha256_hex(updated.as_bytes()),
+                        "bytes": updated.len(),
+                        "diff": diff,
+                    });
+                    Ok(ToolOutput::ok(format!(
+                        "edited {raw_path} ({count} {})",
+                        if count == 1 { "match" } else { "matches" }
+                    ))
+                    .with_receipt(receipt))
+                }
                 "list" => {
                     let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
                     let safe_path = sentinel.authorize_path_read(raw_path)?;
@@ -185,7 +248,7 @@ impl Tool for FsTool {
 /// Empty when no line changed.
 /// ponytail: one block from the first changed line to the last. Two edits far apart show the
 /// lines between them as removed and added again; use an LCS line diff if that reads badly.
-fn change_diff(old: &str, new: &str) -> String {
+pub(crate) fn change_diff(old: &str, new: &str) -> String {
     const CONTEXT: usize = 3;
     const MAX_LINES: usize = 200;
     const MAX_LINE_CHARS: usize = 300;
@@ -229,7 +292,7 @@ fn change_diff(old: &str, new: &str) -> String {
     lines.join("\n")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -424,5 +487,58 @@ mod tests {
             .unwrap();
         assert!(!read.ok);
         assert!(read.content.contains("use `search`"));
+    }
+
+    #[tokio::test]
+    async fn fs_edit_applies_unique_replacement_reports_diff_and_respects_read_only() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let fs_tool = FsTool::new();
+        fs::write(dir.path().join("code.rs"), "let a = 1;\nlet b = 1;\nlet c = 2;\n").unwrap();
+
+        let miss = fs_tool
+            .execute(
+                json!({"action": "edit", "path": "code.rs", "old_text": "missing", "new_text": "x"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(!miss.ok);
+
+        let ambig = fs_tool
+            .execute(
+                json!({"action": "edit", "path": "code.rs", "old_text": "= 1;", "new_text": "= 9;"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(!ambig.ok);
+        assert!(ambig.content.contains("2 places"));
+
+        let edited = fs_tool
+            .execute(
+                json!({"action": "edit", "path": "code.rs", "old_text": "let b = 1;", "new_text": "let b = 42;"}),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(edited.ok);
+        let receipt = edited.receipt.unwrap();
+        assert_eq!(receipt["kind"], "file");
+        assert!(receipt["diff"].as_str().unwrap().contains("-let b = 1;"));
+        assert!(receipt["diff"].as_str().unwrap().contains("+let b = 42;"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("code.rs")).unwrap(),
+            "let a = 1;\nlet b = 42;\nlet c = 2;\n"
+        );
+
+        let ro = fs_tool
+            .execute(
+                json!({"action": "edit", "path": "code.rs", "old_text": "let c = 2;", "new_text": "let c = 3;"}),
+                &sentinel.read_only(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(ro, ToolError::Sentinel(_)));
     }
 }

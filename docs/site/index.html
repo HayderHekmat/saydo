@@ -6,7 +6,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Saydo: local AI agent harness for Windows</title>
-	<meta name="description" content="Say it, approve it, done. A team of AI agents works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did." />
+	<meta name="description" content="Say it, approve it, done. Saydo is a local Rust AI agent harness for Windows with an embedded coding agent (fs.edit, git/jj), plan approval, SHA-256 receipts, voice control, desktop computer use, and MCP." />
+	<meta name="keywords" content="Saydo, local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, AI agent team, plan first, SHA-256 receipts, hash-chained audit log, git agent, jj VCS, voice agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -93,6 +94,33 @@
 					</div>
 					<figcaption class="figure-caption">Two agents answer one request side by side in the team room; the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff.</figcaption>
 				</figure>
+			</div>
+		</section>
+
+		<section class="section" aria-labelledby="coder-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="coder-heading">Embedded Coder agent</h2>
+					<p class="section-lead">Open <strong>Coder</strong> from the sidebar, left icon rail, or <code>Ctrl+Alt+C</code>. Switch between <strong>Code</strong>, <strong>Ask</strong> (read-only), <strong>Debug</strong>, and <strong>Review</strong> (read-only), inspect git or <code>jj</code> diffs inline, and apply targeted <code>fs.edit</code> changes with receipts.</p>
+				</div>
+
+				<figure style="margin: 0;">
+					<div class="window-frame">
+						<div class="window-bar">
+							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+							<span class="window-address">saydo.localhost:8787 · Coder</span>
+							<span class="window-badge">fs.edit · git/jj</span>
+						</div>
+						<div class="window-body">
+							<img src="img/coder.jpg" onerror="this.onerror=null;this.src='../img/coder.jpg'" alt="The embedded Coder agent inside Saydo showing Code, Ask, Debug, and Review modes, git status pill, RULES.md pill, and inline diff preview" />
+						</div>
+					</div>
+					<figcaption class="figure-caption">The embedded Coder agent with compact coding modes, optional <code>RULES.md</code>, and an inline working-tree status and diff drawer.</figcaption>
+				</figure>
+
+				<div class="link-strip">
+					<a href="guide.html#coder">How to use Coder &rarr;</a>
+				</div>
 			</div>
 		</section>
 

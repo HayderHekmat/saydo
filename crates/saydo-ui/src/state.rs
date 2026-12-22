@@ -24,7 +24,7 @@ use saydo_orchestrator::{
 };
 use saydo_sentinel::{CapabilityGrant, Sentinel};
 use saydo_tools::{
-    CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry,
+    CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry, VcsTool,
 };
 
 pub const DEFAULT_SOUL_MD: &str = "\
@@ -150,6 +150,8 @@ pub enum AgentKind {
     Coworker,
     /// Gives a second opinion: reads only, never writes or runs commands.
     Advisor,
+    /// Embedded coding agent: targeted edits, git/jj tool, coding modes, and verify nudge.
+    Coder,
 }
 
 /// Persistent named Team (shared room with an optional subset of agents) in `<cell>/.saydo/teams.json`.
@@ -1236,7 +1238,46 @@ pub fn default_agents() -> Vec<AgentProfile> {
             created_by: None,
             choice: ModelChoice::default(),
         },
+        coder_agent_profile(),
     ]
+}
+
+/// Built-in embedded coding agent profile (inspired by pi, zed, zerostack, and gitagent).
+#[must_use]
+pub fn coder_agent_profile() -> AgentProfile {
+    AgentProfile {
+        id: "coder".to_owned(),
+        name: "Coder".to_owned(),
+        role: "Embedded coding agent: edits, runs, verifies".to_owned(),
+        default_tier: None,
+        system_focus: "Explore with `fs` (`list`, `search`, `read` with line ranges). Make small, exact changes with `fs` (`edit` before `write`). Use `vcs` (`status`, `diff`, `log`, `restore`) for git/jj inspection or single-file undo. After editing, run an allowlisted `shell` check or test to verify, or state plainly if no check is allowlisted. Never repeat an unchanged failing call; change approach. Report exact files changed and command results."
+            .to_owned(),
+        budget_usd: 1.0,
+        kind: AgentKind::Coder,
+        icon: "s-coder".to_owned(),
+        parent_id: None,
+        created_by: None,
+        choice: ModelChoice::default(),
+    }
+}
+
+/// True when `agent` uses the embedded coding agent workflow (`Coder` kind, `coder` id, or `s-coder` icon).
+#[must_use]
+pub fn is_coder_agent(agent: &AgentProfile) -> bool {
+    agent.kind == AgentKind::Coder || agent.id == "coder" || agent.icon == "s-coder"
+}
+
+/// Reads optional git-native repo rules from `.saydo/RULES.md`, falling back to `RULES.md`.
+fn load_rules_md(cell_dir: &Path) -> String {
+    fs::read_to_string(cell_dir.join(".saydo").join("RULES.md"))
+        .or_else(|_| fs::read_to_string(cell_dir.join("RULES.md")))
+        .unwrap_or_default()
+}
+
+/// True when the Cell has a non-empty `.saydo/RULES.md` or `RULES.md`.
+#[must_use]
+pub fn has_rules_md(cell_dir: &Path) -> bool {
+    !load_rules_md(cell_dir).trim().is_empty()
 }
 
 /// The settings an `unattended` run (a Routine) works with: desktop live control lowered to
@@ -1377,6 +1418,7 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
+    tools.register(VcsTool::new());
     tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
     tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));
     if config.computer_use != ComputerUseMode::Off {
@@ -1410,11 +1452,17 @@ pub fn compute_prefix_frame(cell_dir: &Path, tools: &ToolRegistry) -> Result<Pre
     let soul_raw =
         fs::read_to_string(cell_dir.join(".saydo").join("SOUL.md")).unwrap_or_default();
     let soul_trimmed: String = soul_raw.trim().chars().take(4_000).collect();
-    let constitution = if soul_trimmed.is_empty() {
+    let rules_raw = load_rules_md(cell_dir);
+    let rules_trimmed: String = rules_raw.trim().chars().take(4_000).collect();
+    let mut constitution = if soul_trimmed.is_empty() {
         DEFAULT_CONSTITUTION.to_owned()
     } else {
         format!("{DEFAULT_CONSTITUTION}\n\n{soul_trimmed}")
     };
+    if !rules_trimmed.is_empty() {
+        constitution.push_str("\n\n[RULES]\n");
+        constitution.push_str(&rules_trimmed);
+    }
     Ok(PrefixFrame::new(
         constitution,
         skills_digest,
@@ -1783,6 +1831,31 @@ mod tests {
         let loaded = load_agents(dir.path()).unwrap();
         assert_eq!(loaded[0].system_focus, default_agents()[0].system_focus);
         assert_eq!(loaded[1].system_focus, "My own focus");
+    }
+
+    #[test]
+    fn prefix_frame_loads_optional_rules_md_and_seeds_coder() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let agents = load_agents(dir.path()).unwrap();
+        assert!(agents.iter().any(|a| is_coder_agent(a) && a.icon == "s-coder"));
+        assert!(!has_rules_md(dir.path()));
+
+        let tools = cell_tools(dir.path(), &CellConfig::default());
+        let base = compute_prefix_frame(dir.path(), &tools).unwrap();
+        assert!(!base.constitution.contains("[RULES]"));
+
+        fs::write(dir.path().join("RULES.md"), "Never run destructive commands.").unwrap();
+        assert!(has_rules_md(dir.path()));
+        let with_rules = compute_prefix_frame(dir.path(), &tools).unwrap();
+        assert!(with_rules.constitution.contains("[RULES]\nNever run destructive commands."));
+        assert_ne!(base.fingerprint, with_rules.fingerprint);
+
+        // `.saydo/RULES.md` takes precedence over root `RULES.md`.
+        fs::write(dir.path().join(".saydo").join("RULES.md"), "Cell rule wins.").unwrap();
+        let cell_rules = compute_prefix_frame(dir.path(), &tools).unwrap();
+        assert!(cell_rules.constitution.contains("Cell rule wins."));
+        assert!(!cell_rules.constitution.contains("Never run destructive commands."));
     }
 
     #[tokio::test]

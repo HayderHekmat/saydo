@@ -19,6 +19,22 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-22
+
+### Added
+
+- Embedded **Coder** agent (`AgentKind::Coder`) with its own `s-coder.webp` mascot avatar, **Code** / **Ask** (read-only) / **Debug** / **Review** (read-only) modes in the composer, left icon rail button, `Ctrl+Alt+C` shortcut, `Ctrl+K` command, **+ Add Coder** sidebar row for existing folders, and **Coder** type in **+ Agent**.
+- Targeted `fs.edit` action with unique-match enforcement, `Sentinel` write-policy gating, and SHA-256 + unified-diff receipts.
+- Lightweight `vcs` tool (`status`, `diff`, `log`, and single-file `restore`) backed by the installed `jj` or `git` executable (no extra crates), plus a clickable status pill and inline diff/status/log drawer in Coder's bar (`GET /api/vcs`, `vcs` summary on `GET /api/state`).
+- Optional folder-level `.saydo/RULES.md` (or `RULES.md`) loaded into the prompt prefix frame with a `RULES.md` indicator in Coder's bar.
+- Loop-break steering (after 3 identical tool calls and outputs) and a single verify-after-edit nudge on `TaskSpec::verify_after_edit` (enabled for Coder in `code`/`debug` modes).
+- Live Antigravity CLI (`agy models`) discovery on startup and `/api/models`, grouping effort-suffixed families including **Gemini Helium**, **Orchestrator (Neon)**, **Orchestrator (Carbon)**, **Claude Opus 5.5**, and **Claude Sonnet 5.5**.
+- Updated `README.md` (with Coder screenshot, footprint, and SEO topics) and `docs/site/` (`index.html`, `guide.html`) with Coder docs and meta keywords.
+
+### Fixed
+
+- Light-mode stopped and restart screens (`.power-screen`) now re-scope to the obsidian shell tokens so headings, text, and the `Reconnect` button remain legible over `#09090b`.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

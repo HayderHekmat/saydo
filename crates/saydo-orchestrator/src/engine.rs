@@ -506,6 +506,10 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             ..TaskOutcome::default()
         };
         let mut distinct_tools: BTreeSet<String> = BTreeSet::new();
+        let mut last_io_fingerprint: Option<u64> = None;
+        let mut identical_io_streak = 0_usize;
+        let mut edited_since_verify = false;
+        let mut nudged_verify = false;
         // Cost of the most expensive model turn so far, for sizing the reserve.
         let mut largest_turn_usd = 0.0_f64;
         let mut largest_turn_tokens = 0_u64;
@@ -660,6 +664,26 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // With tools off, the text is the answer even when the model asks for a tool
             // anyway. That call is never run.
             if response.tool_calls.is_empty() || (tools_off && !response.text.trim().is_empty()) {
+                // gitagent-style check: nudge once if files were edited with no verification run.
+                if response.tool_calls.is_empty()
+                    && task.verify_after_edit
+                    && edited_since_verify
+                    && !nudged_verify
+                    && !tools_off
+                    && !last_turn
+                    && budget_trip.is_none()
+                {
+                    nudged_verify = true;
+                    let steer = SystemSteering {
+                        reason: "verify_after_edit".to_owned(),
+                        directive: "You edited files without running a verification command afterward. Run an allowlisted check or test with `shell` now, or if none is allowlisted say so explicitly and report what changed."
+                            .to_owned(),
+                    };
+                    self.ledger
+                        .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+                    steering.push(steer);
+                    continue 'turns;
+                }
                 outcome.answer = response.text;
                 outcome.status = TaskStatus::Completed;
                 if let Some(err) = budget_trip {
@@ -689,6 +713,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let mut results = Vec::with_capacity(response.tool_calls.len());
             let mut had_errors = false;
             let mut signature_parts = Vec::new();
+            let mut io_hasher = std::collections::hash_map::DefaultHasher::new();
             let distinct_before = distinct_tools.len();
 
             for call in &response.tool_calls {
@@ -750,6 +775,21 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 let (clipped, cut) = clip_middle(&result.output, self.config.max_tool_output_chars);
                 outcome.saved_prompt_chars += cut;
                 result.output = clipped;
+                {
+                    use std::hash::Hash;
+                    call.name.hash(&mut io_hasher);
+                    call.arguments.to_string().hash(&mut io_hasher);
+                    result.ok.hash(&mut io_hasher);
+                    result.output.hash(&mut io_hasher);
+                }
+                if result.ok {
+                    let action = call.arguments.get("action").and_then(Value::as_str);
+                    if call.name == "fs" && matches!(action, Some("write" | "edit")) {
+                        edited_since_verify = true;
+                    } else if call.name == "shell" && action == Some("exec") {
+                        edited_since_verify = false;
+                    }
+                }
                 self.emit_progress(
                     "action_done",
                     &actor,
@@ -804,6 +844,22 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 continue;
             }
 
+            // gitagent-style loop detector: repeated identical calls with identical outputs.
+            let io_fp = {
+                use std::hash::Hasher;
+                io_hasher.finish()
+            };
+            if last_io_fingerprint == Some(io_fp) {
+                identical_io_streak = identical_io_streak.saturating_add(1);
+            } else {
+                last_io_fingerprint = Some(io_fp);
+                identical_io_streak = 1;
+            }
+            let repeated_io = identical_io_streak >= 3;
+            if repeated_io {
+                identical_io_streak = 0;
+            }
+
             // Signal complexity once, on the turn the threshold is crossed, so a task that
             // legitimately uses many tools does not bounce back to Carbon after every recovery.
             let threshold = self.config.complex_schema_threshold;
@@ -811,6 +867,16 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let Some(transition) =
                 router.observe_turn(had_errors, Some(signature_parts.join("|")), crossed)
             else {
+                if repeated_io {
+                    let steer = SystemSteering {
+                        reason: "loop_detected".to_owned(),
+                        directive: "You repeated the same tool call and got the same output 3 times. Change your approach instead of repeating it."
+                            .to_owned(),
+                    };
+                    self.ledger
+                        .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+                    steering.push(steer);
+                }
                 continue;
             };
 
@@ -1881,6 +1947,7 @@ mod tests {
                 max_turns: 4,
                 prior_turns: Vec::new(),
                 choice: ModelChoice::default(),
+                verify_after_edit: false,
             },
             TaskSpec {
                 id: "sub-2".to_owned(),
@@ -1891,6 +1958,7 @@ mod tests {
                 max_turns: 4,
                 prior_turns: Vec::new(),
                 choice: ModelChoice::default(),
+                verify_after_edit: false,
             },
         ];
 
@@ -2972,5 +3040,47 @@ mod tests {
         assert_eq!(out2.status, TaskStatus::Completed);
         assert_eq!(out2.turns_executed, 2);
         assert_eq!(out2.answer, "Finished follow-up.");
+    }
+
+    #[tokio::test]
+    async fn verify_after_edit_nudges_once_and_loop_detector_steers() {
+        let dir = tempdir().unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = mk_frame(&tools);
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "cargo --version".to_owned(),
+        });
+
+        let adapter = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![
+            reply(
+                "Writing file.",
+                vec![ToolCall {
+                    id: "c1".to_owned(),
+                    name: "fs".to_owned(),
+                    arguments: json!({"action": "write", "path": "a.txt", "content": "hi"}),
+                }],
+            ),
+            reply("Done without checking.", Vec::new()),
+            reply("Verified after nudge.", Vec::new()),
+        ]));
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let mut task = TaskSpec::new("t-verify", "Update a.txt");
+        task.verify_after_edit = true;
+        let out = orch.run_task(&task).await.unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        assert_eq!(out.turns_executed, 3);
+        assert_eq!(out.answer, "Verified after nudge.");
+        assert!(orch.ledger().entries().iter().any(|e| {
+            e.kind == EventKind::SteeringInjected
+                && e.payload["reason"].as_str() == Some("verify_after_edit")
+        }));
     }
 }

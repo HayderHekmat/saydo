@@ -85,6 +85,7 @@ Each agent maps to one of twelve mascot roles from its role, id and name (`resol
 | voice | voice, tts, mic (and the fallback) | `s-voice.webp` | `#ff2d38` |
 | star | star, lead, chief, primary, coordinator (only if embedded) | `s-star.webp` | `#facc15` |
 | planner | plan, architect | `s-planner.webp` | `#16a34a` |
+| coder | coder, builder, editor, embedded (only if embedded) | `s-coder.webp` | `#334155` |
 | analyst | audit, analyst, review, code | `s-analyst.webp` | `#2563eb` |
 | helper | helper, assist, advisor | `s-helper.webp` | `#0ea5e9` |
 | explorer | explorer, research, search | `s-explorer.webp` | `#ea580c` |

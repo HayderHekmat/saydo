@@ -440,9 +440,10 @@ impl Provider {
             ThinkingLevel::High,
         ];
         match self {
-            // `agy` has no extra-high level for Carbon (`gemini-4-carbon-high` is its top).
+            // `agy` effort support by family (`carbon` and `claude-*` stop at `high`; orchestrators take none).
             Self::Agy => match model {
-                Some(m) if m.contains("carbon") => UP_TO_HIGH,
+                Some(m) if m.contains("orchestrator") => &[],
+                Some(m) if m.contains("carbon") || m.starts_with("claude-") => UP_TO_HIGH,
                 _ => ALL,
             },
             Self::GeminiApi | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
@@ -480,11 +481,16 @@ impl Provider {
         match self {
             // Aliases `claude --model` resolves to the newest model of each family.
             Self::ClaudeCode => &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
-            // `agy` model families; the chosen effort is added as a suffix when it runs.
+            // `agy` model families (fallback when `agy models` cannot be queried live).
             Self::Agy => &[
-                ("gemini-4-neon", "Gemini 4 Neon"),
-                ("gemini-4-carbon", "Gemini 4 Carbon"),
-                ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                ("gemini-4-neon", "Gemini Neon"),
+                ("gemini-4-carbon", "Gemini Carbon"),
+                ("gemini-helium", "Gemini Helium"),
+                ("gemini-4-hydrogen", "Gemini Hydrogen"),
+                ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+                ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+                ("claude-opus-5-5", "Claude Opus 5.5"),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
             ],
             _ => &[],
         }
@@ -787,6 +793,10 @@ pub struct TaskSpec {
     /// Backend, model and effort pinned for this task.
     #[serde(default)]
     pub choice: ModelChoice,
+    /// When `true`, nudges the agent once if it tries to finish right after editing files
+    /// without running a verification command afterward.
+    #[serde(default)]
+    pub verify_after_edit: bool,
 }
 
 /// One earlier conversation turn carried into a new task as chat memory.
@@ -813,6 +823,7 @@ impl TaskSpec {
             max_turns: 12,
             prior_turns: Vec::new(),
             choice: ModelChoice::default(),
+            verify_after_edit: false,
         }
     }
 }

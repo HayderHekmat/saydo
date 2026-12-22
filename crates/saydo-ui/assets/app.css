@@ -130,9 +130,10 @@
 	--viz-edge: #52525b;
 }
 
-/* The obsidian shell: sidebar and top bar re-scope the card tokens to dark, in both themes. */
+/* The obsidian shell: sidebar, top bar and power screen re-scope the card tokens to dark, in both themes. */
 .sidebar,
-.topbar {
+.topbar,
+.power-screen {
 	--bg: var(--shell-hover);
 	--surface: var(--shell-hover);
 	--rail: var(--shell);
@@ -2315,14 +2316,18 @@ textarea.mono-input {
 	fill: color-mix(in srgb, var(--tone) 62%, #ffffff);
 }
 
-.avatar[data-role="shield"] .avatar-s text {
+.avatar[data-role="shield"] .avatar-s text,
+.avatar[data-role="coder"] .avatar-s text {
 	fill: var(--ink);
 }
 
 /* Its near-black tint vanishes on dark surfaces; a light tint takes its place there. */
 :root[data-theme="dark"] .avatar-role[data-role="shield"]:not(.has-img),
 .sidebar .avatar-role[data-role="shield"]:not(.has-img),
-.topbar .avatar-role[data-role="shield"]:not(.has-img) {
+.topbar .avatar-role[data-role="shield"]:not(.has-img),
+:root[data-theme="dark"] .avatar-role[data-role="coder"]:not(.has-img),
+.sidebar .avatar-role[data-role="coder"]:not(.has-img),
+.topbar .avatar-role[data-role="coder"]:not(.has-img) {
 	background: rgba(244, 244, 245, 0.12);
 }
 
@@ -5459,6 +5464,115 @@ button.pill {
 	color: var(--muted);
 }
 
-.plan-link[hidden] {
+.plan-link[hidden],
+.coder-bar[hidden],
+.coder-vcs-panel[hidden] {
 	display: none;
+}
+
+.coder-vcs-pill {
+	cursor: pointer;
+	transition: border-color 100ms var(--ease), color 100ms var(--ease);
+}
+
+.coder-vcs-pill:hover {
+	border-color: var(--accent);
+	color: var(--ink);
+}
+
+.coder-vcs-panel {
+	margin-bottom: 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg);
+	overflow: hidden;
+}
+
+.coder-vcs-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 10px;
+	border-bottom: 1px solid var(--border);
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	color: var(--muted);
+}
+
+.coder-vcs-body {
+	margin: 0;
+	padding: 8px 10px;
+	max-height: 200px;
+	overflow: auto;
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	line-height: 1.45;
+}
+
+/* Embedded Coder mode bar: quiet single row inside the composer. */
+.coder-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--border);
+	margin-bottom: 6px;
+}
+
+.coder-modes,
+.coder-meta {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.coder-mode-btn {
+	min-height: 28px;
+	padding: 0 10px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--muted);
+	font-family: var(--font-sans);
+	font-size: var(--text-sm);
+	font-weight: 500;
+	cursor: pointer;
+	transition: background-color 100ms var(--ease), color 100ms var(--ease), border-color 100ms var(--ease);
+}
+
+.coder-mode-btn:hover {
+	color: var(--ink);
+	background: var(--bg);
+}
+
+.coder-mode-btn.is-active {
+	background: var(--selected);
+	border-color: var(--border);
+	color: var(--ink);
+	font-weight: 600;
+}
+
+.coder-pill {
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	padding: 2px 8px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--muted);
+}
+
+.coder-pill.is-ro {
+	background: var(--ok-tint);
+	color: var(--on-ok-tint);
+	border-color: transparent;
+}
+
+@media (pointer: coarse) {
+	.coder-mode-btn {
+		min-height: 44px;
+		padding: 0 14px;
+	}
 }

@@ -59,6 +59,8 @@ const state = {
   attachments: new Map(),
   editingAgentId: null,
   editingTeamId: null,
+  // Active mode for the embedded Coder agent (`code`, `ask`, `debug`, `review`).
+  coderMode: localStorage.getItem("saydo_coder_mode") || "code",
   // `/api/models` as last listed, and the rows of the open model menu.
   models: null,
   modelRows: [],
@@ -94,6 +96,7 @@ const AVATAR_ROLES = {
   planner: { file: "s-planner.webp", color: "#16A34A", bg: "rgba(22,163,74,0.14)" },
   helper: { file: "s-helper.webp", color: "#0EA5E9", bg: "rgba(14,165,233,0.14)" },
   shield: { file: "s-shield.webp", color: "#1E1E24", bg: "rgba(30,30,36,0.12)" },
+  coder: { file: "s-coder.webp", color: "#334155", bg: "rgba(51,65,85,0.14)" },
   cushion: { file: "s-cushion.webp", color: "#FF5D73", bg: "rgba(255,93,115,0.14)" },
   cloud: { file: "s-cloud.webp", color: "#14B8A6", bg: "rgba(20,184,166,0.14)" },
   star: { file: "s-star.webp", color: "#FACC15", bg: "rgba(250,204,21,0.16)" },
@@ -125,6 +128,7 @@ function resolveAvatarRole(agent) {
   if (/voice|tts|mic/.test(key)) return "voice";
   if (/star|lead|chief|primary|coordinat/.test(key) && avatarEmbedded("star")) return "star";
   if (/plan|architect/.test(key)) return "planner";
+  if ((agent?.kind === "coder" || /coder|builder|editor|embedded/.test(key)) && avatarEmbedded("coder")) return "coder";
   if (/audit|analyst|review|code/.test(key)) return "analyst";
   if (/helper|assist|advisor/.test(key)) return "helper";
   if (/explorer|research|search/.test(key)) return "explorer";
@@ -1929,6 +1933,8 @@ function renderSummary() {
   }).format(new Date());
   const room = teams().some((t) => t.id === state.activeChannel);
   document.querySelector('[data-nav="team-room"]').classList.toggle("is-active", room);
+  const coderActive = isCoderAgent(agentById(state.activeChannel));
+  document.querySelector('[data-nav="coder"]')?.classList.toggle("is-active", coderActive);
 }
 
 // Voice state in the sidebar row and the side panel card: off, armed, listening, working,
@@ -2316,7 +2322,130 @@ function scheduleStateRefresh() {
 }
 
 function kindLabel(agent) {
-  return agent.kind === "advisor" ? "Advisor" : "Co-worker";
+  if (agent.kind === "advisor") return "Advisor";
+  if (agent.kind === "coder") return "Coder";
+  return "Co-worker";
+}
+
+function isCoderAgent(agent) {
+  return Boolean(agent && (agent.kind === "coder" || agent.id === "coder" || agent.icon === "s-coder"));
+}
+
+async function openOrCreateCoder() {
+  const existing = agents().find(isCoderAgent);
+  if (existing) {
+    selectChannel(existing.id);
+    return;
+  }
+  try {
+    await post("/api/agents", {
+      id: "coder",
+      name: "Coder",
+      role: "Embedded coding agent: edits, runs, verifies",
+      system_focus:
+        "Explore with `fs` (`list`, `search`, `read` with line ranges). Make small, exact changes with `fs` (`edit` before `write`). Use `vcs` (`status`, `diff`, `log`, `restore`) for git/jj inspection or single-file undo. After editing, run an allowlisted `shell` check or test to verify, or state plainly if no check is allowlisted. Never repeat an unchanged failing call; change approach. Report exact files changed and command results.",
+      budget_usd: 1.0,
+      kind: "coder",
+      icon: "s-coder",
+    });
+    await refreshState();
+    selectChannel("coder");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+const CODER_MODE_META = {
+  code: { label: "Write", readOnly: false, placeholder: "Ask Coder to edit a file or run a check…" },
+  ask: { label: "Read-only", readOnly: true, placeholder: "Ask Coder about this folder (read-only)…" },
+  debug: { label: "Write", readOnly: false, placeholder: "Paste an error or failing test to diagnose…" },
+  review: { label: "Read-only", readOnly: true, placeholder: "Ask Coder to review a file or diff (read-only)…" },
+};
+
+function syncCoderBar(agent) {
+  const bar = document.getElementById("coder-bar");
+  if (!bar) return;
+  const active = isCoderAgent(agent);
+  bar.hidden = !active;
+  if (!active) return;
+  if (!CODER_MODE_META[state.coderMode]) state.coderMode = "code";
+  const meta = CODER_MODE_META[state.coderMode];
+  bar.querySelectorAll("[data-coder-mode]").forEach((btn) => {
+    const on = btn.dataset.coderMode === state.coderMode;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-checked", on ? "true" : "false");
+    btn.tabIndex = on ? 0 : -1;
+  });
+  const pill = document.getElementById("coder-access-pill");
+  if (pill) {
+    pill.textContent = meta.label;
+    pill.classList.toggle("is-ro", meta.readOnly);
+  }
+  const rules = document.getElementById("coder-rules-pill");
+  if (rules) rules.hidden = !state.app?.has_rules_md;
+  const vcsBtn = document.getElementById("coder-vcs-pill");
+  const vcs = state.app?.vcs;
+  if (vcsBtn) {
+    vcsBtn.hidden = !vcs;
+    if (vcs) {
+      const count = vcs.changed ? `${fmtInt.format(vcs.changed)} changed` : "clean";
+      vcsBtn.textContent = `${vcs.kind} · ${vcs.head} · ${count}`;
+    } else {
+      closeCoderVcs();
+    }
+  }
+}
+
+function closeCoderVcs() {
+  const panel = document.getElementById("coder-vcs-panel");
+  const btn = document.getElementById("coder-vcs-pill");
+  if (panel) panel.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function formatVcsDiff(text) {
+  return String(text || "")
+    .split("\n")
+    .map((line) => {
+      const cls =
+        line.startsWith("+") && !line.startsWith("+++")
+          ? "diff-add"
+          : line.startsWith("-") && !line.startsWith("---")
+            ? "diff-remove"
+            : line.startsWith("@@") || line.startsWith("diff ")
+              ? "diff-head"
+              : "";
+      return cls ? `<span class="${cls}">${escapeHtml(line)}</span>` : escapeHtml(line);
+    })
+    .join("\n");
+}
+
+async function toggleCoderVcs() {
+  const panel = document.getElementById("coder-vcs-panel");
+  const btn = document.getElementById("coder-vcs-pill");
+  const body = document.getElementById("coder-vcs-body");
+  const title = document.getElementById("coder-vcs-title");
+  if (!panel || !btn || !body || !title) return;
+  if (!panel.hidden) return closeCoderVcs();
+  panel.hidden = false;
+  btn.setAttribute("aria-expanded", "true");
+  body.textContent = "Loading status and diff…";
+  try {
+    const data = await api("/api/vcs");
+    if (!data) {
+      closeCoderVcs();
+      return;
+    }
+    const { summary } = data;
+    title.textContent = `${summary.kind} · ${summary.head} · ${summary.changed ? `${fmtInt.format(summary.changed)} changed` : "clean"}`;
+    const parts = [];
+    if (data.status) parts.push(`# Status\n${escapeHtml(data.status)}`);
+    if (data.diff) parts.push(`# Diff\n${formatVcsDiff(data.diff)}`);
+    if (data.log) parts.push(`# Recent\n${escapeHtml(data.log)}`);
+    body.innerHTML = parts.join("\n\n") || "Clean working tree.";
+  } catch (err) {
+    body.textContent = err.message;
+  }
 }
 
 function renderChannels() {
@@ -2426,6 +2555,9 @@ function renderChannels() {
   if (orphanSubs.length) {
     html += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
   }
+  if (!allAgents.some(isCoderAgent)) {
+    html += `<button type="button" class="channel-btn" id="sidebar-add-coder-btn" title="Add the embedded Coder agent (Ctrl+Alt+C)">${avatarHtml({ id: "coder", name: "Coder", role: "coder", kind: "coder", icon: "s-coder" }, "avatar-sm")}<span class="channel-copy"><span class="channel-name">Add Coder</span><span class="channel-where">Ctrl+Alt+C</span></span><span class="badge">+</span></button>`;
+  }
   // The list is rebuilt whenever a chat starts or finishes: keyboard focus stays where it was.
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.channel : null;
   list.innerHTML = html || `<p class="muted-line roster-empty">No chat matches.</p>`;
@@ -2436,6 +2568,10 @@ function renderChannels() {
       setMobileSidebar(false);
       selectChannel(btn.dataset.channel);
     });
+  });
+  document.getElementById("sidebar-add-coder-btn")?.addEventListener("click", () => {
+    setMobileSidebar(false);
+    openOrCreateCoder();
   });
 	list.querySelectorAll("[data-linked-team]").forEach((btn) => {
 		btn.addEventListener("click", async () => {
@@ -2510,9 +2646,20 @@ function renderAgentsHierarchy() {
     });
   });
 
-  document.getElementById("agents-hint").textContent = subs.length
+  const hintEl = document.getElementById("agents-hint");
+  const hasCoder = all.some(isCoderAgent);
+  hintEl.textContent = subs.length
     ? "Click + Sub-agent on any Team agent, or ask Coordinator in chat to create or manage agents."
     : "No sub-agents yet. Click + Sub-agent on a card below, or ask Coordinator in chat to add one.";
+  if (!hasCoder) {
+    hintEl.insertAdjacentHTML(
+      "beforeend",
+      ` <button type="button" class="link-btn" id="add-coder-preset-btn">Add Coder</button>`
+    );
+    document.getElementById("add-coder-preset-btn")?.addEventListener("click", (ev) => {
+      withBusyButton(ev.currentTarget, "Adding…", openOrCreateCoder);
+    });
+  }
 
   const host = document.getElementById("agents-hierarchy");
   if (!all.length) {
@@ -2740,8 +2887,12 @@ function updateChannelHeader() {
   pill.disabled = !agent && !team;
   pill.setAttribute("aria-label", agent ? `Edit ${agent.name}` : `Edit ${team?.name || "Team"}`);
 
+  syncCoderBar(agent);
+  if (!isCoderAgent(agent)) closeCoderVcs();
   document.getElementById("chat-input").placeholder = agent
-    ? `Message ${agent.name}…`
+    ? isCoderAgent(agent)
+      ? (CODER_MODE_META[state.coderMode] || CODER_MODE_META.code).placeholder
+      : `Message ${agent.name}…`
     : `Message ${team?.name || "the team"}. Use @name to pick who answers…`;
 
   const strip = document.getElementById("crew-mentions");
@@ -2766,9 +2917,11 @@ function emptyStateHtml(agent, team = null) {
     .map((a) => `@${a.name.replace(/ /g, "-")}`)
     .join(" ");
   const starters = agent
-    ? agent.kind === "advisor"
-      ? ["Review my plan before I start: ", "What are the risks of this approach: "]
-      : ["Look around this folder and summarise what is here.", "What do you remember about this project?"]
+    ? isCoderAgent(agent)
+      ? ["Find where a symbol is defined and explain it.", "Make a targeted edit with fs.edit and run a check."]
+      : agent.kind === "advisor"
+        ? ["Review my plan before I start: ", "What are the risks of this approach: "]
+        : ["Look around this folder and summarise what is here.", "What do you remember about this project?"]
     : [
         "@all introduce yourselves in one line each",
         sampleTwo ? `${sampleTwo} check this folder together` : "Summarise what is in this folder",
@@ -3526,7 +3679,7 @@ async function sendMessage(
       simulate: backend === "simulate",
       backend,
       api_mode: state.apiEndpoint,
-      mode: plan ? "plan" : "",
+      mode: plan ? "plan" : isCoderAgent(agent) ? state.coderMode : "",
       review,
     };
     if (voiceLang && voiceLang !== "auto") {
@@ -4127,7 +4280,12 @@ function agentPayload() {
 function syncAgentPreview() {
 	const p = agentPayload();
 	const badge = document.getElementById("agent-kind-badge");
-	badge.textContent = p.kind === "advisor" ? "Advisor · Read-only" : "Co-worker · Read & Write";
+	badge.textContent =
+		p.kind === "advisor"
+			? "Advisor · Read-only"
+			: p.kind === "coder"
+				? "Coder · Read & Write"
+				: "Co-worker · Read & Write";
 	badge.classList.toggle("is-advisor", p.kind === "advisor");
 	const lines = Object.entries(p)
 		.filter(([k]) => k !== "id")
@@ -4363,6 +4521,7 @@ function buildCommandItems() {
       hint: kindLabel(a),
       run: () => selectChannel(a.id),
     })),
+    { label: agents().some(isCoderAgent) ? "Open Coder" : "Add and open Coder", hint: "Ctrl+Alt+C", run: () => openOrCreateCoder() },
     { label: "New team", hint: "Team", run: () => openTeamDialog() },
     { label: "New agent", hint: "Team", run: () => openAgentDialog() },
     { label: "Agents and sub-agents", hint: "Side panel", run: () => setWorkspaceDrawer(true, "agents") },
@@ -4521,6 +4680,9 @@ function wireEvents() {
       ev.preventDefault();
       if (modelMenuOpen()) closeModelMenu();
       else if (!document.querySelector("dialog[open]")) openModelMenu();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.altKey && ev.key.toLowerCase() === "c" && !document.querySelector("dialog[open]")) {
+      ev.preventDefault();
+      openOrCreateCoder();
     } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e" && !document.querySelector("dialog[open]")) {
       ev.preventDefault();
       cycleEffort();
@@ -4576,6 +4738,9 @@ function wireEvents() {
   const navActions = {
     "team-room": () => {
       selectChannel(defaultTeamId());
+    },
+    coder: () => {
+      openOrCreateCoder();
     },
     plans: () => {
       const waiting = state.app?.plans_waiting || [];
@@ -6003,6 +6168,28 @@ function wireEvents() {
     attached().splice(Number(btn.dataset.detach), 1);
     renderAttachments();
   });
+  const setCoderMode = (mode) => {
+    if (!CODER_MODE_META[mode]) return;
+    state.coderMode = mode;
+    localStorage.setItem("saydo_coder_mode", mode);
+    updateChannelHeader();
+  };
+  on("coder-bar", "click", (ev) => {
+    const btn = ev.target.closest("[data-coder-mode]");
+    if (btn) setCoderMode(btn.dataset.coderMode);
+  });
+  on("coder-bar", "keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    const btns = [...ev.currentTarget.querySelectorAll("[data-coder-mode]")];
+    const idx = btns.indexOf(document.activeElement);
+    if (idx < 0) return;
+    ev.preventDefault();
+    const next = btns[(idx + (ev.key === "ArrowRight" ? 1 : btns.length - 1)) % btns.length];
+    setCoderMode(next.dataset.coderMode);
+    next.focus();
+  });
+  on("coder-vcs-pill", "click", () => toggleCoderVcs());
+  on("coder-vcs-close", "click", () => closeCoderVcs());
   // Files dropped on or pasted into the message box are attached too.
   const takeFiles = (ev, list) => {
     if (!list || !list.length) return;

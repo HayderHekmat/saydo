@@ -102,8 +102,9 @@ impl AgentsTool {
         match raw.trim().to_ascii_lowercase().as_str() {
             "coworker" | "co-worker" | "worker" => Ok(AgentKind::Coworker),
             "advisor" | "read_only" | "read-only" => Ok(AgentKind::Advisor),
+            "coder" | "embedded" | "coding" => Ok(AgentKind::Coder),
             other => Err(Self::tool_err(format!(
-                "invalid kind `{other}`; expected coworker or advisor"
+                "invalid kind `{other}`; expected coworker, advisor, or coder"
             ))),
         }
     }
@@ -130,6 +131,7 @@ impl AgentsTool {
         match kind {
             AgentKind::Coworker => "coworker",
             AgentKind::Advisor => "advisor",
+            AgentKind::Coder => "coder",
         }
     }
 
@@ -230,6 +232,7 @@ impl AgentsTool {
             }
             _ => match kind {
                 AgentKind::Advisor => "lightbulb".to_owned(),
+                AgentKind::Coder => "s-coder".to_owned(),
                 AgentKind::Coworker => "bot".to_owned(),
             },
         };
@@ -499,7 +502,7 @@ impl Tool for AgentsTool {
                     "name": { "type": "string", "description": "Display name, e.g. Security Advisor" },
                     "role": { "type": "string", "description": "Short role description" },
                     "system_focus": { "type": "string", "description": "Detailed agent instructions" },
-                    "kind": { "type": "string", "enum": ["coworker", "advisor"] },
+                    "kind": { "type": "string", "enum": ["coworker", "advisor", "coder"] },
                     "default_tier": { "type": "string", "enum": ["auto", "hydrogen", "carbon", "neon"] },
                     "model": { "type": "string", "description": "Exact model id to pin, or `auto` to follow the tier. A pinned model is not swapped on escalation." },
                     "effort": { "type": "string", "enum": ["auto", "low", "medium", "high", "extra"], "description": "Fixed reasoning effort, or `auto` to follow the tier." },

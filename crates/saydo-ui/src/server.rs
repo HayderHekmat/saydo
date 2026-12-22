@@ -7,9 +7,9 @@ use crate::state::{
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
 	git_checkout, team_worktree, teams_sharing,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
-    compute_prefix_frame, load_agents, load_cell_config, load_chat_messages, load_teams,
-    room_memory, roster_writes, sanitize_identifier, save_agents, save_cell_config, save_teams,
-    team_members,
+    compute_prefix_frame, has_rules_md, is_coder_agent, load_agents, load_cell_config,
+    load_chat_messages, load_teams, room_memory, roster_writes, sanitize_identifier, save_agents,
+    save_cell_config, save_teams, team_members,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -34,8 +34,8 @@ use saydo_core::{
 use saydo_gemini::{
     ByoaConfig, ByoaPreset, CliModel, ConnectRequest, DetectedCli, EndpointTestResult, FieldUpdate,
     GeminiApiMode, GeminiDecisionClient, ListedModel, ModelAdapter, ProbeOutcome, ProviderCatalog,
-    ThinkingLevel, agy_model_id, catalog, detect_available_clis, list_claude_models,
-    list_codex_models, prewarm_agy_worker, resolve_binary,
+    ThinkingLevel, agy_model_id, catalog, detect_available_clis, list_agy_models,
+    list_claude_models, list_codex_models, prewarm_agy_worker, resolve_binary,
 };
 use saydo_orchestrator::{
     AdvisorMode, CronExpr, ForkReport, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
@@ -46,7 +46,8 @@ use saydo_tools::{
     EpisodeRecord, FastDesktopAction, McpServerConfig, McpToolInfo, MemoryTool, SKILL_TEMPLATES,
     SkillCapsule, SkillTool, Tool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
     map_decision_intent, match_fast_command, needs_speculative_screenshot, needs_window_context,
-    probe_mcp_tools, skill_template, update_cursor_overlay,
+    probe_mcp_tools, skill_template, update_cursor_overlay, vcs_details, vcs_summary, VcsDetails,
+    VcsSummary,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -162,6 +163,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/routines/{id}", delete(delete_routine))
         .route("/api/routines/{id}/run", post(post_routine_run))
         .route("/api/codegraph/index", post(post_code_graph_index))
+        .route("/api/vcs", get(get_vcs))
         .route("/api/screenshots/{name}", get(get_screenshot))
         .route("/api/computer/kill", post(post_computer_kill))
         .route("/api/voice/warm", post(post_voice_warm))
@@ -291,8 +293,9 @@ pub async fn serve(host: &str, port: u16, initial_cell: PathBuf) -> Result<(), U
     };
     let state = AppState::initialize(&initial_cell)?;
     start_heartbeat(state.clone());
-	// Ask Claude Code and Codex for their models now, so the first model menu does not wait for a CLI.
+	// Ask Antigravity, Claude Code, and Codex for their models now, so the first model menu does not wait for a CLI.
 	for (provider, preset) in [
+		(Provider::Agy, ByoaPreset::Agy),
 		(Provider::ClaudeCode, ByoaPreset::ClaudeCode),
 		(Provider::CodexCli, ByoaPreset::CodexCli),
 	] {
@@ -616,6 +619,11 @@ struct StateResponse {
     providers: Vec<ProviderMeta>,
     /// Mascot avatar files served under `/assets/avatars/`; the UI asks only for these.
     avatars: Vec<&'static str>,
+    /// True when `.saydo/RULES.md` or `RULES.md` is present and loaded into the prefix frame.
+    has_rules_md: bool,
+    /// Lightweight git/jj repository summary for the active folder, if inside one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vcs: Option<VcsSummary>,
 }
 
 /// Teams in the other `known` folders whose folder or worktree is `here`, with the folder that
@@ -743,11 +751,18 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         keyed_providers: state.keyed_providers().await,
         providers,
         avatars: AVATARS.iter().map(|(name, _)| *name).collect(),
+        has_rules_md: has_rules_md(&active_cell),
+        vcs: vcs_summary(&active_cell).await,
     })
 }
 
 async fn get_state(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
     Ok(Json(build_state_response(&state).await?))
+}
+
+async fn get_vcs(State(state): State<AppState>) -> Json<Option<VcsDetails>> {
+    let cell = state.active_cell().await;
+    Json(vcs_details(&cell).await)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1198,9 +1213,11 @@ async fn listed_cli_models(provider: Provider, exe: Option<PathBuf>) -> Option<&
 	use std::sync::OnceLock;
 	use std::sync::atomic::{AtomicBool, Ordering};
 	type Cache = (OnceLock<Vec<CliModel>>, AtomicBool);
+	static AGY: Cache = (OnceLock::new(), AtomicBool::new(false));
 	static CLAUDE: Cache = (OnceLock::new(), AtomicBool::new(false));
 	static CODEX: Cache = (OnceLock::new(), AtomicBool::new(false));
 	let (listed, asking) = match provider {
+		Provider::Agy => &AGY,
 		Provider::ClaudeCode => &CLAUDE,
 		Provider::CodexCli => &CODEX,
 		_ => return None,
@@ -1214,10 +1231,10 @@ async fn listed_cli_models(provider: Provider, exe: Option<PathBuf>) -> Option<&
 	let exe = exe?;
 	if !asking.swap(true, Ordering::AcqRel) {
 		tokio::spawn(async move {
-			let found = if provider == Provider::ClaudeCode {
-				list_claude_models(&exe).await
-			} else {
-				list_codex_models(&exe).await
+			let found = match provider {
+				Provider::Agy => list_agy_models(&exe).await,
+				Provider::ClaudeCode => list_claude_models(&exe).await,
+				_ => list_codex_models(&exe).await,
 			};
 			if let Some(found) = found {
 				let _ = listed.set(found);
@@ -2856,10 +2873,41 @@ fn pick_reviewer<'a>(
         .or_else(|| others().next())
 }
 
+/// Embedded coding modes (zerostack-inspired minimal prompt presets).
+/// Returns `(prompt_note, read_only)` for recognized modes.
+fn coding_mode(mode: &str) -> Option<(&'static str, bool)> {
+    match mode {
+        "ask" => Some((
+            "\n\n[Mode: ask (read-only). Answer and explain from the files without modifying anything.]",
+            true,
+        )),
+        "review" => Some((
+            "\n\n[Mode: review (read-only). Review the code or diff for bugs, security risks, and missing tests. Change nothing.]",
+            true,
+        )),
+        "debug" => Some((
+            "\n\n[Mode: debug. Find the root cause first, apply the smallest targeted fix with `fs.edit`, and run an allowlisted check to verify.]",
+            false,
+        )),
+        "code" => Some((
+            "\n\n[Mode: code. Prefer `fs.edit` for targeted edits, keep changes minimal, and verify with an allowlisted command.]",
+            false,
+        )),
+        _ => None,
+    }
+}
+
 /// Builds the task for a 1:1 chat message: chat memory as prior turns, the persona on the
 /// first turn of the window (a stable position, so the cached history is not rewritten), and
 /// the message itself as the prompt.
-fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bool) -> TaskSpec {
+fn chat_task(
+    agent: &AgentProfile,
+    history: &[ChatMessage],
+    text: &str,
+    mode: &str,
+) -> (TaskSpec, bool) {
+    let plan = mode == "plan";
+    let mode_spec = coding_mode(mode);
     let mut prior = chat_memory(history);
     let mut prompt = text.to_owned();
     // An unanswered earlier message (failed run) folds into this prompt so turns alternate.
@@ -2872,6 +2920,8 @@ fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bo
         prompt.push_str(
             "\n\n[Plan mode: read-only. Look at what you need, then answer with a short numbered plan. Change nothing.]",
         );
+    } else if let Some((note, _)) = mode_spec {
+        prompt.push_str(note);
     }
     let advise_only = if agent.kind == AgentKind::Advisor {
         " You advise only: you cannot write files or run commands."
@@ -2887,11 +2937,13 @@ fn chat_task(agent: &AgentProfile, history: &[ChatMessage], text: &str, plan: bo
         None => prompt.insert_str(0, &persona),
     }
 
+    let mode_read_only = plan || mode_spec.is_some_and(|(_, ro)| ro);
     let mut task = TaskSpec::new(format!("chat-{}-{}", agent.id, Uuid::new_v4()), prompt);
     task.initial_tier = agent.default_tier;
     task.choice.clone_from(&agent.choice);
     task.prior_turns = prior;
-    task
+    task.verify_after_edit = !mode_read_only && agent.kind != AgentKind::Advisor && is_coder_agent(agent);
+    (task, mode_read_only)
 }
 
 /// How a desktop shortcut went once it was tried.
@@ -3205,7 +3257,7 @@ async fn prompt_extras(
     let backend = effective_backend(req.backend, req.simulate);
     let fast_route = match (answering, load_cell_config(cell).ok()) {
         ([agent], Some(cfg))
-            if req.mode != "plan"
+            if !matches!(req.mode.as_str(), "plan" | "ask" | "review")
                 && !req.review
                 && !req.unattended
                 && agent.kind != AgentKind::Advisor
@@ -3255,7 +3307,7 @@ async fn send_to_agent(
         .find(|a| a.id == channel)
         .ok_or_else(|| UiError::NotFound(format!("agent `{channel}` not found")))?;
     let plan = req.mode == "plan";
-    let mut task = chat_task(agent, history, text, plan);
+    let (mut task, mode_read_only) = chat_task(agent, history, text, &req.mode);
     let backend = effective_backend(req.backend, req.simulate);
     let Some(extras) = prompt_extras(state, turn_ctx, &[agent], text, req).await? else {
         return Ok(None);
@@ -3278,7 +3330,7 @@ async fn send_to_agent(
     let adapter = state
         .resolve_adapter(cell, backend, simulated, req.api_mode)
         .await?;
-    let read_only = plan || agent.kind == AgentKind::Advisor;
+    let read_only = mode_read_only || agent.kind == AgentKind::Advisor;
     let budget = req.budget_usd.or(Some(agent.budget_usd));
     let mut orch = state
         .build_orchestrator_with(
@@ -3477,10 +3529,11 @@ async fn send_to_team(
     if !req.unattended {
         orch = orch.with_consent(turn.consent_sink());
     }
-    // Advisors stay read-only in team rooms too, and so does everyone while planning.
+    // Advisors stay read-only in team rooms too, and so does everyone while planning or in ask/review mode.
+    let mode_ro = coding_mode(&req.mode).is_some_and(|(_, ro)| ro);
     let read_only: Vec<String> = targets
         .iter()
-        .filter(|agent| plan || agent.kind == AgentKind::Advisor)
+        .filter(|agent| plan || mode_ro || agent.kind == AgentKind::Advisor)
         .map(|agent| agent.id.clone())
         .collect();
     let report = orch
@@ -5340,7 +5393,8 @@ mod tests {
         let researcher = agents.iter().find(|a| a.id == "researcher").unwrap();
         assert_eq!(researcher.choice.provider, Some(Provider::Custom));
         assert_eq!(researcher.choice.effort, Some(ThinkingLevel::High));
-        let chat = chat_task(researcher, &[], "hi", false);
+        let (chat, chat_ro) = chat_task(researcher, &[], "hi", "");
+        assert!(!chat_ro);
         assert_eq!(chat.choice, researcher.choice);
         let room = room_tasks("crew", std::slice::from_ref(researcher), &[], "hi", false);
         assert_eq!(room[0].choice, researcher.choice);
@@ -5854,7 +5908,7 @@ mod tests {
         )
         .await;
         let agents = agents.as_array().unwrap();
-        assert_eq!(agents.len(), 5);
+        assert_eq!(agents.len(), 6);
         assert_eq!(agents[2]["id"], "verifier");
         assert_eq!(agents[2]["kind"], "advisor");
         assert_eq!(agents[2]["icon"], "eye");
@@ -5866,7 +5920,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(after_delete.as_array().unwrap().len(), 4);
+        assert_eq!(after_delete.as_array().unwrap().len(), 5);
 
         // Skill templates: list, install, and the skill is active.
         let templates: serde_json::Value = client
@@ -6793,7 +6847,7 @@ mod tests {
             "{}",
             room.prompt
         );
-        let one = chat_task(&agents[2], &declined, "go on", false);
+        let (one, _) = chat_task(&agents[2], &declined, "go on", "");
         assert_eq!(one.prior_turns.len(), 2);
         assert!(one.prompt.contains("I declined the plan above") && one.prompt.contains("go on"));
     }
@@ -6966,7 +7020,8 @@ mod tests {
         let reviewer = pick_reviewer(&agents, &agents[0]).unwrap();
         assert_eq!(reviewer.id, "advisor");
 
-        let task = chat_task(&agents[0], &[], "Do the thing", false);
+        let (task, ro) = chat_task(&agents[0], &[], "Do the thing", "");
+        assert!(!ro);
         assert!(task.prompt.starts_with("[You are Coordinator"));
         let turn = run_agent_turn(&mut orch, &task, Some(reviewer))
             .await
@@ -7031,7 +7086,7 @@ mod tests {
         // The persona sits on the first turn of the window, the new message stays as written,
         // and an unanswered user message folds into the prompt.
         let agents = crate::state::default_agents();
-        let task = chat_task(&agents[0], &history[..25], "next", false);
+        let (task, _) = chat_task(&agents[0], &history[..25], "next", "");
         assert!(task.prior_turns[0].text.starts_with("[You are Coordinator"));
         assert_eq!(task.prompt, "m24\n\nnext");
 
@@ -7047,7 +7102,28 @@ mod tests {
         );
         assert_eq!(ids("mail me@researcher.example"), ["coordinator"]);
         assert_eq!(ids("nobody named"), ["coordinator"]);
-        assert_eq!(ids("@all hands").len(), 5);
+        assert_eq!(ids("@all hands").len(), 6);
+    }
+
+    #[test]
+    fn coding_modes_enforce_read_only_and_verify_after_edit() {
+        let agents = crate::state::default_agents();
+        let coder = agents.iter().find(|a| a.id == "coder").unwrap();
+
+        let (code_task, code_ro) = chat_task(coder, &[], "Fix bug", "code");
+        assert!(!code_ro);
+        assert!(code_task.verify_after_edit);
+        assert!(code_task.prompt.contains("Mode: code"));
+
+        let (debug_task, debug_ro) = chat_task(coder, &[], "Trace panic", "debug");
+        assert!(!debug_ro);
+        assert!(debug_task.verify_after_edit);
+
+        for ro_mode in ["ask", "review", "plan"] {
+            let (task, ro) = chat_task(coder, &[], "Inspect", ro_mode);
+            assert!(ro, "{ro_mode} must be read-only");
+            assert!(!task.verify_after_edit, "{ro_mode} must not nudge verification");
+        }
     }
 
     #[test]

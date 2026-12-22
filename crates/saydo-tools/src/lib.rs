@@ -15,6 +15,7 @@ pub mod registry;
 pub mod shell_tool;
 pub mod skill_tool;
 pub mod templates;
+pub mod vcs_tool;
 
 pub use computer_tool::{ComputerTool, DesktopSnapshotMeta, with_input_stop};
 pub use cursor_overlay::{
@@ -35,3 +36,4 @@ pub use registry::{Tool, ToolFuture, ToolOutput, ToolRegistry};
 pub use shell_tool::ShellTool;
 pub use skill_tool::{SkillCapsule, SkillTool};
 pub use templates::{SKILL_TEMPLATES, skill_template};
+pub use vcs_tool::{VcsDetails, VcsSummary, VcsTool, vcs_details, vcs_summary};

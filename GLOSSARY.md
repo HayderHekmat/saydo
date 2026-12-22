@@ -22,6 +22,12 @@ An isolated execution workspace governed by one policy boundary, one persistent 
 ### `Code Graph`
 A structural index of the code in a Cell (symbols, callers, dependencies) served by an external MCP server. Agents query it instead of reading whole files. It is off until the operator switches it on.
 
+### `Coding Mode`
+One of four minimal prompt modes for the embedded `Coder` agent (`code`, `ask`, `debug`, `review`). `ask` and `review` run under a read-only Sentinel Policy; `code` and `debug` allow targeted `fs.edit` writes and nudge once for verification after editing.
+
+### `VCS Tool`
+The lightweight `vcs` tool (`status`, `diff`, `log`, `restore`) backed by the installed `jj` or `git` executable with no bundled `jj-lib` or `gitoxide` crates. Read actions work in read-only turns; `restore` accepts one Sentinel-authorized relative file path and records a file receipt.
+
 ### `Context Compaction`
 Dropping old tool output from the conversation once it grows past a threshold, while keeping the most recent messages and every decision the model made. No model call is spent on it.
 

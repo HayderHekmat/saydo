@@ -80,6 +80,20 @@ Every reply has a receipt: the model used, the cost, each step, the exit code of
 </td>
 </tr>
 <tr>
+<td width="50%" valign="middle">
+
+### Embedded Coder: edits, checks, and git/jj
+
+Pick **Coder** in the sidebar or left rail (`Ctrl+Alt+C`), or add one under **+ Agent**. Switch between **Code**, **Ask** (read-only), **Debug**, and **Review** (read-only). Targeted `fs.edit` changes record SHA-256 receipts, optional `RULES.md` loads into the prefix frame, and inside a git or `jj` folder the status pill opens the working-tree status, diff, and recent log.
+
+[How to use Coder →](#what-you-can-do)
+
+</td>
+<td width="50%">
+<img src="docs/img/coder.jpg" alt="The embedded Coder agent inside Saydo with its Code, Ask, Debug, and Review modes, git status pill, RULES.md indicator, and inline diff preview" width="100%" />
+</td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 
 ### Voice agent: talk instead of type
@@ -154,7 +168,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 - **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
 - **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
 
-**Footprint.** One 13.6 MB binary (release build, Windows 11) with the UI inside it. Measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+**Footprint.** One 14.4 MB binary (release build, Windows 11, `15,098,368` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
 
 ---
 
@@ -275,6 +289,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | You want to | Do this |
 | :--- | :--- |
 | Give one agent a task | Pick it in the sidebar and type |
+| Use the embedded coding agent | Click **Coder** in the sidebar or left icon rail (or press `Ctrl+Alt+C`, or choose **Coder** in **+ Agent**). Choose **Code** (targeted `fs.edit` writes and verify nudge), **Ask** (read-only), **Debug** (root cause first), or **Review** (read-only) in the message box. Inside a git or `jj` folder, the `vcs` tool supports `status`, `diff`, `log`, and single-file `restore`, and the status pill in Coder's bar opens the working-tree diff. Add an optional `.saydo/RULES.md` or `RULES.md` for folder rules |
 | See the plan before anything changes | Tick **Plan first**. The agent looks around read-only and proposes steps. The plan card shows its revision, its owner and whether it still waits. Press **Approve and run**, **Edit plan** (you say what to change and get a new revision) or **Decline** |
 | See who is working and what waits for you | **Room activity**, the line under the top bar. Open it to see the latest step of each working chat. A chat with a plan waiting is marked **Needs you** in the sidebar |
 | Watch an agent work | The working row under your message lists its steps as they happen: a thought, each tool call with a mark for done or failed and how long it took. In the team room every agent has its own list and is marked **Answered** when it is done. An answer appears as soon as it exists, marked **Receipt follows**, while a second opinion or the other agents are still running |
@@ -444,6 +459,7 @@ cargo run -p saydo-cli -- heartbeat --export-sidecar daily-check --tz Europe/Ber
 | `.saydo/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
 | `.saydo/ledger.jsonl` | The hash-chained activity log |
 | `.saydo/MEMORY.md`, `USER.md`, `episodes.jsonl` | Shared notes and what agents noted while working |
+| `.saydo/RULES.md` or `RULES.md` | Optional folder rules loaded into the prompt prefix |
 | `uploads/` | Files you attached to messages |
 | `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
 
@@ -502,6 +518,9 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 | xAI GrokBot | A crew of agents on one shared workspace with model routing |
 | mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
 | codebase-memory-mcp | The code graph behind the **Code graph** switch |
+| pi, zerostack | Minimal embedded coding agent, targeted `fs.edit` edits, and compact coding modes (`Code`, `Ask`, `Debug`, `Review`) |
+| gitagent | Folder-level `RULES.md`, loop-break steering, and single verify-after-edit nudge |
+| jj | Lightweight `vcs` tool (`status`, `diff`, `log`, single-file `restore`) using installed `jj` or `git` without bundling extra crates |
 
 ## Known limits
 
@@ -511,6 +530,7 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - Runs in one folder overlap, and nothing stops two agents from editing the same file at the same moment. The activity log stays one valid chain within one running program; do not use the UI and the command line on the same folder at the same time.
 - In the team room a Second opinion that says REVISE is shown, and nobody revises automatically. Ask the agents again.
 - The code-graph index lives in the code-graph server's own store, outside the folder, under a name the server derives from the folder path. The UI stores that name in `saydo.json`. In a folder used only from the command line the agent has to ask for it with one `index_repository` call, which plan mode and advisors cannot make.
+- The `vcs` tool is tested against `git` (`2.40.0`); the `jj` branch is not live-tested because `jj` was not installed on the test machine.
 - Remote access is a shared token over plain HTTP: one token for everybody, no accounts.
 - Sign in with OpenRouter: the server side was tested against OpenRouter's code exchange (a wrong state and a made-up code are refused), but no real consent was completed and the button was not clicked in a browser. If the consent tab is closed, the button keeps waiting for up to 5 minutes; reload the page to stop it. Each sign-in creates a new key on the OpenRouter account, because Saydo forgets the key when it stops; keys expire after 30 days unless the consent page says otherwise. Saydo offers no sign-in with a Claude.ai account: Anthropic does not permit third-party apps to offer it, so a Claude plan is used through the `claude` CLI.
 - Sign in with ChatGPT follows OpenAI's documentation for open-source apps, but no real ChatGPT account was signed in during development: the sign-in page address, the token exchange, the refresh and the Responses request are built from the documentation and covered by unit tests only. Only the first step was checked against OpenAI: its sign-in page accepts Saydo's registration request. Tools are sent as one `saydo` namespace of functions with `strict: false`, because the flow asks for grouped tools; OpenAI documents no example of that for this flow, and a pinned effort is sent as `reasoning.effort`, so both are untested. If OpenAI refuses a field, its error names it (`error.param`). Saydo does not check the ID token, which OpenAI's documentation asks for, because it uses none of its claims. To make Saydo register with OpenAI again, delete `%APPDATA%\saydo\chatgpt.json`. The plan is billed per request through the Responses API, so the answer arrives in one piece, not word by word.
@@ -588,3 +608,5 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 ## License
 
 Saydo is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
+
+<!-- Topics: local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, plan and approve, SHA-256 receipts, hash-chained audit log, voice agent, desktop computer use, MCP client, git and jj agent, Ollama, Gemini, Claude, OpenAI, OpenRouter, Claude Code, Codex CLI, Antigravity CLI -->
