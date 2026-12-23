@@ -19,6 +19,8 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.11.0] - 2026-12-23
+
 ### Added
 
 - **Zapier & n8n MCP presets** (`crates/saydo-ui/assets/app.js`, `index.html`): added **Zapier** (`https://mcp.zapier.com/api/v1/connect`, Bearer token) and **n8n** (user-supplied `https://<your-n8n-host>/mcp-server/http` URL via `urlPlaceholder`, Bearer token) to **Settings → Integrations**, with session-only token hints (`#mcp-form-hint`) and empty-URL `isAdded` guarding.
