@@ -25,3 +25,6 @@ saydo-orchestrator = { path = "../saydo-orchestrator" }
 saydo-sentinel = { path = "../saydo-sentinel" }
 saydo-tools = { path = "../saydo-tools" }
 saydo-ui = { path = "../saydo-ui" }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
