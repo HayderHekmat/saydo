@@ -16,6 +16,7 @@ pub mod shell_tool;
 pub mod skill_tool;
 pub mod templates;
 pub mod vcs_tool;
+pub mod webhook_tool;
 
 pub use computer_tool::{ComputerTool, DesktopSnapshotMeta, with_input_stop};
 pub use cursor_overlay::{
@@ -39,3 +40,7 @@ pub use shell_tool::ShellTool;
 pub use skill_tool::{SkillCapsule, SkillTool};
 pub use templates::{SKILL_TEMPLATES, skill_template};
 pub use vcs_tool::{VcsDetails, VcsSummary, VcsTool, vcs_details, vcs_summary};
+pub use webhook_tool::{
+    SIGNATURE_HEADER, WebhookConfig, WebhookTool, hmac_sha256_hex, post_webhook,
+    send_webhook_test, verify_hmac_sha256,
+};

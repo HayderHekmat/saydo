@@ -735,6 +735,7 @@
               <input class="input" id="mcp-token" name="mcp_token" type="password" autocomplete="off" spellcheck="false" />
               <a class="setting-hint" id="mcp-token-help" target="_blank" rel="noopener noreferrer" hidden>Create a personal access token</a>
             </div>
+            <p class="setting-hint" id="mcp-form-hint" hidden></p>
             <p class="field-error" id="mcp-error" role="alert" hidden></p>
             <div class="inline-actions">
               <button type="submit" class="btn btn-primary btn-sm" id="mcp-save-btn">Add and test</button>
@@ -745,6 +746,93 @@
           <h4 class="group-title">Your servers</h4>
           <div class="provider-list" id="mcp-server-list"></div>
           <p class="muted-line" id="mcp-empty">No servers yet. Add an app above or your own server.</p>
+
+          <h4 class="group-title">Outbound webhooks</h4>
+          <p class="setting-hint">Let agents POST JSON to Make, Zapier, n8n, or custom webhooks. Secrets stay in memory and are scrubbed from replies. Disabled in read-only mode.</p>
+          <div class="inline-actions" id="webhook-presets">
+            <button type="button" class="btn btn-secondary btn-sm" data-webhook-preset="make">Add Make webhook</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-webhook-preset="zapier">Add Zapier hook</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-webhook-preset="n8n">Add n8n webhook</button>
+            <button type="button" class="btn-ghost btn-sm" id="webhook-add-btn" aria-expanded="false" aria-controls="webhook-form">Add custom webhook</button>
+          </div>
+          <form class="provider-form" id="webhook-form" novalidate hidden>
+            <div>
+              <label class="field-label" for="wh-name">Webhook name</label>
+              <input class="input" id="wh-name" name="wh_name" type="text" autocomplete="off" spellcheck="false" placeholder="make-leads" required />
+            </div>
+            <div>
+              <label class="field-label" for="wh-url">Endpoint URL</label>
+              <input class="input" id="wh-url" name="wh_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://hook.eu1.make.com/..." required />
+            </div>
+            <div>
+              <label class="field-label" for="wh-desc">Description (shown to agents)</label>
+              <input class="input" id="wh-desc" name="wh_desc" type="text" autocomplete="off" placeholder="Send qualified leads to Make scenario" />
+            </div>
+            <div>
+              <label class="field-label" for="wh-auth">Authentication</label>
+              <select class="input" id="wh-auth" name="wh_auth">
+                <option value="none">No extra auth (secret in URL)</option>
+                <option value="hmac">HMAC-SHA256 signature (X-Saydo-Signature-256)</option>
+                <option value="bearer">Bearer token</option>
+                <option value="header">API key header</option>
+              </select>
+            </div>
+            <div data-wh-auth="header" hidden>
+              <label class="field-label" for="wh-header">Header name</label>
+              <input class="input" id="wh-header" name="wh_header" type="text" autocomplete="off" spellcheck="false" value="x-webhook-secret" />
+            </div>
+            <div data-wh-auth="secret" hidden>
+              <label class="field-label" for="wh-secret">Secret</label>
+              <input class="input" id="wh-secret" name="wh_secret" type="password" autocomplete="off" spellcheck="false" />
+            </div>
+            <p class="field-error" id="webhook-error" role="alert" hidden></p>
+            <div class="inline-actions">
+              <button type="submit" class="btn btn-primary btn-sm" id="wh-save-btn">Save webhook</button>
+              <button type="button" class="btn-ghost btn-sm" id="wh-cancel-btn">Cancel</button>
+            </div>
+          </form>
+          <div class="provider-list" id="webhook-list"></div>
+          <p class="muted-line" id="webhook-empty">No outbound webhooks yet.</p>
+
+          <h4 class="group-title">Inbound webhooks</h4>
+          <p class="setting-hint">Trigger an agent or team via <code translate="no">POST /api/webhooks/{id}</code> with <code translate="no">Authorization: Bearer &lt;secret&gt;</code>, <code translate="no">X-Webhook-Secret</code>, or HMAC-SHA256 (<code translate="no">X-Saydo-Signature-256</code> / <code translate="no">X-Hub-Signature-256</code>). Cloud callers need a tunnel to reach this machine.</p>
+          <div class="inline-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="inhook-add-btn" aria-expanded="false" aria-controls="inhook-form">Add inbound webhook</button>
+          </div>
+          <form class="provider-form" id="inhook-form" novalidate hidden>
+            <div>
+              <label class="field-label" for="inh-id">Webhook ID (path slug)</label>
+              <input class="input" id="inh-id" name="inh_id" type="text" autocomplete="off" spellcheck="false" placeholder="zapier-lead" required />
+            </div>
+            <div>
+              <label class="field-label" for="inh-name">Display name</label>
+              <input class="input" id="inh-name" name="inh_name" type="text" autocomplete="off" placeholder="Zapier Lead" />
+            </div>
+            <div>
+              <label class="field-label" for="inh-target">Target agent or team</label>
+              <select class="input" id="inh-target" name="inh_target"></select>
+            </div>
+            <div>
+              <label class="field-label" for="inh-template">Prompt template (use <code translate="no">{{payload}}</code> for JSON body)</label>
+              <textarea class="input mono-input" id="inh-template" name="inh_template" rows="3" placeholder="Process this incoming webhook event and summarize next actions:&#10;{{payload}}"></textarea>
+            </div>
+            <div>
+              <label class="field-label" for="inh-budget">Spending limit per trigger (USD, optional)</label>
+              <input class="input setting-num" id="inh-budget" name="inh_budget" type="number" inputmode="decimal" step="0.05" min="0.05" placeholder="0.50" />
+            </div>
+            <div>
+              <label class="field-label" for="inh-secret">Shared secret (min 12 chars, memory-only)</label>
+              <input class="input" id="inh-secret" name="inh_secret" type="password" autocomplete="off" spellcheck="false" />
+            </div>
+            <label class="check-row"><input type="checkbox" id="inh-enabled" name="inh_enabled" checked /><span>Enabled</span></label>
+            <p class="field-error" id="inhook-error" role="alert" hidden></p>
+            <div class="inline-actions">
+              <button type="submit" class="btn btn-primary btn-sm" id="inh-save-btn">Save inbound webhook</button>
+              <button type="button" class="btn-ghost btn-sm" id="inh-cancel-btn">Cancel</button>
+            </div>
+          </form>
+          <div class="provider-list" id="inhook-list"></div>
+          <p class="muted-line" id="inhook-empty">No inbound webhooks yet.</p>
         </section>
 
         <section class="stab" id="stab-behaviour" role="tabpanel" aria-labelledby="stabbtn-behaviour">

@@ -4,8 +4,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Getting started — Saydo</title>
-	<meta name="description" content="Download saydo.exe for Windows, pick a workspace folder, connect any of 23 model providers or local CLIs (including Hermes Agent and OpenClaw), and use Coder, SaydoClaw, Library, Roam, and Plugins." />
-	<meta name="keywords" content="Saydo getting started, saydo.exe Windows, embedded Coder agent, SaydoClaw, Library templates, Roam shared whiteboard, live UI plugins, Apify MCP, Hermes Agent, OpenClaw, fs.edit, RULES.md, git coding agent, Antigravity CLI, Claude Code, Codex CLI, Gemini API, Ollama" />
+	<meta name="description" content="Download saydo.exe for Windows, pick a workspace folder, connect any of 23 model providers or local CLIs, wire Zapier, n8n, Apify, and webhooks, and use Coder, SaydoClaw, Library, Roam, and Plugins." />
+	<meta name="keywords" content="Saydo getting started, saydo.exe Windows, embedded Coder agent, SaydoClaw, Library templates, Roam shared whiteboard, live UI plugins, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Hermes Agent, OpenClaw, fs.edit, RULES.md, git coding agent, Antigravity CLI, Claude Code, Codex CLI, Gemini API, Ollama" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -225,8 +225,12 @@
 						<p>Direct, concise workspace assistant that loads optional <code>.saydo/IDENTITY.md</code>, <code>USER.md</code>, and <code>HEARTBEAT.md</code> notes on demand. A <code>HEARTBEAT.md</code> file becomes an automatic Sentinel-gated virtual routine (<code>cron: &lt;expr&gt;</code> first line, or hourly).</p>
 					</div>
 					<div class="card">
-						<h3>Library templates &amp; Apify</h3>
-						<p>Open <strong>Library</strong> to add built-in agent, team, goal (including 6 <strong>Apify &amp; Scraping</strong> presets), workflow, and plugin templates. Exported JSON scrubs raw secrets and strips provider pins; custom skills land as drafts and custom plugins wait for approval.</p>
+						<h3>Library templates &amp; Automation</h3>
+						<p>Open <strong>Library</strong> for 31 built-in templates across agents, teams, goals (6 <strong>Apify &amp; Scraping</strong> presets), workflows, plugins, and <strong>Automation</strong> (<code>SaydoN8n</code>, <code>SaydoZ</code>, and <strong>Lead Team</strong>). Exported JSON scrubs raw secrets and strips provider pins; custom skills land as drafts and custom plugins wait for approval.</p>
+					</div>
+					<div class="card" style="grid-column: 1 / -1;">
+						<h3>MCP presets &amp; webhooks</h3>
+						<p>Connect <strong>Zapier</strong>, <strong>n8n</strong> (your instance URL), and <strong>Apify</strong> in <strong>Settings → Integrations</strong> (session-only tokens). Add outbound webhooks (including <strong>Make</strong> Custom Webhooks with optional HMAC-SHA256, blocked in read-only mode) or fail-closed inbound triggers at <code>POST /api/webhooks/{id}</code> (cloud callers need a tunnel).</p>
 					</div>
 					<div class="card">
 						<h3>Roam shared whiteboard</h3>

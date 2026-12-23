@@ -7,7 +7,8 @@ use crate::live::{LiveUpdate, RunningTurn};
 use crate::routines::{self, Routine, RoutineRun, RunStatus};
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
-    ExecutionBackend, PLAN_DECLINED, RunHistoryEntry, SecretPublicInfo, TeamProfile,
+    ExecutionBackend, InboundWebhookConfig, PLAN_DECLINED, RunHistoryEntry, SecretPublicInfo,
+    TeamProfile,
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
 	git_checkout, team_worktree, teams_sharing,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
@@ -51,8 +52,8 @@ use saydo_tools::{
     EpisodeRecord, FastDesktopAction, McpServerConfig, McpToolInfo, MemoryTool, SKILL_TEMPLATES,
     SkillCapsule, SkillTool, Tool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
     map_decision_intent, match_fast_command, needs_speculative_screenshot, needs_window_context,
-    probe_mcp_tools, sha256_hex, skill_template, update_cursor_overlay, vcs_details, vcs_summary,
-    VcsDetails, VcsSummary,
+    probe_mcp_tools, send_webhook_test, sha256_hex, skill_template, update_cursor_overlay,
+    vcs_details, vcs_summary, verify_hmac_sha256, VcsDetails, VcsSummary, WebhookConfig,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -134,6 +135,28 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/mcp/servers", post(post_mcp_server))
         .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
         .route("/api/mcp/servers/{name}/test", post(post_mcp_server_test))
+        .route("/api/integrations/webhooks", post(post_outbound_webhook))
+        .route(
+            "/api/integrations/webhooks/{name}",
+            delete(delete_outbound_webhook),
+        )
+        .route(
+            "/api/integrations/webhooks/{name}/test",
+            post(post_outbound_webhook_test),
+        )
+        .route(
+            "/api/integrations/inbound-webhooks",
+            post(post_inbound_webhook_config),
+        )
+        .route(
+            "/api/integrations/inbound-webhooks/{id}",
+            delete(delete_inbound_webhook_config),
+        )
+        .route(
+            "/api/webhooks/{id}",
+            post(post_inbound_webhook)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_INBOUND_WEBHOOK_BYTES)),
+        )
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
         .route("/api/agents/{id}/model", post(post_agent_model))
@@ -449,11 +472,28 @@ enum Gate {
     SetCookie(String),
 }
 
+/// Maximum inbound webhook request body (256 KB).
+const MAX_INBOUND_WEBHOOK_BYTES: usize = 256 * 1024;
+/// Maximum payload characters injected into an agent prompt from an inbound webhook.
+const MAX_INBOUND_PAYLOAD_CHARS: usize = 16_000;
+
 /// Rejects requests a hostile web page could send to the API: a `Host` that is not this
 /// machine or a listed name (DNS rebinding) and state-changing requests from another origin
 /// (CSRF). When a login token is set, every request must also carry it: as a bearer token, as
 /// the login cookie, or once as `?token=` in the address.
+///
+/// Exception: `POST /api/webhooks/{id}` authenticates per webhook with its vaulted secret or
+/// HMAC-SHA256 signature inside `post_inbound_webhook` (failing closed when unset).
 async fn guard_access(State(access): State<Access>, request: Request, next: Next) -> Response {
+    let is_inbound_webhook = request.method() == Method::POST
+        && request
+            .uri()
+            .path()
+            .strip_prefix("/api/webhooks/")
+            .is_some_and(|rest| !rest.is_empty());
+    if is_inbound_webhook {
+        return next.run(request).await;
+    }
     // Decided in its own block: a borrow of the request must not live across the await below.
     let gate = {
         let headers = request.headers();
@@ -2055,6 +2095,404 @@ async fn post_mcp_server_test(
             error: Some(error),
         },
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveOutboundWebhookReq {
+    #[serde(default)]
+    replace: bool,
+    #[serde(flatten)]
+    webhook: WebhookConfig,
+    /// Optional secret stored in the memory-only vault as `webhook_<name>`.
+    /// When `auth_mode == "hmac"`, it signs the JSON body via `X-Saydo-Signature-256`;
+    /// otherwise it is attached as a request header (`header` + `prefix`).
+    #[serde(default)]
+    token: Option<WebhookTokenReq>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebhookTokenReq {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default)]
+    prefix: Option<String>,
+    value: String,
+}
+
+fn webhook_secret_handle(name: &str) -> String {
+    format!("webhook_{name}")
+}
+
+fn inbound_webhook_secret_handle(id: &str) -> String {
+    format!("inhook_{id}")
+}
+
+fn validate_outbound_webhook(hook: &mut WebhookConfig) -> Result<(), UiError> {
+    hook.name = sanitize_identifier(&hook.name)?;
+    hook.url = hook.url.trim().to_owned();
+    hook.description = hook.description.trim().to_owned();
+    let lower = hook.url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || hook.http_host().is_none()
+    {
+        return Err(UiError::BadRequest(
+            "the webhook address must be a full https:// (or http://) address".to_owned(),
+        ));
+    }
+    if hook.url.contains(['\n', '\r', '\0']) {
+        return Err(UiError::BadRequest("the webhook address must be one line".to_owned()));
+    }
+    for (name, value) in &hook.headers {
+        let token_char = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+        if name.is_empty() || !name.chars().all(token_char) {
+            return Err(UiError::BadRequest(format!(
+                "`{name}` is not a valid header name"
+            )));
+        }
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(UiError::BadRequest(format!(
+                "header `{name}` must be one line"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn post_outbound_webhook(
+    State(state): State<AppState>,
+    Json(req): Json<SaveOutboundWebhookReq>,
+) -> Result<Json<StateResponse>, UiError> {
+    let SaveOutboundWebhookReq {
+        replace,
+        mut webhook,
+        token,
+    } = req;
+    validate_outbound_webhook(&mut webhook)?;
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    if !replace && config.webhooks.iter().any(|w| w.name == webhook.name) {
+        return Err(UiError::BadRequest(format!(
+            "a webhook named `{}` exists already",
+            webhook.name
+        )));
+    }
+    let handle = webhook_secret_handle(&webhook.name);
+    let placeholder = format!("{{{{SECRET:{handle}}}}}");
+    let new_token = token.as_ref().is_some_and(|t| !t.value.trim().is_empty());
+    if let Some(tok) = token.filter(|_| new_token) {
+        let Some(host) = webhook.http_host() else {
+            return Err(UiError::BadRequest(
+                "the webhook address must include a host".to_owned(),
+            ));
+        };
+        state
+            .upsert_secret(
+                handle.clone(),
+                tok.value.trim().to_owned(),
+                vec!["http".to_owned()],
+                vec![host],
+            )
+            .await?;
+        let mode = tok.mode.as_deref().unwrap_or("bearer");
+        if mode == "hmac" {
+            webhook.signing_secret = Some(placeholder.clone());
+        } else {
+            let header = tok
+                .header
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "Authorization".to_owned());
+            let prefix = tok
+                .prefix
+                .unwrap_or_else(|| if mode == "bearer" { "Bearer ".to_owned() } else { String::new() });
+            webhook.headers.insert(header, format!("{prefix}{placeholder}"));
+            webhook.signing_secret = None;
+        }
+        validate_outbound_webhook(&mut webhook)?;
+    }
+
+    let still_uses_secret = webhook.headers.values().any(|v| v.contains(&placeholder))
+        || webhook
+            .signing_secret
+            .as_deref()
+            .is_some_and(|s| s.contains(&placeholder));
+    if !still_uses_secret {
+        state.delete_secret(&handle).await;
+    } else if !new_token {
+        let old_host = config
+            .webhooks
+            .iter()
+            .find(|w| w.name == webhook.name)
+            .and_then(WebhookConfig::http_host);
+        if old_host != webhook.http_host() {
+            return Err(UiError::BadRequest(
+                "the address points to another host now; enter the secret again".to_owned(),
+            ));
+        }
+    }
+
+    match config.webhooks.iter_mut().find(|w| w.name == webhook.name) {
+        Some(slot) => *slot = webhook,
+        None => config.webhooks.push(webhook),
+    }
+    save_cell_config(&cell, &config)?;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+async fn delete_outbound_webhook(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<StateResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let before = config.webhooks.len();
+    config.webhooks.retain(|w| w.name != name);
+    if config.webhooks.len() == before {
+        return Err(UiError::NotFound(format!("webhook `{name}` not found")));
+    }
+    save_cell_config(&cell, &config)?;
+    state.delete_secret(&webhook_secret_handle(&name)).await;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+#[derive(Debug, Serialize)]
+struct WebhookTestResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+async fn post_outbound_webhook_test(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<WebhookTestResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let config = load_cell_config(&cell)?;
+    let hook = config
+        .webhooks
+        .iter()
+        .find(|w| w.name == name)
+        .cloned()
+        .ok_or_else(|| UiError::NotFound(format!("webhook `{name}` not found")))?;
+    let sentinel = state.build_sentinel(&cell, &config, false).await?;
+    Ok(Json(match send_webhook_test(&hook, &sentinel).await {
+        Ok((status, body)) => WebhookTestResponse {
+            ok: (200..300).contains(&status),
+            status: Some(status),
+            body: (!body.is_empty()).then_some(body),
+            error: (!(200..300).contains(&status))
+                .then(|| format!("HTTP {status}")),
+        },
+        Err(error) => WebhookTestResponse {
+            ok: false,
+            status: None,
+            body: None,
+            error: Some(error),
+        },
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveInboundWebhookReq {
+    #[serde(default)]
+    replace: bool,
+    #[serde(flatten)]
+    webhook: InboundWebhookConfig,
+    /// Shared secret used to authenticate incoming `POST /api/webhooks/{id}` requests.
+    /// Kept strictly in memory (vault handle `inhook_<id>`).
+    #[serde(default)]
+    secret: Option<String>,
+}
+
+async fn post_inbound_webhook_config(
+    State(state): State<AppState>,
+    Json(req): Json<SaveInboundWebhookReq>,
+) -> Result<Json<StateResponse>, UiError> {
+    let SaveInboundWebhookReq {
+        replace,
+        mut webhook,
+        secret,
+    } = req;
+    webhook.id = sanitize_identifier(&webhook.id)?;
+    webhook.name = webhook.name.trim().to_owned();
+    if webhook.name.is_empty() {
+        webhook.name = webhook.id.clone();
+    }
+    webhook.target = webhook.target.trim().to_owned();
+    if webhook.target.is_empty() {
+        return Err(UiError::BadRequest("choose an agent or team target".to_owned()));
+    }
+    webhook.task_template = webhook.task_template.trim().to_owned();
+    if webhook.task_template.is_empty() {
+        return Err(UiError::BadRequest("add a task prompt template".to_owned()));
+    }
+    if let Some(budget) = webhook.budget_usd
+        && (!budget.is_finite() || budget <= 0.0)
+    {
+        return Err(UiError::BadRequest(
+            "spending limit must be a positive number".to_owned(),
+        ));
+    }
+
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    if !replace && config.inbound_webhooks.iter().any(|w| w.id == webhook.id) {
+        return Err(UiError::BadRequest(format!(
+            "an inbound webhook named `{}` exists already",
+            webhook.id
+        )));
+    }
+    let handle = inbound_webhook_secret_handle(&webhook.id);
+    if let Some(raw) = secret.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        if raw.len() < 12 {
+            return Err(UiError::BadRequest(
+                "use a webhook secret of at least 12 characters".to_owned(),
+            ));
+        }
+        state
+            .upsert_secret(
+                handle,
+                raw,
+                vec!["webhook_inbound".to_owned()],
+                vec![webhook.id.clone()],
+            )
+            .await?;
+    } else if !replace && state.secret_value(&handle).await.is_none() {
+        return Err(UiError::BadRequest(
+            "add a secret (at least 12 characters) to authenticate incoming requests".to_owned(),
+        ));
+    }
+
+    match config
+        .inbound_webhooks
+        .iter_mut()
+        .find(|w| w.id == webhook.id)
+    {
+        Some(slot) => *slot = webhook,
+        None => config.inbound_webhooks.push(webhook),
+    }
+    save_cell_config(&cell, &config)?;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+async fn delete_inbound_webhook_config(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<StateResponse>, UiError> {
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let before = config.inbound_webhooks.len();
+    config.inbound_webhooks.retain(|w| w.id != id);
+    if config.inbound_webhooks.len() == before {
+        return Err(UiError::NotFound(format!(
+            "inbound webhook `{id}` not found"
+        )));
+    }
+    save_cell_config(&cell, &config)?;
+    state.delete_secret(&inbound_webhook_secret_handle(&id)).await;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+/// Public-facing trigger endpoint for Zapier, Make, n8n, or external services.
+/// Always fails closed unless the webhook exists, is enabled, has an in-memory secret,
+/// and the request presents a matching bearer/secret header or HMAC-SHA256 signature.
+async fn post_inbound_webhook(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let cell = state.active_cell().await;
+    let config = match load_cell_config(&cell) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let Some(hook) = config
+        .inbound_webhooks
+        .iter()
+        .find(|w| w.id == id && w.enabled)
+        .cloned()
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "webhook not found or disabled" })),
+        )
+            .into_response();
+    };
+    let handle = inbound_webhook_secret_handle(&hook.id);
+    let Some(expected) = state.secret_value(&handle).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "webhook secret not configured in memory" })),
+        )
+            .into_response();
+    };
+    let header_text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let authorized = header_text("authorization")
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .is_some_and(|tok| same_token(tok.trim(), &expected))
+        || header_text("x-webhook-secret").is_some_and(|tok| same_token(tok.trim(), &expected))
+        || header_text("x-saydo-signature-256")
+            .is_some_and(|sig| verify_hmac_sha256(expected.as_bytes(), &body, sig))
+        || header_text("x-hub-signature-256")
+            .is_some_and(|sig| verify_hmac_sha256(expected.as_bytes(), &body, sig));
+    if !authorized {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "invalid webhook secret or signature" })),
+        )
+            .into_response();
+    }
+
+    let raw_payload = String::from_utf8_lossy(&body);
+    let payload_text: String = raw_payload.chars().take(MAX_INBOUND_PAYLOAD_CHARS).collect();
+    let message = if hook.task_template.contains("{{payload}}") {
+        hook.task_template.replace("{{payload}}", &payload_text)
+    } else if payload_text.trim().is_empty() {
+        hook.task_template.clone()
+    } else {
+        format!("{}\n\nWebhook payload:\n{payload_text}", hook.task_template)
+    };
+    let sender = format!("Webhook · {}", hook.name);
+    let req = ChatSendReq {
+        message,
+        simulate: false,
+        backend: None,
+        api_mode: GeminiApiMode::default(),
+        budget_usd: hook.budget_usd,
+        mode: String::new(),
+        review: false,
+        voice_lang: None,
+        unattended: true,
+        sender: Some(sender),
+    };
+    let target = hook.target.clone();
+    let hook_id = hook.id.clone();
+    tokio::spawn(async move {
+        if let Err(err) = chat_send_in(state, cell, target, req).await {
+            eprintln!("inbound webhook `{hook_id}` failed: {err}");
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "ok": true,
+            "webhook": hook.id,
+            "target": hook.target,
+        })),
+    )
+        .into_response()
 }
 
 async fn get_agents(State(state): State<AppState>) -> Result<Json<Vec<AgentProfile>>, UiError> {
@@ -5267,6 +5705,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn outbound_and_inbound_webhook_apis_keep_secrets_in_vault_and_verify_hmac() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let receiver_addr = listener.local_addr().unwrap();
+        let receiver = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0_u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let reply = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            raw
+        });
+
+        let (base, _dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+
+        // Save an HMAC-signed outbound webhook.
+        let out_body = json!({
+            "name": "Make-Leads",
+            "url": format!("http://{receiver_addr}/hooks/catch/abc"),
+            "description": "Forward leads to Make",
+            "token": { "mode": "hmac", "value": "out-secret-999" }
+        });
+        let state: serde_json::Value = client
+            .post(format!("{base}/api/integrations/webhooks"))
+            .json(&out_body)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!state.to_string().contains("out-secret-999"));
+        assert_eq!(
+            state["config"]["webhooks"][0]["signing_secret"],
+            "{{SECRET:webhook_make-leads}}"
+        );
+
+        // Duplicate name is refused.
+        assert_eq!(
+            client
+                .post(format!("{base}/api/integrations/webhooks"))
+                .json(&out_body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+
+        // Test endpoint sends signed payload to receiver.
+        let test: serde_json::Value = client
+            .post(format!("{base}/api/integrations/webhooks/make-leads/test"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(test["ok"], true, "{test}");
+        let raw_req = receiver.await.unwrap();
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("x-saydo-signature-256: sha256=")
+        );
+
+        // Save an inbound webhook (use nonexistent target so tests never invoke a live LLM/CLI).
+        let in_body = json!({
+            "id": "Zapier-Lead",
+            "name": "Zapier Lead",
+            "target": "nonexistent-test-agent",
+            "task_template": "Handle event: {{payload}}",
+            "secret": "inbound-secret-12345"
+        });
+        let state: serde_json::Value = client
+            .post(format!("{base}/api/integrations/inbound-webhooks"))
+            .json(&in_body)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!state.to_string().contains("inbound-secret-12345"));
+        assert_eq!(state["config"]["inbound_webhooks"][0]["id"], "zapier-lead");
+
+        // Missing or wrong auth fails closed with 401.
+        assert_eq!(
+            client
+                .post(format!("{base}/api/webhooks/zapier-lead"))
+                .body(r#"{"lead":"ada"}"#)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/api/webhooks/zapier-lead"))
+                .header("x-saydo-signature-256", "sha256=deadbeef")
+                .body(r#"{"lead":"ada"}"#)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
+        // Valid HMAC signature works even with a non-loopback Host header (tunnel simulation).
+        let payload = br#"{"lead":"ada"}"#;
+        let sig = saydo_tools::hmac_sha256_hex(b"inbound-secret-12345", payload);
+        let accepted = client
+            .post(format!("{base}/api/webhooks/zapier-lead"))
+            .header("host", "tunnel.example.com")
+            .header("x-saydo-signature-256", format!("sha256={sig}"))
+            .body(payload.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), 202);
+
+        // Deleting removes config and secret.
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/integrations/webhooks/make-leads"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/integrations/inbound-webhooks/zapier-lead"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+
+    #[tokio::test]
     async fn ui_api_supports_cell_config_chats_viz_skills_and_ledger() {
         let (base, dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -7888,7 +8472,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 26);
+        assert_eq!(list.as_array().unwrap().len(), 31);
 
         // State reports library counts.
         let st: serde_json::Value = client
@@ -7899,7 +8483,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(st["library_templates"], 26);
+        assert_eq!(st["library_templates"], 31);
         assert_eq!(st["saved_templates"], 0);
 
         // Create a custom agent and team in Folder A.

@@ -108,6 +108,8 @@ const AVATAR_ROLES = {
   cloud: { file: "s-cloud.webp", color: "#14B8A6", bg: "rgba(20,184,166,0.14)" },
   star: { file: "s-star.webp", color: "#FACC15", bg: "rgba(250,204,21,0.16)" },
   pill: { file: "s-pill.webp", color: "#06B6D4", bg: "rgba(6,182,212,0.14)" },
+  n8n: { file: "s-n8n.webp", color: "#EA4B71", bg: "rgba(234,75,113,0.14)" },
+  zapier: { file: "s-zapier.webp", color: "#FF4A00", bg: "rgba(255,74,0,0.14)" },
 };
 // Co-workers without a more specific match rotate through these, by agent id.
 const COWORKER_ROLES = ["explorer", "cushion", "pill", "cloud", "star", "voice-full"];
@@ -137,6 +139,8 @@ function resolveAvatarRole(agent) {
   if (/plan|architect/.test(key)) return "planner";
   if ((agent?.kind === "saydo_claw" || /saydoclaw|openclaw|\bclaw\b/.test(key)) && avatarEmbedded("saydoclaw")) return "saydoclaw";
   if ((agent?.kind === "coder" || /coder|builder|editor|embedded/.test(key)) && avatarEmbedded("coder")) return "coder";
+  if (/(saydon8n|saydo-n8n|\bn8n\b)/.test(key)) return "n8n";
+  if (/(saydoz|saydo-z|\bzapier\b)/.test(key)) return "zapier";
   if (/audit|analyst|review|code/.test(key)) return "analyst";
   if (/helper|assist|advisor/.test(key)) return "helper";
   if (/explorer|research|search/.test(key)) return "explorer";
@@ -150,11 +154,18 @@ function resolveAvatarRole(agent) {
 
 const AVATAR_BADGE = `<svg class="avatar-s" viewBox="0 0 32 32" aria-hidden="true"><text x="16" y="22.5" text-anchor="middle">S</text></svg>`;
 
-function avatarHtml(agent, extraClass = "") {
+function avatarHtml(agent, extraClass = "", team = null) {
   if (!agent) {
-    const teamImg = !/avatar-badge/.test(extraClass) && (state.app?.avatars || []).includes("team-room.webp");
-    if (teamImg) {
-      return `<span class="avatar tone-team has-img ${extraClass}"><img src="/assets/avatars/team-room.webp" alt="" decoding="async" /></span>`;
+    const embedded = state.app?.avatars || [];
+    const teamKey = `${team?.id || ""} ${team?.name || ""}`.toLowerCase();
+    const isLeadTeam = /lead[\s-]?team/.test(teamKey);
+    const teamFile = isLeadTeam && embedded.includes("lead-team.webp")
+      ? "lead-team.webp"
+      : embedded.includes("team-room.webp")
+        ? "team-room.webp"
+        : null;
+    if (!/avatar-badge/.test(extraClass) && teamFile) {
+      return `<span class="avatar tone-team has-img ${extraClass}"><img src="/assets/avatars/${teamFile}" alt="" decoding="async" /></span>`;
     }
     return `<span class="avatar tone-team ${extraClass}">${iconSvg("users")}</span>`;
   }
@@ -1349,6 +1360,28 @@ const MCP_PRESETS = [
       },
     ],
   },
+  {
+    id: "zapier",
+    name: "Zapier",
+    url: "https://mcp.zapier.com/api/v1/connect",
+    desc: "Run Zapier actions across apps via Streamable HTTP",
+    auth: "bearer",
+    tokenLabel: "Connection token",
+    help: "https://mcp.zapier.com",
+    link: "https://mcp.zapier.com",
+    hint: "Requires a Zapier MCP token. Note: Tokens are currently session-only and must be re-entered after restart.",
+  },
+  {
+    id: "n8n",
+    name: "n8n",
+    url: "",
+    urlPlaceholder: "https://<your-n8n-host>/mcp-server/http",
+    desc: "Call n8n instance MCP or workflow MCP Server Trigger nodes",
+    auth: "bearer",
+    tokenLabel: "Bearer token",
+    help: "https://docs.n8n.io/advanced-ai/accessing-n8n-mcp-server/",
+    hint: "Provide your n8n MCP server URL and Bearer token. Note: Tokens are currently session-only.",
+  },
 ];
 const mcpTests = {};
 let mcpToolsOpen = null;
@@ -1447,7 +1480,7 @@ function mcpServerRowHtml(server) {
 function renderMcpCatalog() {
   const query = document.getElementById("mcp-search").value.trim().toLowerCase();
   const servers = mcpServers();
-  const isAdded = (p) => servers.some((s) => s.name === p.id || s.url === p.url);
+  const isAdded = (p) => servers.some((s) => s.name === p.id || (p.url && s.url === p.url));
   const rows = MCP_PRESETS.filter((p) => !query || `${p.name} ${p.desc}`.toLowerCase().includes(query));
   document.getElementById("mcp-catalog").innerHTML = rows.length
     ? rows
@@ -1510,6 +1543,7 @@ function openMcpForm(server = null, preset = null) {
   form.mcp_name.readOnly = Boolean(server);
   form.querySelector(`[name="mcp_kind"][value="${server && !server.url ? "command" : "url"}"]`).checked = true;
   form.mcp_url.value = (server && server.url) || (preset && preset.url) || "";
+  form.mcp_url.placeholder = (preset && preset.urlPlaceholder) || "https://example.com/mcp";
   form.mcp_command.value = (server && server.command) || "";
   form.mcp_args.value = ((server && server.args) || []).join("\n");
   form.mcp_auth.value = preset ? preset.auth || "none" : !authHeader ? "none" : bearer ? "bearer" : "header";
@@ -1517,8 +1551,13 @@ function openMcpForm(server = null, preset = null) {
   form.mcp_token.placeholder = authHeader && !mcpTokenMissing(server) ? "Leave blank to keep the current token" : "Paste the token";
   document.getElementById("mcp-token-label").textContent = (preset && preset.tokenLabel) || "Token";
   const help = document.getElementById("mcp-token-help");
-  help.hidden = !(preset && preset.help);
-  if (preset && preset.help) help.href = preset.help;
+  help.hidden = !(preset && (preset.help || preset.link));
+  if (preset && (preset.help || preset.link)) help.href = preset.help || preset.link;
+  const hintEl = document.getElementById("mcp-form-hint");
+  if (hintEl) {
+    hintEl.textContent = (preset && preset.hint) || "";
+    hintEl.hidden = !(preset && preset.hint);
+  }
   document.getElementById("mcp-save-btn").textContent = server ? "Save and test" : "Add and test";
   syncMcpForm();
   form.hidden = false;
@@ -1631,6 +1670,274 @@ async function saveMcpReadOnly(form) {
   const read_only_tools = [...form.querySelectorAll("input:checked")].map((input) => input.value);
   renderAppState(await post("/api/mcp/servers", { ...server, replace: true, read_only_tools }));
   showToast(`Saved · ${read_only_tools.length} read-only`);
+}
+
+// Settings > Integrations: Outbound & Inbound webhooks.
+const WEBHOOK_PRESETS = {
+  make: { name: "make", placeholder: "https://hook.eu1.make.com/...", desc: "Trigger a Make.com Custom Webhook scenario", auth: "none" },
+  zapier: { name: "zapier", placeholder: "https://hooks.zapier.com/hooks/catch/...", desc: "Trigger a Zapier Catch Hook", auth: "none" },
+  n8n: { name: "n8n", placeholder: "https://your-n8n.example.com/webhook/...", desc: "Trigger an n8n Webhook node", auth: "bearer" },
+};
+const webhookTests = {};
+let webhookEditing = null;
+let inhookEditing = null;
+let webhooksRendered = "";
+let webhooksCell = null;
+
+const outboundWebhooks = () => (state.app && state.app.config.webhooks) || [];
+const inboundWebhooks = () => (state.app && state.app.config.inbound_webhooks) || [];
+
+function webhookSecretMissing(hook) {
+  const have = new Set(((state.app && state.app.secrets) || []).map((s) => s.handle));
+  const values = [...Object.values(hook.headers || {}), ...(hook.signing_secret ? [hook.signing_secret] : [])];
+  return values.some((v) => [...String(v).matchAll(/\{\{SECRET:([^}]+)\}\}/g)].some((m) => !have.has(m[1])));
+}
+
+function webhookAuthHeader(hook) {
+  const placeholder = `{{SECRET:webhook_${hook.name}}}`;
+  return Object.keys(hook.headers || {}).find((k) => String(hook.headers[k]).includes(placeholder));
+}
+
+function inhookSecretMissing(hook) {
+  const have = new Set(((state.app && state.app.secrets) || []).map((s) => s.handle));
+  return !have.has(`inhook_${hook.id}`);
+}
+
+function webhookHostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function renderWebhookSettings(force = false) {
+  const cell = state.app && state.app.active_cell;
+  if (cell !== webhooksCell) {
+    webhooksCell = cell;
+    Object.keys(webhookTests).forEach((name) => delete webhookTests[name]);
+  }
+  const out = outboundWebhooks();
+  const inc = inboundWebhooks();
+  const handles = ((state.app && state.app.secrets) || []).map((s) => s.handle);
+  const sig = JSON.stringify([out, inc, handles, webhookTests]);
+  if (!force && sig === webhooksRendered) return;
+  webhooksRendered = sig;
+
+  document.getElementById("webhook-list").innerHTML = out
+    .map((w) => {
+      const test = webhookTests[w.name];
+      const missing = webhookSecretMissing(w);
+      const [status, statusClass] = missing
+        ? ["Secret needed", "is-warn"]
+        : !test
+          ? ["Not checked", ""]
+          : test.ok
+            ? ["Working", "is-ok"]
+            : ["Not working", "is-warn"];
+      const name = escapeHtml(w.name);
+      const signed = w.signing_secret ? " · HMAC" : "";
+      const detail = test && !test.ok ? test.error : `${webhookHostOf(w.url)}${signed}${w.description ? ` · ${w.description}` : ""}`;
+      return `<div class="provider-row${test && test.ok ? " is-connected" : ""}">
+        <span class="mark mark-lg" aria-hidden="true">W</span>
+        <div class="provider-main">
+          <div class="provider-name"><span translate="no">${name}</span><span class="status-pill ${statusClass}">${status}</span></div>
+          <p class="provider-detail${test && !test.ok ? " is-error" : ""}">${escapeHtml(detail || "")}</p>
+        </div>
+        <div class="provider-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-wh-test="${name}">Test</button>
+          <button type="button" class="btn-ghost btn-sm" data-wh-edit="${name}">${missing ? "Add secret" : "Edit"}</button>
+          <button type="button" class="btn-ghost btn-sm" data-wh-remove="${name}">Remove</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+  document.getElementById("webhook-empty").hidden = out.length > 0;
+
+  document.getElementById("inhook-list").innerHTML = inc
+    .map((h) => {
+      const missing = inhookSecretMissing(h);
+      const [status, statusClass] = missing
+        ? ["Secret needed", "is-warn"]
+        : h.enabled
+          ? ["Enabled", "is-ok"]
+          : ["Paused", ""];
+      const id = escapeHtml(h.id);
+      const path = `/api/webhooks/${id}`;
+      return `<div class="provider-row${h.enabled && !missing ? " is-connected" : ""}">
+        <span class="mark mark-lg" aria-hidden="true">H</span>
+        <div class="provider-main">
+          <div class="provider-name"><span translate="no">${escapeHtml(h.name || h.id)}</span><span class="status-pill ${statusClass}">${status}</span></div>
+          <p class="provider-detail"><code translate="no">POST ${path}</code> → ${escapeHtml(h.target)}</p>
+        </div>
+        <div class="provider-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-inh-copy="${id}">Copy URL</button>
+          <button type="button" class="btn-ghost btn-sm" data-inh-edit="${id}">${missing ? "Add secret" : "Edit"}</button>
+          <button type="button" class="btn-ghost btn-sm" data-inh-remove="${id}">Remove</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+  document.getElementById("inhook-empty").hidden = inc.length > 0;
+}
+
+function syncWebhookForm() {
+  const form = document.getElementById("webhook-form");
+  const auth = form.wh_auth.value;
+  form.querySelector('[data-wh-auth="header"]').hidden = auth !== "header";
+  form.querySelector('[data-wh-auth="secret"]').hidden = auth === "none";
+}
+
+function openWebhookForm(hook = null, preset = null) {
+  const form = document.getElementById("webhook-form");
+  form.reset();
+  setFieldError("webhook-error", "");
+  webhookEditing = hook;
+  const authHeader = hook && webhookAuthHeader(hook);
+  const bearer = authHeader && authHeader.toLowerCase() === "authorization" && String(hook.headers[authHeader]).startsWith("Bearer ");
+  const isHmac = Boolean(hook && hook.signing_secret);
+  form.wh_name.value = hook ? hook.name : preset ? preset.name : "";
+  form.wh_name.readOnly = Boolean(hook);
+  form.wh_url.value = (hook && hook.url) || "";
+  form.wh_url.placeholder = (preset && preset.placeholder) || "https://hook.eu1.make.com/...";
+  form.wh_desc.value = (hook && hook.description) || (preset && preset.desc) || "";
+  form.wh_auth.value = hook ? (isHmac ? "hmac" : !authHeader ? "none" : bearer ? "bearer" : "header") : (preset && preset.auth) || "none";
+  if (authHeader && !bearer) form.wh_header.value = authHeader;
+  form.wh_secret.placeholder = hook && (isHmac || authHeader) && !webhookSecretMissing(hook) ? "Leave blank to keep current secret" : "Paste secret";
+  document.getElementById("wh-save-btn").textContent = hook ? "Save webhook" : "Add webhook";
+  syncWebhookForm();
+  form.hidden = false;
+  document.getElementById("webhook-add-btn").setAttribute("aria-expanded", "true");
+  form.scrollIntoView({ block: "nearest" });
+  (hook ? form.wh_secret : form.wh_url).focus();
+}
+
+function closeWebhookForm() {
+  document.getElementById("webhook-form").hidden = true;
+  webhookEditing = null;
+  document.getElementById("webhook-add-btn").setAttribute("aria-expanded", "false");
+}
+
+async function saveOutboundWebhook(form) {
+  setFieldError("webhook-error", "");
+  const editing = webhookEditing;
+  const name = form.wh_name.value.trim().toLowerCase();
+  const url = form.wh_url.value.trim();
+  const description = form.wh_desc.value.trim();
+  const auth = form.wh_auth.value;
+  const header = auth === "bearer" ? "Authorization" : form.wh_header.value.trim();
+  const secretVal = form.wh_secret.value.trim();
+  if (!name) return setFieldError("webhook-error", "Add a webhook name.", "wh-name");
+  if (!/^https?:\/\/\S+$/i.test(url)) return setFieldError("webhook-error", "Add a full https:// URL.", "wh-url");
+  if (auth === "header" && !header) return setFieldError("webhook-error", "Add the header name.", "wh-header");
+
+  const headers = { ...((editing && editing.headers) || {}) };
+  const oldHeader = editing && webhookAuthHeader(editing);
+  const oldVal = oldHeader && headers[oldHeader];
+  if (oldHeader) delete headers[oldHeader];
+  let signing_secret = null;
+  let token = null;
+
+  if (auth !== "none" && secretVal) {
+    token = {
+      mode: auth,
+      header: auth === "header" ? header : auth === "bearer" ? "Authorization" : null,
+      prefix: auth === "bearer" ? "Bearer " : "",
+      value: secretVal,
+    };
+  } else if (auth === "hmac") {
+    if (editing && editing.signing_secret && !webhookSecretMissing(editing)) {
+      signing_secret = editing.signing_secret;
+    } else {
+      return setFieldError("webhook-error", "Paste the HMAC signing secret.", "wh-secret");
+    }
+  } else if (auth !== "none") {
+    if (oldHeader && oldHeader.toLowerCase() === header.toLowerCase() && !webhookSecretMissing(editing)) {
+      headers[oldHeader] = oldVal;
+    } else {
+      return setFieldError("webhook-error", "Paste the secret.", "wh-secret");
+    }
+  }
+
+  try {
+    await withBusyButton(document.getElementById("wh-save-btn"), "Saving…", async () => {
+      renderAppState(await post("/api/integrations/webhooks", { name, replace: Boolean(editing), url, description, headers, signing_secret, token }));
+      closeWebhookForm();
+      showToast(`Saved webhook ${name}`);
+    });
+  } catch (err) {
+    setFieldError("webhook-error", err.message);
+  }
+}
+
+async function testOutboundWebhook(name) {
+  const result = await post(`/api/integrations/webhooks/${encodeURIComponent(name)}/test`, {});
+  webhookTests[name] = result;
+  renderWebhookSettings(true);
+  showToast(result.ok ? `${name} responded HTTP ${result.status}` : `${name} failed: ${result.error}`, !result.ok);
+}
+
+function populateInhookTargets(selected = "") {
+  const sel = document.getElementById("inh-target");
+  const opts = [
+    ...teams().map((t) => ({ id: t.id, label: `Team: ${t.name || t.id}` })),
+    ...agents().map((a) => ({ id: a.id, label: `Agent: ${a.name || a.id}` })),
+  ];
+  sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.label)}</option>`).join("");
+  if (selected && opts.some((o) => o.id === selected)) sel.value = selected;
+}
+
+function openInhookForm(hook = null) {
+  const form = document.getElementById("inhook-form");
+  form.reset();
+  setFieldError("inhook-error", "");
+  inhookEditing = hook;
+  populateInhookTargets(hook ? hook.target : defaultTeamId());
+  form.inh_id.value = hook ? hook.id : "";
+  form.inh_id.readOnly = Boolean(hook);
+  form.inh_name.value = hook ? hook.name : "";
+  form.inh_template.value = hook ? hook.task_template : "Process this incoming webhook event:\n{{payload}}";
+  form.inh_budget.value = hook && hook.budget_usd ? hook.budget_usd : "";
+  form.inh_enabled.checked = hook ? hook.enabled !== false : true;
+  form.inh_secret.placeholder = hook && !inhookSecretMissing(hook) ? "Leave blank to keep current secret" : "At least 12 characters";
+  document.getElementById("inh-save-btn").textContent = hook ? "Save inbound webhook" : "Add inbound webhook";
+  form.hidden = false;
+  document.getElementById("inhook-add-btn").setAttribute("aria-expanded", "true");
+  form.scrollIntoView({ block: "nearest" });
+  (hook ? form.inh_secret : form.inh_id).focus();
+}
+
+function closeInhookForm() {
+  document.getElementById("inhook-form").hidden = true;
+  inhookEditing = null;
+  document.getElementById("inhook-add-btn").setAttribute("aria-expanded", "false");
+}
+
+async function saveInboundWebhook(form) {
+  setFieldError("inhook-error", "");
+  const editing = inhookEditing;
+  const id = form.inh_id.value.trim().toLowerCase();
+  const name = form.inh_name.value.trim() || id;
+  const target = form.inh_target.value;
+  const task_template = form.inh_template.value.trim();
+  const budgetRaw = form.inh_budget.value.trim();
+  const budget_usd = budgetRaw ? Number(budgetRaw) : null;
+  const enabled = form.inh_enabled.checked;
+  const secret = form.inh_secret.value.trim() || null;
+  if (!id) return setFieldError("inhook-error", "Add a webhook ID.", "inh-id");
+  if (!task_template) return setFieldError("inhook-error", "Add a prompt template.", "inh-template");
+  if (!editing && (!secret || secret.length < 12)) {
+    return setFieldError("inhook-error", "Use a secret of at least 12 characters.", "inh-secret");
+  }
+  try {
+    await withBusyButton(document.getElementById("inh-save-btn"), "Saving…", async () => {
+      renderAppState(await post("/api/integrations/inbound-webhooks", { id, replace: Boolean(editing), name, target, task_template, enabled, budget_usd, secret }));
+      closeInhookForm();
+      showToast(`Saved inbound webhook ${id}`);
+    });
+  } catch (err) {
+    setFieldError("inhook-error", err.message);
+  }
 }
 
 // Settings > Routines. The server keeps the times in this computer's local time; the picker
@@ -1972,6 +2279,7 @@ function openSettings(tab = "models") {
     renderProviderSettings(true);
   } else if (tab === "integrations") {
     renderMcpSettings(true);
+    renderWebhookSettings(true);
   } else if (tab === "routines") {
     loadRoutines().catch((e) => showToast(e.message, true));
   }
@@ -2149,6 +2457,7 @@ ${location.host}`;
 
   renderSecretsTable(data.secrets || []);
   renderMcpSettings();
+  renderWebhookSettings();
   const allAgents = agents();
   const subCount = allAgents.filter((a) => Boolean(a.parent_id)).length;
   const topCount = allAgents.length - subCount;
@@ -2672,7 +2981,7 @@ function renderChannels() {
     const countText = !t.member_ids || !t.member_ids.length ? "All" : String(members.length);
     const teamBadge = status(t.id) || `<span class="badge">${escapeHtml(countText)}</span>`;
 	const desc = t.description || `${members.length} ${members.length === 1 ? "agent" : "agents"}`;
-    html += row(t.id, avatarHtml(null), t.name, desc, teamBadge, false, [teamWhere(t)]);
+    html += row(t.id, avatarHtml(null, "", t), t.name, desc, teamBadge, false, [teamWhere(t)]);
   }
 	// Teams another folder holds that work here: a click opens that folder and the team.
 	const linked = (state.app?.linked_teams || []).filter(
@@ -3063,7 +3372,7 @@ function updateChannelHeader() {
   const agent = agentById(state.activeChannel);
   const team = agent ? null : teamById(state.activeChannel) || teams()[0];
   const pill = document.getElementById("bot-pill-btn");
-  document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent);
+  document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent, "", team);
   document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team Room";
   // "Advisor · …" under a heading that already says Advisor repeats itself.
   document.getElementById("active-channel-subtitle").textContent = agent
@@ -5915,6 +6224,59 @@ function wireEvents() {
     if (!form) return;
     ev.preventDefault();
     saveMcpReadOnly(form).catch((e) => showToast(e.message, true));
+  });
+
+  on("webhook-presets", "click", (ev) => {
+    const presetBtn = ev.target.closest("[data-webhook-preset]");
+    if (presetBtn) openWebhookForm(null, WEBHOOK_PRESETS[presetBtn.dataset.webhookPreset]);
+  });
+  on("webhook-add-btn", "click", () => openWebhookForm());
+  on("wh-cancel-btn", "click", closeWebhookForm);
+  on("webhook-form", "change", syncWebhookForm);
+  on("webhook-form", "submit", (ev) => {
+    ev.preventDefault();
+    saveOutboundWebhook(ev.currentTarget);
+  });
+  on("webhook-list", "click", (ev) => {
+    const test = ev.target.closest("[data-wh-test]");
+    const edit = ev.target.closest("[data-wh-edit]");
+    const remove = ev.target.closest("[data-wh-remove]");
+    if (test) {
+      withBusyButton(test, "Testing…", () => testOutboundWebhook(test.dataset.whTest)).catch((e) => showToast(e.message, true));
+    } else if (edit) {
+      openWebhookForm(outboundWebhooks().find((w) => w.name === edit.dataset.whEdit));
+    } else if (remove) {
+      const name = remove.dataset.whRemove;
+      openConfirmDialog(`Remove webhook ${name}?`, "Agents can no longer send payloads to it, and its secret is deleted.", "Remove webhook", async () => {
+        delete webhookTests[name];
+        renderAppState(await api(`/api/integrations/webhooks/${encodeURIComponent(name)}`, { method: "DELETE" }));
+        showToast(`Removed webhook ${name}`);
+      });
+    }
+  });
+
+  on("inhook-add-btn", "click", () => openInhookForm());
+  on("inh-cancel-btn", "click", closeInhookForm);
+  on("inhook-form", "submit", (ev) => {
+    ev.preventDefault();
+    saveInboundWebhook(ev.currentTarget);
+  });
+  on("inhook-list", "click", (ev) => {
+    const copy = ev.target.closest("[data-inh-copy]");
+    const edit = ev.target.closest("[data-inh-edit]");
+    const remove = ev.target.closest("[data-inh-remove]");
+    if (copy) {
+      const fullUrl = `${window.location.origin}/api/webhooks/${encodeURIComponent(copy.dataset.inhCopy)}`;
+      navigator.clipboard?.writeText(fullUrl).then(() => showToast("Webhook URL copied"), () => showToast(fullUrl));
+    } else if (edit) {
+      openInhookForm(inboundWebhooks().find((h) => h.id === edit.dataset.inhEdit));
+    } else if (remove) {
+      const id = remove.dataset.inhRemove;
+      openConfirmDialog(`Remove inbound webhook ${id}?`, "External services can no longer trigger it, and its secret is deleted.", "Remove webhook", async () => {
+        renderAppState(await api(`/api/integrations/inbound-webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }));
+        showToast(`Removed inbound webhook ${id}`);
+      });
+    }
   });
 
   document.querySelectorAll('[role="tablist"]').forEach(wireTablistKeyboard);

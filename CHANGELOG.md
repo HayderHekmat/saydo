@@ -19,6 +19,14 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.11.0] - 2026-12-23
+
+### Added
+
+- **Zapier & n8n MCP presets** (`crates/saydo-ui/assets/app.js`, `index.html`): added **Zapier** (`https://mcp.zapier.com/api/v1/connect`, Bearer token) and **n8n** (user-supplied `https://<your-n8n-host>/mcp-server/http` URL via `urlPlaceholder`, Bearer token) to **Settings → Integrations**, with session-only token hints (`#mcp-form-hint`) and empty-URL `isAdded` guarding.
+- **Outbound & inbound webhooks** (`crates/saydo-tools/src/webhook_tool.rs`, `saydo-ui`): added the Sentinel-gated `webhook` tool (`list`, `send`) with pure-Rust RFC 2104 HMAC-SHA256 signing (`X-Saydo-Signature-256`), secret scrubbing, read-only blocking, quick-add **Make** / **Zapier** / **n8n** / custom presets, and a `Test` action. Added operator-configured inbound triggers at `POST /api/webhooks/{id}` (fail-closed Bearer / `X-Webhook-Secret` / HMAC-SHA256 auth, 256 KB body limit, unattended `202 Accepted` dispatch).
+- **Automation Library templates & mascot avatars** (`crates/saydo-ui/src/library.rs`, `assets/avatars/`): added **`SaydoN8n`** (`s-n8n.webp`, `#EA4B71`), **`SaydoZ`** (`s-zapier.webp`, `#FF4A00`), and **`Lead Team`** (`lead-team.webp`, members: `Coordinator`, `Researcher`, `SaydoN8n`, read-only `Advisor`) under **Automation** (31 built-in templates total), with automatic fallback badges when WebP files are absent.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added
