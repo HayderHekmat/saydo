@@ -176,6 +176,42 @@ enum Commands {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
+    /// Run the embedded loopback safety/DLP/budget proxy for external coding agents.
+    Proxy {
+        /// Upstream model API base URL (e.g., https://api.anthropic.com or https://api.openai.com).
+        #[arg(long, default_value = "https://api.anthropic.com")]
+        upstream: String,
+        /// Loopback host interface to bind (defaults to 127.0.0.1).
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// TCP port to listen on.
+        #[arg(long, default_value_t = 8788)]
+        port: u16,
+        /// Enforcement mode: `block` (default) or `log` (inspect & alert only).
+        #[arg(long, value_enum, default_value_t = ProxyModeArg::Block)]
+        mode: ProxyModeArg,
+        /// Optional Cell directory (attaches EventLedger and workspace SentinelPolicy when present).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Hard USD budget ceiling for this proxy session.
+        #[arg(long, default_value_t = 10.0)]
+        budget_usd: f64,
+        /// Hard total-token ceiling for this proxy session.
+        #[arg(long, default_value_t = 2_000_000)]
+        budget_tokens: u64,
+        /// Additional case-insensitive outbound keywords to flag/block (repeatable).
+        #[arg(long = "block-keyword")]
+        block_keywords: Vec<String>,
+        /// Tool names to unconditionally flag/block in inbound model responses (repeatable).
+        #[arg(long = "block-tool")]
+        block_tools: Vec<String>,
+        /// Rule IDs to excuse for this session, e.g. `persistence.background_spawn` (repeatable).
+        #[arg(long = "allow-rule")]
+        allow_rules: Vec<String>,
+        /// Optional JSONL file path to append structured proxy audit events.
+        #[arg(long)]
+        log_jsonl: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -240,6 +276,21 @@ enum LibraryAction {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ProxyModeArg {
+    Block,
+    Log,
+}
+
+impl From<ProxyModeArg> for saydo_ui::ProxyMode {
+    fn from(value: ProxyModeArg) -> Self {
+        match value {
+            ProxyModeArg::Block => Self::Block,
+            ProxyModeArg::Log => Self::LogOnly,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -402,6 +453,34 @@ async fn main() -> Result<()> {
         Some(Commands::Template { slug, dir }) => cmd_template(slug.as_deref(), &dir),
         Some(Commands::Library { action }) => cmd_library(action),
         Some(Commands::Status { dir }) => cmd_status(&dir),
+        Some(Commands::Proxy {
+            upstream,
+            host,
+            port,
+            mode,
+            dir,
+            budget_usd,
+            budget_tokens,
+            block_keywords,
+            block_tools,
+            allow_rules,
+            log_jsonl,
+        }) => {
+            cmd_proxy(
+                &upstream,
+                &host,
+                port,
+                mode.into(),
+                dir.as_deref(),
+                budget_usd,
+                budget_tokens,
+                block_keywords,
+                block_tools,
+                allow_rules,
+                log_jsonl,
+            )
+            .await
+        }
     }
 }
 
@@ -411,6 +490,93 @@ fn browser_url(host: &str, port: u16) -> String {
 	let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
 	let name = if loopback { "saydo.localhost" } else { host };
 	if port == 80 { format!("http://{name}/") } else { format!("http://{name}:{port}/") }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_proxy(
+    upstream: &str,
+    host: &str,
+    port: u16,
+    mode: saydo_ui::ProxyMode,
+    dir: Option<&Path>,
+    budget_usd: f64,
+    budget_tokens: u64,
+    block_keywords: Vec<String>,
+    block_tools: Vec<String>,
+    allow_rules: Vec<String>,
+    log_jsonl: Option<PathBuf>,
+) -> Result<()> {
+    let is_loopback = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !is_loopback {
+        bail!(
+            "refusing to bind proxy to non-loopback host `{host}`; use 127.0.0.1, ::1, or localhost"
+        );
+    }
+    if !(upstream.starts_with("http://") || upstream.starts_with("https://")) {
+        bail!("upstream URL must start with http:// or https:// (got `{upstream}`)");
+    }
+
+    let mut guard = match mode {
+        saydo_ui::ProxyMode::Block => saydo_ui::ProxyGuardConfig::strict(),
+        saydo_ui::ProxyMode::LogOnly => saydo_ui::ProxyGuardConfig::log_only(),
+    };
+    guard.blocked_keywords = block_keywords;
+    guard.blocked_tools = block_tools;
+    guard.allowed_rules = allow_rules;
+
+    let mut ledger = None;
+    if let Some(cell_dir) = dir {
+        if let Ok(policy) = saydo_sentinel::SentinelPolicy::for_workspace(cell_dir) {
+            guard.sentinel_policy = Some(policy);
+        }
+        let ledger_path = cell_dir.join(".saydo").join("ledger.jsonl");
+        if let Some(parent) = ledger_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        ledger = Some(
+            EventLedger::open(&ledger_path)
+                .with_context(|| format!("failed to open ledger at {}", ledger_path.display()))?,
+        );
+    }
+
+    let mut cfg = saydo_ui::ProxyConfig::new(
+        upstream,
+        BudgetLimit {
+            max_usd: budget_usd,
+            max_total_tokens: budget_tokens,
+        },
+    );
+    cfg.guard = guard;
+    cfg.log_jsonl = log_jsonl;
+
+    let mut state = saydo_ui::ProxyState::new(cfg, saydo_sentinel::SecretVault::new())
+        .context("failed to initialize proxy HTTP client")?;
+    if let Some(l) = ledger {
+        state = state.with_ledger(l);
+    }
+
+    let listen_url = format!("http://{host}:{port}");
+    println!("Saydo Proxy running at {listen_url}");
+    println!("Upstream             : {upstream}");
+    println!(
+        "Mode                 : {}",
+        match mode {
+            saydo_ui::ProxyMode::Block => "block (DLP + tool-call guard active)",
+            saydo_ui::ProxyMode::LogOnly => "log-only (inspect & alert)",
+        }
+    );
+    println!("Health / Events      : {listen_url}/health  |  {listen_url}/events");
+    println!("Point agents here    :");
+    println!("  ANTHROPIC_BASE_URL={listen_url}");
+    println!("  OPENAI_BASE_URL={listen_url}/v1");
+    println!("  GEMINI_API_BASE_URL={listen_url}");
+    println!("Press Ctrl+C to stop.");
+
+    saydo_ui::serve_proxy(host, port, state).await?;
+    Ok(())
 }
 
 async fn cmd_ui(host: &str, port: u16, dir: PathBuf, no_open: bool) -> Result<()> {

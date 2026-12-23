@@ -2445,6 +2445,8 @@ ${location.host}`;
   }
   if (!state.dirtyForms.has("allowlist")) {
     document.getElementById("cfg-allowlist").value = (data.config.exec_allowlist || []).join("\n");
+    const sbxEl = document.getElementById("cfg-os-sandbox");
+    if (sbxEl) sbxEl.checked = Boolean(data.config.os_sandbox);
   }
 
   const savedChars = data.saved_prompt_chars || 0;
@@ -7913,6 +7915,7 @@ function wireEvents() {
     }
   });
   on("cfg-allowlist", "input", () => state.dirtyForms.add("allowlist"));
+  on("cfg-os-sandbox", "change", () => state.dirtyForms.add("allowlist"));
 
   on("allowlist-form", "submit", async (e) => {
     e.preventDefault();
@@ -7921,6 +7924,7 @@ function wireEvents() {
         const data = await post("/api/config", {
           default_budget_usd: state.app.config.default_budget_usd,
           exec_allowlist: readAllowlist(),
+          os_sandbox: Boolean(document.getElementById("cfg-os-sandbox")?.checked),
           api_key: null,
         });
         state.dirtyForms.delete("allowlist");

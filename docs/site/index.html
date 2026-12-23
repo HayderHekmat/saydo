@@ -6,8 +6,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Saydo: local AI agent harness for Windows</title>
-	<meta name="description" content="Say it, approve it, done. Saydo is a local Rust AI agent harness for Windows with Roam shared whiteboard, live UI plugins, SaydoClaw, embedded Coder, reusable Library templates, one-click receipt revert, voice control, desktop computer use, and 23 model backends." />
-	<meta name="keywords" content="Saydo, local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, SaydoClaw, OpenClaw, Hermes Agent, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Roam shared whiteboard, live UI plugins, CodeBurn, reusable agent templates, plan first, SHA-256 receipts, one-click revert, hash-chained audit log, git agent, voice agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
+	<meta name="description" content="Say it, approve it, done. Saydo is a secure local Rust AI agent harness for Windows with plan-first human approval, SHA-256 receipts, embedded loopback safety/DLP/tool-call proxy, Roam shared whiteboard, live UI plugins, SaydoClaw, embedded Coder, voice control, desktop computer use, and 23 model backends." />
+	<meta name="keywords" content="Saydo, local AI agent harness, safe AI coding agent, AI agent security, secure coding agent, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, Rust coding agent, Windows AI agent, embedded coding agent, SaydoClaw, OpenClaw, Hermes Agent, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Roam shared whiteboard, live UI plugins, CodeBurn, reusable agent templates, plan first, SHA-256 receipts, one-click revert, hash-chained audit log, git agent, voice agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -224,14 +224,112 @@
 						<p>Built-in <strong>Apify</strong>, <strong>Zapier</strong>, and <strong>n8n</strong> MCP presets in <strong>Settings → Integrations</strong>, plus Sentinel-gated outbound webhooks (for <strong>Make</strong>, Zapier, n8n, or custom endpoints with HMAC-SHA256) and authenticated inbound triggers (<code>POST /api/webhooks/{id}</code>).</p>
 					</div>
 					<div class="card">
-						<h3>Health &amp; loopback proxy</h3>
-						<p>Per-provider circuit breaker with TTFT stall detection, optional loopback budget/vault proxy with prefix-cache drift headers, and zero-plaintext <code>saydo://v1/import</code> previews.</p>
+						<h3>Embedded safety &amp; DLP proxy</h3>
+						<p>Run <code>saydo proxy</code> on <code>127.0.0.1</code> for any coding CLI: outbound secret DLP, inbound tool-call blocking (JSON &amp; SSE), circuit breaker, budget cap, and hash-chained audit logging—no root CA needed.</p>
 					</div>
 				</div>
 
 				<div class="link-strip">
 					<a href="guide.html#models">All 23 backends &rarr;</a>
 					<a href="guide.html#library">Library &amp; Roam guide &rarr;</a>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="safety-proxy" aria-labelledby="safety-proxy-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="safety-proxy-heading">Embedded safety proxy for any coding agent</h2>
+					<p class="section-lead">Point Claude Code, Codex, OpenCode, Gemini CLI, or any custom agent at <code>saydo proxy</code> on <code>127.0.0.1:8788</code>. No root CA certificate or MITM setup: Saydo scans outbound requests for leaked secrets and intercepts unsafe inbound tool calls before the harness can execute them.</p>
+				</div>
+
+				<figure style="margin: 0 0 24px;">
+					<div class="window-frame">
+						<div class="window-bar">
+							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+							<span class="window-address">saydo proxy · 127.0.0.1:8788</span>
+							<span class="window-badge">Zero-CA · DLP + Tool Firewall</span>
+						</div>
+						<div class="window-body" style="padding: 20px; background: #09090b;">
+							<svg viewBox="0 0 960 320" width="100%" role="img" aria-labelledby="proxy-diagram-title proxy-diagram-desc" style="display: block; max-width: 960px; margin: 0 auto;">
+								<title id="proxy-diagram-title">Saydo Embedded Loopback Safety Proxy Architecture</title>
+								<desc id="proxy-diagram-desc">Diagram showing outbound requests flowing from an external coding agent through Saydo loopback proxy budget, circuit breaker, and DLP secret scanner to the upstream model API, and inbound JSON or SSE responses passing through the tool-call safety guard that rewrites unsafe tool calls into safe text notices while logging to the SHA-256 EventLedger.</desc>
+								<defs>
+									<marker id="arrow-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+										<path d="M 0 1 L 10 5 L 0 9 z" fill="#a1a1aa" />
+									</marker>
+									<marker id="arrow-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+										<path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80" />
+									</marker>
+									<marker id="arrow-brand" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+										<path d="M 0 1 L 10 5 L 0 9 z" fill="#ff2d38" />
+									</marker>
+								</defs>
+
+								<!-- Outer Proxy Container -->
+								<rect x="245" y="14" width="470" height="236" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.5" />
+								<text x="265" y="38" fill="#ff2d38" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">SAYDO LOOPBACK PROXY · 127.0.0.1:8788</text>
+
+								<!-- External Agent Box -->
+								<rect x="16" y="76" width="184" height="114" rx="12" fill="#18181b" stroke="#3f3f46" stroke-width="1.5" />
+								<text x="108" y="110" text-anchor="middle" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">External Agent</text>
+								<text x="108" y="132" text-anchor="middle" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">Claude Code · Codex</text>
+								<text x="108" y="150" text-anchor="middle" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">OpenCode · Gemini CLI</text>
+								<text x="108" y="172" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">*_BASE_URL=127.0.0.1</text>
+
+								<!-- Upstream Model API Box -->
+								<rect x="760" y="76" width="184" height="114" rx="12" fill="#18181b" stroke="#3f3f46" stroke-width="1.5" />
+								<text x="852" y="112" text-anchor="middle" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">Upstream Model API</text>
+								<text x="852" y="134" text-anchor="middle" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">Anthropic · OpenAI</text>
+								<text x="852" y="152" text-anchor="middle" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">Gemini · Compatible</text>
+								<text x="852" y="172" text-anchor="middle" fill="#a1a1aa" font-family="JetBrains Mono, monospace" font-size="10.5">JSON &amp; SSE streams</text>
+
+								<!-- Outbound Guard Box -->
+								<rect x="268" y="54" width="424" height="74" rx="10" fill="#18181b" stroke="#27272a" stroke-width="1.25" />
+								<text x="284" y="76" fill="#fb923c" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">OUTBOUND GUARD · REQUEST</text>
+								<text x="284" y="96" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="500">Budget + Circuit Breaker → DLP Secret &amp; Vault Leak Scanner</text>
+								<text x="284" y="114" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11">Blocks 403 on API keys, PEMs, Vault leaks, keywords · Injects {{SECRET:...}}</text>
+
+								<!-- Inbound Guard Box -->
+								<rect x="268" y="148" width="424" height="82" rx="10" fill="#18181b" stroke="#ff2d38" stroke-opacity="0.55" stroke-width="1.25" />
+								<text x="284" y="170" fill="#ff2d38" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">INBOUND GUARD · TOOL-CALL FIREWALL (JSON &amp; SSE)</text>
+								<text x="284" y="190" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="500">RCE · Exfil · Sandbox Probe · Tamper · Persistence · SentinelPolicy</text>
+								<text x="284" y="210" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11">Rewrites blocked tool_use / tool_calls into safe text notices before execution</text>
+
+								<!-- Audit Ledger Bar -->
+								<rect x="268" y="266" width="424" height="40" rx="9" fill="#111114" stroke="#4ade80" stroke-opacity="0.45" stroke-width="1.25" />
+								<text x="480" y="291" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="11.5">Audit Trail · /events · JSONL · .saydo/ledger.jsonl (SHA-256)</text>
+
+								<!-- Flow Arrows -->
+								<line x1="200" y1="98" x2="262" y2="98" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#arrow-ink)" />
+								<line x1="692" y1="98" x2="754" y2="98" stroke="#4ade80" stroke-width="1.75" marker-end="url(#arrow-ok)" />
+								<line x1="760" y1="176" x2="698" y2="176" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#arrow-ink)" />
+								<line x1="268" y1="176" x2="206" y2="176" stroke="#ff2d38" stroke-width="1.75" marker-end="url(#arrow-brand)" />
+								<line x1="480" y1="230" x2="480" y2="262" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ok)" />
+							</svg>
+						</div>
+					</div>
+					<figcaption class="figure-caption">Bidirectional loopback inspection: outbound DLP blocks secret leaks before they leave your machine, while the inbound tool-call firewall rewrites dangerous tool calls in JSON and SSE responses into safe text notices.</figcaption>
+				</figure>
+
+				<div class="grid grid-3">
+					<div class="card">
+						<h3>Outbound DLP guard</h3>
+						<p>Scans outgoing prompts for raw <code>SecretVault</code> leaks, PEM private keys, cloud/API tokens, and custom keywords—returning <code>403</code> in block mode or alerting in log-only mode.</p>
+					</div>
+					<div class="card">
+						<h3>Inbound tool-call firewall</h3>
+						<p>Catches pipe-to-shell RCE, credential exfiltration, container/cloud metadata probes, audit tampering, and detached persistence across Anthropic, OpenAI, and Gemini responses.</p>
+					</div>
+					<div class="card">
+						<h3>Tamper-evident audit</h3>
+						<p>Inspect live stats at <code>/health</code> and <code>/events</code>, write local JSONL logs, or chain every blocked finding into your workspace's SHA-256 <code>.saydo/ledger.jsonl</code>.</p>
+					</div>
+				</div>
+
+				<div class="link-strip">
+					<a href="receipts.html#proxy">Proxy rules &amp; CLI usage &rarr;</a>
+					<a href="receipts.html#ledger">Verify the hash-chained log &rarr;</a>
 				</div>
 			</div>
 		</section>

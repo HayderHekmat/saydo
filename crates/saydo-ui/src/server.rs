@@ -876,6 +876,8 @@ async fn post_select_cell(
 struct UpdateConfigReq {
     default_budget_usd: f64,
     exec_allowlist: Vec<String>,
+    #[serde(default)]
+    os_sandbox: Option<bool>,
     api_key: Option<String>,
     /// Advisor policy; omitted keeps the current one.
     advisor: Option<AdvisorMode>,
@@ -908,6 +910,9 @@ async fn post_config(
         .iter()
         .any(|s| s.name == CODE_GRAPH_SERVER);
     let mut index_with = None;
+    if let Some(os_sandbox) = req.os_sandbox {
+        config.os_sandbox = os_sandbox;
+    }
     config.default_budget_usd = req.default_budget_usd;
     config.exec_allowlist = req
         .exec_allowlist

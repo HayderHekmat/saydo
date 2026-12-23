@@ -5,3 +5,4 @@
 .env.*
 *.log
 trajectory.jsonl
+sbx-kit/saydo/saydo

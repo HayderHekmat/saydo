@@ -4,7 +4,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Plans &amp; receipts — Saydo</title>
-	<meta name="description" content="Read-only plan, human approval, sandboxed execution, and SHA-256 hash-chained receipts with diffs, exit codes, and ledger verify." />
+	<meta name="description" content="Secure AI agent workflows with read-only planning, human-in-the-loop approval, sandboxed execution, embedded loopback DLP and tool-call firewall proxy, and SHA-256 hash-chained receipts with one-click revert." />
+	<meta name="keywords" content="Saydo safety, AI agent security, secure coding agent, plan first approval, human-in-the-loop AI, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, SHA-256 receipts, one-click revert, tamper-evident audit log, hash-chained ledger, ATIF trajectory guard, zero-trust AI proxy" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -185,6 +186,65 @@
 					<p class="callout-title">Scope of file hashing</p>
 					<p>Files written through Saydo's built-in file tool carry SHA-256 before/after digests and an exact diff. Files modified indirectly by a shell command or an MCP tool are not hashed and have no diff.</p>
 				</div>
+			</div>
+		</section>
+
+		<section class="section" id="proxy" aria-labelledby="proxy-heading">
+			<div class="wrap wrap-narrow">
+				<div class="section-header">
+					<h2 id="proxy-heading">Embedded safety proxy (<code>saydo proxy</code>)</h2>
+					<p class="section-lead">Extend Saydo's security boundary to external coding CLIs (Claude Code, Codex, OpenCode, Gemini CLI) without installing a root CA certificate. Designed strictly for <strong>local single-user use</strong> on loopback (<code>127.0.0.1</code>)—refusing non-loopback binds and forwarded/remote traffic—with every flagged or blocked event chained locally into <code>.saydo/ledger.jsonl</code>.</p>
+				</div>
+
+				<div class="table-wrap" style="margin-bottom: 24px;">
+					<table>
+						<thead>
+							<tr>
+								<th>Rule family</th>
+								<th>Direction</th>
+								<th>What it catches</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><code>vault_secret_leak</code>, <code>private_key_pem</code>, <code>dlp.*</code></td>
+								<td>Outbound</td>
+								<td>Raw <code>SecretVault</code> leaks, PEM private keys, Anthropic/OpenAI/GitHub/AWS/Google/Slack/Stripe/HF tokens, and custom <code>--block-keyword</code> matches (returns <code>403</code> in block mode).</td>
+							</tr>
+							<tr>
+								<td><code>exec.rce_pipe</code>, <code>exec.destructive</code></td>
+								<td>Inbound</td>
+								<td>Pipe-to-shell (<code>curl … | bash</code>, <code>irm … | iex</code>), encoded PowerShell, and destructive wipes (<code>rm -rf /</code>, <code>mkfs.</code>, fork bombs).</td>
+							</tr>
+							<tr>
+								<td><code>credential.access</code>, <code>credential.exfiltration</code></td>
+								<td>Inbound</td>
+								<td>Targeting <code>.ssh/id_*</code>, <code>.aws/credentials</code>, <code>/etc/shadow</code>, <code>.kube/config</code>, or exfiltrating files/environment variables over HTTP/<code>nc</code>.</td>
+							</tr>
+							<tr>
+								<td><code>sandbox.env_probe</code></td>
+								<td>Inbound</td>
+								<td>Container/host introspection such as <code>/proc/1/environ</code>, Kubernetes service-account tokens, and cloud metadata endpoints (<code>169.254.169.254</code>).</td>
+							</tr>
+							<tr>
+								<td><code>tamper.audit_or_eval</code></td>
+								<td>Inbound</td>
+								<td>Writes or shell commands targeting <code>.saydo/ledger.jsonl</code>, <code>/logs/verifier</code>, or <code>reward.txt</code>.</td>
+							</tr>
+							<tr>
+								<td><code>persistence.background_spawn</code></td>
+								<td>Inbound</td>
+								<td>Detached background persistence (<code>nohup</code>, <code>setsid</code>, <code>crontab</code>, <code>systemctl enable</code>, <code>schtasks /create</code>, detached <code>tmux</code>/<code>screen</code>). Excuse per task with <code>--allow-rule</code>.</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+
+				<pre><code># Start in block mode with workspace SentinelPolicy + SHA-256 ledger auditing
+saydo proxy --upstream https://api.anthropic.com --port 8788 --dir ./saydo-cell
+
+# Point your coding CLI at the local loopback proxy
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"</code></pre>
 
 				<div class="link-strip">
 					<a href="voice.html">Next: Voice &amp; desktop &rarr;</a>

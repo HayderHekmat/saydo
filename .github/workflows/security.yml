@@ -65,12 +65,25 @@ jobs:
           # No pull-request comments, so the token stays read-only.
           GITLEAKS_ENABLE_COMMENTS: "false"
 
+  proxy-safety:
+    name: Proxy safety & DLP benchmark
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run proxy unit & integration tests
+        run: cargo test -p saydo-ui --lib proxy
+      - name: Run proxy safety detection & latency benchmark
+        run: cargo test -p saydo-ui --test proxy_benchmark -- --nocapture
+
   # Writes the results into the README table between the security-results markers.
   # Default branch only, never for pull requests. A push made with GITHUB_TOKEN does not
   # start another workflow run, so this cannot loop.
   readme:
     name: Update README results
-    needs: [audit, secrets]
+    needs: [audit, secrets, proxy-safety]
     if: always() && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -85,6 +98,7 @@ jobs:
           VULNS: ${{ needs.audit.outputs.vulnerabilities }}
           WARNINGS: ${{ needs.audit.outputs.warnings }}
           SECRETS_RESULT: ${{ needs.secrets.result }}
+          PROXY_RESULT: ${{ needs.proxy-safety.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'EOF'
@@ -100,12 +114,15 @@ jobs:
               audit = "Did not finish, see the run"
           secrets = {"success": "Pass: no secrets in the git history", "failure": "Fail: a secret was found"}.get(
               e["SECRETS_RESULT"], "Did not finish, see the run")
+          proxy = {"success": "Pass: 100% adversarial catch (32/32), 0% false positives (17/17)", "failure": "Fail: proxy safety regression detected"}.get(
+              e["PROXY_RESULT"], "Did not finish, see the run")
           day = datetime.date.today().isoformat()
           block = (
               "<!-- security-results:start -->\n"
               "| Check | Result |\n| :--- | :--- |\n"
               f"| Dependency advisories (`cargo audit`) | {audit} |\n"
-              f"| Committed secrets (`gitleaks`) | {secrets} |\n\n"
+              f"| Committed secrets (`gitleaks`) | {secrets} |\n"
+              f"| Proxy safety & DLP benchmark (`saydo proxy`) | {proxy} |\n\n"
               f"Last checked {day} on the default branch ([run]({e['RUN_URL']})).\n"
               "<!-- security-results:end -->"
           )

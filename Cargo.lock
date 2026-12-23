@@ -1845,6 +1845,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "rightkit-child-process"
+version = "0.5.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc709f5494a47a41c47f3771d5d1afaf2546f8a72f2495152acfb8daf20bc8b"
+dependencies = [
+ "libc",
+ "windows 0.62.2",
+ "zeroize",
+]
+
+[[package]]
+name = "rightkit-sandbox"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "214eac77b64d92355d39d97abdf1b55a537ea763eec5f1058ceee083f58daa86"
+dependencies = [
+ "libc",
+ "rightkit-child-process",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1951,7 +1973,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "saydo-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1970,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "saydo-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1982,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "saydo-gemini"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "reqwest",
@@ -1997,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "saydo-orchestrator"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "saydo-core",
@@ -2013,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "saydo-sentinel"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -2022,11 +2044,12 @@ dependencies = [
 
 [[package]]
 name = "saydo-tools"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "enigo",
  "reqwest",
+ "rightkit-sandbox",
  "saydo-gemini",
  "saydo-sentinel",
  "serde",
@@ -2041,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "saydo-ui"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "axum",
  "chrono",

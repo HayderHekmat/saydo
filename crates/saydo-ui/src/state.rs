@@ -110,6 +110,10 @@ pub struct InboundWebhookConfig {
 pub struct CellConfig {
     /// Allowed shell command prefixes enforced by `Sentinel`.
     pub exec_allowlist: Vec<String>,
+    /// Confine allowlisted shell commands in an OS-level sandbox (`rightkit-sandbox`:
+    /// Windows AppContainer + kill-on-close Job Object, Linux Landlock/seccomp, macOS Seatbelt).
+    #[serde(default)]
+    pub os_sandbox: bool,
     /// Default USD expenditure limit for runs & chats.
     pub default_budget_usd: f64,
     /// When agents may consult the stronger Advisor model.
@@ -152,6 +156,7 @@ impl Default for CellConfig {
     fn default() -> Self {
         Self {
             exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
+            os_sandbox: false,
             default_budget_usd: 1.0,
             advisor: AdvisorMode::Auto,
             byoa_preset: ByoaPreset::Agy,
@@ -1582,6 +1587,9 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     let mut tools = ToolRegistry::with_standard_tools(cell_dir);
+    if config.os_sandbox {
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(true));
+    }
     tools.register(VcsTool::new());
     tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
     tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));

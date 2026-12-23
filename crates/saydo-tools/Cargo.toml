@@ -11,6 +11,7 @@ workspace = true
 chrono.workspace = true
 enigo = "0.6"
 reqwest.workspace = true
+rightkit-sandbox = { version = "0.7", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
