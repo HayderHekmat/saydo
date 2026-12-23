@@ -32,7 +32,9 @@ pub use mcp_tool::{
     codebase_memory_preset, index_code_graph, probe_mcp_tools,
 };
 pub use memory_tool::{DreamReport, EpisodeRecord, MemoryTool};
-pub use registry::{Tool, ToolFuture, ToolOutput, ToolRegistry};
+pub use registry::{
+    Tool, ToolFuture, ToolOutput, ToolRegistry, current_tool_actor, with_tool_actor,
+};
 pub use shell_tool::ShellTool;
 pub use skill_tool::{SkillCapsule, SkillTool};
 pub use templates::{SKILL_TEMPLATES, skill_template};

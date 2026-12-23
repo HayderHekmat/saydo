@@ -1,6 +1,6 @@
 use crate::adapter::{ModelAdapter, ModelAdapterFuture};
 use crate::error::ProviderError;
-use crate::stream::DraftWriter;
+use crate::stream::{DraftWriter, StatusWriter};
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,6 +19,7 @@ use saydo_core::{ElementTier, Provider, TokenUsage};
 const MAX_CLI_PROMPT_CHARS: usize = 28_000;
 const MAX_STREAM_TURNS: usize = 20;
 const MAX_AGY_POOL_SESSIONS: usize = 8;
+const AGY_STDERR_TAIL_BYTES: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AgyPoolKey {
@@ -32,6 +33,7 @@ struct AgyStreamSession {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    stderr_tail: Arc<std::sync::Mutex<String>>,
     last_prefix_fp: String,
     last_tools_disabled: bool,
     first_msg_hash: u64,
@@ -40,6 +42,48 @@ struct AgyStreamSession {
     last_reply_hash: u64,
     turns: usize,
     prev_usage: TokenUsage,
+}
+
+fn append_stderr_tail(tail: &mut String, chunk: &str) {
+    tail.push_str(chunk);
+    if tail.len() > AGY_STDERR_TAIL_BYTES {
+        let mut cut = tail.len() - AGY_STDERR_TAIL_BYTES;
+        while cut < tail.len() && !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        tail.drain(..cut);
+    }
+}
+
+fn format_agy_stderr_suffix(tail: &Arc<std::sync::Mutex<String>>) -> String {
+    let text = tail
+        .lock()
+        .map(|g| g.trim().to_owned())
+        .unwrap_or_default();
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(" (stderr: {text})")
+    }
+}
+
+/// Scales the per-step `agy` stream timeout so heavier reasoning tiers (`Carbon`, `Neon`, or
+/// `High`/`Extra` effort) aren't killed prematurely at the 120s default.
+const fn agy_turn_timeout_secs(
+    base_secs: u64,
+    tier: ElementTier,
+    thinking: ThinkingLevel,
+) -> u64 {
+    let min_secs = match (tier, thinking) {
+        (ElementTier::Carbon | ElementTier::Neon, _)
+        | (_, ThinkingLevel::High | ThinkingLevel::Extra) => 240,
+        _ => 120,
+    };
+    if base_secs > min_secs {
+        base_secs
+    } else {
+        min_secs
+    }
 }
 
 type AgyPoolMap = HashMap<AgyPoolKey, Vec<Arc<Mutex<AgyStreamSession>>>>;
@@ -85,7 +129,7 @@ fn spawn_agy_stream_session(key: &AgyPoolKey) -> Result<AgyStreamSession, Provid
     cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     let mut child = cmd.spawn().map_err(|e| ProviderError::CliFailed {
@@ -103,10 +147,27 @@ fn spawn_agy_stream_session(key: &AgyPoolKey) -> Result<AgyStreamSession, Provid
             binary: key.exe.display().to_string(),
             reason: "failed to capture stdout for agy stream-json".to_owned(),
         })?;
+    let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(mut stderr) = child.stderr.take() {
+        let tail_ref = Arc::clone(&stderr_tail);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                if let Ok(mut guard) = tail_ref.lock() {
+                    append_stderr_tail(&mut guard, &chunk);
+                }
+            }
+        });
+    }
     Ok(AgyStreamSession {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        stderr_tail,
         last_prefix_fp: String::new(),
         last_tools_disabled: false,
         first_msg_hash: 0,
@@ -1338,7 +1399,15 @@ impl ByoaCliAdapter {
         })
         .to_string();
 
-        let turn_timeout = Duration::from_secs(self.config.timeout_secs);
+        // Clear any stderr left over from an earlier turn so errors stay scoped to this turn.
+        if let Ok(mut guard) = session.stderr_tail.lock() {
+            guard.clear();
+        }
+        let turn_timeout_secs =
+            agy_turn_timeout_secs(self.config.timeout_secs, request.tier, request.thinking_level);
+        let turn_timeout = Duration::from_secs(turn_timeout_secs);
+        let mut draft = DraftWriter::current();
+        let mut status = StatusWriter::current();
         let timed = timeout(turn_timeout, async {
             session
                 .stdin
@@ -1346,7 +1415,7 @@ impl ByoaCliAdapter {
                 .await
                 .map_err(|e| ProviderError::CliFailed {
                     binary: exe.display().to_string(),
-                    reason: e.to_string(),
+                    reason: format!("{e}{}", format_agy_stderr_suffix(&session.stderr_tail)),
                 })?;
             session
                 .stdin
@@ -1354,7 +1423,7 @@ impl ByoaCliAdapter {
                 .await
                 .map_err(|e| ProviderError::CliFailed {
                     binary: exe.display().to_string(),
-                    reason: e.to_string(),
+                    reason: format!("{e}{}", format_agy_stderr_suffix(&session.stderr_tail)),
                 })?;
             session
                 .stdin
@@ -1362,7 +1431,7 @@ impl ByoaCliAdapter {
                 .await
                 .map_err(|e| ProviderError::CliFailed {
                     binary: exe.display().to_string(),
-                    reason: e.to_string(),
+                    reason: format!("{e}{}", format_agy_stderr_suffix(&session.stderr_tail)),
                 })?;
 
             let mut line = String::new();
@@ -1371,13 +1440,14 @@ impl ByoaCliAdapter {
                 let read_n = session.stdout.read_line(&mut line).await.map_err(|e| {
                     ProviderError::CliFailed {
                         binary: exe.display().to_string(),
-                        reason: e.to_string(),
+                        reason: format!("{e}{}", format_agy_stderr_suffix(&session.stderr_tail)),
                     }
                 })?;
                 if read_n == 0 {
-                    return Err(ProviderError::Decode(
-                        "agy stream-json reached unexpected EOF".to_owned(),
-                    ));
+                    return Err(ProviderError::Decode(format!(
+                        "agy stream-json reached unexpected EOF{}",
+                        format_agy_stderr_suffix(&session.stderr_tail)
+                    )));
                 }
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -1386,8 +1456,27 @@ impl ByoaCliAdapter {
                 let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
-                if val.get("event").and_then(Value::as_str) != Some("result") {
-                    continue;
+                match val.get("event").and_then(Value::as_str) {
+                    Some("init") => {
+                        status.set("Connected");
+                        continue;
+                    }
+                    Some("step_update") => {
+                        if let Some(su) = val.get("step_update") {
+                            if let Some(delta) = su.get("text_delta").and_then(Value::as_str)
+                                && !delta.is_empty()
+                            {
+                                draft.push(delta);
+                            } else if su.get("state").and_then(Value::as_str) == Some("ACTIVE")
+                                && su.get("step_type").and_then(Value::as_str) != Some("user_input")
+                            {
+                                status.update("Reasoning…");
+                            }
+                        }
+                        continue;
+                    }
+                    Some("result") => {}
+                    _ => continue,
                 }
                 let result_obj = val.get("result").ok_or_else(|| {
                     ProviderError::Decode("agy stream-json result missing payload".to_owned())
@@ -1398,7 +1487,10 @@ impl ByoaCliAdapter {
                 {
                     return Err(ProviderError::CliFailed {
                         binary: exe.display().to_string(),
-                        reason: format!("agy stream-json status `{status}`: {result_obj}"),
+                        reason: format!(
+                            "agy stream-json status `{status}`: {result_obj}{}",
+                            format_agy_stderr_suffix(&session.stderr_tail)
+                        ),
                     });
                 }
                 let raw_text = result_obj
@@ -1439,10 +1531,18 @@ impl ByoaCliAdapter {
 
         let io_res = match timed {
             Ok(res) => res,
-            Err(_) => Err(ProviderError::CliTimeout {
-                binary: exe.display().to_string(),
-                timeout_secs: self.config.timeout_secs,
-            }),
+            Err(_) => {
+                let stderr_suffix = format_agy_stderr_suffix(&session.stderr_tail);
+                let binary = if stderr_suffix.is_empty() {
+                    exe.display().to_string()
+                } else {
+                    format!("{}{stderr_suffix}", exe.display())
+                };
+                Err(ProviderError::CliTimeout {
+                    binary,
+                    timeout_secs: turn_timeout_secs,
+                })
+            }
         };
 
         if io_res.is_err() {
@@ -2484,5 +2584,35 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         let parsed2 =
             parse_byoa_output(ByoaPreset::OpenClaw, "openclaw-default", payloads_only).unwrap();
         assert_eq!(parsed2.text, "Part 1\n\nPart 2");
+    }
+
+    #[test]
+    fn agy_timeout_scales_by_tier_and_stderr_tail_bounds_utf8() {
+        assert_eq!(
+            agy_turn_timeout_secs(120, ElementTier::Hydrogen, ThinkingLevel::Low),
+            120
+        );
+        assert_eq!(
+            agy_turn_timeout_secs(120, ElementTier::Carbon, ThinkingLevel::Medium),
+            240
+        );
+        assert_eq!(
+            agy_turn_timeout_secs(120, ElementTier::Neon, ThinkingLevel::High),
+            240
+        );
+        assert_eq!(
+            agy_turn_timeout_secs(120, ElementTier::Hydrogen, ThinkingLevel::High),
+            240
+        );
+        assert_eq!(
+            agy_turn_timeout_secs(360, ElementTier::Neon, ThinkingLevel::Extra),
+            360
+        );
+
+        let mut tail = String::new();
+        let repeated = "é".repeat(AGY_STDERR_TAIL_BYTES);
+        append_stderr_tail(&mut tail, &repeated);
+        assert!(tail.len() <= AGY_STDERR_TAIL_BYTES);
+        assert!(tail.ends_with('é'));
     }
 }

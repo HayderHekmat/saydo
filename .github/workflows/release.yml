@@ -1,5 +1,5 @@
-# Builds the Windows program and publishes a GitHub release when a v* tag is pushed.
-# The release notes come from the matching section of CHANGELOG.md.
+# Builds Saydo for Windows (x64 & ARM64), Linux (x64), and macOS (ARM64) and publishes a GitHub
+# release when a v* tag is pushed. Release notes come from the matching section of CHANGELOG.md.
 name: Release
 
 on:
@@ -10,12 +10,42 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Build and publish (Windows x64)
-    runs-on: windows-latest
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-x64
+            label: Windows x64
+            runner: windows-latest
+            os: windows
+            bin: saydo.exe
+            archive: zip
+            copy_bare_exe: true
+          - id: windows-arm64
+            label: Windows ARM64
+            runner: windows-11-arm
+            os: windows
+            bin: saydo.exe
+            archive: zip
+            copy_bare_exe: false
+          - id: linux-x64
+            label: Linux x64
+            runner: ubuntu-latest
+            os: linux
+            bin: saydo
+            archive: tar.gz
+            copy_bare_exe: false
+          - id: macos-arm64
+            label: macOS ARM64
+            runner: macos-latest
+            os: macos
+            bin: saydo
+            archive: tar.gz
+            copy_bare_exe: false
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -23,25 +53,26 @@ jobs:
         with:
           persist-credentials: false
 
-      # Fails before the long build when the changelog has no section for this tag.
-      - name: Release notes from CHANGELOG.md
-        shell: pwsh
+      # Screen-capture dependencies needed by xcap on Linux.
+      - name: Install Linux build dependencies
+        if: matrix.os == 'linux'
         run: |
-          $version = $env:TAG.TrimStart("v")
-          $text = Get-Content CHANGELOG.md -Raw
-          $m = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## |\z)")
-          if (-not $m.Success) { throw "CHANGELOG.md has no section for $version" }
-          $m.Groups[1].Value.Trim() | Out-File -Encoding utf8 notes.md
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwayland-dev libpipewire-0.3-dev \
+            libegl-dev libgbm-dev libclang-dev
 
       - name: Build
         run: cargo build --release --locked -p saydo-cli
 
-      # Authenticode signature from Azure Artifact Signing, so SmartScreen does not warn on
-      # download. Runs before Package, so the zip and SHA256SUMS.txt hold the signed exe.
-      # Skipped while the repository variable SIGNING_ENDPOINT is unset: the release is
-      # then built unsigned, as before.
+      - name: Smoke test binary
+        shell: bash
+        run: ./target/release/${{ matrix.bin }} --version
+
+      # Authenticode signature from Azure Artifact Signing on Windows x64/ARM64 so SmartScreen
+      # does not warn on download. Skipped while the repository variable SIGNING_ENDPOINT is unset.
       - name: Sign saydo.exe
-        if: vars.SIGNING_ENDPOINT != ''
+        if: matrix.os == 'windows' && vars.SIGNING_ENDPOINT != ''
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -52,23 +83,72 @@ jobs:
           certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
           files: ${{ github.workspace }}\target\release\saydo.exe
 
-      - name: Package
+      - name: Package (Windows)
+        if: matrix.os == 'windows'
         shell: pwsh
         run: |
-          $name = "saydo-$env:TAG-windows-x64"
+          $name = "saydo-$env:TAG-${{ matrix.id }}"
           New-Item -ItemType Directory -Force dist, $name | Out-Null
           Copy-Item target/release/saydo.exe, LICENSE, NOTICE.md $name
           Compress-Archive -Path "$name/*" -DestinationPath "dist/$name.zip"
-          Copy-Item target/release/saydo.exe dist/
-          $files = @(Get-ChildItem dist)
-          # LF line endings, so `sha256sum -c` works on Linux and in Git Bash too.
-          $sums = $files | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
-          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", ($sums -join "`n") + "`n")
-          Get-Content dist/SHA256SUMS.txt
+          if ("${{ matrix.copy_bare_exe }}" -eq "true") {
+            Copy-Item target/release/saydo.exe dist/
+          }
+
+      - name: Package (Unix)
+        if: matrix.os != 'windows'
+        shell: bash
+        run: |
+          name="saydo-${TAG}-${{ matrix.id }}"
+          mkdir -p dist "$name"
+          cp "target/release/${{ matrix.bin }}" LICENSE NOTICE.md "$name/"
+          chmod +x "$name/${{ matrix.bin }}"
+          tar -czf "dist/${name}.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@cf430e0a5c48b04da19488344e2172776c8c459f # v7.0.2
+        with:
+          name: release-${{ matrix.id }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $version = $env:TAG.TrimStart("v")
+          $text = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## |\z)")
+          if (-not $m.Success) { throw "CHANGELOG.md has no section for $version" }
+          $m.Groups[1].Value.Trim() | Out-File -Encoding utf8 notes.md
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          sha256sum * > /tmp/SHA256SUMS.txt
+          mv /tmp/SHA256SUMS.txt SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create $env:TAG (Get-ChildItem dist).FullName --title "Saydo $env:TAG" --notes-file notes.md --verify-tag
+        run: gh release create "$TAG" dist/* --title "Saydo $TAG" --notes-file notes.md --verify-tag

@@ -15,6 +15,22 @@ use saydo_sentinel::Sentinel;
 /// Boxed future alias for async tool execution.
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
 
+tokio::task_local! {
+    static CURRENT_TOOL_ACTOR: String;
+}
+
+/// Runs `fut` with `actor` bound as the active tool actor (used by forked Team Room workers
+/// sharing a single `ToolRegistry`).
+pub async fn with_tool_actor<F: Future>(actor: impl Into<String>, fut: F) -> F::Output {
+    CURRENT_TOOL_ACTOR.scope(actor.into(), fut).await
+}
+
+/// Returns the active forked worker's actor id when executing inside [`with_tool_actor`].
+#[must_use]
+pub fn current_tool_actor() -> Option<String> {
+    CURRENT_TOOL_ACTOR.try_with(Clone::clone).ok()
+}
+
 /// Raw execution output returned by a tool implementation before `Sentinel` scrubbing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOutput {

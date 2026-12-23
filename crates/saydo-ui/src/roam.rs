@@ -515,7 +515,7 @@ impl Tool for PluginsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "plugins".to_owned(),
-            description: "List, read, create, or collaborate on real Saydo plugins/extensions inside `.saydo/plugins/<id>/`. Plugins run against the REAL Saydo UI and live HTTP APIs (GET /api/ledger, GET /api/state, GET /api/agents, GET /api/models, GET /api/board) — never simulate fake chat boxes or hardcode fake metrics. Set `mount`: `sidebar` for docked right-hand panels/dashboards (e.g. cost trackers like CodeBurn), `widget` for compact floating corner cards, `overlay` for transparent pass-through visual effects over the real Saydo UI (include `<meta name=\"color-scheme\" content=\"dark light\">` and `background: transparent`), or `panel` for standalone apps/reports that also open in a tab/window. Human approval is required before a plugin runs or can be enabled.".to_owned(),
+            description: "List, read, create, or collaborate on real Saydo plugins/extensions inside `.saydo/plugins/<id>/`. Plugins run against the REAL Saydo UI and live HTTP APIs (GET /api/ledger, GET /api/state, GET /api/agents, GET /api/models, GET /api/board) — never simulate fake chat boxes or hardcode fake metrics. Set `mount`: `sidebar` for docked right-hand panels/dashboards (e.g. cost trackers like CodeBurn), `widget` for compact floating corner cards, `overlay` for transparent pass-through visual effects over the real Saydo UI (use `background: transparent` and avoid `<meta name=\"color-scheme\" content=\"dark light\">`, which causes an opaque backdrop in Chromium dark mode), or `panel` for standalone apps/reports that also open in a tab/window. Human approval is required before a plugin runs or can be enabled.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -547,7 +547,10 @@ impl Tool for PluginsTool {
                 .get("action")
                 .and_then(Value::as_str)
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
-            let actor = self.actor.as_deref().unwrap_or("agent");
+            let actor_owned = saydo_tools::current_tool_actor()
+                .or_else(|| self.actor.clone())
+                .unwrap_or_else(|| "agent".to_owned());
+            let actor = actor_owned.as_str();
 
             match action {
                 "list" => {
@@ -890,13 +893,16 @@ impl Tool for BoardTool {
         }
     }
 
-    fn execute<'a>(&'a self, args: Value, _sentinel: &'a Sentinel) -> ToolFuture<'a> {
+    fn execute<'a>(&'a self, args: Value, sentinel: &'a Sentinel) -> ToolFuture<'a> {
         Box::pin(async move {
             let action = args
                 .get("action")
                 .and_then(Value::as_str)
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
-            let actor = self.actor.as_deref().unwrap_or("agent");
+            let actor_owned = saydo_tools::current_tool_actor()
+                .or_else(|| self.actor.clone())
+                .unwrap_or_else(|| "agent".to_owned());
+            let actor = actor_owned.as_str();
 
             match action {
                 "read" => {
@@ -906,6 +912,11 @@ impl Tool for BoardTool {
                     ))
                 }
                 "draw" => {
+                    if sentinel.is_read_only() {
+                        return Ok(ToolOutput::err(
+                            "read-only mode (plan mode or advisor): cannot draw on the shared board; use `read` and give feedback in text",
+                        ));
+                    }
                     let raw_items = args
                         .get("items")
                         .cloned()
@@ -919,8 +930,8 @@ impl Tool for BoardTool {
                         item.author = actor.to_owned();
                     }
                     let count = items.len();
-                    let board = append_board_items(&self.cell_dir, items, actor)
-                        .map_err(Self::map_err)?;
+                    let board =
+                        append_board_items(&self.cell_dir, items, actor).map_err(Self::map_err)?;
                     if let Some(live) = &self.live {
                         live.board_updated(&self.cell_dir, board.version, actor);
                     }
@@ -931,8 +942,13 @@ impl Tool for BoardTool {
                     )))
                 }
                 "clear" => {
-                    let board = replace_board(&self.cell_dir, Vec::new(), None)
-                        .map_err(Self::map_err)?;
+                    if sentinel.is_read_only() {
+                        return Ok(ToolOutput::err(
+                            "read-only mode (plan mode or advisor): cannot clear the shared board",
+                        ));
+                    }
+                    let board =
+                        replace_board(&self.cell_dir, Vec::new(), None).map_err(Self::map_err)?;
                     if let Some(live) = &self.live {
                         live.board_updated(&self.cell_dir, board.version, actor);
                     }
@@ -1223,10 +1239,10 @@ pub(crate) const SNOW_OVERLAY_PLUGIN_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="color-scheme" content="dark light" />
+<meta name="color-scheme" content="light" />
 <title>Snow Overlay</title>
 <style>
-  :root { color-scheme: normal; }
+  :root { color-scheme: light; }
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent !important; overflow: hidden; pointer-events: none; }
   canvas { display: block; width: 100%; height: 100%; pointer-events: none; background: transparent; }
 </style>
@@ -1330,13 +1346,22 @@ mod tests {
         assert!(!revoked.enabled);
 
         set_plugin_approved(dir.path(), "demo-pad", true).unwrap();
-        let (bytes, mime) = read_approved_plugin_file(dir.path(), "demo-pad", "index.html").unwrap();
+        let (bytes, mime) =
+            read_approved_plugin_file(dir.path(), "demo-pad", "index.html").unwrap();
         assert_eq!(mime, "text/html; charset=utf-8");
         assert_eq!(String::from_utf8(bytes).unwrap(), "<h1>Hello</h1>");
 
         let seeded = load_plugins(dir.path()).unwrap();
-        assert!(seeded.iter().any(|p| p.id == "codeburn" && p.mount == "sidebar" && p.approved));
-        assert!(seeded.iter().any(|p| p.id == "snow-overlay" && p.mount == "overlay" && p.approved));
+        assert!(
+            seeded
+                .iter()
+                .any(|p| p.id == "codeburn" && p.mount == "sidebar" && p.approved)
+        );
+        assert!(
+            seeded
+                .iter()
+                .any(|p| p.id == "snow-overlay" && p.mount == "overlay" && p.approved)
+        );
     }
 
     #[tokio::test]
@@ -1370,5 +1395,47 @@ mod tests {
         assert_eq!(board.items.len(), 2);
         assert_eq!(board.items[0].author, "planner");
         assert_eq!(board.items[1].author, "coder");
+
+        // Read-only Sentinel (advisor / plan mode) can read, but cannot draw or clear.
+        let ro_sentinel = sentinel.read_only();
+        let ro_draw = a1
+            .execute(
+                json!({
+                    "action": "draw",
+                    "items": [{ "kind": "rect", "x": 10, "y": 10, "w": 50, "h": 40 }]
+                }),
+                &ro_sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(!ro_draw.ok);
+        let ro_clear = a1
+            .execute(json!({ "action": "clear" }), &ro_sentinel)
+            .await
+            .unwrap();
+        assert!(!ro_clear.ok);
+        let ro_read = a1
+            .execute(json!({ "action": "read" }), &ro_sentinel)
+            .await
+            .unwrap();
+        assert!(ro_read.ok);
+
+        // Forked worker actor overrides the shared tool's default `"coordinator"` actor.
+        let shared = BoardTool::new(dir.path(), Some("coordinator".into()), None);
+        let res = saydo_tools::with_tool_actor(
+            "architect",
+            shared.execute(
+                json!({
+                    "action": "draw",
+                    "items": [{ "kind": "rect", "x": 20, "y": 20, "w": 80, "h": 50 }]
+                }),
+                &sentinel,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(res.ok);
+        let updated = load_board(dir.path()).unwrap();
+        assert_eq!(updated.items.last().unwrap().author, "architect");
     }
 }
