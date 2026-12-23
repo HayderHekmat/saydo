@@ -19,6 +19,12 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.12.1] - 2026-12-23
+
+### Added
+
+- **Windows executable icon** (`crates/saydo-cli/build.rs`, `crates/saydo-cli/assets/saydo.ico`): embedded a multi-size Windows icon (16, 24, 32, 48, 64, 128, and 256 px) generated from `crates/saydo-ui/assets/favicon.svg` into `saydo.exe` via `winresource` on Windows builds.
+
 ## [0.12.0] - 2026-12-23
 
 ### Added
