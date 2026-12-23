@@ -71,7 +71,6 @@ const CODE_GRAPH_QUERIES: &[&str] = &[
     "search_graph",
     "trace_path",
     "get_code_snippet",
-    "get_file_outline",
     "query_graph",
     "get_architecture",
     "search_code",

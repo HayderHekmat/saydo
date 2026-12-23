@@ -18,6 +18,7 @@ use saydo_core::{ElementTier, Provider, TokenUsage};
 
 const MAX_CLI_PROMPT_CHARS: usize = 28_000;
 const MAX_STREAM_TURNS: usize = 20;
+const MAX_AGY_POOL_SESSIONS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AgyPoolKey {
@@ -34,17 +35,34 @@ struct AgyStreamSession {
     last_prefix_fp: String,
     last_tools_disabled: bool,
     first_msg_hash: u64,
+    last_agent_role: u64,
     last_sent_hash: u64,
     last_reply_hash: u64,
     turns: usize,
     prev_usage: TokenUsage,
 }
 
-static AGY_STREAM_POOL: OnceLock<Mutex<HashMap<AgyPoolKey, Arc<Mutex<AgyStreamSession>>>>> =
-    OnceLock::new();
+type AgyPoolMap = HashMap<AgyPoolKey, Vec<Arc<Mutex<AgyStreamSession>>>>;
 
-fn agy_stream_pool() -> &'static Mutex<HashMap<AgyPoolKey, Arc<Mutex<AgyStreamSession>>>> {
+static AGY_STREAM_POOL: OnceLock<Mutex<AgyPoolMap>> = OnceLock::new();
+
+fn agy_stream_pool() -> &'static Mutex<AgyPoolMap> {
     AGY_STREAM_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Hashes the `[Agent Role: ...]` header of the latest user message (0 if absent), so Team Room
+/// agents sharing a prefix fingerprint never reuse each other's warm `agy` session.
+fn agent_role_hash(logical: &[crate::types::Message]) -> u64 {
+    logical
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::User)
+        .and_then(|m| {
+            m.text
+                .lines()
+                .find(|line| line.starts_with("[Agent Role:"))
+        })
+        .map_or(0, hash_message_text)
 }
 
 fn spawn_agy_stream_session(key: &AgyPoolKey) -> Result<AgyStreamSession, ProviderError> {
@@ -92,6 +110,7 @@ fn spawn_agy_stream_session(key: &AgyPoolKey) -> Result<AgyStreamSession, Provid
         last_prefix_fp: String::new(),
         last_tools_disabled: false,
         first_msg_hash: 0,
+        last_agent_role: 0,
         last_sent_hash: 0,
         last_reply_hash: 0,
         turns: 0,
@@ -114,18 +133,14 @@ pub async fn prewarm_agy_worker(config: &ByoaConfig, model_id: &str) {
         extra_args: config.extra_args.clone(),
     };
     let mut guard = agy_stream_pool().lock().await;
-    let should_spawn = match guard.get(&key) {
-        Some(existing) => {
-            if let Ok(mut s) = existing.try_lock() {
-                !matches!(s.child.try_wait(), Ok(None))
-            } else {
-                false
-            }
-        }
-        None => true,
-    };
-    if should_spawn && let Ok(session) = spawn_agy_stream_session(&key) {
-        guard.insert(key, Arc::new(Mutex::new(session)));
+    let bucket = guard.entry(key.clone()).or_default();
+    let has_live_idle = bucket.iter().any(|existing| {
+        existing
+            .try_lock()
+            .is_ok_and(|mut s| matches!(s.child.try_wait(), Ok(None)))
+    });
+    if !has_live_idle && let Ok(session) = spawn_agy_stream_session(&key) {
+        bucket.push(Arc::new(Mutex::new(session)));
     }
 }
 
@@ -1015,10 +1030,12 @@ impl ByoaCliAdapter {
                 });
             }
 
-            if self.config.preset == ByoaPreset::Agy
-                && let Ok(resp) = self.generate_agy_stream(&exe, &model_id, request).await
-            {
-                return Ok(resp);
+            if self.config.preset == ByoaPreset::Agy {
+                match self.generate_agy_stream(&exe, &model_id, request).await {
+                    Ok(resp) => return Ok(resp),
+                    Err(err @ ProviderError::CliTimeout { .. }) => return Err(err),
+                    Err(_) => {}
+                }
             }
 
             let prompt = format_cli_prompt(request);
@@ -1169,32 +1186,65 @@ impl ByoaCliAdapter {
             extra_args: self.config.extra_args.clone(),
         };
 
-        let session_arc = {
-            let mut guard = agy_stream_pool().lock().await;
-            if let Some(existing) = guard.get(&key) {
-                Arc::clone(existing)
-            } else {
-                let fresh = Arc::new(Mutex::new(spawn_agy_stream_session(&key)?));
-                guard.insert(key.clone(), Arc::clone(&fresh));
-                fresh
-            }
-        };
-
-        let mut session = session_arc.lock().await;
-        let alive = matches!(session.child.try_wait(), Ok(None));
         let logical = logical_messages(&request.messages);
         let req_first_hash = hash_first_message(logical);
+        let req_role_hash = agent_role_hash(logical);
 
-        let delta_start = if alive
-            && session.turns > 0
-            && session.turns < MAX_STREAM_TURNS
-            && session.last_prefix_fp == request.prefix_fingerprint
-            && session.last_tools_disabled == request.tools_disabled
-            && session.first_msg_hash == req_first_hash
-        {
-            find_delta_start(logical, session.last_sent_hash, session.last_reply_hash)
-        } else {
-            None
+        // Pick an idle session without blocking on other parallel Team Room agents:
+        // 1. A warm session matching this exact prefix, tools mode, first message, and agent role.
+        // 2. An unused prewarmed cold session (turns == 0).
+        // 3. Otherwise spawn a fresh session so concurrent agents run in parallel with clean state.
+        let (session_arc, mut session, delta_start) = {
+            let mut guard = agy_stream_pool().lock().await;
+            let bucket = guard.entry(key.clone()).or_default();
+            let mut warm_match = None;
+            let mut cold_idle = None;
+            let mut idx = 0;
+            while idx < bucket.len() {
+                let candidate = Arc::clone(&bucket[idx]);
+                if let Ok(mut s) = Arc::clone(&candidate).try_lock_owned() {
+                    if !matches!(s.child.try_wait(), Ok(None)) {
+                        drop(s);
+                        bucket.remove(idx);
+                        continue;
+                    }
+                    let delta = if s.turns > 0
+                        && s.turns < MAX_STREAM_TURNS
+                        && s.last_prefix_fp == request.prefix_fingerprint
+                        && s.last_tools_disabled == request.tools_disabled
+                        && s.first_msg_hash == req_first_hash
+                        && s.last_agent_role == req_role_hash
+                    {
+                        find_delta_start(logical, s.last_sent_hash, s.last_reply_hash)
+                    } else {
+                        None
+                    };
+                    if delta.is_some() {
+                        warm_match = Some((candidate, s, delta));
+                        break;
+                    }
+                    if s.turns == 0 && cold_idle.is_none() {
+                        cold_idle = Some((candidate, s));
+                    }
+                }
+                idx += 1;
+            }
+            if let Some(found) = warm_match {
+                found
+            } else if let Some((arc, locked)) = cold_idle {
+                (arc, locked, None)
+            } else {
+                // Keep idle pool bounded by evicting the first unlocked session when over the cap.
+                if bucket.len() >= MAX_AGY_POOL_SESSIONS
+                    && let Some(evict_idx) = bucket.iter().position(|c| c.try_lock().is_ok())
+                {
+                    bucket.remove(evict_idx);
+                }
+                let arc = Arc::new(Mutex::new(spawn_agy_stream_session(&key)?));
+                bucket.push(Arc::clone(&arc));
+                let locked = arc.clone().lock_owned().await;
+                (arc, locked, None)
+            }
         };
 
         let last_user_hash = logical
@@ -1206,9 +1256,6 @@ impl ByoaCliAdapter {
         let prompt = if let Some(start_idx) = delta_start {
             format_cli_delta_prompt_slice(logical, start_idx, request)
         } else {
-            if !alive || session.turns > 0 {
-                *session = spawn_agy_stream_session(&key)?;
-            }
             format_cli_prompt(request)
         };
 
@@ -1299,6 +1346,7 @@ impl ByoaCliAdapter {
                     .clone_from(&request.prefix_fingerprint);
                 session.last_tools_disabled = request.tools_disabled;
                 session.first_msg_hash = req_first_hash;
+                session.last_agent_role = req_role_hash;
                 session.last_sent_hash = last_user_hash;
                 session.last_reply_hash = if clean_text.is_empty() {
                     0
@@ -1325,9 +1373,12 @@ impl ByoaCliAdapter {
         };
 
         if io_res.is_err() {
-            // Drop broken stream session so the next attempt or fallback starts clean.
+            // Drop only this broken stream session so healthy parallel workers stay warm.
             drop(session);
-            agy_stream_pool().lock().await.remove(&key);
+            let mut guard = agy_stream_pool().lock().await;
+            if let Some(bucket) = guard.get_mut(&key) {
+                bucket.retain(|entry| !Arc::ptr_eq(entry, &session_arc));
+            }
         }
         io_res
     }
@@ -2278,5 +2329,21 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
             adapter.cli_model(&req_for("gemini-pro-orchestrator-neon", ThinkingLevel::Medium)).as_deref(),
             Some("gemini-pro-orchestrator-neon")
         );
+    }
+
+    #[test]
+    fn agent_role_hash_separates_team_room_personas() {
+        let researcher = vec![crate::types::Message::text(
+            Role::User,
+            "[Agent Role: Researcher (Finds)]\nYou are Researcher.\n\nShared room request: hi",
+        )];
+        let saydoclaw = vec![crate::types::Message::text(
+            Role::User,
+            "[Agent Role: SaydoClaw (Assistant)]\nYou are SaydoClaw.\n\nShared room request: hi",
+        )];
+        let plain = vec![crate::types::Message::text(Role::User, "hi")];
+        assert_ne!(agent_role_hash(&researcher), 0);
+        assert_ne!(agent_role_hash(&researcher), agent_role_hash(&saydoclaw));
+        assert_eq!(agent_role_hash(&plain), 0);
     }
 }

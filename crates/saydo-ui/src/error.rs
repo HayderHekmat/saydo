@@ -24,6 +24,10 @@ pub enum UiError {
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    /// Precondition failed (e.g., file changed since its receipt hash).
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     /// Underlying filesystem error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -63,6 +67,7 @@ impl IntoResponse for UiError {
             Self::Forbidden(_)
             | Self::Sentinel(_)
             | Self::Orchestrator(OrchestratorError::Sentinel(_)) => StatusCode::FORBIDDEN,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Provider(ProviderError::MissingApiKey)
             | Self::Orchestrator(OrchestratorError::Provider(ProviderError::MissingApiKey)) => {
                 StatusCode::BAD_REQUEST

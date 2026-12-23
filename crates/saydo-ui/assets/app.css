@@ -1270,6 +1270,23 @@ kbd {
   display: block;
 }
 
+.receipt-change-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.receipt-revert-btn {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.receipt-revert-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
 .receipt-diff pre {
   margin: 6px 0 0;
   padding: 8px;
@@ -6522,5 +6539,84 @@ button.pill {
 		height: 44px;
 		min-width: 44px;
 		min-height: 44px;
+	}
+}
+
+/* Liquid Glass floating chrome (inspired by MasterKPG/rust-glass):
+   frosted blur + top-edge specular rim on overlays only, zero JS/deps. */
+:root {
+	--glass-surface: color-mix(in srgb, var(--surface) 78%, transparent);
+	--glass-border: rgba(15, 23, 42, 0.08);
+	--glass-rim: rgba(255, 255, 255, 0.72);
+	--ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+:root[data-theme="dark"] {
+	--glass-surface: rgba(24, 24, 28, 0.76);
+	--glass-border: rgba(255, 255, 255, 0.09);
+	--glass-rim: rgba(255, 255, 255, 0.14);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+	.composer-box,
+	.model-menu,
+	.modal-dialog {
+		background: var(--glass-surface);
+		-webkit-backdrop-filter: blur(18px) saturate(140%);
+		backdrop-filter: blur(18px) saturate(140%);
+		border-color: var(--glass-border);
+		box-shadow: inset 0 1px 0 var(--glass-rim), 0 14px 38px rgba(0, 0, 0, 0.18);
+	}
+
+	:root[data-theme="dark"] .composer-box,
+	:root[data-theme="dark"] .model-menu,
+	:root[data-theme="dark"] .modal-dialog {
+		background: var(--glass-surface);
+		border-color: var(--glass-border);
+		box-shadow: inset 0 1px 0 var(--glass-rim), 0 18px 46px rgba(0, 0, 0, 0.48);
+	}
+
+	.modal-dialog::backdrop {
+		background: rgba(8, 10, 16, 0.44);
+		-webkit-backdrop-filter: blur(6px);
+		backdrop-filter: blur(6px);
+	}
+
+	.toast {
+		-webkit-backdrop-filter: blur(14px) saturate(140%);
+		backdrop-filter: blur(14px) saturate(140%);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 30px rgba(0, 0, 0, 0.28);
+	}
+}
+
+.model-menu {
+	animation-timing-function: var(--ease-spring);
+}
+
+.toast {
+	transition: opacity 180ms var(--ease-spring), transform 220ms var(--ease-spring);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	.composer-box,
+	.model-menu,
+	.modal-dialog,
+	.toast {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		background: var(--surface);
+	}
+	.modal-dialog::backdrop {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.model-menu {
+		animation: none;
+	}
+	.toast {
+		transition: none;
 	}
 }

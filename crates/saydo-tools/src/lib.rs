@@ -26,7 +26,7 @@ pub use fast_command::{
     FastDesktopAction, map_decision_intent, match_fast_command, needs_speculative_screenshot,
     needs_window_context,
 };
-pub use fs_tool::FsTool;
+pub use fs_tool::{FsTool, sha256_hex};
 pub use mcp_tool::{
     CODE_GRAPH_SERVER, McpServerConfig, McpTool, McpToolInfo, close_mcp_sessions,
     codebase_memory_preset, index_code_graph, probe_mcp_tools,

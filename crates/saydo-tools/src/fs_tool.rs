@@ -112,6 +112,9 @@ impl Tool for FsTool {
                     // the lines that changed. A file that was not text gets no diff.
                     let old = fs::read(&safe_path).ok();
                     let before = old.as_deref().map(sha256_hex);
+                    if let (Some(bytes), Some(hash)) = (old.as_deref(), before.as_deref()) {
+                        save_blob(sentinel.workspace_root(), hash, bytes);
+                    }
                     let diff = std::str::from_utf8(old.as_deref().unwrap_or_default())
                         .ok()
                         .map(|old_text| change_diff(old_text, body));
@@ -172,12 +175,14 @@ impl Tool for FsTool {
                     } else {
                         current.replacen(old_text, new_text, 1)
                     };
+                    let before = sha256_hex(current.as_bytes());
+                    save_blob(sentinel.workspace_root(), &before, current.as_bytes());
                     let diff = change_diff(&current, &updated);
                     fs::write(&safe_path, &updated)?;
                     let receipt = json!({
                         "kind": "file",
                         "path": raw_path,
-                        "before_sha256": sha256_hex(current.as_bytes()),
+                        "before_sha256": before,
                         "after_sha256": sha256_hex(updated.as_bytes()),
                         "bytes": updated.len(),
                         "diff": diff,
@@ -292,7 +297,23 @@ pub(crate) fn change_diff(old: &str, new: &str) -> String {
     lines.join("\n")
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+/// Saves pre-edit bytes to `.saydo/blobs/<hash>` when within `MAX_FILE_BYTES`.
+/// Skips if the blob already exists or exceeds the limit.
+fn save_blob(workspace_root: &Path, hash: &str, bytes: &[u8]) {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return;
+    }
+    let blobs_dir = workspace_root.join(".saydo").join("blobs");
+    let blob_path = blobs_dir.join(hash);
+    if blob_path.exists() {
+        return;
+    }
+    if fs::create_dir_all(&blobs_dir).is_ok() {
+        let _ = fs::write(&blob_path, bytes);
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -525,11 +546,48 @@ mod tests {
         assert!(edited.ok);
         let receipt = edited.receipt.unwrap();
         assert_eq!(receipt["kind"], "file");
+        let before_hash = receipt["before_sha256"].as_str().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".saydo").join("blobs").join(before_hash)).unwrap(),
+            "let a = 1;\nlet b = 1;\nlet c = 2;\n"
+        );
         assert!(receipt["diff"].as_str().unwrap().contains("-let b = 1;"));
         assert!(receipt["diff"].as_str().unwrap().contains("+let b = 42;"));
         assert_eq!(
             fs::read_to_string(dir.path().join("code.rs")).unwrap(),
             "let a = 1;\nlet b = 42;\nlet c = 2;\n"
+        );
+
+        // Overwriting via write saves the pre-edit bytes; creating a new file saves no blob.
+        let overwritten = fs_tool
+            .execute(
+                json!({"action": "write", "path": "code.rs", "content": "replaced\n"}),
+                &sentinel,
+            )
+            .await
+            .unwrap()
+            .receipt
+            .unwrap();
+        let ow_before = overwritten["before_sha256"].as_str().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".saydo").join("blobs").join(ow_before)).unwrap(),
+            "let a = 1;\nlet b = 42;\nlet c = 2;\n"
+        );
+        let created = fs_tool
+            .execute(
+                json!({"action": "write", "path": "fresh.txt", "content": "hi"}),
+                &sentinel,
+            )
+            .await
+            .unwrap()
+            .receipt
+            .unwrap();
+        assert!(created["before_sha256"].is_null());
+        assert_eq!(
+            fs::read_dir(dir.path().join(".saydo").join("blobs"))
+                .unwrap()
+                .count(),
+            2
         );
 
         let ro = fs_tool
