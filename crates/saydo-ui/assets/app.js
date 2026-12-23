@@ -7867,6 +7867,8 @@ const roamState = {
   undoStack: [],
   redoStack: [],
   draft: null,
+  selectedIds: [],
+  drag: null,
   target: null,
   activeRunner: null,
   activeSidebarPluginId: null,
@@ -8229,12 +8231,88 @@ function drawRoamItem(ctx, item) {
     labelPt = [x, y - 18];
   }
 
-  if (labelPt && item.author && item.author !== "human") {
-    ctx.font = "600 10px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(96, 165, 250, 0.85)";
-    ctx.fillText(item.author, labelPt[0], labelPt[1]);
-  }
   ctx.restore();
+}
+
+function roamItemBounds(item) {
+  if (item.kind === "rect") {
+    const x = item.x ?? 100, y = item.y ?? 100, w = item.w ?? 120, h = item.h ?? 70;
+    return { x: Math.min(x, x + w), y: Math.min(y, y + h), w: Math.abs(w), h: Math.abs(h) };
+  }
+  if (item.kind === "circle") {
+    const x = item.x ?? 200, y = item.y ?? 200, r = Math.max(4, item.r ?? 40);
+    return { x: x - r, y: y - r, w: r * 2, h: r * 2 };
+  }
+  if (item.kind === "arrow") {
+    const x1 = item.x ?? 100, y1 = item.y ?? 100, x2 = item.x2 ?? 200, y2 = item.y2 ?? 200;
+    return {
+      x: Math.min(x1, x2) - 6,
+      y: Math.min(y1, y2) - 6,
+      w: Math.max(12, Math.abs(x2 - x1) + 12),
+      h: Math.max(12, Math.abs(y2 - y1) + 12),
+    };
+  }
+  if (item.kind === "text") {
+    const x = item.x ?? 120, y = item.y ?? 120;
+    const w = Math.max(40, (item.text || "").length * 10.5);
+    return { x: x - 4, y: y - 18, w: w + 8, h: 26 };
+  }
+  if (item.kind === "stroke" && Array.isArray(item.points) && item.points.length) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const [px, py] of item.points) {
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (px > maxX) maxX = px;
+      if (py > maxY) maxY = py;
+    }
+    return { x: minX - 6, y: minY - 6, w: Math.max(12, maxX - minX + 12), h: Math.max(12, maxY - minY + 12) };
+  }
+  return null;
+}
+
+function pointSegDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function hitTestRoamItem(items, x, y) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "arrow") {
+      if (pointSegDist(x, y, it.x ?? 100, it.y ?? 100, it.x2 ?? 200, it.y2 ?? 200) <= 10) return it;
+      continue;
+    }
+    if (it.kind === "stroke" && Array.isArray(it.points)) {
+      for (let j = 1; j < it.points.length; j++) {
+        if (pointSegDist(x, y, it.points[j - 1][0], it.points[j - 1][1], it.points[j][0], it.points[j][1]) <= 10) {
+          return it;
+        }
+      }
+      continue;
+    }
+    const b = roamItemBounds(it);
+    if (b && x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4) {
+      return it;
+    }
+  }
+  return null;
+}
+
+function moveRoamItem(it, dx, dy) {
+  if (it.kind === "stroke" && Array.isArray(it.points)) {
+    it.points = it.points.map(([px, py]) => [px + dx, py + dy]);
+  } else if (it.kind === "arrow") {
+    it.x = (it.x ?? 100) + dx;
+    it.y = (it.y ?? 100) + dy;
+    it.x2 = (it.x2 ?? 200) + dx;
+    it.y2 = (it.y2 ?? 200) + dy;
+  } else {
+    it.x = (it.x ?? 100) + dx;
+    it.y = (it.y ?? 100) + dy;
+  }
 }
 
 function renderRoamBoard() {
@@ -8246,9 +8324,59 @@ function renderRoamBoard() {
   ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
   ctx.save();
   ctx.scale(roamState.zoom, roamState.zoom);
-  for (const item of roamState.board.items || []) drawRoamItem(ctx, item);
+  const items = roamState.board.items || [];
+  for (const item of items) drawRoamItem(ctx, item);
   if (roamState.draft) drawRoamItem(ctx, roamState.draft);
+
+  // Draw selection frame + bottom-right resize handle for selected items.
+  const selected = items.filter((it) => roamState.selectedIds.includes(it.id));
+  for (const it of selected) {
+    const b = roamItemBounds(it);
+    if (!b) continue;
+    ctx.save();
+    ctx.strokeStyle = "#60a5fa";
+    ctx.lineWidth = 1.5 / roamState.zoom;
+    ctx.setLineDash([5 / roamState.zoom, 4 / roamState.zoom]);
+    ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+    ctx.setLineDash([]);
+    if (selected.length === 1 && (it.kind === "rect" || it.kind === "circle")) {
+      const hs = 8 / roamState.zoom;
+      ctx.fillStyle = "#60a5fa";
+      ctx.fillRect(b.x + b.w + 4 - hs / 2, b.y + b.h + 4 - hs / 2, hs, hs);
+    }
+    ctx.restore();
+  }
   ctx.restore();
+
+  // Show a single quiet contributor legend in the bottom-left instead of cluttering every item.
+  const authors = [];
+  for (const item of items) {
+    if (item.author && item.author !== "human" && !authors.includes(item.author)) {
+      authors.push(item.author);
+    }
+  }
+  if (authors.length) {
+    const label = `Drawn by: ${authors.join(", ")}`;
+    ctx.save();
+    ctx.font = "500 11px system-ui, sans-serif";
+    const padX = 10;
+    const textW = ctx.measureText(label).width;
+    const w = textW + padX * 2;
+    const h = 24;
+    const x = 16;
+    const y = canvas.height / dpr - h - 18;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "rgba(148, 163, 184, 0.92)";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + padX, y + h / 2);
+    ctx.restore();
+  }
 }
 
 function initRoam(on) {
@@ -8353,12 +8481,15 @@ function initRoam(on) {
       });
       showToast(`Asked ${single.name} to draw on the shared board`);
     } else {
-      sendMessage(`@all Use the \`board\` tool to draw collaboratively on the shared board: ${prompt}`, {
-        channel: ctx.channelId,
-        plan: false,
-        review: false,
-      });
-      showToast("Asked the team to draw on the shared board");
+      sendMessage(
+        `@all Collaborate on the shared board for: ${prompt} — Follow your role: read-only agents (Advisor, Researcher) only read the board and reply with review/suggestions; Coordinator outlines the layout without redrawing the full diagram; Architect draws the core architecture cleanly (x: 80..760, y: 80..420); other co-workers who add details should call \`board.read\` first and place additions in free space without overlapping existing boxes.`,
+        {
+          channel: ctx.channelId,
+          plan: false,
+          review: false,
+        }
+      );
+      showToast("Asked the team to collaborate on the shared board");
     }
   });
   on("roam-plugin-ask-form", "submit", (ev) => {
@@ -8369,7 +8500,7 @@ function initRoam(on) {
     input.value = "";
     const ctx = roamRoomContext();
     const single = roamState.target && roamState.target !== "all" ? ctx.members.find((m) => m.id === roamState.target) : null;
-    const guidance = "Build a real Saydo plugin using the `plugins` tool (do NOT simulate fake chat boxes or hardcode fake data; fetch live data from /api/ledger or /api/state; set mount='sidebar' for docked right-hand dashboards/tools like CodeBurn, mount='widget' for compact floating cards, or mount='overlay' with `<meta name=\"color-scheme\" content=\"dark light\">` and transparent background for real UI overlays).";
+    const guidance = "Build a real Saydo plugin using the `plugins` tool (do NOT simulate fake chat boxes or hardcode fake data; fetch live data from /api/ledger or /api/state; set mount='sidebar' for docked right-hand dashboards/tools like CodeBurn, mount='widget' for compact floating cards, or mount='overlay' with `background: transparent` and `color-scheme: light` for real transparent UI overlays).";
     if (single) {
       sendMessage(`${guidance} Request: ${desc}`, {
         channel: single.id,
@@ -8431,18 +8562,49 @@ function initRoam(on) {
     if (sw) {
       roamState.color = sw.dataset.color;
       dlg.querySelectorAll(".roam-swatch").forEach((b) => b.classList.toggle("is-active", b === sw));
+      if (roamState.selectedIds.length) {
+        const items = roamState.board.items || [];
+        let changed = false;
+        for (const it of items) {
+          if (roamState.selectedIds.includes(it.id)) {
+            it.color = roamState.color;
+            changed = true;
+          }
+        }
+        if (changed) {
+          roamState.board = await post("/api/board", { action: "replace", items });
+          renderRoamBoard();
+        }
+      }
       return;
     }
     const wb = ev.target.closest("[data-width]");
     if (wb) {
       roamState.width = Number(wb.dataset.width);
       dlg.querySelectorAll(".roam-wbtn").forEach((b) => b.classList.toggle("is-active", b === wb));
+      if (roamState.selectedIds.length) {
+        const items = roamState.board.items || [];
+        let changed = false;
+        for (const it of items) {
+          if (roamState.selectedIds.includes(it.id)) {
+            it.width = roamState.width;
+            changed = true;
+          }
+        }
+        if (changed) {
+          roamState.board = await post("/api/board", { action: "replace", items });
+          renderRoamBoard();
+        }
+      }
       return;
     }
     const tb = ev.target.closest("[data-roam-tool]");
     if (tb) {
       roamState.tool = tb.dataset.roamTool;
+      if (roamState.tool !== "select") roamState.selectedIds = [];
+      canvas.style.cursor = roamState.tool === "select" ? "default" : "crosshair";
       dlg.querySelectorAll("[data-roam-tool]").forEach((b) => b.classList.toggle("is-active", b === tb));
+      renderRoamBoard();
       return;
     }
     const appr = ev.target.closest("[data-plugin-approve], [data-roam-approve-plugin]");
@@ -8515,6 +8677,53 @@ function initRoam(on) {
   };
   canvas.addEventListener("pointerdown", async (ev) => {
     const [x, y] = pt(ev);
+    const items = roamState.board.items || [];
+    if (roamState.tool === "select") {
+      // Check resize handle on single selected rect/circle first.
+      if (roamState.selectedIds.length === 1) {
+        const sel = items.find((it) => it.id === roamState.selectedIds[0]);
+        if (sel && (sel.kind === "rect" || sel.kind === "circle")) {
+          const b = roamItemBounds(sel);
+          if (b && Math.hypot(x - (b.x + b.w + 4), y - (b.y + b.h + 4)) <= 12 / roamState.zoom) {
+            canvas.setPointerCapture(ev.pointerId);
+            roamState.drag = { mode: "resize", id: sel.id, lastX: x, lastY: y, moved: false };
+            return;
+          }
+        }
+      }
+      const hit = hitTestRoamItem(items, x, y);
+      if (!hit) {
+        roamState.selectedIds = [];
+        renderRoamBoard();
+        return;
+      }
+      if (ev.shiftKey) {
+        if (roamState.selectedIds.includes(hit.id)) {
+          roamState.selectedIds = roamState.selectedIds.filter((id) => id !== hit.id);
+        } else {
+          roamState.selectedIds = [...roamState.selectedIds, hit.id];
+        }
+      } else if (!roamState.selectedIds.includes(hit.id)) {
+        // When selecting a rect, also grab any text labels positioned inside it so boxes + labels move together.
+        const group = [hit.id];
+        if (hit.kind === "rect") {
+          const rb = roamItemBounds(hit);
+          for (const other of items) {
+            if (other.id !== hit.id && other.kind === "text") {
+              const ox = other.x ?? -999, oy = other.y ?? -999;
+              if (rb && ox >= rb.x && ox <= rb.x + rb.w && oy >= rb.y && oy <= rb.y + rb.h) {
+                group.push(other.id);
+              }
+            }
+          }
+        }
+        roamState.selectedIds = group;
+      }
+      canvas.setPointerCapture(ev.pointerId);
+      roamState.drag = { mode: "move", ids: [...roamState.selectedIds], lastX: x, lastY: y, moved: false };
+      renderRoamBoard();
+      return;
+    }
     if (roamState.tool === "text") {
       const text = window.prompt("Text label:");
       if (!text) return;
@@ -8526,12 +8735,10 @@ function initRoam(on) {
       return;
     }
     if (roamState.tool === "eraser") {
-      const kept = (roamState.board.items || []).filter((it) => {
-        const ix = it.x ?? (it.points?.[0]?.[0] ?? -999);
-        const iy = it.y ?? (it.points?.[0]?.[1] ?? -999);
-        return Math.hypot(ix - x, iy - y) > 28;
-      });
-      if (kept.length !== (roamState.board.items || []).length) {
+      const hit = hitTestRoamItem(items, x, y);
+      if (hit) {
+        const kept = items.filter((it) => it.id !== hit.id);
+        roamState.selectedIds = roamState.selectedIds.filter((id) => id !== hit.id);
         roamState.board = await post("/api/board", { action: "replace", items: kept });
         renderRoamBoard();
       }
@@ -8547,9 +8754,44 @@ function initRoam(on) {
     }
     renderRoamBoard();
   });
-  canvas.addEventListener("pointermove", (ev) => {
-    if (!roamState.draft) return;
+  canvas.addEventListener("dblclick", async (ev) => {
+    if (roamState.tool !== "select") return;
     const [x, y] = pt(ev);
+    const items = roamState.board.items || [];
+    const hit = hitTestRoamItem(items, x, y);
+    if (!hit || !["text", "rect", "circle"].includes(hit.kind)) return;
+    const next = window.prompt("Edit label:", hit.text || "");
+    if (next === null) return;
+    hit.text = next;
+    roamState.board = await post("/api/board", { action: "replace", items });
+    renderRoamBoard();
+  });
+  canvas.addEventListener("pointermove", (ev) => {
+    const [x, y] = pt(ev);
+    if (roamState.drag) {
+      const items = roamState.board.items || [];
+      const dx = x - roamState.drag.lastX;
+      const dy = y - roamState.drag.lastY;
+      roamState.drag.lastX = x;
+      roamState.drag.lastY = y;
+      if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) roamState.drag.moved = true;
+      if (roamState.drag.mode === "move") {
+        for (const it of items) {
+          if (roamState.drag.ids.includes(it.id)) moveRoamItem(it, dx, dy);
+        }
+      } else if (roamState.drag.mode === "resize") {
+        const sel = items.find((it) => it.id === roamState.drag.id);
+        if (sel?.kind === "rect") {
+          sel.w = Math.max(24, (sel.w ?? 120) + dx);
+          sel.h = Math.max(24, (sel.h ?? 70) + dy);
+        } else if (sel?.kind === "circle") {
+          sel.r = Math.max(12, Math.hypot(x - (sel.x ?? 200), y - (sel.y ?? 200)));
+        }
+      }
+      renderRoamBoard();
+      return;
+    }
+    if (!roamState.draft) return;
     if (roamState.draft.kind === "stroke") {
       roamState.draft.points.push([x, y]);
     } else if (roamState.draft.kind === "circle") {
@@ -8561,12 +8803,35 @@ function initRoam(on) {
     renderRoamBoard();
   });
   canvas.addEventListener("pointerup", async () => {
+    if (roamState.drag) {
+      const wasMoved = roamState.drag.moved;
+      roamState.drag = null;
+      if (wasMoved) {
+        roamState.board = await post("/api/board", { action: "replace", items: roamState.board.items || [] });
+        renderRoamBoard();
+      }
+      return;
+    }
     if (!roamState.draft) return;
     const item = roamState.draft;
     roamState.draft = null;
     roamState.redoStack = [];
     roamState.board = await post("/api/board", { action: "append", items: [item] });
     renderRoamBoard();
+  });
+  dlg.addEventListener("keydown", async (ev) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if ((ev.key === "v" || ev.key === "V") && !ev.ctrlKey && !ev.metaKey) {
+      dlg.querySelector('[data-roam-tool="select"]')?.click();
+      return;
+    }
+    if ((ev.key === "Delete" || ev.key === "Backspace") && roamState.selectedIds.length) {
+      ev.preventDefault();
+      const kept = (roamState.board.items || []).filter((it) => !roamState.selectedIds.includes(it.id));
+      roamState.selectedIds = [];
+      roamState.board = await post("/api/board", { action: "replace", items: kept });
+      renderRoamBoard();
+    }
   });
   window.addEventListener("resize", () => {
     if (dlg.open) resizeRoamCanvas();

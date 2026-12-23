@@ -4967,14 +4967,32 @@ async fn get_plugin_file(
         .unwrap_or_default();
     match crate::roam::read_approved_plugin_file(&cell, &id, &path) {
         Ok((mut bytes, mime)) => {
-            // In Chromium, a mismatched `color-scheme` between the dark parent page and an
-            // overlay iframe paints an opaque white backdrop even with `background: transparent`.
-            // Force `color-scheme: normal` on served overlay HTML so existing & agent-built
-            // overlays stay genuinely transparent.
+            // In Chromium/Edge, a mismatched `color-scheme` between the `<iframe class="saydo-ext-overlay">`
+            // element (`light`) and the embedded HTML document (e.g. `<meta name="color-scheme" content="dark light">`
+            // resolving to `dark` under OS dark mode) paints an opaque backdrop (`rgb(18,18,18)` or white) even with
+            // `background: transparent`. Strip any color-scheme meta tag and force `color-scheme: light` to match.
             if mount == "overlay" && mime.starts_with("text/html") {
                 let _ = params.get("theme");
-                let patch = "<style data-saydo-overlay-scheme>html,body{color-scheme:normal!important;background:transparent!important;}</style>";
-                let text = String::from_utf8_lossy(&bytes);
+                let patch = "<meta name=\"color-scheme\" content=\"light\" /><style data-saydo-overlay-scheme>html,body{color-scheme:light!important;background:transparent!important;}</style>";
+                let raw = String::from_utf8_lossy(&bytes);
+                let mut text = raw.into_owned();
+                let mut search_from = 0usize;
+                while let Some(rel_start) = text[search_from..].to_ascii_lowercase().find("<meta") {
+                    let meta_start = search_from + rel_start;
+                    let Some(rel_end) = text[meta_start..].find('>') else {
+                        break;
+                    };
+                    let meta_end = meta_start + rel_end;
+                    let tag = text[meta_start..=meta_end].to_ascii_lowercase();
+                    if tag.contains("name=\"color-scheme\"")
+                        || tag.contains("name='color-scheme'")
+                        || tag.contains("name=color-scheme")
+                    {
+                        text.replace_range(meta_start..=meta_end, "");
+                    } else {
+                        search_from = meta_end + 1;
+                    }
+                }
                 let patched = if let Some(pos) = text.to_ascii_lowercase().find("</head>") {
                     format!("{}{patch}{}", &text[..pos], &text[pos..])
                 } else {

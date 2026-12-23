@@ -1347,7 +1347,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 if let Some(handle) = consent {
                     worker = worker.with_consent(handle.0);
                 }
-                let result = worker.run_task(&subtask).await;
+                let result = saydo_tools::with_tool_actor(
+                    worker_actor.clone(),
+                    worker.run_task(&subtask),
+                )
+                .await;
                 let spent = worker.budget().snapshot();
                 (
                     idx,

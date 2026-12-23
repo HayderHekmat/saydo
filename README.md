@@ -40,7 +40,7 @@ Saydo is an agent harness written in Rust that works with any of the [supported 
 
 The agents work in one folder that you choose, for example a code repository. Everything Saydo stores about that folder (chats, notes, skills, the activity log) is a plain file inside it.
 
-Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
+Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download a single binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (Windows x64, Windows ARM64, Linux x64, or macOS Apple Silicon—or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
 The menu on the left has an icon rail with nine views and, at its foot, **Settings**, **Restart** and **Quit**. The views are **Team Room**, **Roam** (shared whiteboard &amp; live call), **Plugins &amp; Extensions** (with a count of plugins waiting for approval), **Coder**, **Plans &amp; Approvals** (with a count of plans waiting for you), **Audit Log**, **Vault** (secrets), **MCP Servers** and **Routing &amp; Costs**. Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens `saydo.exe`. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
 
@@ -231,7 +231,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 - **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
 - **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
 
-**Footprint.** One 14.4 MB binary (release build, Windows 11, `15,098,368` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+**Footprint.** One 10.0 MB binary (release build, Windows 11, `10,532,864` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
 
 ---
 
@@ -270,7 +270,7 @@ Gemini is the most efficient choice, because Saydo's prompt caching and tier lad
 ### When Saydo is not the right choice
 
 - You need a provider that speaks neither the Gemini, Anthropic nor OpenAI chat API and has no local CLI.
-- You want a desktop or mobile app with an installer, or a prebuilt program for Linux or macOS. Saydo runs in the browser; releases have a Windows program only.
+- You want a native desktop or mobile app with an installer. Saydo runs in the browser; prebuilt binaries ship for Windows (x64 &amp; ARM64), Linux (x64), and macOS (ARM64), with Windows 11 x64 as the primary tested platform.
 - You want ready-made connections to mail, calendars or chat tools. Saydo connects to MCP servers that need no sign-in or take a token, but not yet to those that sign in through the browser (OAuth).
 - Several people need their own accounts. Remote access is one shared token.
 
@@ -280,13 +280,20 @@ The limits are listed in full under [Known limits](#known-limits).
 
 ## Install
 
-Saydo is developed and tested on Windows 11, and releases have a Windows program only. It also builds from source and runs without a display on Linux, where it was tested once (see [On Linux](#on-linux)). macOS is untested.
+Saydo is developed and tested on Windows 11 (x64). Starting with the next tagged release, the [Release workflow](.github/workflows/release.yml) builds prebuilt binaries for **Windows x64**, **Windows ARM64**, **Linux x64**, and **macOS ARM64 (Apple Silicon)**:
+
+| Platform | Release archive | Status |
+| :--- | :--- | :--- |
+| **Windows x64** | `saydo.exe` and `saydo-<tag>-windows-x64.zip` | Developed and tested on Windows 11 |
+| **Windows ARM64** | `saydo-<tag>-windows-arm64.zip` | Built natively on `windows-11-arm`; untested on hardware |
+| **Linux x64** | `saydo-<tag>-linux-x64.tar.gz` | Tested headless on Ubuntu 24.04 (see [On Linux](#on-linux)) |
+| **macOS ARM64** | `saydo-<tag>-macos-arm64.tar.gz` | Built natively on Apple Silicon; untested on hardware |
 
 For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`, `hermes`, `openclaw`). Demo mode works without any of them. Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
 
 ### Download the Windows program
 
-1. Open the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) and download `saydo.exe`. The zip next to it holds the same program with `LICENSE` and `NOTICE.md`.
+1. Open the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) and download `saydo.exe` (x64), `saydo-<tag>-windows-x64.zip`, or `saydo-<tag>-windows-arm64.zip` (for Windows on ARM). Each zip holds `saydo.exe` with `LICENSE` and `NOTICE.md`.
 2. Optional: check the file against `SHA256SUMS.txt` from the same release.
 
    ```powershell
@@ -300,6 +307,8 @@ For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or Op
    ```
 
 The program is one file with the UI inside it. There is nothing else to install. It is not code-signed yet, so Windows SmartScreen may warn on first start: choose **More info**, then **Run anyway**, after you have checked the hash.
+
+On **Linux (x64)** or **macOS (ARM64)**, download the matching `.tar.gz` from the latest release, verify it with `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on macOS), extract with `tar -xzf`, and run `./saydo ui --dir /path/to/your-project`. On macOS, because the binary is unsigned, Gatekeeper may require `xattr -d com.apple.quarantine ./saydo` after verifying the hash.
 
 ### Build from source
 
