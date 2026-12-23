@@ -25,6 +25,7 @@ use saydo_orchestrator::{
 use saydo_sentinel::{CapabilityGrant, Sentinel};
 use saydo_tools::{
     CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry, VcsTool,
+    WebhookConfig, WebhookTool,
 };
 
 pub const DEFAULT_SOUL_MD: &str = "\
@@ -84,6 +85,25 @@ const fn default_true() -> bool {
     true
 }
 
+/// Operator-configured inbound webhook trigger (`POST /api/webhooks/{id}`).
+/// The shared secret lives strictly in the in-memory vault (`inhook_<id>`), never in `saydo.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InboundWebhookConfig {
+    /// Unique lowercase identifier used in `/api/webhooks/{id}`.
+    pub id: String,
+    /// Human-readable label shown in chat and settings.
+    pub name: String,
+    /// Agent or team channel ID that receives the triggered task.
+    pub target: String,
+    /// Prompt template; `{{payload}}` is replaced with the incoming JSON body (capped to 16 KB).
+    pub task_template: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional per-run USD spending ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+}
+
 /// Per-Cell configuration stored in `<cell>/saydo.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -120,6 +140,12 @@ pub struct CellConfig {
     /// Saved tasks the UI server sends to a chat when their Schedule falls due.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routines: Vec<crate::routines::Routine>,
+    /// Operator-configured outbound webhook endpoints (Make, Zapier, n8n, custom).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhooks: Vec<WebhookConfig>,
+    /// Operator-configured inbound webhook triggers (`POST /api/webhooks/{id}`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound_webhooks: Vec<InboundWebhookConfig>,
 }
 
 impl Default for CellConfig {
@@ -137,6 +163,8 @@ impl Default for CellConfig {
             main_model: ModelChoice::default(),
             base_urls: HashMap::new(),
             routines: Vec::new(),
+            webhooks: Vec::new(),
+            inbound_webhooks: Vec::new(),
         }
     }
 }
@@ -956,6 +984,16 @@ impl AppState {
         guard.vault_secrets.len() != before
     }
 
+    /// Reads a vaulted secret value strictly on the host (e.g., to verify inbound webhook HMAC).
+    pub async fn secret_value(&self, handle: &str) -> Option<String> {
+        let guard = self.inner.read().await;
+        guard
+            .vault_secrets
+            .iter()
+            .find(|s| s.handle == handle)
+            .map(|s| s.value.clone())
+    }
+
     /// Records how indexing `cell` in the code graph is going.
     pub async fn set_code_graph_status(&self, cell: &Path, status: impl Into<String>) {
         let mut guard = self.inner.write().await;
@@ -1009,6 +1047,11 @@ impl AppState {
             });
             // An HTTP server also needs its host allowed.
             if let Some(domain) = server.http_host() {
+                sentinel.grant(CapabilityGrant::HttpDomain { domain });
+            }
+        }
+        for hook in &cell_cfg.webhooks {
+            if let Some(domain) = hook.http_host() {
                 sentinel.grant(CapabilityGrant::HttpDomain { domain });
             }
         }
@@ -1560,6 +1603,9 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
             mcp = mcp.with_code_graph_project(project);
         }
         tools.register(mcp);
+    }
+    if !config.webhooks.is_empty() {
+        tools.register(WebhookTool::new(config.webhooks.clone()));
     }
     tools
 }

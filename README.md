@@ -116,7 +116,7 @@ Direct, crisp workspace assistant with zero filler. Loads optional `.saydo/IDENT
 
 ### Library: reusable agents, teams, goals, workflows &amp; plugins
 
-Open **Library** from the left rail (or **From library** on an empty chat) to browse built-in templates—including **Apify &amp; Scraping** presets and **Extensions** (`CodeBurn`, `Snow Overlay`)—or save your own from any agent, team, routine, plugin, or message. Team templates bring their member agents into new folders; bundled schedules start paused, custom skills land as quarantined drafts, custom plugin templates install unapproved until reviewed in Roam, and exported JSON scrubs raw secrets and strips provider pins.
+Open **Library** from the left rail (or **From library** on an empty chat) to browse built-in templates—including **Automation** (`SaydoN8n`, `SaydoZ`, `Lead Team`), **Apify &amp; Scraping** presets, and **Extensions** (`CodeBurn`, `Snow Overlay`)—or save your own from any agent, team, routine, plugin, or message. Team templates bring their member agents into new folders; bundled schedules start paused, custom skills land as quarantined drafts, custom plugin templates install unapproved until reviewed in Roam, and exported JSON scrubs raw secrets and strips provider pins.
 
 [Command line &amp; Library →](#command-line)
 
@@ -539,7 +539,7 @@ cargo run -p saydo-cli -- heartbeat --export-sidecar daily-check --tz Europe/Ber
 
 | Path | What it holds |
 | :--- | :--- |
-| `saydo.json` | Allowed commands, default spending limit, advisor mode, MCP servers, routines, the code-graph project name |
+| `saydo.json` | Allowed commands, default spending limit, advisor mode, MCP servers, outbound and inbound webhooks, routines, the code-graph project name |
 | `.saydo/routine-runs.json` | The last runs of each routine |
 | `.saydo/agents.json` | The team: name, role, type, model, limit, icon |
 | `.saydo/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
@@ -554,9 +554,13 @@ cargo run -p saydo-cli -- heartbeat --export-sidecar daily-check --tz Europe/Ber
 | `uploads/` | Files you attached to messages |
 | `skills/<name>/SKILL.md` | Skills in use. `skills/drafts/` holds drafts |
 
-## MCP servers
+## MCP servers and webhooks
 
-MCP servers are managed under **Settings, Integrations**. Pick a ready-made app (Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, GitHub with a personal access token, or **Apify** with an API token and one-click Standby Server Actor connections + example templates), or add your own server by URL or as a program to start. Each server is tested once it is saved, which lists its tools, and you tick the tools that only read. A token typed there is held in memory like the other secrets and must be entered again after a restart; the server then shows **Token needed**. Sign-in through a browser (OAuth) is not supported yet, so apps such as Linear, Notion or Sentry cannot be added.
+MCP servers and webhooks are managed under **Settings, Integrations**.
+
+### MCP servers
+
+Pick a ready-made app (Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, GitHub with a personal access token, **Apify** with an API token and one-click Standby Server Actor connections + example templates, **Zapier** at `https://mcp.zapier.com/api/v1/connect` with a Connection token, or **n8n** with your self-hosted/workflow URL and Bearer token), or add your own server by URL or as a program to start. Each server is tested once it is saved, which lists its tools, and you tick the tools that only read. A token typed there is held in memory like the other secrets and must be entered again after a restart; the server then shows **Token needed**. Sign-in through a browser (OAuth) is not supported yet, so OAuth-only MCP servers such as Make's hosted `mcp.make.com/v2`, Linear, Notion, or Sentry cannot be added via MCP (use outbound webhooks for **Make** today).
 
 <table>
 <tr>
@@ -593,6 +597,19 @@ Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each 
 - A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret in the **Vault** with the tool `http` and the server's host as its target.
 - `read_only_tools` names the tools that plan mode and advisors may call.
 
+### Webhooks (Make, Zapier, n8n, custom)
+
+- **Outbound webhooks** (`webhook` tool: `list`, `send`): add quick presets for **Make** Custom Webhooks, **Zapier** Catch Hooks, **n8n** Webhook nodes, or any HTTP POST endpoint. Each webhook can use no extra auth (secret in URL), a Bearer token, a custom header, or **HMAC-SHA256** signing (`X-Saydo-Signature-256: sha256=<hex>`). Secrets stay in the memory-only vault, are scrubbed from replies, require an `HttpDomain` grant, and `webhook.send` is blocked in read-only mode (plan mode and advisors).
+- **Inbound webhooks** (`POST /api/webhooks/{id}`): let external workflows trigger an agent or team with a prompt template (`{{payload}}`) and optional per-trigger spending limit. Requests fail closed unless the webhook is enabled, its in-memory secret (min 12 chars) is loaded, and the caller presents a matching `Authorization: Bearer <secret>`, `X-Webhook-Secret`, or HMAC-SHA256 (`X-Saydo-Signature-256` / `X-Hub-Signature-256`). Valid triggers dispatch unattended and return `202 Accepted` (body limit 256 KB). Cloud callers such as Zapier or Make need a tunnel (e.g. Cloudflare Tunnel, Tailscale Funnel, ngrok) to reach a local Saydo instance.
+
+### Automation templates
+
+Open **Library** (`Automation` category) to add:
+
+- **`SaydoN8n`** (`s-n8n.webp`) — n8n workflow automation specialist; inspects MCP tools first and plans state-changing triggers before running them.
+- **`SaydoZ`** (`s-zapier.webp`) — Zapier automation specialist; lists actions first and asks for plan approval before external writes.
+- **`Lead Team`** (`lead-team.webp`) — `Coordinator`, `Researcher`, `SaydoN8n`, and read-only `Advisor` with starter prompts for reviewing leads, enriching contacts, and syncing approved leads.
+
 ## Architecture
 
 ```text
@@ -600,7 +617,7 @@ crates/
 ├── saydo-core/          # tiers, budgets, the hash-chained ledger
 ├── saydo-sentinel/      # permissions, path jail, secret vault, output scrubbing
 ├── saydo-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
-├── saydo-tools/         # fs, shell, memory, skill, mcp tools; skill templates
+├── saydo-tools/         # fs, shell, memory, skill, mcp, webhook tools; skill templates
 ├── saydo-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
 ├── saydo-ui/            # axum server and the embedded web UI
 └── saydo-cli/           # the `saydo` binary

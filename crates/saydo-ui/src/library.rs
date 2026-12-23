@@ -1555,7 +1555,7 @@ fn s(items: &[&str]) -> Vec<String> {
     items.iter().map(|v| (*v).to_owned()).collect()
 }
 
-/// Curated catalog of 26 built-in templates across agents, teams, goals, and workflows.
+/// Curated catalog of 31 built-in templates across agents, teams, goals, workflows, and plugins.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn builtin_templates() -> Vec<LibraryTemplate> {
@@ -1568,6 +1568,46 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
         Some(ElementTier::Carbon),
         1.0,
         "s-explorer",
+    );
+    let saydo_n8n = agent_bp(
+        "saydo-n8n",
+        "SaydoN8n",
+        "n8n workflow automation specialist",
+        "You are SaydoN8n, the workflow automation specialist for n8n.\n- Inspect available n8n MCP tools before proposing changes or runs.\n- For any state-changing workflow trigger or edit, present a brief plan first (target workflow, payload summary, expected side effect).\n- Never invent workflow IDs, webhook URLs, or execution results.\n- Report run status, errors, and returned fields concisely.",
+        AgentKind::Coworker,
+        Some(ElementTier::Carbon),
+        1.0,
+        "s-n8n",
+    );
+    let saydo_z = agent_bp(
+        "saydo-z",
+        "SaydoZ",
+        "Zapier automation specialist",
+        "You are SaydoZ, the Zapier automation specialist.\n- List available Zapier MCP actions before running anything.\n- Treat external writes (sending emails, updating CRM records, posting messages) as requiring explicit plan approval first.\n- Confirm exact parameters and target record IDs; never fabricate tool outputs.\n- Summarize completed actions in one or two lines.",
+        AgentKind::Coworker,
+        Some(ElementTier::Carbon),
+        1.0,
+        "s-zapier",
+    );
+    let coordinator_bp = agent_bp(
+        "coordinator",
+        "Coordinator",
+        "Coordinates the team and routes tasks",
+        "Break work into clear steps, assign the right specialist, and synthesize results concisely.",
+        AgentKind::Coworker,
+        Some(ElementTier::Carbon),
+        1.0,
+        "s-star",
+    );
+    let advisor_bp = agent_bp(
+        "advisor",
+        "Advisor",
+        "Read-only advisor for second opinions and plan checks",
+        "Review plans and outputs for risks, missing details, and simpler approaches. Read only.",
+        AgentKind::Advisor,
+        Some(ElementTier::Neon),
+        0.75,
+        "s-helper",
     );
     let security_auditor = agent_bp(
         "security-auditor",
@@ -1889,11 +1929,63 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 description: "Sharpens architecture, terminology, and edge cases before coding"
                     .to_owned(),
                 members: vec![
-                    researcher_bp,
+                    researcher_bp.clone(),
                     architect_bp,
                     domain_modeler,
                     grill_master,
                 ],
+            }),
+        },
+        LibraryTemplate {
+            id: "saydo-n8n".to_owned(),
+            title: "SaydoN8n".to_owned(),
+            summary: "n8n workflow automation specialist.".to_owned(),
+            category: "Automation".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: s(&[
+                "List available n8n MCP tools and active workflows.",
+                "Plan a workflow run before triggering it.",
+            ]),
+            payload: TemplatePayload::Agent(saydo_n8n.clone()),
+        },
+        LibraryTemplate {
+            id: "saydo-z".to_owned(),
+            title: "SaydoZ".to_owned(),
+            summary: "Zapier automation specialist.".to_owned(),
+            category: "Automation".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: s(&[
+                "List available Zapier MCP actions.",
+                "Propose an action plan with exact parameters before sending external writes.",
+            ]),
+            payload: TemplatePayload::Agent(saydo_z),
+        },
+        LibraryTemplate {
+            id: "team-lead-team".to_owned(),
+            title: "Lead Team".to_owned(),
+            summary: "Qualify leads, draft outreach, and route updates via n8n or Zapier."
+                .to_owned(),
+            category: "Automation".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: s(&[
+                "@all review these leads and propose a follow-up plan →",
+                "@Researcher enrich this contact list and flag duplicates →",
+                "@SaydoN8n sync approved leads to the CRM →",
+            ]),
+            payload: TemplatePayload::Team(TeamBlueprint {
+                name: "Lead Team".to_owned(),
+                description: "Qualify leads, draft outreach, and route updates via n8n or Zapier."
+                    .to_owned(),
+                members: vec![coordinator_bp, researcher_bp, saydo_n8n, advisor_bp],
             }),
         },
         LibraryTemplate {
@@ -2344,7 +2436,7 @@ mod tests {
     #[test]
     fn every_builtin_template_is_valid_and_has_unique_id() {
         let builtins = builtin_templates();
-        assert_eq!(builtins.len(), 26);
+        assert_eq!(builtins.len(), 31);
         let mut seen = HashSet::new();
         for mut tpl in builtins {
             assert!(seen.insert(tpl.id.clone()), "duplicate id {}", tpl.id);
