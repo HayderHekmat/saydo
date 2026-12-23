@@ -10,6 +10,7 @@ pub mod error;
 pub mod library;
 pub mod live;
 pub mod proxy;
+pub mod proxy_guard;
 pub mod roam;
 pub mod routines;
 pub mod server;
@@ -27,7 +28,15 @@ pub use library::{
     load_all_templates, load_custom_templates, template_from_agent, template_from_plugin,
     template_from_routine, template_from_team, upsert_custom_template,
 };
-pub use proxy::{ImportProposal, ProxyConfig, ProxyState, parse_import_link, proxy_router};
+pub use proxy::{
+    ImportProposal, ProxyAuditEvent, ProxyConfig, ProxyState, parse_import_link, proxy_router,
+    serve_proxy,
+};
+pub use proxy_guard::{
+    FindingDirection, FindingSeverity, ProxyFinding, ProxyGuardConfig, ProxyMode,
+    ResponseInspection, evaluate_tool_call, inspect_json_response, inspect_sse_response,
+    scan_outbound_payload,
+};
 pub use roam::{BoardItem, BoardState, BoardTool, PluginManifest, PluginsTool};
 pub use server::{Access, build_router, build_router_with, serve};
 pub use state::{

@@ -231,7 +231,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 - **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
 - **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
 
-**Footprint.** One 10.0 MB binary (release build, Windows 11, `10,532,864` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+**Footprint.** One 10.9 MB binary (release build, Windows 11, `11,403,264` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
 
 ---
 
@@ -458,12 +458,65 @@ Several agents can work on the desktop at the same time. Their mouse and keyboar
 ## Safety
 
 - Agents work inside one folder. Paths that leave it are refused, including through symlinks.
+- **Optional OS-level child process sandbox (`os_sandbox`):** enable **OS sandbox** in Cell settings (or `"os_sandbox": true` in `saydo.json`) to run allow-listed commands and interpreters (`python`, `node`, `powershell`, etc.) inside `rightkit-sandbox` — Windows AppContainer + kill-on-close Job Object, Linux Landlock + seccomp, or macOS Seatbelt — confining filesystem read/write access to the workspace folder, denying child network access, and terminating the entire spawned process tree on timeout.
 - Shell commands must start with a prefix on your allow list. Everything else is refused. A command of a known destructive form (`rm`, `del`, `Remove-Item`, `git push --force`, `git reset --hard`, `git clean`, `git branch -D`, `git checkout --`, `git restore`, `git stash drop`, `find -exec`/`-execdir`/`-ok`/`-okdir`/`-delete`, `taskkill`, `shutdown`, `format`..., a `git -c` or `--exec-path` override, and any of these named in a command line handed to `cmd`, `powershell`, `bash` or `sh`) is held until you press **Allow once** on the card in the chat, or runs at once only under a prefix that names the form. Nothing an agent says or writes answers the card; Stop answers no; in a Routine or on the command line, where nobody can answer, the command is refused. Two limits: the list is of known forms and does not read scripts, and the card is answered by a request to the local server, so a program on this machine that can reach `127.0.0.1` could answer it too.
 - A line in a file, a message or a command's output that looks like one of the prompt's own section tags is escaped before it reaches a local CLI, and the `memory` tool refuses to keep a password, key or token.
 - Plan mode and advisors are read-only: no file writes, no commands, no changes to the shared memory, and on an MCP server only the tools marked read-only.
 - Agents cannot edit their own rules: `saydo.json`, `.saydo/`, `.git` and installed skills are write-protected. New skills drafted by agents wait as drafts until you press **Start using**.
 - Secrets never reach the model. Agents write `{{SECRET:name}}`; the real value is filled in only for the tool and command you allowed, and is scrubbed from the output.
 - Every model call, tool call and refusal goes into a hash-chained log (`.saydo/ledger.jsonl`) that you can verify and export.
+
+### Embedded safety proxy (`saydo proxy`)
+
+<table>
+<tr>
+<td width="96" align="center" valign="middle">
+<img src="docs/assets/s-shield.webp" alt="Saydo Shield safety proxy avatar" width="84" height="84" />
+</td>
+<td valign="middle">
+Protect <b>any</b> external coding agent (Claude Code, Codex, OpenCode, Gemini CLI, or custom harnesses) without installing a root CA certificate or MITM proxy. <code>saydo proxy</code> runs a tiny <b>local-only loopback</b> reverse proxy (<code>127.0.0.1:8788</code>) between your agent and the model API, combining <b>outbound DLP secret scanning</b>, <b>inbound tool-call interception</b> (JSON and SSE streams), <b>budget &amp; circuit-breaker protection</b>, and <b>tamper-evident audit logging</b>.
+</td>
+</tr>
+</table>
+
+```mermaid
+flowchart LR
+    A["External Coding Agent<br/>(Claude Code, Codex, OpenCode, Gemini CLI)"] -->|"1. Request<br/>ANTHROPIC / OPENAI / GEMINI BASE_URL"| B["Saydo Loopback Proxy<br/>127.0.0.1:8788"]
+
+    subgraph Outbound["Outbound Guard (Request)"]
+        B --> O1["Budget &amp; Circuit Breaker<br/>+ Prefix-Drift Check"]
+        O1 --> O2["DLP Secret Scanner<br/>Vault leaks · API keys · PEM · keywords"]
+        O2 -->|"Flagged (block mode)"| O3["403 payload_blocked"]
+        O2 -->|"Clean + Vault {{SECRET:...}}"| U["Upstream Model API<br/>Anthropic · OpenAI · Gemini"]
+    end
+
+    subgraph Inbound["Inbound Guard (JSON &amp; SSE Response)"]
+        U -->|"2. Model reply / tool calls"| I1["Tool-Call Safety Guard<br/>RCE · Exfil · Sandbox probe ·<br/>Tamper · Persistence · SentinelPolicy"]
+        I1 -->|"Unsafe tool call (block mode)"| I2["Swap tool_use / tool_calls<br/>for safe text refusal notice"]
+        I1 -->|"Safe"| I3["Pass through unchanged"]
+    end
+
+    I2 --> A
+    I3 --> A
+    O3 -.-> L["Audit Trail<br/>/events · JSONL · .saydo/ledger.jsonl"]
+    I2 -.-> L
+```
+
+- **Outbound DLP guard** (`agent-proxy` style): scans outgoing payloads for raw `SecretVault` leaks, PEM private keys, Anthropic/OpenAI/GitHub/AWS/Google/Slack/Stripe/Hugging Face tokens, and custom `--block-keyword` rules. Returns `403 payload_blocked` in `block` mode or alerts in `log` mode.
+- **Inbound tool-call firewall** (`safeagents` + `atif-scan` style): inspects `tool_use` (Anthropic), `tool_calls` (OpenAI), and `functionCall` (Gemini) in both JSON and SSE streams. Catches pipe-to-shell RCE (`exec.rce_pipe`), destructive wipes (`exec.destructive`), credential access/exfiltration (`credential.*`), container/cloud metadata probes (`sandbox.env_probe`), audit/eval tampering (`tamper.audit_or_eval`), detached persistence (`persistence.background_spawn`), and workspace `SentinelPolicy` violations — rewriting blocked tool calls into a safe text notice before the harness can run them.
+- **Fine-grained allowances & auditability**: excuse specific rules per session with `--allow-rule <rule>`, inspect live stats and events at `/health` and `/events`, write JSONL with `--log-jsonl`, or pass `--dir <cell>` to chain every blocked event into `.saydo/ledger.jsonl`.
+
+```powershell
+# Start in block mode (default) targeting Anthropic, chained to a Cell's ledger & SentinelPolicy:
+saydo proxy --upstream https://api.anthropic.com --port 8788 --dir ./saydo-cell
+
+# Or run in log-only mode with JSONL output and a task allowance:
+saydo proxy --upstream https://api.openai.com --mode log --log-jsonl proxy.jsonl --allow-rule persistence.background_spawn
+
+# Point your coding agent at the loopback proxy (no custom CA cert required):
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
+$env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
+```
 
 ### Security CI
 
@@ -526,6 +579,9 @@ cargo run -p saydo-cli -- library import team-red-blue.json
 # Verify the log, export it as ShareGPT conversations
 cargo run -p saydo-cli -- ledger verify --dir ./demo-cell
 cargo run -p saydo-cli -- ledger export-sharegpt --dir ./demo-cell --out trajectory.jsonl
+
+# Run the embedded loopback safety/DLP/tool-call proxy for external coding agents
+cargo run -p saydo-cli -- proxy --upstream https://api.anthropic.com --port 8788 --dir ./demo-cell
 
 # Fold repeated notes into long-term memory and draft skills from them (no model call)
 cargo run -p saydo-cli -- dream --dir ./demo-cell
@@ -643,6 +699,8 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 | gitagent | Folder-level `RULES.md`, loop-break steering, and single verify-after-edit nudge |
 | OpenClaw | Direct, crisp personal-assistant persona (**SaydoClaw**) with on-demand `IDENTITY.md`, `USER.md`, and `HEARTBEAT.md` virtual scheduled checks under Sentinel gating |
 | git | Lightweight `vcs` tool (`status`, `diff`, `log`, single-file `restore`) using installed `git` without bundling extra crates |
+| Hugging Face `safeagents` &amp; `atif-scan` | Loopback tool-call interception and substitution (JSON &amp; SSE), severity-tiered behavioral/tamper/sandbox-probe/persistence detectors, and per-session rule allowances |
+| `samirkhoja/agent-proxy` | Loopback-only binding, outbound DLP secret/keyword payload scanning, block vs log-only policy modes, and local JSONL audit logging |
 
 ## Known limits
 
@@ -666,14 +724,15 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - The model and effort flags for `claude` were read from its `--help`. Those for `codex` and `gemini` are the documented ones and were not run here, and no pinned call was sent to any real provider by the tests.
 - The eight added OpenAI-compatible providers (`opencode`, `kilo-code`, `deepseek`, `mistral`, `xai`, `vercel-ai-gateway`, `lmstudio`, `llama-cpp`) and Kilo Code's `/profile` scope check have not been tested against live hosted APIs or real local servers.
 - `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
-- A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
+- A command run by the shell tool is read to the end before its output is trimmed. When `os_sandbox` is off (the default), a timeout stops the command itself but not child programs it started; enabling **OS sandbox** (`"os_sandbox": true`) runs commands inside a kill-on-close Job Object / OS sandbox that terminates the whole process tree on timeout. Keep long-running or very chatty commands off the allow-list.
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
 - A team's **Works in** folder is stored with the team, in the open folder. Opening another folder shows that folder's teams instead. A team working in it is listed under **From other folders**, and a click opens the folder that holds the team. Only folders opened since Saydo started are searched for such teams. The **Ledger** view shows the open folder's log only, so a team working elsewhere logs into its own folder's `.saydo/ledger.jsonl`. Removing a team leaves its worktree and branch in place, and a new worktree starts at the repository's last commit, without uncommitted changes.
 - Agent-authored plugins in `.saydo/plugins/<id>/` start unapproved and cannot be served or enabled until you press **Approve**; revoking approval disables them immediately. Approved `widget` and `panel` iframes run with `allow-scripts allow-same-origin` so they can query live local Saydo endpoints (`/api/ledger`, `/api/state`, etc.)—only approve plugins whose code you trust. Overlay iframes run with `allow-scripts` only and `pointer-events: none`.
 - Changes to the Roam shared board (`.saydo/board.json`) are serialized within one running Saydo process and keep the most recent 2,000 items.
 - Changes to agents and teams are serialized inside one running program. Two Saydo programs on the same folder can still overwrite each other's change.
-- The hold before a destructive shell command knows a list of forms and does not read scripts or batch files: `python wipe.py` under an allowed `python` prefix runs at once. The card is answered by a request to the local server without a token, so a program on this machine that can reach `127.0.0.1` could press Allow once. A held command waits until it is answered or the turn is stopped; it does not expire.
+- The hold before a destructive shell command knows a list of forms and does not read scripts or batch files: with `os_sandbox` off (the default), `python wipe.py` under an allowed `python` prefix runs at once without OS confinement (enable **OS sandbox** in Cell settings to confine allowed interpreters to the workspace folder). The card is answered by a request to the local server without a token, so a program on this machine that can reach `127.0.0.1` could press Allow once. A held command waits until it is answered or the turn is stopped; it does not expire.
 - A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
+- `saydo proxy` is strictly **local, single-user loopback only** (not for shared team or cloud deployments): it refuses non-loopback bind addresses, rejects `X-Forwarded-For`/`Forwarded` and cross-origin requests, is never mounted on `saydo ui`'s remote-access server, and performs no TLS MITM (`HTTP_PROXY`/`HTTPS_PROXY` `CONNECT`) or WebSocket inspection, so clients must support overriding their API base URL (`/v1/messages`, `/v1/chat/completions`, `/v1beta/models/{*rest}`). For `text/event-stream` (SSE) responses, the proxy buffers the response body to reconstruct and evaluate streamed tool calls before forwarding, so streamed tokens arrive once the upstream turn finishes rather than chunk by chunk. Outbound DLP and inbound tool-call checks use deterministic pattern heuristics and optional `SentinelPolicy` rules per turn (no separate judge model or multi-turn classifier yet), so obfuscated payloads or indirect scripts can bypass static patterns. `saydo proxy` is covered by emulated local HTTP upstream tests rather than live provider APIs, starts with an empty in-memory `SecretVault` on the CLI, and should not share `--dir` with a simultaneously running `saydo ui` writing to the same `.saydo/ledger.jsonl`.
 
 ## Checks
 
@@ -733,4 +792,4 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 Saydo is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
 
-<!-- Topics: local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, OpenClaw-style assistant, reusable agent templates, shared whiteboard, live UI plugins, AI cost tracker, Apify MCP, plan and approve, SHA-256 receipts, hash-chained audit log, one-click revert, voice agent, desktop computer use, MCP client, git agent, Ollama, Gemini, Claude, OpenAI, OpenRouter, Claude Code, Codex CLI, Hermes Agent, OpenClaw, Antigravity CLI -->
+<!-- Topics: local AI agent harness, safe AI coding agent, AI agent security, secure coding agent, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, ATIF trajectory guard, Rust coding agent, Windows AI agent, embedded coding agent, OpenClaw-style assistant, reusable agent templates, shared whiteboard, live UI plugins, AI cost tracker, Apify MCP, plan and approve, SHA-256 receipts, hash-chained audit log, one-click revert, voice agent, desktop computer use, MCP client, git agent, Ollama, Gemini, Claude, OpenAI, OpenRouter, Claude Code, Codex CLI, Hermes Agent, OpenClaw, Antigravity CLI -->
