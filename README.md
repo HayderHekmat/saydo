@@ -536,7 +536,7 @@ After each run on the default branch the workflow writes the results into the ta
 | Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
 | Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
 
-Last checked 2026-12-23 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/51387972130)).
+Last checked 2026-12-23 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/51390199707)).
 <!-- security-results:end -->
 
 ## Use it from another machine
