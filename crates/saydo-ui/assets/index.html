@@ -24,6 +24,15 @@
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
 						<span class="sr-only">Team Room</span>
 					</button>
+					<button type="button" class="nav-item" data-nav="roam" title="Roam — Shared Board &amp; Call">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 11 2.5-2.5L13 11l3-3"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>
+						<span class="sr-only">Roam</span>
+					</button>
+					<button type="button" class="nav-item" data-nav="plugins" title="Plugins &amp; Extensions">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
+						<span class="sr-only">Plugins &amp; Extensions</span>
+						<span class="nav-count" id="nav-plugins-count" hidden></span>
+					</button>
 					<button type="button" class="nav-item" data-nav="coder" title="Coder (Ctrl+Alt+C)">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>
 						<span class="sr-only">Coder</span>
@@ -110,6 +119,10 @@
 				<button type="button" class="sb-card" id="open-library-btn" title="Browse and save agent, team, goal, and workflow templates">
 					<span class="foot-label">Library</span>
 					<span class="foot-meta" id="stat-library">0 templates</span>
+				</button>
+				<button type="button" class="sb-card" id="open-plugins-btn" title="Open Saydo Plugins and live UI extensions">
+					<span class="foot-label">Plugins</span>
+					<span class="foot-meta" id="stat-plugins">Extensions</span>
 				</button>
 				<button type="button" class="sb-card" id="open-routines-btn">
 					<span class="foot-label">Routines</span>
@@ -525,6 +538,7 @@
         </section>
       </div>
     </aside>
+    <aside class="plugin-sidebar" id="plugin-sidebar" aria-label="Plugin sidebar" hidden></aside>
   </div>
 
   <!-- Folder -->
@@ -1184,6 +1198,7 @@
           <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="team" tabindex="-1">Teams</button>
           <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="goal" tabindex="-1">Goals</button>
           <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="workflow" tabindex="-1">Workflows</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="plugin" tabindex="-1">Plugins</button>
           <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lib-tab="saved" tabindex="-1">Saved</button>
         </div>
         <label class="sr-only" for="lib-search">Search library</label>
@@ -1218,6 +1233,7 @@
             <option value="team">Team</option>
             <option value="goal">Goal</option>
             <option value="workflow">Workflow</option>
+            <option value="plugin">Plugin</option>
           </select>
         </div>
         <div>
@@ -1340,6 +1356,28 @@
         <div class="lib-wf-steps" id="lib-wf-steps"></div>
       </div>
 
+      <div class="sub-block" data-lib-kind="plugin" hidden>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="lib-pl-mount">Mount target</label>
+            <select class="input" id="lib-pl-mount">
+              <option value="panel">Panel (drawer / tab / window)</option>
+              <option value="sidebar">Sidebar (docked right panel)</option>
+              <option value="widget">Widget (floating card on Saydo UI)</option>
+              <option value="overlay">Overlay (transparent layer on Saydo UI)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="lib-pl-entry">Entry file</label>
+            <input class="input mono-input" id="lib-pl-entry" type="text" value="index.html" placeholder="index.html" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="lib-pl-html">Entry HTML</label>
+          <textarea class="input mono-input" id="lib-pl-html" rows="6" placeholder="<!doctype html><html><body>...</body></html>"></textarea>
+        </div>
+      </div>
+
       <div class="sub-block">
         <fieldset class="choice-set">
           <legend class="field-label">Ready-made skills to include (optional)</legend>
@@ -1390,6 +1428,99 @@
     <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="Commands"></div>
   </dialog>
 
+  <!-- Roam: Shared Scribl Board, Call Roam & Plugins -->
+  <dialog class="roam-dialog" id="roam-dialog" aria-labelledby="roam-title">
+    <div class="roam-shell">
+      <header class="roam-topbar">
+        <div class="roam-bar-group">
+          <span class="roam-brand" id="roam-title">ROAM</span>
+          <span class="roam-sub" id="roam-board-title">Shared Board</span>
+          <button type="button" class="roam-pill roam-call-btn" id="roam-call-btn" title="Talk live with the team instead of typing">Call Roam</button>
+        </div>
+        <div class="roam-participants" id="roam-participants" aria-label="Team participants"></div>
+        <div class="roam-bar-group">
+          <div class="roam-approvals" id="roam-approvals"></div>
+          <button type="button" class="roam-pill" id="roam-plugins-toggle" aria-expanded="false">Plugins</button>
+          <button type="button" class="roam-pill" id="roam-export-btn" title="Export board as PNG">Export</button>
+          <button type="button" class="roam-pill" id="roam-close-btn" aria-label="Close Roam">Close</button>
+        </div>
+      </header>
+
+      <div class="roam-stage">
+        <aside class="roam-palette" aria-label="Brush settings">
+          <div class="roam-palette-label">COLOR</div>
+          <div class="roam-swatches" id="roam-colors">
+            <button type="button" class="roam-swatch" data-color="#334155" style="background:#334155" aria-label="Slate"></button>
+            <button type="button" class="roam-swatch" data-color="#64748b" style="background:#64748b" aria-label="Gray"></button>
+            <button type="button" class="roam-swatch is-active" data-color="#ffffff" style="background:#ffffff" aria-label="White"></button>
+            <button type="button" class="roam-swatch" data-color="#60a5fa" style="background:#60a5fa" aria-label="Blue"></button>
+            <button type="button" class="roam-swatch" data-color="#ef4444" style="background:#ef4444" aria-label="Red"></button>
+            <button type="button" class="roam-swatch" data-color="#22c55e" style="background:#22c55e" aria-label="Green"></button>
+            <button type="button" class="roam-swatch" data-color="#f59e0b" style="background:#f59e0b" aria-label="Amber"></button>
+            <button type="button" class="roam-swatch" data-color="#a855f7" style="background:#a855f7" aria-label="Purple"></button>
+          </div>
+          <div class="roam-palette-label">THICKNESS</div>
+          <div class="roam-widths" id="roam-widths">
+            <button type="button" class="roam-wbtn" data-width="2">Fine</button>
+            <button type="button" class="roam-wbtn is-active" data-width="4">Regular</button>
+            <button type="button" class="roam-wbtn" data-width="7">Medium</button>
+            <button type="button" class="roam-wbtn" data-width="12">Thick</button>
+          </div>
+        </aside>
+
+        <canvas class="roam-canvas" id="roam-canvas"></canvas>
+
+        <aside class="roam-plugins-drawer" id="roam-plugins-drawer" hidden>
+          <div class="roam-drawer-head">
+            <strong>Saydo Plugins</strong>
+            <div class="roam-bar-group">
+              <button type="button" class="roam-pill" id="roam-plugins-upload-btn" title="Upload a shared plugin JSON file">Upload</button>
+              <input type="file" id="roam-plugins-upload-input" accept=".json,application/json" hidden />
+              <button type="button" class="roam-pill" id="roam-plugins-library-btn" title="Browse &amp; install plugin templates from Library">Library</button>
+              <button type="button" class="roam-pill" id="roam-plugins-examples-btn" title="Restore built-in example plugins (CodeBurn, Snow Overlay)">Examples</button>
+            </div>
+          </div>
+          <form class="roam-plugin-ask" id="roam-plugin-ask-form">
+            <input class="roam-input" id="roam-plugin-prompt" type="text" placeholder="Ask selected agent to build a plugin…" autocomplete="off" />
+            <button type="submit" class="roam-pill roam-pill-accent">Build</button>
+          </form>
+          <div class="roam-plugins-list" id="roam-plugins-list"></div>
+          <div class="roam-plugin-runner" id="roam-plugin-runner" hidden>
+            <div class="roam-drawer-head">
+              <strong id="roam-plugin-runner-title">Plugin</strong>
+              <div class="roam-bar-group">
+                <button type="button" class="roam-pill" id="roam-plugin-open-tab" title="Open in new tab">Tab</button>
+                <button type="button" class="roam-pill" id="roam-plugin-open-window" title="Open in separate window">Window</button>
+                <button type="button" class="roam-pill" id="roam-plugin-runner-close">Close</button>
+              </div>
+            </div>
+            <iframe class="roam-plugin-frame" id="roam-plugin-frame" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="Saydo plugin"></iframe>
+          </div>
+        </aside>
+
+        <div class="roam-toolbar" role="toolbar" aria-label="Board tools">
+          <button type="button" class="roam-tbtn is-active" data-roam-tool="pen">Pen</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="circle">Circle</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="arrow">Arrow</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="text">Text</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="eraser">Eraser</button>
+          <span class="roam-sep" aria-hidden="true"></span>
+          <button type="button" class="roam-tbtn" id="roam-undo-btn">Undo</button>
+          <button type="button" class="roam-tbtn" id="roam-redo-btn">Redo</button>
+          <button type="button" class="roam-tbtn" id="roam-clear-btn">Clear</button>
+          <span class="roam-sep" aria-hidden="true"></span>
+          <button type="button" class="roam-tbtn roam-tbtn-accent" id="roam-team-draw-btn" title="Ask the active team to draw on the board together">Ask Team to Draw</button>
+        </div>
+
+        <div class="roam-zoom">
+          <button type="button" class="roam-tbtn" id="roam-zoom-out" aria-label="Zoom out">−</button>
+          <span id="roam-zoom-label">100%</span>
+          <button type="button" class="roam-tbtn" id="roam-zoom-in" aria-label="Zoom in">+</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Confirmation for destructive actions -->
   <dialog class="modal-dialog" id="confirm-dialog" aria-labelledby="confirm-title">
     <h2 id="confirm-title">Are you sure?</h2>
@@ -1400,6 +1531,7 @@
     </div>
   </dialog>
 
+  <div id="saydo-extensions-host" class="saydo-ext-host" aria-live="off"></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/assets/app.js"></script>

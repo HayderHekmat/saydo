@@ -88,6 +88,10 @@ pub enum LiveUpdate {
         name: String,
         ok: bool,
     },
+    /// The shared Roam board changed.
+    Board { version: u64, author: String },
+    /// A Saydo plugin was created, updated, approved, or deleted.
+    Plugins { id: String },
 }
 
 /// An update and the Cell it belongs to.
@@ -303,6 +307,25 @@ impl LiveTurns {
                 name: name.to_owned(),
                 ok,
             },
+        );
+    }
+
+    /// Tells the open pages that the shared Roam board changed.
+    pub fn board_updated(&self, cell: &Path, version: u64, author: &str) {
+        self.publish(
+            cell,
+            LiveUpdate::Board {
+                version,
+                author: author.to_owned(),
+            },
+        );
+    }
+
+    /// Tells the open pages that plugins changed.
+    pub fn plugins_updated(&self, cell: &Path, id: &str) {
+        self.publish(
+            cell,
+            LiveUpdate::Plugins { id: id.to_owned() },
         );
     }
 

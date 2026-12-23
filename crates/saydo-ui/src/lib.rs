@@ -10,6 +10,7 @@ pub mod error;
 pub mod library;
 pub mod live;
 pub mod proxy;
+pub mod roam;
 pub mod routines;
 pub mod server;
 pub mod state;
@@ -19,14 +20,15 @@ pub use agent_tool::{AgentsTool, TeamsTool};
 pub use error::UiError;
 pub use library::{
     AgentBlueprint, ApplyTemplateReq, ApplyTemplateResp, BundledSkill, ComposerPrefill,
-    GoalBlueprint, LibraryTemplate, LibraryTemplateView, RoutineBlueprint, SaveFromEntityReq,
-    TeamBlueprint, TemplateKind, TemplateOrigin, TemplatePayload, WorkflowBlueprint,
-    WorkflowRunPlan, WorkflowStep, apply_template, builtin_templates, default_library_path,
-    delete_custom_template, import_templates, list_library_views, load_all_templates,
-    load_custom_templates, template_from_agent, template_from_routine, template_from_team,
-    upsert_custom_template,
+    GoalBlueprint, LibraryTemplate, LibraryTemplateView, PluginBlueprint, RoutineBlueprint,
+    SaveFromEntityReq, TeamBlueprint, TemplateKind, TemplateOrigin, TemplatePayload,
+    WorkflowBlueprint, WorkflowRunPlan, WorkflowStep, apply_template, builtin_templates,
+    default_library_path, delete_custom_template, import_templates, list_library_views,
+    load_all_templates, load_custom_templates, template_from_agent, template_from_plugin,
+    template_from_routine, template_from_team, upsert_custom_template,
 };
 pub use proxy::{ImportProposal, ProxyConfig, ProxyState, parse_import_link, proxy_router};
+pub use roam::{BoardItem, BoardState, BoardTool, PluginManifest, PluginsTool};
 pub use server::{Access, build_router, build_router_with, serve};
 pub use state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,

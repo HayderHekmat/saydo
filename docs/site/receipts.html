@@ -91,8 +91,8 @@
 
 					<div class="pipeline-stage is-verified">
 						<span class="stage-tag">04 · Verified</span>
-						<h3>SHA-256 receipt</h3>
-						<p>Model, cost, command exit codes, and exact file diffs with SHA-256 hashes before and after are written to the hash-chained log at <code>.saydo/ledger.jsonl</code>.</p>
+						<h3>SHA-256 receipt &amp; revert</h3>
+						<p>Model, cost, command exit codes, and exact file diffs with SHA-256 before/after hashes are logged in <code>.saydo/ledger.jsonl</code>—with one-click <strong>Revert</strong> (or <strong>Delete created file</strong>) backed by <code>.saydo/blobs/</code> snapshots.</p>
 					</div>
 				</div>
 			</div>
@@ -131,7 +131,7 @@
 								<img src="img/receipt.png" onerror="this.onerror=null;this.src='../img/receipt.png'" alt="A Saydo receipt showing file hashes before and after, the exact diff and a command's exit code" />
 							</div>
 						</div>
-						<figcaption class="figure-caption">Sample receipt showing file hashes before and after, the exact diff, and a command's exit code. The demo agent writes no files.</figcaption>
+						<figcaption class="figure-caption">Sample receipt showing file hashes before and after, the exact diff, a command's exit code, and the one-click <strong>Revert</strong> action. The demo agent writes no files.</figcaption>
 					</figure>
 				</div>
 			</div>
@@ -170,8 +170,8 @@
 								<td>File digests recorded when a file is written through Saydo's file tool.</td>
 							</tr>
 							<tr>
-								<td>Exact diff</td>
-								<td>Line-by-line patch showing what changed on disk for file tool writes.</td>
+								<td>Exact diff &amp; Revert</td>
+								<td>Line-by-line patch for file tool writes plus a one-click <strong>Revert</strong> (or <strong>Delete created file</strong>) button that verifies the current SHA-256 hash before restoring from <code>.saydo/blobs/</code> and logs the revert.</td>
 							</tr>
 							<tr>
 								<td>Log entry number</td>

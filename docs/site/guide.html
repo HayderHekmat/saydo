@@ -4,8 +4,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Getting started — Saydo</title>
-	<meta name="description" content="Download saydo.exe for Windows, pick a workspace folder, connect your model provider or local CLI, and use the embedded Coder agent with fs.edit, RULES.md, and git." />
-	<meta name="keywords" content="Saydo getting started, saydo.exe Windows, embedded Coder agent, fs.edit, RULES.md, git coding agent, local AI coding agent, Antigravity CLI, Claude Code, Codex CLI, Gemini API, Ollama" />
+	<meta name="description" content="Download saydo.exe for Windows, pick a workspace folder, connect any of 23 model providers or local CLIs (including Hermes Agent and OpenClaw), and use Coder, SaydoClaw, Library, Roam, and Plugins." />
+	<meta name="keywords" content="Saydo getting started, saydo.exe Windows, embedded Coder agent, SaydoClaw, Library templates, Roam shared whiteboard, live UI plugins, Apify MCP, Hermes Agent, OpenClaw, fs.edit, RULES.md, git coding agent, Antigravity CLI, Claude Code, Codex CLI, Gemini API, Ollama" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -103,20 +103,33 @@
 						<div class="step-num" aria-hidden="true">03</div>
 						<div class="step-body">
 							<h3>Connect a model or local CLI</h3>
-							<p>Click the model chip under the message box (<code>Ctrl+Shift+M</code>) and choose <strong>Connect a model…</strong>, or open <strong>Settings → Models</strong>. Bring your own key, local server, or installed CLI:</p>
+							<p>Click the model chip under the message box (<code>Ctrl+Shift+M</code>) and choose <strong>Connect a model…</strong>, or open <strong>Settings → Models</strong>. Bring your own key, local server, or installed CLI (23 backends total):</p>
 							<ul class="pill-list" aria-label="Supported model providers">
 								<li class="pill">Gemini API</li>
 								<li class="pill">Claude (Anthropic)</li>
 								<li class="pill">OpenAI</li>
+								<li class="pill">ChatGPT plan</li>
 								<li class="pill">OpenRouter</li>
+								<li class="pill">OpenCode</li>
+								<li class="pill">Kilo Code</li>
+								<li class="pill">DeepSeek</li>
+								<li class="pill">Mistral</li>
+								<li class="pill">xAI</li>
+								<li class="pill">Vercel AI Gateway</li>
+								<li class="pill">NVIDIA NIM</li>
 								<li class="pill">Ollama</li>
+								<li class="pill">LM Studio</li>
+								<li class="pill">llama.cpp</li>
 								<li class="pill">OpenAI-compatible</li>
+								<li class="pill">Antigravity CLI</li>
+								<li class="pill">Gemini CLI</li>
 								<li class="pill">Claude Code CLI</li>
 								<li class="pill">Codex CLI</li>
-								<li class="pill">Gemini CLI</li>
-								<li class="pill">Antigravity CLI</li>
+								<li class="pill">Hermes Agent</li>
+								<li class="pill">OpenClaw</li>
+								<li class="pill">Custom CLI</li>
 							</ul>
-							<p style="margin-top: 12px;">Keys stay in memory only and are never written to disk. You can also set <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, or <code>OPENROUTER_API_KEY</code> before starting Saydo. Installed local CLIs (<code>claude</code>, <code>codex</code>, <code>gemini</code>, <code>agy</code>) are detected automatically.</p>
+							<p style="margin-top: 12px;">Keys stay in memory only and are never written to disk. Sign in with OpenRouter or ChatGPT directly from the UI, set the matching provider env var before launch (e.g. <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, <code>NVIDIA_API_KEY</code>), or use auto-detected local CLIs (<code>agy</code>, <code>gemini</code>, <code>claude</code>, <code>codex</code>, <code>hermes</code>, <code>openclaw</code>).</p>
 						</div>
 					</li>
 				</ol>
@@ -199,6 +212,44 @@
 						</div>
 					</div>
 					<figcaption class="figure-caption">Coder shows its coding modes, git status pill, optional <code>RULES.md</code> indicator, and inline diff preview right inside the composer.</figcaption>
+				</figure>
+
+				<div class="section-header" id="library" style="margin-top: 48px;">
+					<h2>Library, SaydoClaw, Roam &amp; Plugins</h2>
+					<p class="section-lead">Reuse setups across folders, sketch together on a shared canvas, and run human-approved live UI extensions powered by real Saydo APIs.</p>
+				</div>
+
+				<div class="grid grid-2" style="margin-bottom: 28px;">
+					<div class="card">
+						<h3>SaydoClaw (OpenClaw style)</h3>
+						<p>Direct, concise workspace assistant that loads optional <code>.saydo/IDENTITY.md</code>, <code>USER.md</code>, and <code>HEARTBEAT.md</code> notes on demand. A <code>HEARTBEAT.md</code> file becomes an automatic Sentinel-gated virtual routine (<code>cron: &lt;expr&gt;</code> first line, or hourly).</p>
+					</div>
+					<div class="card">
+						<h3>Library templates &amp; Apify</h3>
+						<p>Open <strong>Library</strong> to add built-in agent, team, goal (including 6 <strong>Apify &amp; Scraping</strong> presets), workflow, and plugin templates. Exported JSON scrubs raw secrets and strips provider pins; custom skills land as drafts and custom plugins wait for approval.</p>
+					</div>
+					<div class="card">
+						<h3>Roam shared whiteboard</h3>
+						<p>Click <strong>Roam</strong> in the left rail to sketch with pen, circle, rect, arrow, and text tools, undo/redo, zoom, and export PNG. Click <strong>Ask Team to Draw</strong> so agents collaborate live on <code>.saydo/board.json</code>, or <strong>Call Roam</strong> to talk by voice.</p>
+					</div>
+					<div class="card">
+						<h3>Plugins &amp; live extensions</h3>
+						<p>Ask agents to build plugins inside <code>.saydo/plugins/&lt;id&gt;/</code> with <code>panel</code>, <code>widget</code>, or <code>overlay</code> mounts. Nothing runs until you press <strong>Approve</strong>. Starter examples <strong>CodeBurn</strong> and <strong>Snow Overlay</strong> ship built in.</p>
+					</div>
+				</div>
+
+				<figure style="margin: 0;">
+					<div class="window-frame">
+						<div class="window-bar">
+							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+							<span class="window-address">saydo.localhost:8787 · Roam Plugins</span>
+							<span class="window-badge">Approval gated</span>
+						</div>
+						<div class="window-body">
+							<img src="img/plugins.png" onerror="this.onerror=null;this.src='../img/plugins.png'" alt="Saydo Plugins drawer inside Roam showing CodeBurn enabled, Release Checklist awaiting human approval, and CodeBurn running against sample ledger data" />
+						</div>
+					</div>
+					<figcaption class="figure-caption">The Plugins drawer inside Roam shows approval badges, mount targets, and live previews. CodeBurn figures use sample hash-chained ledger entries.</figcaption>
 				</figure>
 
 				<div class="link-strip">

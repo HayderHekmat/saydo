@@ -1073,6 +1073,16 @@ impl AppState {
             crate::agent_tool::TeamsTool::new(roster_dir, Some(actor.clone()))
                 .with_library_path(self.library_path()),
         );
+        tools.register(crate::roam::PluginsTool::new(
+            cell_dir,
+            Some(actor.clone()),
+            Some(self.live().clone()),
+        ));
+        tools.register(crate::roam::BoardTool::new(
+            cell_dir,
+            Some(actor.clone()),
+            Some(self.live().clone()),
+        ));
         let ledger = EventLedger::open(cell_dir.join(".saydo").join("ledger.jsonl"))?;
         let config = OrchestratorConfig {
             advisor: cell_cfg.advisor,
@@ -1532,6 +1542,8 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     tools.register(VcsTool::new());
     tools.register(crate::agent_tool::AgentsTool::new(cell_dir, None));
     tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));
+    tools.register(crate::roam::PluginsTool::new(cell_dir, None, None));
+    tools.register(crate::roam::BoardTool::new(cell_dir, None, None));
     if config.computer_use != ComputerUseMode::Off {
         tools.register(ComputerTool::new(
             cell_dir,

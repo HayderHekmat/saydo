@@ -6,8 +6,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Saydo: local AI agent harness for Windows</title>
-	<meta name="description" content="Say it, approve it, done. Saydo is a local Rust AI agent harness for Windows with an embedded coding agent (fs.edit, git), plan approval, SHA-256 receipts, voice control, desktop computer use, and MCP." />
-	<meta name="keywords" content="Saydo, local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, AI agent team, plan first, SHA-256 receipts, hash-chained audit log, git agent, voice agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
+	<meta name="description" content="Say it, approve it, done. Saydo is a local Rust AI agent harness for Windows with Roam shared whiteboard, live UI plugins, SaydoClaw, embedded Coder, reusable Library templates, one-click receipt revert, voice control, desktop computer use, and 23 model backends." />
+	<meta name="keywords" content="Saydo, local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, SaydoClaw, OpenClaw, Hermes Agent, Apify MCP, Roam shared whiteboard, live UI plugins, CodeBurn, reusable agent templates, plan first, SHA-256 receipts, one-click revert, hash-chained audit log, git agent, voice agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -124,6 +124,118 @@
 			</div>
 		</section>
 
+		<section class="section" id="roam" aria-labelledby="roam-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="roam-heading">Roam: shared whiteboard, live call &amp; plugins</h2>
+					<p class="section-lead">Sketch diagrams live with your agents on a shared board, click <strong>Call Roam</strong> to talk instead of type, and let agents build real UI plugins gated by human approval—mounted as drawers, floating widgets, or transparent overlays over the live Saydo UI.</p>
+				</div>
+
+				<figure style="margin: 0 0 28px;">
+					<div class="window-frame">
+						<div class="window-bar">
+							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+							<span class="window-address">saydo.localhost:8787 · Roam</span>
+							<span class="window-badge">Board &amp; Plugins demo</span>
+						</div>
+						<div class="window-body">
+							<img src="img/roam-demo.gif" onerror="this.onerror=null;this.src='../img/roam-demo.gif'" alt="Animated demo of Roam inside Saydo: progressive multi-agent diagram drawing on the shared board, opening the Saydo Plugins drawer with CodeBurn, and enabling Snow Overlay over the live UI" />
+						</div>
+					</div>
+					<figcaption class="figure-caption">Multi-agent diagramming on the shared board (<code>.saydo/board.json</code>), opening the Plugins drawer with <strong>CodeBurn</strong>, and enabling <strong>Snow Overlay</strong> live over the workspace.</figcaption>
+				</figure>
+
+				<div class="grid grid-2">
+					<figure style="margin: 0;">
+						<div class="window-frame">
+							<div class="window-bar">
+								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+								<span class="window-address">Shared Board</span>
+								<span class="window-badge">Multi-agent sketch</span>
+							</div>
+							<div class="window-body">
+								<img src="img/roam-board.png" onerror="this.onerror=null;this.src='../img/roam-board.png'" alt="Roam Shared Board showing an architecture flow sketched collaboratively by human, planner, coder, and verifier with author labels and an Approve: Release Checklist badge" />
+							</div>
+						</div>
+						<figcaption class="figure-caption">Color swatches, four brush thicknesses, shapes, undo/redo, PNG export, and <strong>Ask Team to Draw</strong> with per-agent author labels.</figcaption>
+					</figure>
+
+					<figure style="margin: 0;">
+						<div class="window-frame">
+							<div class="window-bar">
+								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+								<span class="window-address">Live Extensions</span>
+								<span class="window-badge">CodeBurn · Snow Overlay</span>
+							</div>
+							<div class="window-body">
+								<img src="img/plugins-live.png" onerror="this.onerror=null;this.src='../img/plugins-live.png'" alt="Saydo Team Room UI with transparent Snow Overlay snowfall and the docked CodeBurn live AI bill tracker widget displaying sample ledger data" />
+							</div>
+						</div>
+						<figcaption class="figure-caption">Starter plugins <strong>CodeBurn</strong> (itemized AI bill from <code>/api/ledger</code>, sample data shown) and <strong>Snow Overlay</strong> running live over Saydo.</figcaption>
+					</figure>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="ecosystem" aria-labelledby="ecosystem-heading">
+			<div class="wrap">
+				<div class="section-header">
+					<h2 id="ecosystem-heading">SaydoClaw, Library &amp; integrations</h2>
+					<p class="section-lead">Add an OpenClaw-style personal assistant, reuse agents, teams, goals, workflows, and plugins across folders, and connect <strong>23 model backends</strong> plus <strong>Apify MCP</strong> presets.</p>
+				</div>
+
+				<div class="grid grid-2" style="margin-bottom: 24px;">
+					<figure style="margin: 0;">
+						<div class="window-frame">
+							<div class="window-bar">
+								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+								<span class="window-address">saydo.localhost:8787 · SaydoClaw</span>
+								<span class="window-badge">Personal assistant</span>
+							</div>
+							<div class="window-body">
+								<img src="img/saydoclaw.png" onerror="this.onerror=null;this.src='../img/saydoclaw.png'" alt="SaydoClaw personal assistant inside Saydo showing concise workspace and heartbeat summary" />
+							</div>
+						</div>
+						<figcaption class="figure-caption"><strong>SaydoClaw</strong> loads optional <code>IDENTITY.md</code>, <code>USER.md</code>, and <code>HEARTBEAT.md</code> notes—turning <code>HEARTBEAT.md</code> into an automatic Sentinel-gated schedule. Sample output shown.</figcaption>
+					</figure>
+
+					<figure style="margin: 0;">
+						<div class="window-frame">
+							<div class="window-bar">
+								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+								<span class="window-address">saydo.localhost:8787 · Library</span>
+								<span class="window-badge">Agents · Teams · Plugins</span>
+							</div>
+							<div class="window-body">
+								<img src="img/library-plugins.png" onerror="this.onerror=null;this.src='../img/library-plugins.png'" alt="Saydo Library modal showing the Plugins tab with CodeBurn and Snow Overlay extension templates" />
+							</div>
+						</div>
+						<figcaption class="figure-caption"><strong>Library</strong> templates for agents, teams, goals (including <strong>Apify &amp; Scraping</strong> presets), workflows, and plugins with secret-scrubbed JSON import/export.</figcaption>
+					</figure>
+				</div>
+
+				<div class="grid grid-3">
+					<div class="card">
+						<h3>23 model backends</h3>
+						<p>Includes <strong>Hermes Agent</strong> (<code>hermes</code>), <strong>OpenClaw</strong> (<code>openclaw</code>), <strong>ChatGPT plan</strong>, <strong>OpenCode</strong>, <strong>Kilo Code</strong>, <strong>DeepSeek</strong>, <strong>Mistral</strong>, <strong>xAI</strong>, <strong>Vercel AI Gateway</strong>, <strong>NVIDIA NIM</strong>, <strong>LM Studio</strong>, and <strong>llama.cpp</strong>.</p>
+					</div>
+					<div class="card">
+						<h3>Apify MCP &amp; Server Actors</h3>
+						<p>Built-in <strong>Apify</strong> preset in <strong>Settings → Integrations</strong> with one-click Standby Server Actor connections, 180s MCP tool calls, and 6 scraping templates in Library.</p>
+					</div>
+					<div class="card">
+						<h3>Health &amp; loopback proxy</h3>
+						<p>Per-provider circuit breaker with TTFT stall detection, optional loopback budget/vault proxy with prefix-cache drift headers, and zero-plaintext <code>saydo://v1/import</code> previews.</p>
+					</div>
+				</div>
+
+				<div class="link-strip">
+					<a href="guide.html#models">All 23 backends &rarr;</a>
+					<a href="guide.html#library">Library &amp; Roam guide &rarr;</a>
+				</div>
+			</div>
+		</section>
+
 		<section class="section" aria-labelledby="pillars-heading">
 			<div class="wrap">
 				<div class="section-header">
@@ -146,7 +258,7 @@
 							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
 						</span>
 						<h3>Receipts</h3>
-						<p>Every reply records the model, the cost, each command's exit code, and each file's SHA-256 before and after with the exact diff, in a hash-chained log you can verify.</p>
+						<p>Every reply records the model, cost, command exit codes, and SHA-256 before/after diffs with one-click <strong>Revert</strong>, in a hash-chained log you can verify.</p>
 						<span class="card-more">Inspect receipts &rarr;</span>
 					</a>
 
@@ -164,7 +276,7 @@
 							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
 						</span>
 						<h3>Your model, your keys</h3>
-						<p>Gemini, Claude, OpenAI, OpenRouter, Ollama, any OpenAI-compatible server, or a local CLI such as Claude Code or Codex.</p>
+						<p>23 backends: Gemini, Claude, OpenAI, ChatGPT plan, OpenRouter, Ollama, LM Studio, llama.cpp, or CLIs like Claude Code, Codex, Hermes, OpenClaw, and Antigravity.</p>
 						<span class="card-more">Getting started &rarr;</span>
 					</a>
 				</div>
