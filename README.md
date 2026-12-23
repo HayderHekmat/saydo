@@ -549,6 +549,19 @@ cargo run -p saydo-cli -- heartbeat --export-sidecar daily-check --tz Europe/Ber
 
 MCP servers are managed under **Settings, Integrations**. Pick a ready-made app (Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, GitHub with a personal access token, or **Apify** with an API token and one-click Standby Server Actor connections + example templates), or add your own server by URL or as a program to start. Each server is tested once it is saved, which lists its tools, and you tick the tools that only read. A token typed there is held in memory like the other secrets and must be entered again after a restart; the server then shows **Token needed**. Sign-in through a browser (OAuth) is not supported yet, so apps such as Linear, Notion or Sentry cannot be added.
 
+<table>
+<tr>
+<td width="50%">
+<img src="docs/img/apify-integrations.png" alt="Settings → Integrations filtered to Apify, with the 5 example templates expanded showing Use template and Connect server buttons" width="100%" />
+<br /><sub><strong>Settings → Integrations (Apify):</strong> preset card with 5 example templates expanded showing <strong>Use template</strong> and <strong>Connect server</strong> buttons.</sub>
+</td>
+<td width="50%">
+<img src="docs/img/apify-library.png" alt="Library filtered to Apify, showing all 6 Apify & Scraping cards (Apify Scraper agent plus 5 schema-pinned goal templates)" width="100%" />
+<br /><sub><strong>Library (Apify &amp; Scraping):</strong> all 6 built-in templates — the <code>Apify Scraper</code> agent plus 5 schema-pinned goal templates.</sub>
+</td>
+</tr>
+</table>
+
 The same servers can also be written into `saydo.json` by hand:
 
 ```json
