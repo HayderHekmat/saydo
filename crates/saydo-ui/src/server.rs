@@ -8477,7 +8477,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 31);
+        assert_eq!(list.as_array().unwrap().len(), 32);
 
         // State reports library counts.
         let st: serde_json::Value = client
@@ -8488,7 +8488,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(st["library_templates"], 31);
+        assert_eq!(st["library_templates"], 32);
         assert_eq!(st["saved_templates"], 0);
 
         // Create a custom agent and team in Folder A.

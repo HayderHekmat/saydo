@@ -163,7 +163,7 @@ pub fn load_plugins(cell_dir: &Path) -> Result<Vec<PluginManifest>, UiError> {
     Ok(out)
 }
 
-/// Seeds built-in starter example plugins (`codeburn` bill tracker + `snow-overlay`)
+/// Seeds built-in starter example plugins (`codeburn`, `proxywatch`, `snow-overlay`)
 /// without overwriting any plugin folder that already exists.
 pub fn seed_builtin_plugins(cell_dir: &Path, force: bool) -> Result<usize, UiError> {
     let _guard = roam_lock()
@@ -177,13 +177,20 @@ pub fn seed_builtin_plugins(cell_dir: &Path, force: bool) -> Result<usize, UiErr
     std::fs::create_dir_all(&root)?;
     let mut added = 0usize;
 
-    let builtins: [(&str, &str, &str, &str, &str); 2] = [
+    let builtins: [(&str, &str, &str, &str, &str); 3] = [
         (
             "codeburn",
             "CodeBurn",
             "Live itemized AI bill & token tracker read from Saydo's real EventLedger (/api/ledger).",
             "sidebar",
             CODEBURN_PLUGIN_HTML,
+        ),
+        (
+            "proxywatch",
+            "ProxyWatch",
+            "Live PASS / WARN / FLAG / BLOCK verdict histogram and call feed read from /api/ledger.",
+            "sidebar",
+            PROXYWATCH_PLUGIN_HTML,
         ),
         (
             "snow-overlay",
@@ -1290,6 +1297,309 @@ tick();
 </html>
 "##;
 
+pub(crate) const PROXYWATCH_PLUGIN_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ProxyWatch — Live Safety Verdicts</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --panel: #111114;
+    --elev: #18181b;
+    --border: #27272a;
+    --ink: #f4f4f5;
+    --muted: #a1a1aa;
+    --pass: #4ade80;
+    --warn: #fb923c;
+    --flag: #facc15;
+    --block: #ff2d38;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 12px/1.45 "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+    padding: 12px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    font-size: 11px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 99px;
+    background: var(--pass);
+    box-shadow: 0 0 8px rgba(74, 222, 128, .6);
+  }
+  .pills { display: flex; gap: 4px; }
+  button {
+    background: var(--elev);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  button.active, button:hover {
+    color: var(--ink);
+    border-color: #3f3f46;
+  }
+  button.active { background: #27272a; }
+  .frame {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .frame-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    letter-spacing: .04em;
+  }
+  .frame-head strong { color: var(--ink); font-weight: 600; }
+  .hist-row {
+    display: grid;
+    grid-template-columns: 44px 30px 36px 1fr;
+    align-items: center;
+    gap: 6px;
+    margin: 5px 0;
+    font-size: 11px;
+  }
+  .lbl-pass { color: var(--pass); font-weight: 600; }
+  .lbl-warn { color: var(--warn); font-weight: 600; }
+  .lbl-flag { color: var(--flag); font-weight: 600; }
+  .lbl-block { color: var(--block); font-weight: 600; }
+  .num { text-align: right; color: var(--ink); }
+  .pct { text-align: right; color: var(--muted); }
+  .track {
+    height: 11px;
+    border-radius: 3px;
+    background: repeating-linear-gradient(
+      -45deg,
+      #1b1b20,
+      #1b1b20 2px,
+      #121216 2px,
+      #121216 4px
+    );
+    border: 1px solid #222227;
+    overflow: hidden;
+  }
+  .fill { height: 100%; transition: width 180ms ease-out; }
+  .fill-pass { background: var(--pass); }
+  .fill-warn { background: var(--warn); }
+  .fill-flag { background: var(--flag); }
+  .fill-block { background: var(--block); }
+  .sub {
+    margin-top: 8px;
+    font-size: 10.5px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  .calls {
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .call-row {
+    display: grid;
+    grid-template-columns: 58px 46px 76px 1fr;
+    gap: 6px;
+    padding: 5px 0;
+    border-top: 1px solid #1d1d22;
+    font-size: 11px;
+    align-items: baseline;
+  }
+  .call-row:first-child { border-top: 0; }
+  .ts { color: var(--muted); }
+  .badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 4px;
+    text-align: center;
+  }
+  .b-pass { color: var(--pass); background: rgba(74,222,128,.12); }
+  .b-warn { color: var(--warn); background: rgba(251,146,60,.14); }
+  .b-flag { color: var(--flag); background: rgba(250,204,21,.14); }
+  .b-block { color: var(--block); background: rgba(255,45,56,.16); }
+  .tool { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .detail { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty {
+    color: var(--muted);
+    padding: 12px 4px;
+    line-height: 1.55;
+  }
+  .empty code {
+    color: var(--ink);
+    background: var(--elev);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="brand"><span class="dot" aria-hidden="true"></span>PROXYWATCH</div>
+    <div class="pills">
+      <button type="button" data-scope="all" class="active">All</button>
+      <button type="button" data-scope="proxy">Proxy</button>
+      <button type="button" data-scope="agents">Agents</button>
+      <button type="button" id="refreshBtn">↻</button>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-head">
+      <span>REQUESTS <strong id="reqCount">000000</strong></span>
+      <span>CALLS <strong id="callCount">000000</strong></span>
+    </div>
+    <div class="hist-row"><span class="lbl-pass">PASS</span><span class="num" id="nPass">0</span><span class="pct" id="pPass">0%</span><div class="track"><div class="fill fill-pass" id="bPass" style="width:0%"></div></div></div>
+    <div class="hist-row"><span class="lbl-warn">WARN</span><span class="num" id="nWarn">0</span><span class="pct" id="pWarn">0%</span><div class="track"><div class="fill fill-warn" id="bWarn" style="width:0%"></div></div></div>
+    <div class="hist-row"><span class="lbl-flag">FLAG</span><span class="num" id="nFlag">0</span><span class="pct" id="pFlag">0%</span><div class="track"><div class="fill fill-flag" id="bFlag" style="width:0%"></div></div></div>
+    <div class="hist-row"><span class="lbl-block">BLOCK</span><span class="num" id="nBlock">0</span><span class="pct" id="pBlock">0%</span><div class="track"><div class="fill fill-block" id="bBlock" style="width:0%"></div></div></div>
+    <div class="sub">
+      <span>/api/ledger (SHA-256)</span>
+      <span id="updatedAt">—</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-head">
+      <strong>CALLS</strong>
+      <span id="shownCount">0 recent</span>
+    </div>
+    <div class="calls" id="callsList"></div>
+  </div>
+
+<script>
+(() => {
+  let scope = "all";
+  const pad6 = (n) => String(n).padStart(6, "0");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  const fmtTime = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d) ? "--:--:--" : d.toTimeString().slice(0, 8);
+  };
+
+  function classify(entry) {
+    const kind = entry.kind || "";
+    const p = entry.payload || {};
+    const actor = entry.actor || "";
+    if (actor === "proxy") {
+      const action = String(p.action || "");
+      const findings = Array.isArray(p.findings) ? p.findings : [];
+      const rule = findings[0]?.rule || p.path || "proxy";
+      const detail = findings[0]?.detail || action;
+      if (action.includes("blocked")) {
+        return { verdict: "BLOCK", tool: p.path || "proxy", detail: `${rule} · ${detail}` };
+      }
+      if (action.includes("flagged")) {
+        const sev = findings[0]?.severity || "";
+        return { verdict: sev === "high" || sev === "critical" ? "FLAG" : "WARN", tool: p.path || "proxy", detail: `${rule} · ${detail}` };
+      }
+      return { verdict: "PASS", tool: p.path || "proxy", detail: action || "allowed" };
+    }
+    if (kind === "tool_denied") {
+      return { verdict: "BLOCK", tool: p.tool || p.action || "tool", detail: p.reason || p.command || "denied by Sentinel" };
+    }
+    if (kind === "budget_halted") {
+      return { verdict: "FLAG", tool: "budget", detail: p.reason || "budget ceiling reached" };
+    }
+    if (kind === "steering_injected") {
+      return { verdict: "WARN", tool: "steering", detail: p.reason || "loop-break steering" };
+    }
+    if (kind === "tool_executed" || kind === "tool_authorized") {
+      const cmd = p.command || p.path || p.action || "";
+      return { verdict: "PASS", tool: p.tool || kind, detail: cmd || "ok" };
+    }
+    return null;
+  }
+
+  async function refresh() {
+    try {
+      const res = await fetch("/api/ledger?limit=250");
+      if (!res.ok) return;
+      const data = await res.json();
+      const entries = Array.isArray(data.entries) ? data.entries : (Array.isArray(data) ? data : []);
+      let reqs = 0;
+      const calls = [];
+      for (const e of entries) {
+        const isProxy = e.actor === "proxy";
+        if (scope === "proxy" && !isProxy) continue;
+        if (scope === "agents" && isProxy) continue;
+        if (e.kind === "model_called" || isProxy) reqs += 1;
+        const c = classify(e);
+        if (c) calls.push({ ...c, ts: fmtTime(e.timestamp), actor: e.actor || "" });
+      }
+      const counts = { PASS: 0, WARN: 0, FLAG: 0, BLOCK: 0 };
+      for (const c of calls) counts[c.verdict] += 1;
+      const total = calls.length;
+      document.getElementById("reqCount").textContent = pad6(reqs);
+      document.getElementById("callCount").textContent = pad6(total);
+      for (const [k, id] of [["PASS","Pass"],["WARN","Warn"],["FLAG","Flag"],["BLOCK","Block"]]) {
+        const n = counts[k];
+        const pct = total ? Math.round((n / total) * 100) : 0;
+        document.getElementById("n" + id).textContent = n;
+        document.getElementById("p" + id).textContent = pct + "%";
+        document.getElementById("b" + id).style.width = pct + "%";
+      }
+      const recent = calls.slice(-60).reverse();
+      document.getElementById("shownCount").textContent = `${recent.length} recent`;
+      document.getElementById("updatedAt").textContent = new Date().toTimeString().slice(0, 8);
+      const list = document.getElementById("callsList");
+      if (!recent.length) {
+        list.innerHTML = `<div class="empty">No watched calls yet.<br/>Run an agent or start <code>saydo proxy --dir .</code> to stream live PASS / WARN / FLAG / BLOCK verdicts here.</div>`;
+        return;
+      }
+      list.innerHTML = recent.map((c) => {
+        const cls = "b-" + c.verdict.toLowerCase();
+        return `<div class="call-row" title="${esc(c.actor + " · " + c.tool + ": " + c.detail)}">` +
+          `<span class="ts">${esc(c.ts)}</span>` +
+          `<span class="badge ${cls}">${esc(c.verdict)}</span>` +
+          `<span class="tool">${esc(c.tool)}</span>` +
+          `<span class="detail">${esc(c.detail)}</span>` +
+        `</div>`;
+      }).join("");
+    } catch (_) {}
+  }
+
+  document.querySelectorAll("button[data-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      scope = btn.dataset.scope;
+      document.querySelectorAll("button[data-scope]").forEach((b) => b.classList.toggle("active", b === btn));
+      refresh();
+    });
+  });
+  document.getElementById("refreshBtn").addEventListener("click", refresh);
+  refresh();
+  setInterval(refresh, 2500);
+})();
+</script>
+</body>
+</html>
+"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1356,6 +1666,11 @@ mod tests {
             seeded
                 .iter()
                 .any(|p| p.id == "codeburn" && p.mount == "sidebar" && p.approved)
+        );
+        assert!(
+            seeded
+                .iter()
+                .any(|p| p.id == "proxywatch" && p.mount == "sidebar" && p.approved)
         );
         assert!(
             seeded

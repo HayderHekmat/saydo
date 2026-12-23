@@ -2405,6 +2405,26 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
             }),
         },
         LibraryTemplate {
+            id: "proxywatch".to_owned(),
+            title: "ProxyWatch".to_owned(),
+            summary: "Live PASS / WARN / FLAG / BLOCK verdict histogram and call feed read from /api/ledger.".to_owned(),
+            category: "Extensions".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Plugin(PluginBlueprint {
+                slug: "proxywatch".to_owned(),
+                entry: "index.html".to_owned(),
+                mount: "sidebar".to_owned(),
+                files: std::collections::HashMap::from([(
+                    "index.html".to_owned(),
+                    crate::roam::PROXYWATCH_PLUGIN_HTML.to_owned(),
+                )]),
+            }),
+        },
+        LibraryTemplate {
             id: "snow-overlay".to_owned(),
             title: "Snow Overlay".to_owned(),
             summary: "Real transparent snowfall extension drawn directly over the live Saydo UI.".to_owned(),
@@ -2436,7 +2456,7 @@ mod tests {
     #[test]
     fn every_builtin_template_is_valid_and_has_unique_id() {
         let builtins = builtin_templates();
-        assert_eq!(builtins.len(), 31);
+        assert_eq!(builtins.len(), 32);
         let mut seen = HashSet::new();
         for mut tpl in builtins {
             assert!(seen.insert(tpl.id.clone()), "duplicate id {}", tpl.id);
@@ -2769,5 +2789,18 @@ mod tests {
         assert!(cb.approved);
         assert!(!cb.enabled);
         assert_eq!(cb.mount, "sidebar");
+
+        let pw_res = apply_template(
+            cell_b.path(),
+            &lib,
+            "proxywatch",
+            ApplyTemplateReq::default(),
+        )
+        .unwrap();
+        assert_eq!(pw_res.kind, TemplateKind::Plugin);
+        let pw = crate::roam::load_plugin(cell_b.path(), "proxywatch").unwrap();
+        assert!(pw.approved);
+        assert!(!pw.enabled);
+        assert_eq!(pw.mount, "sidebar");
     }
 }
