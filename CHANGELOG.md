@@ -2,7 +2,7 @@
 
 All notable changes to Saydo are listed here. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version may change behaviour.
 
-Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the same program plus `LICENSE` and `NOTICE.md`, and `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them on GitHub's Windows runner when a `v*` tag is pushed, and takes the release notes from the matching section below.
+Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.exe` and `saydo-<tag>-windows-x64.zip`), **Windows ARM64** (`saydo-<tag>-windows-arm64.zip`), **Linux x64** (`saydo-<tag>-linux-x64.tar.gz`), and **macOS ARM64** (`saydo-<tag>-macos-arm64.tar.gz`), each with `LICENSE` and `NOTICE.md`, plus a combined `SHA256SUMS.txt`. The [Release workflow](.github/workflows/release.yml) builds them when a `v*` tag is pushed, and takes the release notes from the matching section below.
 
 ## How to make a release
 
@@ -18,6 +18,21 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 4. Wait for the Release workflow to finish. It creates the GitHub release with the files above, and fails if this file has no section for that version.
 
 ## Unreleased
+
+## [0.10.1] - 2026-12-23
+
+### Added
+
+- **Multi-platform release builds** (`.github/workflows/release.yml`): native GitHub Actions builds for **Windows x64**, **Windows ARM64** (`windows-11-arm`), **Linux x64** (`ubuntu-latest`), and **macOS ARM64** (`macos-latest`), each smoke-tested with `--version` and published with a combined `SHA256SUMS.txt`.
+- **Roam `Select` (pointer) tool**: select, drag-move (automatically grouping boxes with labels inside them), multi-select with `Shift`, resize rectangles/circles via corner handle, recolor/re-thicken selected items live, double-click to edit text, delete with `Delete`/`Backspace`, and switch with `V`. Upgraded **Eraser** to use shape/segment hit-testing.
+- **Size-optimized release profile** (`Cargo.toml` `[profile.release]`): `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true` (keeping `panic = "unwind"` for Tokio task isolation), reducing the Windows x64 `saydo.exe` from ~15.7 MB to ~10.0 MB (`10,532,864` bytes).
+
+### Fixed
+
+- **Edge/Chromium dark-mode overlay transparency**: matched `.saydo-ext-overlay` and served `mount: "overlay"` HTML to `color-scheme: light` and stripped conflicting `<meta name="color-scheme">` tags so **Snow Overlay** and custom overlays stay genuinely transparent in OS dark mode instead of painting an opaque dark backdrop.
+- **Roam board role & attribution fixes**: enforced `sentinel.is_read_only()` on `board.draw` / `board.clear` (keeping `Advisor`, `Researcher`, and `Plan first` strictly read-only), added task-local `with_tool_actor` propagation so Team Room (`@all`) draws attribute to the real agent instead of `"coordinator"`, replaced per-item author label clutter with a single bottom-left `Drawn by:` legend pill, and made the `@all` collaborative draw prompt role-aware.
+- **`agy` CLI streaming & timeout resilience**: scaled per-step `agy` timeout from `120s` to `240s` for `Carbon`, `Neon`, and `High`/`Extra` effort, captured a bounded 4 KB UTF-8-safe `stderr` tail on errors/timeouts, and wired `init` / `step_update.text_delta` into `DraftWriter` and `StatusWriter` for live progress.
+- Added standard `line-clamp: 2` alongside `-webkit-line-clamp: 2` in `app.css`.
 
 ## [0.10.0] - 2026-12-23
 
