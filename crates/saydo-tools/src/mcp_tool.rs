@@ -14,8 +14,11 @@ use tokio::time::timeout;
 use saydo_gemini::{ToolDescriptor, ToolSchema};
 use saydo_sentinel::Sentinel;
 
-/// Time limit for one request, including a server start when there is no live session.
+/// Time limit for discovery (`tools/list`, probe), including a server start.
 const EXCHANGE_TIMEOUT_SECS: u64 = 30;
+/// Time limit for a `tools/call` request (remote Actors/crawlers often run 1–2 min).
+// ponytail: fixed 3-minute ceiling; make per-server timeout configurable if slower tools show up.
+const CALL_TIMEOUT_SECS: u64 = 180;
 /// Largest HTTP reply body that is read.
 // ponytail: a local (stdio) server's reply line has no such cap; the operator chose that program.
 const MAX_HTTP_REPLY_BYTES: usize = 16 * 1024 * 1024;
@@ -275,9 +278,8 @@ impl Tool for McpTool {
                 }
             };
 
-            let limit = Duration::from_secs(EXCHANGE_TIMEOUT_SECS);
             let answer = if action == "tools" {
-                list_tools(&target, limit).await
+                list_tools(&target, Duration::from_secs(EXCHANGE_TIMEOUT_SECS)).await
             } else {
                 let tool = required("tool")?;
                 if queries_only && !config.read_only_tools.iter().any(|t| t == tool) {
@@ -291,7 +293,13 @@ impl Tool for McpTool {
                     return Err(invalid("`arguments` must be an object".to_owned()));
                 }
                 let params = json!({ "name": tool, "arguments": arguments });
-                request(&target, "tools/call", params, limit).await
+                request(
+                    &target,
+                    "tools/call",
+                    params,
+                    Duration::from_secs(CALL_TIMEOUT_SECS),
+                )
+                .await
             };
             let result = match answer {
                 Ok(result) => result,
@@ -791,7 +799,10 @@ async fn request(
             }
             Err(_) => {
                 *session = None;
-                return Err(format!("timed out after {}s", limit.as_secs()));
+                return Err(format!(
+                    "timed out after {}s (the remote call may still be running; check status before retrying)",
+                    limit.as_secs()
+                ));
             }
         }
     }

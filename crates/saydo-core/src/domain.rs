@@ -93,6 +93,11 @@ pub enum Provider {
     ClaudeCode,
     /// OpenAI Codex CLI (`codex`).
     CodexCli,
+    /// Nous Research Hermes Agent CLI (`hermes`).
+    Hermes,
+    /// OpenClaw CLI (`openclaw`).
+    #[serde(rename = "openclaw")]
+    OpenClaw,
     /// The Cell's custom CLI binary.
     Custom,
     /// Anthropic Messages API with the configured key.
@@ -182,7 +187,7 @@ pub struct ProviderSpec {
 
 impl Provider {
     /// Every provider, in the order the model menu lists them.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::GeminiApi,
         Self::Anthropic,
         Self::OpenAi,
@@ -203,6 +208,8 @@ impl Provider {
         Self::GeminiCli,
         Self::ClaudeCode,
         Self::CodexCli,
+        Self::Hermes,
+        Self::OpenClaw,
         Self::Custom,
     ];
 
@@ -370,6 +377,22 @@ impl Provider {
                 key_env: None,
                 default_base_url: None,
             },
+            Self::Hermes => &ProviderSpec {
+                id: "hermes",
+                label: "Hermes Agent",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::OpenClaw => &ProviderSpec {
+                id: "openclaw",
+                label: "OpenClaw",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
             Self::Custom => &ProviderSpec {
                 id: "custom",
                 label: "Custom CLI",
@@ -446,7 +469,12 @@ impl Provider {
                 Some(m) if m.contains("carbon") || m.starts_with("claude-") => UP_TO_HIGH,
                 _ => ALL,
             },
-            Self::GeminiApi | Self::ClaudeCode | Self::CodexCli | Self::Custom => ALL,
+            Self::GeminiApi
+            | Self::ClaudeCode
+            | Self::CodexCli
+            | Self::Hermes
+            | Self::OpenClaw
+            | Self::Custom => ALL,
             Self::OpenRouter | Self::ChatGpt => UP_TO_HIGH,
             Self::OpenAi => match model {
                 Some(m) if !openai_takes_effort(m) => &[],

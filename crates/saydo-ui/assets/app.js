@@ -605,7 +605,7 @@ const CODE_MODEL = /codex|coder|devstral|codestral/i;
 const STRONG_CODER = /opus|sonnet|gpt-5|gpt-4\.1|\bo[34]\b|o[34]-|gemini-[\d.]+-pro|neon|carbon|deepseek|kimi|glm-4\.[5-9]|qwen3/i;
 // Size words only as their own part of the id: "gemini" holds "mini".
 const LIGHT_MODEL = /(^|[-_.:/])(mini|nano|lite|tiny|small)\b|haiku|hydrogen|gemma|[:-](0\.\d|[1-8])b\b/i;
-const CODING_CLIS = ["agy", "gemini-cli", "claude-code", "codex-cli"];
+const CODING_CLIS = ["agy", "gemini-cli", "claude-code", "codex-cli", "hermes", "openclaw"];
 
 // What an agent mostly does, from its name, role and instructions: "coding" or "general".
 function agentWork(agent) {
@@ -1304,6 +1304,50 @@ const MCP_PRESETS = [
     tokenLabel: "Personal access token",
     help: "https://github.com/settings/personal-access-tokens",
   },
+  {
+    id: "apify",
+    name: "Apify",
+    url: "https://mcp.apify.com/?tools=actors,docs,solutionssmart/turbo-google-map-scraper,solutionssmart/turbo-website-content-crawler,solutionssmart/fast-youtube-email-scraper,solutionssmart/fast-threads-scraper,solutionssmart/fast-instagram-scraper",
+    desc: "Run Actors, web scrapers and Apify storage",
+    auth: "bearer",
+    tokenLabel: "API token",
+    help: "https://console.apify.com/settings/integrations",
+    examples: [
+      {
+        id: "goal-apify-google-maps",
+        serverId: "apify-google-maps",
+        label: "Turbo Google Map Scraper",
+        url: "https://apify.com/solutionssmart/turbo-google-map-scraper",
+        mcpUrl: "https://solutionssmart--turbo-google-map-scraper.apify.actor/mcp",
+      },
+      {
+        id: "goal-apify-website-crawler",
+        label: "Turbo Website Content Crawler",
+        url: "https://apify.com/solutionssmart/turbo-website-content-crawler",
+      },
+      {
+        id: "goal-apify-youtube-emails",
+        serverId: "apify-youtube-emails",
+        label: "Fast YouTube Email Scraper",
+        url: "https://apify.com/solutionssmart/fast-youtube-email-scraper",
+        mcpUrl: "https://solutionssmart--fast-youtube-email-scraper.apify.actor/mcp",
+      },
+      {
+        id: "goal-apify-threads",
+        serverId: "apify-threads",
+        label: "Fast Threads Scraper",
+        url: "https://apify.com/solutionssmart/fast-threads-scraper",
+        mcpUrl: "https://solutionssmart--fast-threads-scraper.apify.actor/mcp",
+      },
+      {
+        id: "goal-apify-instagram",
+        serverId: "apify-instagram",
+        label: "Fast Instagram Scraper",
+        url: "https://apify.com/solutionssmart/fast-instagram-scraper",
+        mcpUrl: "https://solutionssmart--fast-instagram-scraper.apify.actor/mcp",
+      },
+    ],
+  },
 ];
 const mcpTests = {};
 let mcpToolsOpen = null;
@@ -1346,8 +1390,32 @@ function mcpToolsHtml(server, tools) {
   </details>`;
 }
 
+function mcpExamplesHtml(preset) {
+  if (!preset || !preset.examples || !preset.examples.length) return "";
+  const addedUrls = new Set(mcpServers().map((s) => s.url));
+  const items = preset.examples
+    .map((ex) => {
+      const serverAction = !ex.mcpUrl
+        ? ""
+        : addedUrls.has(ex.mcpUrl)
+          ? `<span class="status-pill is-ok">Server added</span>`
+          : `<button type="button" class="btn-ghost btn-sm" data-mcp-actor="${escapeHtml(ex.id)}" data-mcp-preset-id="${escapeHtml(preset.id)}">Connect server</button>`;
+      return `<div class="inline-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-mcp-template="${escapeHtml(ex.id)}">Use template</button>
+        ${serverAction}
+        <a href="${escapeHtml(ex.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ex.label)}</a>
+      </div>`;
+    })
+    .join("");
+  return `<details class="mcp-tools">
+    <summary>${preset.examples.length} example templates</summary>
+    <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${items}</div>
+  </details>`;
+}
+
 function mcpServerRowHtml(server) {
   const test = mcpTests[server.name];
+  const preset = MCP_PRESETS.find((p) => p.id === server.name || (server.url && p.url === server.url));
   const missing = mcpTokenMissing(server);
   const [status, statusClass] = missing
     ? ["Token needed", "is-warn"]
@@ -1371,27 +1439,30 @@ function mcpServerRowHtml(server) {
       <button type="button" class="btn-ghost btn-sm" data-mcp-remove="${name}" aria-label="Remove ${name}">Remove</button>
     </div>
     ${test && test.ok && test.tools.length ? mcpToolsHtml(server, test.tools) : ""}
+    ${mcpExamplesHtml(preset)}
   </div>`;
 }
 
 function renderMcpCatalog() {
   const query = document.getElementById("mcp-search").value.trim().toLowerCase();
-  const added = new Set(mcpServers().map((s) => s.url));
+  const servers = mcpServers();
+  const isAdded = (p) => servers.some((s) => s.name === p.id || s.url === p.url);
   const rows = MCP_PRESETS.filter((p) => !query || `${p.name} ${p.desc}`.toLowerCase().includes(query));
   document.getElementById("mcp-catalog").innerHTML = rows.length
     ? rows
         .map(
-          (p) => `<div class="provider-row is-compact${added.has(p.url) ? " is-connected" : ""}">
+          (p) => `<div class="provider-row is-compact${isAdded(p) ? " is-connected" : ""}">
     <span class="mark mark-lg" aria-hidden="true">${escapeHtml(p.name[0])}</span>
     <div class="provider-main">
       <div class="provider-name"><span translate="no">${escapeHtml(p.name)}</span>${p.auth ? `<span class="status-pill">Token</span>` : ""}</div>
       <p class="provider-detail">${escapeHtml(p.desc)}</p>
     </div>
     <div class="provider-actions">${
-      added.has(p.url)
+      isAdded(p)
         ? `<span class="status-pill is-ok">Added</span>`
         : `<button type="button" class="btn btn-secondary btn-sm" data-mcp-preset="${p.id}" aria-label="Add ${escapeHtml(p.name)}">Add</button>`
     }</div>
+    ${isAdded(p) ? "" : mcpExamplesHtml(p)}
   </div>`
         )
         .join("")
@@ -5731,11 +5802,38 @@ function wireEvents() {
     ev.preventDefault();
     saveMcpServer(ev.currentTarget);
   });
+  const runMcpTemplate = (btn) => {
+    const settings = document.getElementById("settings-dialog");
+    withBusyButton(btn, "Loading…", async () => {
+      await applyLibraryTemplate(btn.dataset.mcpTemplate);
+      if (settings && settings.open) settings.close();
+    }).catch((e) => showToast(e.message, true));
+  };
+  const connectMcpActor = (btn) => {
+    const preset = MCP_PRESETS.find((p) => p.id === btn.dataset.mcpPresetId);
+    const ex = preset && (preset.examples || []).find((e) => e.id === btn.dataset.mcpActor);
+    if (!ex || !ex.mcpUrl) return;
+    openMcpForm(null, {
+      id: ex.serverId,
+      url: ex.mcpUrl,
+      auth: preset.auth,
+      tokenLabel: preset.tokenLabel,
+      help: preset.help,
+    });
+  };
   on("mcp-catalog", "click", (ev) => {
+    const actor = ev.target.closest("[data-mcp-actor]");
+    if (actor) return connectMcpActor(actor);
+    const tpl = ev.target.closest("[data-mcp-template]");
+    if (tpl) return runMcpTemplate(tpl);
     const btn = ev.target.closest("[data-mcp-preset]");
     if (btn) addMcpPreset(btn);
   });
   on("mcp-server-list", "click", (ev) => {
+    const actor = ev.target.closest("[data-mcp-actor]");
+    if (actor) return connectMcpActor(actor);
+    const tpl = ev.target.closest("[data-mcp-template]");
+    if (tpl) return runMcpTemplate(tpl);
     const test = ev.target.closest("[data-mcp-test]");
     const edit = ev.target.closest("[data-mcp-edit]");
     const remove = ev.target.closest("[data-mcp-remove]");
