@@ -287,6 +287,9 @@ enum ByoaArg {
     GeminiCli,
     ClaudeCode,
     CodexCli,
+    Hermes,
+    #[value(name = "openclaw")]
+    OpenClaw,
     Custom,
 }
 
@@ -297,6 +300,8 @@ impl From<ByoaArg> for ByoaPreset {
             ByoaArg::GeminiCli => Self::GeminiCli,
             ByoaArg::ClaudeCode => Self::ClaudeCode,
             ByoaArg::CodexCli => Self::CodexCli,
+            ByoaArg::Hermes => Self::Hermes,
+            ByoaArg::OpenClaw => Self::OpenClaw,
             ByoaArg::Custom => Self::Custom,
         }
     }

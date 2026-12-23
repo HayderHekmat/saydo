@@ -1137,6 +1137,26 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             sign_in_label: None,
             usage_url: None,
         },
+        Provider::Hermes => ProviderUiSpec {
+            mark: "H",
+            short_label: None,
+            select_label: "Hermes Agent",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
+        Provider::OpenClaw => ProviderUiSpec {
+            mark: "OC",
+            short_label: None,
+            select_label: "OpenClaw",
+            key_help: "",
+            url_placeholder: None,
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            sign_in_label: None,
+            usage_url: None,
+        },
         Provider::Custom => ProviderUiSpec {
             mark: "›",
             short_label: None,
@@ -7553,7 +7573,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 20);
+        assert_eq!(list.as_array().unwrap().len(), 26);
 
         // State reports library counts.
         let st: serde_json::Value = client
@@ -7564,7 +7584,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(st["library_templates"], 20);
+        assert_eq!(st["library_templates"], 26);
         assert_eq!(st["saved_templates"], 0);
 
         // Create a custom agent and team in Folder A.

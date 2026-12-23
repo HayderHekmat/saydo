@@ -1403,10 +1403,20 @@ fn s(items: &[&str]) -> Vec<String> {
     items.iter().map(|v| (*v).to_owned()).collect()
 }
 
-/// Curated catalog of 20 built-in templates across agents, teams, goals, and workflows.
+/// Curated catalog of 26 built-in templates across agents, teams, goals, and workflows.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn builtin_templates() -> Vec<LibraryTemplate> {
+    let apify_scraper = agent_bp(
+        "apify-scraper",
+        "Apify Scraper",
+        "Runs Apify Actors via the Apify MCP server and structures extracted data",
+        "Use a connected direct Server Actor MCP (`apify-google-maps`, `apify-youtube-emails`, `apify-threads`, `apify-instagram`) when available, or the `apify` MCP server. Always pass exact schema keys (`query`/`searchLocation`/`maxPlaces` for Google Maps, `startUrls`/`maxCrawlPages` for Website Crawler, `searchQueries`/`channels`/`maxChannelsPerQuery` for YouTube Emails, `usernames`/`keywords`/`maxItems` for Threads, `directUrls`/`resultsLimit` for Instagram). Never start a second Actor run while an earlier run is still in progress.",
+        AgentKind::Coworker,
+        Some(ElementTier::Carbon),
+        1.0,
+        "s-explorer",
+    );
     let security_auditor = agent_bp(
         "security-auditor",
         "Security Auditor",
@@ -1847,6 +1857,138 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 second_opinion: true,
             }),
         },
+        LibraryTemplate {
+            id: "apify-scraper".to_owned(),
+            title: "Apify Scraper".to_owned(),
+            summary: "Runs Apify Actors via MCP for Google Maps, Instagram, YouTube, Threads, and web crawling."
+                .to_owned(),
+            category: "Apify & Scraping".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: s(&[
+                "Scrape Google Maps leads with solutionssmart/turbo-google-map-scraper.",
+                "Crawl a site into clean markdown with solutionssmart/turbo-website-content-crawler.",
+                "Extract public emails from YouTube channels with solutionssmart/fast-youtube-email-scraper.",
+            ]),
+            payload: TemplatePayload::Agent(apify_scraper),
+        },
+        LibraryTemplate {
+            id: "goal-apify-google-maps".to_owned(),
+            title: "Scrape Google Maps leads".to_owned(),
+            summary: "Extract local businesses and contact details via solutionssmart/turbo-google-map-scraper."
+                .to_owned(),
+            category: "Apify & Scraping".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Goal(GoalBlueprint {
+                prompt: "Run `solutionssmart/turbo-google-map-scraper` (use the `apify-google-maps` Server Actor MCP if connected, otherwise `apify` MCP) with exact input keys `{\"query\": \"{{query}}\", \"searchLocation\": \"{{search_location}}\", \"maxPlaces\": {{max_places}}}`. Do not rename `searchLocation` to `location`, and do not start a duplicate run if one is already running. Fetch the dataset items when done and return a clean summary table.".to_owned(),
+                success_criteria: s(&[
+                    "Uses exact keys `query`, `searchLocation`, and `maxPlaces` on the first run",
+                    "Results include name, address, rating, website, and phone when available",
+                    "Output is deduplicated and summarized cleanly",
+                ]),
+                target: Some("apify-scraper".to_owned()),
+                plan_first: true,
+                second_opinion: false,
+            }),
+        },
+        LibraryTemplate {
+            id: "goal-apify-instagram".to_owned(),
+            title: "Scrape Instagram profiles & posts".to_owned(),
+            summary: "Collect Instagram profile or post data via solutionssmart/fast-instagram-scraper."
+                .to_owned(),
+            category: "Apify & Scraping".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Goal(GoalBlueprint {
+                prompt: "Run `solutionssmart/fast-instagram-scraper` (use the `apify-instagram` Server Actor MCP if connected, otherwise `apify` MCP) with exact input keys `{\"directUrls\": [\"{{profile_or_post_url}}\"], \"resultsLimit\": {{results_limit}}}` (or `search` for keyword search). Fetch the results and summarize the key profile and post metrics.".to_owned(),
+                success_criteria: s(&[
+                    "Uses exact keys `directUrls` (or `search`) and `resultsLimit` on the first run",
+                    "Key profile and engagement metrics are extracted cleanly",
+                    "Total items collected are reported",
+                ]),
+                target: Some("apify-scraper".to_owned()),
+                plan_first: true,
+                second_opinion: false,
+            }),
+        },
+        LibraryTemplate {
+            id: "goal-apify-youtube-emails".to_owned(),
+            title: "Extract YouTube channel emails".to_owned(),
+            summary: "Find public creator contact emails via solutionssmart/fast-youtube-email-scraper."
+                .to_owned(),
+            category: "Apify & Scraping".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Goal(GoalBlueprint {
+                prompt: "Run `solutionssmart/fast-youtube-email-scraper` (use the `apify-youtube-emails` Server Actor MCP if connected, otherwise `apify` MCP) with exact input keys `{\"searchQueries\": [\"{{search_query}}\"], \"maxChannelsPerQuery\": {{max_channels}}}` (or `channels` for explicit channel URLs/handles). Return a deduplicated list of channels with their public contact emails.".to_owned(),
+                success_criteria: s(&[
+                    "Uses exact keys `searchQueries` (or `channels`) and `maxChannelsPerQuery` on the first run",
+                    "Extracted channels are listed with subscriber count and public email when present",
+                    "Duplicate channels or emails are removed",
+                ]),
+                target: Some("apify-scraper".to_owned()),
+                plan_first: true,
+                second_opinion: false,
+            }),
+        },
+        LibraryTemplate {
+            id: "goal-apify-website-crawler".to_owned(),
+            title: "Crawl website content".to_owned(),
+            summary: "Turn a website into clean text/markdown via solutionssmart/turbo-website-content-crawler."
+                .to_owned(),
+            category: "Apify & Scraping".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Goal(GoalBlueprint {
+                prompt: "Use the `apify` MCP server to run `solutionssmart/turbo-website-content-crawler` with exact input keys `{\"startUrls\": [{\"url\": \"{{start_url}}\"}], \"maxCrawlPages\": {{max_crawl_pages}}}`. Fetch the dataset items when done and summarize the extracted pages.".to_owned(),
+                success_criteria: s(&[
+                    "Uses exact keys `startUrls` and `maxCrawlPages` on the first run",
+                    "Extracted content is clean and linked to source URLs",
+                    "Key findings or saved output path are summarized",
+                ]),
+                target: Some("apify-scraper".to_owned()),
+                plan_first: true,
+                second_opinion: false,
+            }),
+        },
+        LibraryTemplate {
+            id: "goal-apify-threads".to_owned(),
+            title: "Scrape Threads profiles & posts".to_owned(),
+            summary: "Collect Threads posts and engagement data via solutionssmart/fast-threads-scraper."
+                .to_owned(),
+            category: "Apify & Scraping".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Goal(GoalBlueprint {
+                prompt: "Run `solutionssmart/fast-threads-scraper` (use the `apify-threads` Server Actor MCP if connected, otherwise `apify` MCP) with exact input keys `{\"usernames\": [\"{{username}}\"], \"maxItems\": {{max_items}}}` (or `keywords` / `hashtags`). Fetch the results and summarize the posts and engagement metrics.".to_owned(),
+                success_criteria: s(&[
+                    "Uses exact keys `usernames` (or `keywords`/`hashtags`) and `maxItems` on the first run",
+                    "Posts, timestamps, and engagement counts are summarized",
+                    "Total items collected are reported",
+                ]),
+                target: Some("apify-scraper".to_owned()),
+                plan_first: true,
+                second_opinion: false,
+            }),
+        },
         // ---- 4 Workflow Templates ----
         LibraryTemplate {
             id: "workflow-plan-build-verify".to_owned(),
@@ -2010,7 +2152,7 @@ mod tests {
     #[test]
     fn every_builtin_template_is_valid_and_has_unique_id() {
         let builtins = builtin_templates();
-        assert_eq!(builtins.len(), 20);
+        assert_eq!(builtins.len(), 26);
         let mut seen = HashSet::new();
         for mut tpl in builtins {
             assert!(seen.insert(tpl.id.clone()), "duplicate id {}", tpl.id);

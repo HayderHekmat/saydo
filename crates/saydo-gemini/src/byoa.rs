@@ -331,6 +331,11 @@ pub enum ByoaPreset {
     ClaudeCode,
     /// OpenAI Codex CLI (`codex`).
     CodexCli,
+    /// Nous Research Hermes Agent CLI (`hermes`).
+    Hermes,
+    /// OpenClaw CLI (`openclaw`).
+    #[serde(rename = "openclaw")]
+    OpenClaw,
     /// Custom user-supplied CLI binary.
     Custom,
 }
@@ -344,6 +349,8 @@ impl ByoaPreset {
             Self::GeminiCli => "gemini",
             Self::ClaudeCode => "claude",
             Self::CodexCli => "codex",
+            Self::Hermes => "hermes",
+            Self::OpenClaw => "openclaw",
             Self::Custom => "",
         }
     }
@@ -356,6 +363,8 @@ impl ByoaPreset {
             Self::GeminiCli => "Gemini CLI (gemini)",
             Self::ClaudeCode => "Claude Code (claude)",
             Self::CodexCli => "Codex CLI (codex)",
+            Self::Hermes => "Hermes Agent (hermes)",
+            Self::OpenClaw => "OpenClaw (openclaw)",
             Self::Custom => "Custom CLI",
         }
     }
@@ -368,6 +377,8 @@ impl ByoaPreset {
             Provider::GeminiCli => Some(Self::GeminiCli),
             Provider::ClaudeCode => Some(Self::ClaudeCode),
             Provider::CodexCli => Some(Self::CodexCli),
+            Provider::Hermes => Some(Self::Hermes),
+            Provider::OpenClaw => Some(Self::OpenClaw),
             Provider::Custom => Some(Self::Custom),
             _ => None,
         }
@@ -381,6 +392,8 @@ impl ByoaPreset {
             Self::GeminiCli => Provider::GeminiCli,
             Self::ClaudeCode => Provider::ClaudeCode,
             Self::CodexCli => Provider::CodexCli,
+            Self::Hermes => Provider::Hermes,
+            Self::OpenClaw => Provider::OpenClaw,
             Self::Custom => Provider::Custom,
         }
     }
@@ -707,6 +720,8 @@ pub fn detect_available_clis() -> Vec<DetectedCli> {
         ByoaPreset::GeminiCli,
         ByoaPreset::ClaudeCode,
         ByoaPreset::CodexCli,
+        ByoaPreset::Hermes,
+        ByoaPreset::OpenClaw,
     ];
     presets
         .into_iter()
@@ -753,6 +768,31 @@ pub fn resolve_binary(preset: ByoaPreset, override_bin: Option<&str>) -> Option<
             .join(if cfg!(windows) { "agy.exe" } else { "agy" });
         if candidate.is_file() {
             return Some(candidate);
+        }
+    }
+
+    if preset == ByoaPreset::Hermes {
+        // Matches Hermes installer locations (`HERMES_HOME/bin`, `%LOCALAPPDATA%\hermes\bin`, `~/.local/bin`).
+        let bin_name = if cfg!(windows) { "hermes.exe" } else { "hermes" };
+        let mut dirs = Vec::new();
+        if let Ok(home) = std::env::var("HERMES_HOME")
+            && !home.trim().is_empty()
+        {
+            dirs.push(PathBuf::from(home.trim()).join("bin"));
+        }
+        if cfg!(windows)
+            && let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
+        {
+            dirs.push(PathBuf::from(local_app_data).join("hermes").join("bin"));
+        }
+        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+            dirs.push(PathBuf::from(home).join(".local").join("bin"));
+        }
+        for dir in dirs {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
 
@@ -872,7 +912,10 @@ impl ByoaCliAdapter {
                     }
                     .to_owned(),
                 ),
-                ByoaPreset::GeminiCli | ByoaPreset::CodexCli => None,
+                ByoaPreset::GeminiCli
+                | ByoaPreset::CodexCli
+                | ByoaPreset::Hermes
+                | ByoaPreset::OpenClaw => None,
             })
     }
 
@@ -962,6 +1005,36 @@ impl ByoaCliAdapter {
                     args.extend(["-c".to_owned(), format!("model_reasoning_effort={level}")]);
                 }
                 args.extend(self.config.extra_args.iter().cloned());
+                args
+            }
+            // ponytail: one-shot CLI (`hermes chat -Q -q`); switch to `hermes acp` if persistent sessions or live model discovery are needed.
+            ByoaPreset::Hermes => {
+                let mut args = vec!["chat".to_owned(), "-Q".to_owned()];
+                args.extend(model_flag());
+                if let Some(level) = effort {
+                    args.extend(["--reasoning".to_owned(), level.to_owned()]);
+                }
+                args.extend(self.config.extra_args.iter().cloned());
+                args.push("-q".to_owned());
+                args.push(prompt.to_owned());
+                args
+            }
+            // ponytail: one-shot local turn (`openclaw agent --agent main --local --json`); drop `--local` or add gateway routing if shared sessions are needed.
+            ByoaPreset::OpenClaw => {
+                let mut args = vec![
+                    "agent".to_owned(),
+                    "--agent".to_owned(),
+                    "main".to_owned(),
+                    "--local".to_owned(),
+                    "--json".to_owned(),
+                ];
+                args.extend(model_flag());
+                if let Some(level) = effort {
+                    args.extend(["--thinking".to_owned(), level.to_owned()]);
+                }
+                args.extend(self.config.extra_args.iter().cloned());
+                args.push("--message".to_owned());
+                args.push(prompt.to_owned());
                 args
             }
             ByoaPreset::Custom => {
@@ -1571,6 +1644,7 @@ pub fn parse_byoa_output(
     if let Some(json_val) = extract_json_payload(trimmed) {
         if let Some(status) = json_val.get("status").and_then(Value::as_str)
             && !status.eq_ignore_ascii_case("SUCCESS")
+            && !status.eq_ignore_ascii_case("OK")
             && json_val.get("response").and_then(Value::as_str).is_none()
         {
             return Err(ProviderError::CliFailed {
@@ -1582,10 +1656,21 @@ pub fn parse_byoa_output(
         let text = json_val
             .get("response")
             .or_else(|| json_val.get("result"))
+            .or_else(|| json_val.get("final"))
             .or_else(|| json_val.get("text"))
             .or_else(|| json_val.get("content"))
             .and_then(Value::as_str)
-            .map(|s| s.trim().to_owned());
+            .map(|s| s.trim().to_owned())
+            .or_else(|| {
+                let parts: Vec<&str> = json_val
+                    .get("payloads")
+                    .and_then(Value::as_array)?
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(Value::as_str).map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                (!parts.is_empty()).then(|| parts.join("\n\n"))
+            });
 
         if let Some(body) = text {
             let usage = parse_cli_usage(json_val.get("usage"));
@@ -1756,6 +1841,7 @@ fn parse_cli_usage(meta: Option<&Value>) -> TokenUsage {
     TokenUsage {
         input_tokens: m
             .get("input_tokens")
+            .or_else(|| m.get("input"))
             .or_else(|| m.get("promptTokenCount"))
             .and_then(Value::as_u64)
             .unwrap_or(0),
@@ -1767,6 +1853,7 @@ fn parse_cli_usage(meta: Option<&Value>) -> TokenUsage {
             .unwrap_or(0),
         output_tokens: m
             .get("output_tokens")
+            .or_else(|| m.get("output"))
             .or_else(|| m.get("candidatesTokenCount"))
             .and_then(Value::as_u64)
             .unwrap_or(0),
@@ -2345,5 +2432,57 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         assert_ne!(agent_role_hash(&researcher), 0);
         assert_ne!(agent_role_hash(&researcher), agent_role_hash(&saydoclaw));
         assert_eq!(agent_role_hash(&plain), 0);
+    }
+
+    #[test]
+    fn hermes_and_openclaw_build_args_and_parse_json_envelope() {
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: String::new(),
+            prefix_fingerprint: String::new(),
+            messages: Vec::new(),
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::Hermes),
+                model: Some("nous/hermes-4".to_owned()),
+                effort: Some(ThinkingLevel::High),
+            },
+        };
+        let hermes = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::Hermes));
+        assert_eq!(
+            hermes.build_args(&req, "hi"),
+            vec!["chat", "-Q", "--model", "nous/hermes-4", "--reasoning", "high", "-q", "hi"]
+        );
+
+        let openclaw = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::OpenClaw));
+        assert_eq!(
+            openclaw.build_args(&req, "hi"),
+            vec![
+                "agent",
+                "--agent",
+                "main",
+                "--local",
+                "--json",
+                "--model",
+                "nous/hermes-4",
+                "--thinking",
+                "high",
+                "--message",
+                "hi",
+            ]
+        );
+
+        let envelope = r#"{"ok":true,"status":"ok","final":"All green.","usage":{"input":120,"output":35}}"#;
+        let parsed = parse_byoa_output(ByoaPreset::OpenClaw, "openclaw-default", envelope).unwrap();
+        assert_eq!(parsed.text, "All green.");
+        assert_eq!(parsed.usage.input_tokens, 120);
+        assert_eq!(parsed.usage.output_tokens, 35);
+
+        let payloads_only = r#"{"status":"ok","payloads":[{"text":"Part 1"},{"text":"Part 2"}]}"#;
+        let parsed2 =
+            parse_byoa_output(ByoaPreset::OpenClaw, "openclaw-default", payloads_only).unwrap();
+        assert_eq!(parsed2.text, "Part 1\n\nPart 2");
     }
 }
