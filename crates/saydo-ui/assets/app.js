@@ -3141,8 +3141,12 @@ function receiptHtml(m, plan) {
   const changes = (m.receipts || []).map((r) => {
     const entry = r.ledger_seq == null ? "" : ` · activity log entry ${fmtInt.format(r.ledger_seq)}`;
     if (r.kind === "file") {
+      const revertLabel = r.before_sha256 ? "Revert" : "Delete created file";
+      const revertBtn = r.after_sha256
+        ? `<button type="button" class="link-btn receipt-revert-btn" data-revert-path="${escapeHtml(r.path)}" data-revert-before="${escapeHtml(r.before_sha256 || "")}" data-revert-after="${escapeHtml(r.after_sha256)}">${revertLabel}</button>`
+        : "";
       return `<li class="receipt-change">
-        <strong>${r.before_sha256 ? "Changed" : "Created"} ${escapeHtml(r.path)}</strong>${escapeHtml(entry)}
+        <div class="receipt-change-head"><strong>${r.before_sha256 ? "Changed" : "Created"} ${escapeHtml(r.path)}</strong>${escapeHtml(entry)}${revertBtn}</div>
         <span>Before SHA-256 ${escapeHtml(r.before_sha256 || "(new file)")}</span>
         <span>After SHA-256 ${escapeHtml(r.after_sha256)}</span>
         ${diffHtml(r.diff, r.before_sha256 === r.after_sha256)}
@@ -7085,6 +7089,27 @@ function wireEvents() {
         id: Number(card.dataset.consent),
         allow: consentBtn.dataset.consentAnswer === "allow",
       }).catch((err) => showToast(err.message, true));
+      return;
+    }
+    const revertBtn = ev.target.closest("[data-revert-path]");
+    if (revertBtn) {
+      const path = revertBtn.dataset.revertPath;
+      const before = revertBtn.dataset.revertBefore || null;
+      const after = revertBtn.dataset.revertAfter;
+      revertBtn.disabled = true;
+      post("/api/receipts/revert", {
+        path,
+        before_sha256: before,
+        after_sha256: after,
+      })
+        .then((res) => {
+          revertBtn.textContent = res.action === "deleted" ? "Deleted" : "Reverted";
+          showToast(res.action === "deleted" ? `Deleted ${path}.` : `Reverted ${path}.`);
+        })
+        .catch((err) => {
+          revertBtn.disabled = false;
+          showToast(err.message, true);
+        });
       return;
     }
     const copyBtn = ev.target.closest("[data-copy-msg]");

@@ -51,8 +51,8 @@ use saydo_tools::{
     EpisodeRecord, FastDesktopAction, McpServerConfig, McpToolInfo, MemoryTool, SKILL_TEMPLATES,
     SkillCapsule, SkillTool, Tool, close_mcp_sessions, codebase_memory_preset, index_code_graph,
     map_decision_intent, match_fast_command, needs_speculative_screenshot, needs_window_context,
-    probe_mcp_tools, skill_template, update_cursor_overlay, vcs_details, vcs_summary, VcsDetails,
-    VcsSummary,
+    probe_mcp_tools, sha256_hex, skill_template, update_cursor_overlay, vcs_details, vcs_summary,
+    VcsDetails, VcsSummary,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -164,6 +164,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         )
         .route("/api/ledger", get(get_ledger))
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
+        .route("/api/receipts/revert", post(post_receipt_revert))
         .route("/api/routines", get(get_routines).post(post_routine))
         .route("/api/routines/preview", post(post_routine_preview))
         .route("/api/routines/{id}", delete(delete_routine))
@@ -4184,6 +4185,101 @@ struct LedgerResp {
     entries: Vec<LedgerEntry>,
 }
 
+#[derive(Debug, Deserialize)]
+struct RevertReceiptReq {
+    path: String,
+    before_sha256: Option<String>,
+    after_sha256: String,
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Reverts a file receipt by restoring its `.saydo/blobs/<before_sha256>` snapshot, or deleting
+/// the file when `before_sha256` is null. Refuses with 409 Conflict if the file no longer matches
+/// `after_sha256`, and enforces the cell jail and protected-path checks via Sentinel.
+async fn post_receipt_revert(
+    State(state): State<AppState>,
+    Json(req): Json<RevertReceiptReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    if !is_sha256_hex(&req.after_sha256) {
+        return Err(UiError::BadRequest("invalid after_sha256".to_owned()));
+    }
+    if let Some(before) = req.before_sha256.as_deref()
+        && !is_sha256_hex(before)
+    {
+        return Err(UiError::BadRequest("invalid before_sha256".to_owned()));
+    }
+    let cell = state.active_cell().await;
+    let _run = state.run_shared(&cell).await;
+    let sentinel = saydo_sentinel::Sentinel::for_workspace(&cell)?;
+    let safe_path = sentinel.authorize_path_write(&req.path)?;
+    let current = match fs::read(&safe_path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(UiError::Conflict(format!(
+                "{} no longer exists",
+                req.path
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let current_hash = sha256_hex(&current);
+    if current_hash != req.after_sha256 {
+        return Err(UiError::Conflict(format!(
+            "{} has changed since this receipt (expected {}, found {}); refusing to overwrite",
+            req.path, req.after_sha256, current_hash
+        )));
+    }
+    let action = match req.before_sha256.as_deref() {
+        None => {
+            fs::remove_file(&safe_path)?;
+            "deleted"
+        }
+        Some(before_hash) => {
+            let blob_path = cell.join(".saydo").join("blobs").join(before_hash);
+            let blob = match fs::read(&blob_path) {
+                Ok(bytes) => bytes,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(UiError::NotFound(format!(
+                        "pre-edit snapshot for {} not found",
+                        req.path
+                    )));
+                }
+                Err(err) => return Err(err.into()),
+            };
+            if sha256_hex(&blob) != before_hash {
+                return Err(UiError::Conflict(
+                    "snapshot blob checksum mismatch; refusing to restore".to_owned(),
+                ));
+            }
+            fs::write(&safe_path, &blob)?;
+            "restored"
+        }
+    };
+    let mut ledger = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))?;
+    let entry = ledger.append(
+        "ui",
+        None,
+        EventKind::ToolExecuted,
+        serde_json::json!({
+            "tool": "receipt.revert",
+            "action": action,
+            "path": req.path,
+            "before_sha256": req.before_sha256,
+            "after_sha256": req.after_sha256,
+            "ok": true,
+        }),
+    )?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "path": req.path,
+        "action": action,
+        "ledger_seq": entry.seq,
+    })))
+}
+
 async fn get_ledger(State(state): State<AppState>) -> Result<Json<LedgerResp>, UiError> {
     let cell = state.active_cell().await;
     let ledger = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))?;
@@ -6376,6 +6472,105 @@ mod tests {
 		assert!(tree.join("src").join(".saydo").join("ledger.jsonl").exists());
 		assert!(!repo.join("src").join(".saydo").exists());
 	}
+
+    #[tokio::test]
+    async fn receipt_revert_restores_deletes_conflicts_and_jails_paths() {
+        let (base, dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let sentinel = saydo_sentinel::Sentinel::for_workspace(dir.path()).unwrap();
+        let fs_tool = saydo_tools::FsTool::new();
+        let revert = |path: &str, before: Option<&str>, after: &str| {
+            client
+                .post(format!("{base}/api/receipts/revert"))
+                .json(&serde_json::json!({
+                    "path": path,
+                    "before_sha256": before,
+                    "after_sha256": after,
+                }))
+                .send()
+        };
+
+        // 1. Create a file (before_sha256 is null) -> revert deletes it.
+        let created = fs_tool
+            .execute(
+                serde_json::json!({ "action": "write", "path": "new.txt", "content": "temp" }),
+                &sentinel,
+            )
+            .await
+            .unwrap()
+            .receipt
+            .unwrap();
+        assert!(created["before_sha256"].is_null());
+        let after_new = created["after_sha256"].as_str().unwrap();
+        assert!(dir.path().join("new.txt").exists());
+        let del_resp = revert("new.txt", None, after_new).await.unwrap();
+        assert_eq!(del_resp.status().as_u16(), 200);
+        let del_json: serde_json::Value = del_resp.json().await.unwrap();
+        assert_eq!(del_json["action"], "deleted");
+        assert!(!dir.path().join("new.txt").exists());
+
+        // 2. Edit an existing file -> revert restores pre-edit bytes from .saydo/blobs.
+        fs::write(dir.path().join("note.txt"), "v1").unwrap();
+        let edited = fs_tool
+            .execute(
+                serde_json::json!({ "action": "edit", "path": "note.txt", "old_text": "v1", "new_text": "v2" }),
+                &sentinel,
+            )
+            .await
+            .unwrap()
+            .receipt
+            .unwrap();
+        let before_note = edited["before_sha256"].as_str().unwrap();
+        let after_note = edited["after_sha256"].as_str().unwrap();
+        let restore_resp = revert("note.txt", Some(before_note), after_note)
+            .await
+            .unwrap();
+        assert_eq!(restore_resp.status().as_u16(), 200);
+        let restore_json: serde_json::Value = restore_resp.json().await.unwrap();
+        assert_eq!(restore_json["action"], "restored");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+            "v1"
+        );
+
+        // 3. 409 Conflict when file hash no longer equals after_sha256.
+        fs::write(dir.path().join("note.txt"), "later-edit").unwrap();
+        let conflict = revert("note.txt", Some(before_note), after_note)
+            .await
+            .unwrap();
+        assert_eq!(conflict.status().as_u16(), 409);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+            "later-edit"
+        );
+
+        // 4. Path-jail and protected-path refusals.
+        let dummy = "a".repeat(64);
+        for bad_path in [
+            "../../escape.txt",
+            "saydo.json",
+            ".saydo/ledger.jsonl",
+            ".git/config",
+            "skills/active/SKILL.md",
+        ] {
+            let refused = revert(bad_path, None, &dummy).await.unwrap();
+            assert_eq!(
+                refused.status().as_u16(),
+                403,
+                "expected 403 for {bad_path}"
+            );
+        }
+
+        // 5. Ledger contains valid chained revert entries.
+        let ledger = EventLedger::open(dir.path().join(".saydo").join("ledger.jsonl")).unwrap();
+        ledger.verify_chain().unwrap();
+        let reverts: Vec<_> = ledger
+            .entries()
+            .iter()
+            .filter(|e| e.payload["tool"] == "receipt.revert")
+            .collect();
+        assert_eq!(reverts.len(), 2);
+    }
 
     #[tokio::test]
     async fn an_attached_file_lands_in_uploads_under_a_plain_name() {

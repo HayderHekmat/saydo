@@ -578,12 +578,35 @@ fn find_form(tokens: &[String]) -> Option<&'static str> {
         .find(|form| tokens_run_form(tokens, form))
 }
 
+const FIND_DESTRUCTIVE_FLAGS: &[(&str, &str)] = &[
+    ("-exec", "find -exec"),
+    ("-execdir", "find -execdir"),
+    ("-ok", "find -ok"),
+    ("-okdir", "find -okdir"),
+    ("-delete", "find -delete"),
+];
+
+/// The destructive `find` flag `tokens` runs, if any.
+fn find_destructive_flag(tokens: &[String]) -> Option<&'static str> {
+    let (program, rest) = tokens.split_first()?;
+    if program != "find" {
+        return None;
+    }
+    FIND_DESTRUCTIVE_FLAGS
+        .iter()
+        .find(|(flag, _)| rest.iter().any(|t| t == flag))
+        .map(|(_, label)| *label)
+}
+
 /// The destructive form `command` runs, if any; inside a wrapper, any command it names.
 fn destructive_marker(command: &str) -> Option<&'static str> {
     if git_overrides(command) {
         return Some("git -c");
     }
     let tokens = command_tokens(command);
+    if let Some(flag) = find_destructive_flag(&tokens) {
+        return Some(flag);
+    }
     if let Some(form) = find_form(&tokens) {
         return Some(form);
     }
@@ -1034,5 +1057,40 @@ mod tests {
         let ro = policy.read_only();
         assert!(ro.authorize_computer_observe().is_ok());
         assert!(ro.authorize_computer_control().is_err());
+    }
+
+    #[test]
+    fn find_exec_and_delete_flags_require_consent_while_read_only_find_passes() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "find".to_owned(),
+        });
+
+        // Plain read-only find commands pass under the broad prefix.
+        assert!(policy.authorize_exec("find . -name '*.rs'").is_ok());
+        assert!(policy.authorize_exec("find src -type f -maxdepth 2").is_ok());
+
+        // Execution and delete flags (including quoted forms) trigger NeedsConsent.
+        for (cmd, expected) in [
+            ("find . -exec rm {} +", "find -exec"),
+            ("find . -execdir echo {} +", "find -execdir"),
+            ("find . -ok rm {} +", "find -ok"),
+            ("find . -okdir echo {} +", "find -okdir"),
+            ("find . -name '*.tmp' -delete", "find -delete"),
+            (r#"find . "-exec" echo {} +"#, "find -exec"),
+            (r#"find . '-execdir' echo {} +"#, "find -execdir"),
+            (r#"find . "-ok" echo {} +"#, "find -ok"),
+            (r#"find . '-okdir' echo {} +"#, "find -okdir"),
+            (r#"find . '-delete'"#, "find -delete"),
+        ] {
+            assert!(
+                matches!(
+                    policy.authorize_exec(cmd),
+                    Err(SentinelError::NeedsConsent { what, .. }) if what == expected
+                ),
+                "expected NeedsConsent({expected}) for `{cmd}`"
+            );
+        }
     }
 }
