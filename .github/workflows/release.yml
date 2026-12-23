@@ -41,7 +41,7 @@ jobs:
             copy_bare_exe: false
           - id: macos-arm64
             label: macOS ARM64
-            runner: macos-latest
+            runner: macos-15
             os: macos
             bin: saydo
             archive: tar.gz
