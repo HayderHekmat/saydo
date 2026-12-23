@@ -9,7 +9,8 @@
 <h1 align="center">Local AI agent harness for Windows</h1>
 
 <p align="center">
-<a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit and gitleaks" /></a>
+<a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit, gitleaks, and proxy safety benchmark" /></a>
+<img src="https://img.shields.io/badge/proxy%20safety-32%2F32%20TPR%20%C2%B7%200%25%20FPR-4ADE80?style=flat&amp;labelColor=09090B" alt="Proxy safety benchmark: 32/32 adversarial caught, 0% false positives" />
 <img src="https://img.shields.io/badge/Rust-2024%20edition-09090B?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust, 2024 edition" />
 <img src="https://img.shields.io/badge/unsafe-forbidden-FF2D38?style=flat" alt="No unsafe code: forbid(unsafe_code)" />
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-09090B?style=flat" alt="License: Apache-2.0" /></a>
@@ -524,6 +525,7 @@ The [Security workflow](.github/workflows/security.yml) runs on every push and p
 
 - **Dependency advisories:** `cargo audit` checks `Cargo.lock` against the RustSec advisory database and fails on a known vulnerability. Unmaintained and yanked crates are listed as warnings.
 - **Committed secrets:** `gitleaks` scans the full git history, so a secret removed in a later commit is still found.
+- **Proxy safety &amp; DLP benchmark:** runs `cargo test -p saydo-ui --lib proxy` and `crates/saydo-ui/tests/proxy_benchmark.rs` on `windows-latest` to verify 100% adversarial catch rate (32/32 TPR), 0% false positives (17/17 benign), and sub-millisecond scan latency.
 
 After each run on the default branch the workflow writes the results into the table below and commits the change. The badge at the top shows the state of the latest run.
 
@@ -532,6 +534,7 @@ After each run on the default branch the workflow writes the results into the ta
 | :--- | :--- |
 | Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 344 crates (1 allowed warning) |
 | Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
+| Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
 
 Last checked 2026-12-23 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/51363729414)).
 <!-- security-results:end -->
