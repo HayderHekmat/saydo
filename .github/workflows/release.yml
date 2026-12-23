@@ -22,6 +22,7 @@ jobs:
             label: Windows x64
             runner: windows-latest
             os: windows
+            target: ""
             bin: saydo.exe
             archive: zip
             copy_bare_exe: true
@@ -29,6 +30,7 @@ jobs:
             label: Windows ARM64
             runner: windows-11-arm
             os: windows
+            target: ""
             bin: saydo.exe
             archive: zip
             copy_bare_exe: false
@@ -36,13 +38,15 @@ jobs:
             label: Linux x64
             runner: ubuntu-latest
             os: linux
+            target: ""
             bin: saydo
             archive: tar.gz
             copy_bare_exe: false
           - id: macos-arm64
             label: macOS ARM64
-            runner: macos-15
+            runner: macos-15-intel
             os: macos
+            target: aarch64-apple-darwin
             bin: saydo
             archive: tar.gz
             copy_bare_exe: false
@@ -62,10 +66,21 @@ jobs:
             build-essential pkg-config libwayland-dev libpipewire-0.3-dev \
             libegl-dev libgbm-dev libclang-dev
 
+      - name: Install Rust cross-compile target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+
       - name: Build
-        run: cargo build --release --locked -p saydo-cli
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            cargo build --release --locked -p saydo-cli --target ${{ matrix.target }}
+          else
+            cargo build --release --locked -p saydo-cli
+          fi
 
       - name: Smoke test binary
+        if: matrix.target == ''
         shell: bash
         run: ./target/release/${{ matrix.bin }} --version
 
@@ -100,8 +115,14 @@ jobs:
         shell: bash
         run: |
           name="saydo-${TAG}-${{ matrix.id }}"
+          if [ -n "${{ matrix.target }}" ]; then
+            bin_path="target/${{ matrix.target }}/release/${{ matrix.bin }}"
+            file "$bin_path"
+          else
+            bin_path="target/release/${{ matrix.bin }}"
+          fi
           mkdir -p dist "$name"
-          cp "target/release/${{ matrix.bin }}" LICENSE NOTICE.md "$name/"
+          cp "$bin_path" LICENSE NOTICE.md "$name/"
           chmod +x "$name/${{ matrix.bin }}"
           tar -czf "dist/${name}.tar.gz" "$name"
 
