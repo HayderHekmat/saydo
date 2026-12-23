@@ -19,6 +19,17 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-23
+
+### Added
+
+- **Hermes Agent & OpenClaw CLI providers** (`Provider::Hermes`, `Provider::OpenClaw`, `--byoa hermes|openclaw`): one-shot CLI adapters (`hermes chat -Q [-m] [--reasoning] -q` with `HERMES_HOME/bin`, `%LOCALAPPDATA%\hermes\bin`, and `~/.local/bin` discovery; `openclaw agent --agent main --local --json [--model] [--thinking] --message` with JSON envelope and token usage parsing).
+- **Apify MCP integration & Server Actor presets**: added **Apify** to **Settings → Integrations** with pre-loaded Actor tools on `https://mcp.apify.com/?tools=...`, one-click **Connect server** buttons for Standby-enabled Server Actors (`https://solutionssmart--<actor>.apify.actor/mcp`), and 6 built-in **Apify & Scraping** Library templates (`apify-scraper` + 5 schema-pinned Goal templates for Google Maps, Website Content Crawler, YouTube Emails, Threads, and Instagram).
+
+### Fixed
+
+- Raised the MCP `tools/call` timeout from `30s` to `180s` (`CALL_TIMEOUT_SECS`) while keeping `tools/list` / probe discovery at `30s`, preventing premature timeouts and duplicate runs on longer remote MCP calls such as Apify Actors.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added
