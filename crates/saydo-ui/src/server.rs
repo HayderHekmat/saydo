@@ -177,6 +177,10 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
             "/api/library/from-routine/{id}",
             post(post_library_from_routine),
         )
+        .route(
+            "/api/library/from-plugin/{id}",
+            post(post_library_from_plugin),
+        )
         .route("/api/library/{id}", delete(delete_library_item))
         .route("/api/library/{id}/apply", post(post_library_apply))
         .route("/api/codegraph/index", post(post_code_graph_index))
@@ -185,6 +189,15 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/computer/kill", post(post_computer_kill))
         .route("/api/voice/warm", post(post_voice_warm))
         .route("/api/cursor/state", post(post_cursor_state))
+        .route("/api/plugins", get(get_plugins).post(post_plugin))
+        .route("/api/plugins/examples", post(post_plugin_examples))
+        .route("/api/plugins/import", post(post_plugin_import))
+        .route("/api/plugins/{id}/export", get(get_plugin_export))
+        .route("/api/plugins/{id}/approve", post(post_plugin_approve))
+        .route("/api/plugins/{id}/enable", post(post_plugin_enable))
+        .route("/api/plugins/{id}", delete(delete_plugin_route))
+        .route("/api/plugins/{id}/files/{*path}", get(get_plugin_file))
+        .route("/api/board", get(get_board).post(post_board))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
@@ -4172,6 +4185,26 @@ async fn post_library_from_routine(
     Ok(Json(library::list_library_views(&cell, state.library_path())?))
 }
 
+async fn post_library_from_plugin(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    req: Option<Json<SaveFromEntityReq>>,
+) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let clean_id = sanitize_identifier(&id)?;
+    let cell = state.active_cell().await;
+    let manifest = crate::roam::load_plugin(&cell, &clean_id)?;
+    let files = crate::roam::load_plugin_files(&cell, &clean_id)?;
+    let opts = req.map(|Json(r)| r).unwrap_or_default();
+    let raw_secrets = state.raw_secret_values().await;
+    library::upsert_custom_template(
+        state.library_path(),
+        library::template_from_plugin(&manifest, files, &opts),
+        None,
+        &raw_secrets,
+    )?;
+    Ok(Json(library::list_library_views(&cell, state.library_path())?))
+}
+
 async fn delete_library_item(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -4188,12 +4221,11 @@ async fn post_library_apply(
 ) -> Result<Json<ApplyTemplateResp>, UiError> {
     let cell = state.active_cell().await;
     let opts = req.map(|Json(r)| r).unwrap_or_default();
-    Ok(Json(library::apply_template(
-        &cell,
-        state.library_path(),
-        &id,
-        opts,
-    )?))
+    let resp = library::apply_template(&cell, state.library_path(), &id, opts)?;
+    if resp.kind == library::TemplateKind::Plugin {
+        state.live().plugins_updated(&cell, &id);
+    }
+    Ok(Json(resp))
 }
 
 #[derive(Debug, Serialize)]
@@ -4730,6 +4762,271 @@ async fn post_voice_warm(
         });
     }
     Ok(Json(serde_json::json!({ "warming": warming })))
+}
+
+// ---------------------------------------------------------------------------
+// Roam: Plugins & Shared Board
+// ---------------------------------------------------------------------------
+
+async fn get_plugins(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<crate::roam::PluginManifest>>, UiError> {
+    let cell = state.active_cell().await;
+    Ok(Json(crate::roam::load_plugins(&cell)?))
+}
+
+#[derive(Deserialize)]
+struct SavePluginReq {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    entry: Option<String>,
+    #[serde(default)]
+    mount: Option<String>,
+    #[serde(default)]
+    files: std::collections::HashMap<String, String>,
+}
+
+async fn post_plugin(
+    State(state): State<AppState>,
+    Json(req): Json<SavePluginReq>,
+) -> Result<Json<crate::roam::PluginManifest>, UiError> {
+    let cell = state.active_cell().await;
+    // Human-created plugins from the UI are approved by the human directly.
+    let manifest = crate::roam::save_plugin(
+        &cell,
+        &req.id,
+        req.title.as_deref(),
+        req.description.as_deref(),
+        req.entry.as_deref(),
+        req.mount.as_deref(),
+        &req.files,
+        "human",
+        true,
+    )?;
+    state.live().plugins_updated(&cell, &manifest.id);
+    Ok(Json(manifest))
+}
+
+async fn post_plugin_examples(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let added = crate::roam::seed_builtin_plugins(&cell, true)?;
+    state.live().plugins_updated(&cell, "examples");
+    Ok(Json(serde_json::json!({ "added": added })))
+}
+
+#[derive(Deserialize)]
+struct ApprovePluginReq {
+    approved: bool,
+}
+
+async fn post_plugin_approve(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ApprovePluginReq>,
+) -> Result<Json<crate::roam::PluginManifest>, UiError> {
+    let cell = state.active_cell().await;
+    let manifest = crate::roam::set_plugin_approved(&cell, &id, req.approved)?;
+    state.live().plugins_updated(&cell, &manifest.id);
+    Ok(Json(manifest))
+}
+
+#[derive(Deserialize)]
+struct EnablePluginReq {
+    enabled: bool,
+}
+
+async fn post_plugin_enable(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<EnablePluginReq>,
+) -> Result<Json<crate::roam::PluginManifest>, UiError> {
+    let cell = state.active_cell().await;
+    let manifest = crate::roam::set_plugin_enabled(&cell, &id, req.enabled)?;
+    state.live().plugins_updated(&cell, &manifest.id);
+    Ok(Json(manifest))
+}
+
+async fn delete_plugin_route(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    crate::roam::delete_plugin(&cell, &id)?;
+    state.live().plugins_updated(&cell, &id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn get_plugin_export(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, UiError> {
+    let clean_id = sanitize_identifier(&id)?;
+    let cell = state.active_cell().await;
+    let manifest = crate::roam::load_plugin(&cell, &clean_id)?;
+    let files = crate::roam::load_plugin_files(&cell, &clean_id)?;
+    let raw_secrets = state.raw_secret_values().await;
+    let mut tpl = library::template_from_plugin(&manifest, files, &SaveFromEntityReq::default());
+    library::scrub_template(&mut tpl, &raw_secrets);
+    let body = serde_json::to_vec_pretty(&tpl)?;
+    let disp = format!("attachment; filename=\"{clean_id}.saydo-plugin.json\"");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_owned()),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+async fn post_plugin_import(
+    State(state): State<AppState>,
+    Json(val): Json<serde_json::Value>,
+) -> Result<Json<crate::roam::PluginManifest>, UiError> {
+    let cell = state.active_cell().await;
+    // Accepts either a Saydo LibraryTemplate JSON (`kind: "plugin", spec: {...}`)
+    // or a direct plugin bundle `{ id, title, description, entry, mount, files }`.
+    let (id, title, description, entry, mount, files): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        std::collections::HashMap<String, String>,
+    ) = if val.get("kind").and_then(|v| v.as_str()) == Some("plugin") {
+        let tpl: LibraryTemplate = serde_json::from_value(val)?;
+        match tpl.payload {
+            library::TemplatePayload::Plugin(bp) => (
+                if bp.slug.trim().is_empty() {
+                    tpl.id
+                } else {
+                    bp.slug
+                },
+                Some(tpl.title),
+                Some(tpl.summary),
+                Some(bp.entry),
+                Some(bp.mount),
+                bp.files,
+            ),
+            _ => return Err(UiError::BadRequest("expected a plugin template".to_owned())),
+        }
+    } else {
+        let id = val
+            .get("id")
+            .or_else(|| val.get("slug"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| UiError::BadRequest("plugin JSON missing `id`".to_owned()))?
+            .to_owned();
+        let files: std::collections::HashMap<String, String> = val
+            .get("files")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        (
+            id,
+            val.get("title").and_then(|v| v.as_str()).map(str::to_owned),
+            val.get("description")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            val.get("entry").and_then(|v| v.as_str()).map(str::to_owned),
+            val.get("mount").and_then(|v| v.as_str()).map(str::to_owned),
+            files,
+        )
+    };
+    // Uploaded/shared plugins always require human approval before running.
+    let manifest = crate::roam::save_plugin(
+        &cell,
+        &id,
+        title.as_deref(),
+        description.as_deref(),
+        entry.as_deref(),
+        mount.as_deref(),
+        &files,
+        "import",
+        false,
+    )?;
+    state.live().plugins_updated(&cell, &manifest.id);
+    Ok(Json(manifest))
+}
+
+async fn get_plugin_file(
+    State(state): State<AppState>,
+    AxumPath((id, path)): AxumPath<(String, String)>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let cell = state.active_cell().await;
+    let mount = crate::roam::load_plugin(&cell, &id)
+        .map(|m| m.mount)
+        .unwrap_or_default();
+    match crate::roam::read_approved_plugin_file(&cell, &id, &path) {
+        Ok((mut bytes, mime)) => {
+            // In Chromium, a mismatched `color-scheme` between the dark parent page and an
+            // overlay iframe paints an opaque white backdrop even with `background: transparent`.
+            // Force `color-scheme: normal` on served overlay HTML so existing & agent-built
+            // overlays stay genuinely transparent.
+            if mount == "overlay" && mime.starts_with("text/html") {
+                let _ = params.get("theme");
+                let patch = "<style data-saydo-overlay-scheme>html,body{color-scheme:normal!important;background:transparent!important;}</style>";
+                let text = String::from_utf8_lossy(&bytes);
+                let patched = if let Some(pos) = text.to_ascii_lowercase().find("</head>") {
+                    format!("{}{patch}{}", &text[..pos], &text[pos..])
+                } else {
+                    format!("{patch}{text}")
+                };
+                bytes = patched.into_bytes();
+            }
+            (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self'",
+                    ),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(UiError::BadRequest(msg)) => (StatusCode::FORBIDDEN, msg).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn get_board(State(state): State<AppState>) -> Result<Json<crate::roam::BoardState>, UiError> {
+    let cell = state.active_cell().await;
+    Ok(Json(crate::roam::load_board(&cell)?))
+}
+
+#[derive(Deserialize)]
+struct PostBoardReq {
+    /// `"append"` (default) | `"replace"` | `"clear"`
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    items: Vec<crate::roam::BoardItem>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+async fn post_board(
+    State(state): State<AppState>,
+    Json(req): Json<PostBoardReq>,
+) -> Result<Json<crate::roam::BoardState>, UiError> {
+    let cell = state.active_cell().await;
+    let board = match req.action.as_str() {
+        "clear" => crate::roam::replace_board(&cell, Vec::new(), req.title)?,
+        "replace" => crate::roam::replace_board(&cell, req.items, req.title)?,
+        _ => crate::roam::append_board_items(&cell, req.items, "human")?,
+    };
+    state.live().board_updated(&cell, board.version, "human");
+    Ok(Json(board))
 }
 
 #[cfg(test)]

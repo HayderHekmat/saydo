@@ -40,6 +40,7 @@ pub enum TemplateKind {
     Team,
     Goal,
     Workflow,
+    Plugin,
 }
 
 impl TemplateKind {
@@ -51,6 +52,7 @@ impl TemplateKind {
             Self::Team => "team",
             Self::Goal => "goal",
             Self::Workflow => "workflow",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -158,6 +160,27 @@ pub struct WorkflowBlueprint {
     pub steps: Vec<WorkflowStep>,
 }
 
+/// Portable plugin/extension specification carrying manifest metadata and source files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginBlueprint {
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default = "default_plugin_entry")]
+    pub entry: String,
+    #[serde(default = "default_plugin_mount")]
+    pub mount: String,
+    #[serde(default)]
+    pub files: std::collections::HashMap<String, String>,
+}
+
+fn default_plugin_entry() -> String {
+    "index.html".to_owned()
+}
+
+fn default_plugin_mount() -> String {
+    "panel".to_owned()
+}
+
 /// Kind-tagged specification carried by a [`LibraryTemplate`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "spec", rename_all = "snake_case")]
@@ -166,6 +189,7 @@ pub enum TemplatePayload {
     Team(TeamBlueprint),
     Goal(GoalBlueprint),
     Workflow(WorkflowBlueprint),
+    Plugin(PluginBlueprint),
 }
 
 impl TemplatePayload {
@@ -177,6 +201,7 @@ impl TemplatePayload {
             Self::Team(_) => TemplateKind::Team,
             Self::Goal(_) => TemplateKind::Goal,
             Self::Workflow(_) => TemplateKind::Workflow,
+            Self::Plugin(_) => TemplateKind::Plugin,
         }
     }
 }
@@ -386,7 +411,7 @@ fn scrub_agent(bp: &mut AgentBlueprint, secrets: &[String]) {
     scrub_string(&mut bp.icon, secrets);
 }
 
-fn scrub_template(tpl: &mut LibraryTemplate, raw_secrets: &[String]) {
+pub(crate) fn scrub_template(tpl: &mut LibraryTemplate, raw_secrets: &[String]) {
     if raw_secrets.is_empty() {
         return;
     }
@@ -443,6 +468,14 @@ fn scrub_template(tpl: &mut LibraryTemplate, raw_secrets: &[String]) {
                 scrub_opt(&mut step.actor, &secrets);
                 scrub_string(&mut step.instruction, &secrets);
                 scrub_string(&mut step.mode, &secrets);
+            }
+        }
+        TemplatePayload::Plugin(bp) => {
+            scrub_string(&mut bp.slug, &secrets);
+            scrub_string(&mut bp.entry, &secrets);
+            scrub_string(&mut bp.mount, &secrets);
+            for content in bp.files.values_mut() {
+                scrub_string(content, &secrets);
             }
         }
     }
@@ -506,6 +539,7 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
             TemplateKind::Team => "Teams".to_owned(),
             TemplateKind::Goal => "Goals".to_owned(),
             TemplateKind::Workflow => "Workflows".to_owned(),
+            TemplateKind::Plugin => "Plugins".to_owned(),
         };
     }
 
@@ -646,6 +680,27 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
                 }
             }
         }
+        TemplatePayload::Plugin(bp) => {
+            bp.slug = if bp.slug.trim().is_empty() {
+                slugify_template_id(&tpl.title)
+            } else {
+                slugify_template_id(&bp.slug)
+            };
+            bp.entry = bp.entry.trim().to_owned();
+            if bp.entry.is_empty() {
+                bp.entry = "index.html".to_owned();
+            }
+            crate::roam::safe_plugin_rel_path(&bp.entry)?;
+            bp.mount = match bp.mount.trim().to_ascii_lowercase().as_str() {
+                "widget" => "widget".to_owned(),
+                "sidebar" => "sidebar".to_owned(),
+                "overlay" => "overlay".to_owned(),
+                _ => "panel".to_owned(),
+            };
+            for path in bp.files.keys() {
+                crate::roam::safe_plugin_rel_path(path)?;
+            }
+        }
     }
     Ok(())
 }
@@ -700,6 +755,14 @@ pub fn list_library_views(
                         .map(|t| t.id.clone())
                 }
                 TemplatePayload::Goal(_) | TemplatePayload::Workflow(_) => None,
+                TemplatePayload::Plugin(bp) => {
+                    let slug = if bp.slug.is_empty() {
+                        slugify_template_id(&template.title)
+                    } else {
+                        bp.slug.clone()
+                    };
+                    crate::roam::load_plugin(cell, &slug).ok().map(|p| p.id)
+                }
             };
             LibraryTemplateView {
                 installed: installed_channel.is_some(),
@@ -974,6 +1037,53 @@ pub fn template_from_routine(routine: &Routine, req: &SaveFromEntityReq) -> Libr
                 mode: String::new(),
                 review: false,
             }],
+        }),
+    }
+}
+
+/// Snapshots an installed Cell plugin (manifest + source files) into a portable Library template.
+#[must_use]
+pub fn template_from_plugin(
+    manifest: &crate::roam::PluginManifest,
+    files: std::collections::HashMap<String, String>,
+    opts: &SaveFromEntityReq,
+) -> LibraryTemplate {
+    let title = opts
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&manifest.title)
+        .to_owned();
+    let summary = opts
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&manifest.description)
+        .to_owned();
+    let category = opts
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Plugins")
+        .to_owned();
+    LibraryTemplate {
+        id: slugify_template_id(&title),
+        title,
+        summary,
+        category,
+        origin: TemplateOrigin::Custom,
+        skills: Vec::new(),
+        custom_skills: Vec::new(),
+        routine: None,
+        starters: Vec::new(),
+        payload: TemplatePayload::Plugin(PluginBlueprint {
+            slug: manifest.id.clone(),
+            entry: manifest.entry.clone(),
+            mount: manifest.mount.clone(),
+            files,
         }),
     }
 }
@@ -1369,6 +1479,48 @@ pub fn apply_template(
                     steps: bp.steps.clone(),
                     compiled_prompt,
                 }),
+            })
+        }
+        TemplatePayload::Plugin(bp) => {
+            let slug = if bp.slug.trim().is_empty() {
+                slugify_template_id(&template.title)
+            } else {
+                sanitize_identifier(&bp.slug)?
+            };
+            // Built-in templates shipped in saydo.exe install ready to enable;
+            // custom/imported templates require human approval in Roam first.
+            let approved = template.origin == TemplateOrigin::BuiltIn;
+            let manifest = crate::roam::save_plugin(
+                cell,
+                &slug,
+                Some(&template.title),
+                Some(&template.summary),
+                Some(&bp.entry),
+                Some(&bp.mount),
+                &bp.files,
+                "library",
+                approved,
+            )?;
+            let message = if approved {
+                format!(
+                    "Added plugin “{}” (mount: {}). Open or enable it in Roam.",
+                    manifest.title, manifest.mount
+                )
+            } else {
+                format!(
+                    "Added plugin “{}” — review and approve it in Roam before running.",
+                    manifest.title
+                )
+            };
+            Ok(ApplyTemplateResp {
+                kind: TemplateKind::Plugin,
+                channel_id: Some(manifest.id),
+                message,
+                installed_skills,
+                drafted_skills,
+                installed_routine_id: None,
+                composer: None,
+                workflow: None,
             })
         }
     }
@@ -2140,6 +2292,46 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 ],
             }),
         },
+        LibraryTemplate {
+            id: "codeburn".to_owned(),
+            title: "CodeBurn".to_owned(),
+            summary: "Live itemized AI bill & token tracker read from Saydo's real EventLedger (/api/ledger).".to_owned(),
+            category: "Extensions".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Plugin(PluginBlueprint {
+                slug: "codeburn".to_owned(),
+                entry: "index.html".to_owned(),
+                mount: "sidebar".to_owned(),
+                files: std::collections::HashMap::from([(
+                    "index.html".to_owned(),
+                    crate::roam::CODEBURN_PLUGIN_HTML.to_owned(),
+                )]),
+            }),
+        },
+        LibraryTemplate {
+            id: "snow-overlay".to_owned(),
+            title: "Snow Overlay".to_owned(),
+            summary: "Real transparent snowfall extension drawn directly over the live Saydo UI.".to_owned(),
+            category: "Extensions".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Plugin(PluginBlueprint {
+                slug: "snow-overlay".to_owned(),
+                entry: "index.html".to_owned(),
+                mount: "overlay".to_owned(),
+                files: std::collections::HashMap::from([(
+                    "index.html".to_owned(),
+                    crate::roam::SNOW_OVERLAY_PLUGIN_HTML.to_owned(),
+                )]),
+            }),
+        },
     ]
 }
 
@@ -2417,5 +2609,73 @@ mod tests {
         let cfg_b = load_cell_config(cell_b.path()).unwrap();
         assert_eq!(cfg_b.routines.len(), 1);
         assert!(!cfg_b.routines[0].enabled);
+    }
+
+    #[test]
+    fn plugin_templates_round_trip_scrub_secrets_and_gate_custom_approval() {
+        let dir = tempdir().unwrap();
+        let lib = dir.path().join("library.json");
+        let cell_a = tempdir().unwrap();
+        let cell_b = tempdir().unwrap();
+        ensure_cell_initialized(cell_a.path()).unwrap();
+        ensure_cell_initialized(cell_b.path()).unwrap();
+
+        let files = std::collections::HashMap::from([(
+            "index.html".to_owned(),
+            "<p>token=sk-live-secret-9999</p>".to_owned(),
+        )]);
+        let saved = crate::roam::save_plugin(
+            cell_a.path(),
+            "my-widget",
+            Some("My Widget"),
+            Some("Custom widget"),
+            Some("index.html"),
+            Some("widget"),
+            &files,
+            "coder",
+            true,
+        )
+        .unwrap();
+        let tpl = template_from_plugin(&saved, files, &SaveFromEntityReq::default());
+        let stored = upsert_custom_template(
+            &lib,
+            tpl,
+            None,
+            &["sk-live-secret-9999".to_owned()],
+        )
+        .unwrap();
+        if let TemplatePayload::Plugin(bp) = &stored.payload {
+            assert!(!bp.files["index.html"].contains("sk-live-secret-9999"));
+        } else {
+            panic!("expected plugin payload");
+        }
+
+        // Custom plugin template installs unapproved into another Cell.
+        let applied = apply_template(
+            cell_b.path(),
+            &lib,
+            &stored.id,
+            ApplyTemplateReq::default(),
+        )
+        .unwrap();
+        assert_eq!(applied.kind, TemplateKind::Plugin);
+        let installed = crate::roam::load_plugin(cell_b.path(), "my-widget").unwrap();
+        assert!(!installed.approved);
+        assert!(!installed.enabled);
+        assert_eq!(installed.mount, "widget");
+
+        // Built-in plugin template installs approved and ready to enable.
+        let bi = apply_template(
+            cell_b.path(),
+            &lib,
+            "codeburn",
+            ApplyTemplateReq::default(),
+        )
+        .unwrap();
+        assert_eq!(bi.kind, TemplateKind::Plugin);
+        let cb = crate::roam::load_plugin(cell_b.path(), "codeburn").unwrap();
+        assert!(cb.approved);
+        assert!(!cb.enabled);
+        assert_eq!(cb.mount, "sidebar");
     }
 }

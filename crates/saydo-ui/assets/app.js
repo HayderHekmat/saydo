@@ -288,6 +288,7 @@ function applyTheme(theme) {
     renderTopologySvg(state.viz);
     renderCacheChartSvg(state.viz);
   }
+  syncExtensions();
 }
 
 function initTheme() {
@@ -2355,6 +2356,7 @@ function applyLiveUpdate(update) {
     working.add(channel);
     state.liveProgress.set(channel, []);
     state.liveConsents.set(channel, []);
+    if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
   } else if (update.type === "consent") {
     const cards = state.liveConsents.get(channel) ?? [];
     state.liveConsents.set(channel, cards);
@@ -2402,6 +2404,17 @@ function applyLiveUpdate(update) {
       loadRoutines().catch(() => {});
     }
     return;
+  } else if (update.type === "board") {
+    if (document.getElementById("roam-dialog")?.open) {
+      loadRoamBoard().catch(() => {});
+    }
+    if (update.author && update.author !== "human") {
+      showToast(`${update.author} drew on the shared board`);
+    }
+    return;
+  } else if (update.type === "plugins") {
+    loadRoamPlugins().catch(() => {});
+    return;
   }
   state.app.working = [...working];
   syncRemoteWork();
@@ -2409,6 +2422,7 @@ function applyLiveUpdate(update) {
   renderActivity();
   // A page that opened while a turn runs: its working row gets the steps taken so far.
   if (update.type === "hello") renderPending(state.activeChannel);
+  if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
 }
 
 // One refresh of the sidebar, the waiting plans and the open side panel, shortly after the
@@ -3548,6 +3562,7 @@ const LIB_KIND_LABEL = {
   team: "Team",
   goal: "Goal",
   workflow: "Workflow",
+  plugin: "Plugin",
 };
 
 function templateById(id) {
@@ -3597,6 +3612,10 @@ function libraryMetaParts(t) {
   } else if (t.kind === "workflow" && t.spec) {
     const n = (t.spec.steps || []).length;
     parts.push(`${n} ${n === 1 ? "step" : "steps"}`);
+  } else if (t.kind === "plugin" && t.spec) {
+    parts.push(t.spec.mount || "panel");
+    const n = Object.keys(t.spec.files || {}).length;
+    if (n) parts.push(`${n} ${n === 1 ? "file" : "files"}`);
   }
   if ((t.skills || []).length) parts.push(`Skills: ${t.skills.join(", ")}`);
   if ((t.custom_skills || []).length) parts.push(`${t.custom_skills.length} draft skill(s)`);
@@ -3655,6 +3674,14 @@ function libraryCardHtml(t) {
     primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-run-wf="${id}">Run steps</button>`);
     primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-load-wf="${id}">Use in chat</button>`);
     primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-routine="${id}">Add paused routine</button>`);
+  } else if (t.kind === "plugin") {
+    if (t.installed && t.installed_channel) {
+      primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-open-plugin="${escapeHtml(t.installed_channel)}">Open in Roam</button>`);
+      primary.push(`<a class="btn-ghost btn-sm" href="/api/plugins/${encodeURIComponent(t.installed_channel)}/export" download="${escapeHtml(t.installed_channel)}.saydo-plugin.json">Download</a>`);
+    } else {
+      primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Add plugin</button>`);
+    }
+    primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-customize="${id}">Customize…</button>`);
   }
 
   const secondary = [
@@ -3813,6 +3840,10 @@ async function applyLibraryTemplate(id, { mode = "apply", installRoutine = false
     } else {
       await runWorkflowSteps(tpl?.title || "Workflow", channel, res.workflow.steps);
     }
+  } else if (res.kind === "plugin") {
+    await loadRoamPlugins();
+    if (dlg.open) dlg.close();
+    await openRoamDialog({ openPlugins: true });
   }
   return res;
 }
@@ -3877,6 +3908,8 @@ function openLibraryEditor(template = null, presetKind = "agent", isNew = false)
         custom_skills: template.custom_skills || [],
         starters: template.starters || [],
         teamMembers: template.kind === "team" ? template.spec?.members || [] : null,
+        pluginFiles: template.kind === "plugin" ? template.spec?.files || {} : null,
+        pluginSlug: template.kind === "plugin" ? template.spec?.slug || "" : "",
         budget_usd: template.routine?.budget_usd ?? null,
       }
     : null;
@@ -3940,6 +3973,11 @@ function openLibraryEditor(template = null, presetKind = "agent", isNew = false)
   } else if (kind === "workflow" && template?.spec) {
     document.getElementById("lib-wf-target").value = template.spec.target || "";
     renderWorkflowStepRows(template.spec.steps || []);
+  } else if (kind === "plugin" && template?.spec) {
+    const entry = template.spec.entry || "index.html";
+    document.getElementById("lib-pl-mount").value = template.spec.mount || "panel";
+    document.getElementById("lib-pl-entry").value = entry;
+    document.getElementById("lib-pl-html").value = (template.spec.files && template.spec.files[entry]) || "";
   }
   if (kind !== "workflow" || !template?.spec) {
     renderWorkflowStepRows([]);
@@ -4050,6 +4088,17 @@ async function saveLibraryEditor() {
     spec = {
       target: document.getElementById("lib-wf-target").value || null,
       steps,
+    };
+  } else if (kind === "plugin") {
+    const entry = document.getElementById("lib-pl-entry").value.trim() || "index.html";
+    const html = document.getElementById("lib-pl-html").value;
+    const files = Object.assign({}, state.editingLibrarySnapshot?.pluginFiles || {});
+    if (html.trim()) files[entry] = html;
+    spec = {
+      slug: state.editingLibrarySnapshot?.pluginSlug || "",
+      entry,
+      mount: document.getElementById("lib-pl-mount").value || "panel",
+      files,
     };
   }
 
@@ -4435,6 +4484,7 @@ function showLiveStep(channel, step) {
     state.voiceSpeakFn?.(step.summary, { isThought: false });
   }
   if (document.getElementById("room-activity").open) renderActivity();
+  if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
   renderPending(channel);
 }
 
@@ -5652,6 +5702,12 @@ function wireEvents() {
     "team-room": () => {
       selectChannel(defaultTeamId());
     },
+    roam: () => {
+      openRoamDialog();
+    },
+    plugins: () => {
+      openLibraryDialog("plugin");
+    },
     coder: () => {
       openOrCreateCoder();
     },
@@ -5684,6 +5740,10 @@ function wireEvents() {
   on("open-library-btn", "click", () => {
     setMobileSidebar(false);
     openLibraryDialog("all");
+  });
+  on("open-plugins-btn", "click", () => {
+    setMobileSidebar(false);
+    openLibraryDialog("plugin");
   });
   on("panel-new-team-btn", "click", () => openTeamDialog());
   on("panel-new-agent-btn", "click", () => openAgentDialog());
@@ -6797,6 +6857,30 @@ function wireEvents() {
     lastDispatchedAt = now;
 
     const channel = state.activeChannel;
+    // Voice approval shortcut for Human-as-Approver in Call Roam (consents & plugins).
+    if (norm === "approve" || norm === "approve plugin" || norm === "decline") {
+      const allow = norm !== "decline";
+      const cards = state.liveConsents.get(channel) || [];
+      if (cards.length) {
+        post(`/api/chats/${encodeURIComponent(channel)}/consent`, { id: cards[0].id, allow })
+          .then(() => state.voiceSpeakFn?.(allow ? "Approved." : "Declined.", { isThought: true }))
+          .catch(() => {});
+        return;
+      }
+      const pendingPlugin = (roamState.plugins || []).find((p) => !p.approved);
+      if (pendingPlugin && (allow || norm === "decline")) {
+        post(`/api/plugins/${encodeURIComponent(pendingPlugin.id)}/approve`, { approved: allow })
+          .then(() => {
+            loadRoamPlugins().catch(() => {});
+            state.voiceSpeakFn?.(
+              allow ? `Approved plugin ${pendingPlugin.title}.` : `Declined plugin ${pendingPlugin.title}.`,
+              { isThought: true }
+            );
+          })
+          .catch(() => {});
+        return;
+      }
+    }
     if (state.busy.has(channel)) {
       return;
     }
@@ -7662,6 +7746,7 @@ function wireEvents() {
   });
   on("lib-list", "click", (ev) => {
     const openBtn = ev.target.closest("[data-lib-open]");
+    const openPluginBtn = ev.target.closest("[data-lib-open-plugin]");
     const applyBtn = ev.target.closest("[data-lib-apply]");
     const custBtn = ev.target.closest("[data-lib-customize]");
     const runWfBtn = ev.target.closest("[data-lib-run-wf]");
@@ -7674,6 +7759,9 @@ function wireEvents() {
     if (openBtn) {
       document.getElementById("library-dialog").close();
       selectChannel(openBtn.dataset.libOpen);
+    } else if (openPluginBtn) {
+      document.getElementById("library-dialog").close();
+      openRoamDialog({ openPlugins: true });
     } else if (applyBtn) {
       withBusyButton(applyBtn, "Adding…", () => applyLibraryTemplate(applyBtn.dataset.libApply)).catch((e) => showToast(e.message, true));
     } else if (custBtn) {
@@ -7686,6 +7774,8 @@ function wireEvents() {
       } else if (tpl.kind === "team") {
         openTeamDialog();
         applyTeamTemplateToForm(tpl.id);
+      } else if (tpl.kind === "plugin") {
+        openLibraryEditor(tpl, "plugin", tpl.origin !== "custom");
       }
     } else if (runWfBtn) {
       withBusyButton(runWfBtn, "Starting…", () => applyLibraryTemplate(runWfBtn.dataset.libRunWf, { mode: "run" })).catch((e) => showToast(e.message, true));
@@ -7761,6 +7851,726 @@ function wireEvents() {
     ev.preventDefault();
     saveLibraryEditor();
   });
+  initRoam(on);
+}
+
+// ---------------------------------------------------------------------------
+// Roam: Shared Board (Scribl-style), Call Roam & Plugins
+// ---------------------------------------------------------------------------
+const roamState = {
+  board: { version: 0, title: "Shared Board", items: [] },
+  plugins: [],
+  tool: "pen",
+  color: "#ffffff",
+  width: 4,
+  zoom: 1,
+  undoStack: [],
+  redoStack: [],
+  draft: null,
+  target: null,
+  activeRunner: null,
+  activeSidebarPluginId: null,
+};
+
+function pluginUrl(p) {
+  const base = `/api/plugins/${encodeURIComponent(p.id)}/files/${encodeURIComponent(p.entry || "index.html")}`;
+  if (p.mount === "overlay") {
+    const scheme = state.theme === "light" ? "light" : "dark";
+    return `${base}?theme=${scheme}`;
+  }
+  return base;
+}
+
+function openPluginPopup(p, mode) {
+  const url = pluginUrl(p);
+  if (mode === "tab") {
+    window.open(url, "_blank", "noopener");
+  } else {
+    window.open(
+      url,
+      `saydo-plugin-${p.id}`,
+      "width=460,height=680,resizable=yes,scrollbars=yes"
+    );
+  }
+}
+
+function roamRoomContext() {
+  const activeAgent = agentById(state.activeChannel);
+  if (activeAgent) {
+    return { isTeam: false, channelId: activeAgent.id, members: [activeAgent], label: activeAgent.name };
+  }
+  const activeTeam = teamById(state.activeChannel) || teams()[0];
+  const members = teamMembers(activeTeam);
+  return {
+    isTeam: true,
+    channelId: activeTeam?.id || defaultTeamId(),
+    members,
+    label: activeTeam?.name || "Team",
+  };
+}
+
+function activeActorsForChannel(channelId) {
+  const active = new Set();
+  const working = new Set(state.app?.working || []);
+  if (working.has(channelId)) {
+    const steps = state.liveProgress.get(channelId) || [];
+    for (const s of steps) {
+      if (s.actor) active.add(String(s.actor).toLowerCase());
+    }
+  }
+  return active;
+}
+
+async function openRoamDialog(opts = {}) {
+  const dlg = document.getElementById("roam-dialog");
+  if (!dlg) return;
+  const ctx = roamRoomContext();
+  if (ctx.members.length === 1) {
+    roamState.target = ctx.members[0].id;
+  } else if (!roamState.target || (roamState.target !== "all" && !ctx.members.some((m) => m.id === roamState.target))) {
+    roamState.target = ctx.isTeam ? "all" : (ctx.members[0]?.id || "all");
+  }
+  if (opts.openPlugins) {
+    const drawer = document.getElementById("roam-plugins-drawer");
+    if (drawer) drawer.hidden = false;
+    document.getElementById("roam-plugins-toggle")?.setAttribute("aria-expanded", "true");
+  }
+  if (!dlg.open) dlg.showModal();
+  resizeRoamCanvas();
+  await Promise.all([loadRoamBoard(), loadRoamPlugins()]);
+  renderRoamRoster();
+}
+
+async function loadRoamBoard() {
+  const res = await fetch("/api/board");
+  if (!res.ok) return;
+  roamState.board = await res.json();
+  document.getElementById("roam-board-title").textContent = roamState.board.title || "Shared Board";
+  renderRoamBoard();
+}
+
+async function loadRoamPlugins() {
+  const res = await fetch("/api/plugins");
+  if (!res.ok) return;
+  roamState.plugins = await res.json();
+  const pendingCount = roamState.plugins.filter((p) => !p.approved).length;
+  const railBadge = document.getElementById("nav-plugins-count");
+  if (railBadge) {
+    railBadge.hidden = pendingCount === 0;
+    railBadge.textContent = pendingCount ? String(pendingCount) : "";
+  }
+  const statPlugins = document.getElementById("stat-plugins");
+  if (statPlugins) {
+    const onCount = roamState.plugins.filter((p) => p.approved && p.enabled).length;
+    statPlugins.textContent = onCount ? `${onCount} active` : `${roamState.plugins.length} installed`;
+  }
+  syncExtensions();
+  renderRoamPlugins();
+  renderRoamRoster();
+}
+
+function syncExtensions() {
+  const host = document.getElementById("saydo-extensions-host");
+  const sidebarEl = document.getElementById("plugin-sidebar");
+  const shell = document.getElementById("app-shell");
+  if (!host) return;
+  const theme = state.theme === "light" ? "light" : "dark";
+  const active = (roamState.plugins || []).filter(
+    (p) => p.approved && p.enabled && (p.mount === "overlay" || p.mount === "widget" || p.mount === "sidebar")
+  );
+  const overlays = active.filter((p) => p.mount === "overlay");
+  const widgets = active.filter((p) => p.mount === "widget");
+  const sidebars = active.filter((p) => p.mount === "sidebar");
+
+  // 1. Real transparent overlays over the Saydo UI (matching color-scheme prevents white box in Chromium).
+  const overlayKey = `${theme}|` + overlays.map((p) => `${p.id}:${p.updated_at_ms}`).join("|");
+  let overlayWrap = host.querySelector("[data-ext-layer='overlays']");
+  if (!overlayWrap) {
+    overlayWrap = document.createElement("div");
+    overlayWrap.dataset.extLayer = "overlays";
+    host.appendChild(overlayWrap);
+  }
+  if (overlayWrap.dataset.extKey !== overlayKey) {
+    overlayWrap.dataset.extKey = overlayKey;
+    overlayWrap.innerHTML = overlays
+      .map((p) => `<iframe class="saydo-ext-overlay" data-ext-id="${escapeHtml(p.id)}" src="${pluginUrl(p)}" sandbox="allow-scripts" title="${escapeHtml(p.title || p.id)}" aria-hidden="true"></iframe>`)
+      .join("");
+  }
+
+  // 2. Floating corner widgets.
+  const widgetKey = widgets.map((p) => `${p.id}:${p.updated_at_ms}`).join("|");
+  let widgetWrap = host.querySelector(".saydo-ext-widgets");
+  if (!widgetWrap) {
+    widgetWrap = document.createElement("div");
+    widgetWrap.className = "saydo-ext-widgets";
+    host.appendChild(widgetWrap);
+  }
+  if (widgetWrap.dataset.extKey !== widgetKey) {
+    widgetWrap.dataset.extKey = widgetKey;
+    widgetWrap.innerHTML = widgets
+      .map((p) => `<div class="saydo-ext-widget" data-ext-widget="${escapeHtml(p.id)}">
+        <div class="saydo-ext-widget-head">
+          <strong>${escapeHtml(p.title || p.id)}</strong>
+          <div class="roam-bar-group">
+            <button type="button" class="roam-pill" data-ext-collapse="${escapeHtml(p.id)}" title="Collapse/expand">−</button>
+            <button type="button" class="roam-pill" data-ext-tab="${escapeHtml(p.id)}" title="Open in new tab">Tab</button>
+            <button type="button" class="roam-pill" data-ext-win="${escapeHtml(p.id)}" title="Open in window">Win</button>
+            <button type="button" class="roam-pill" data-ext-disable="${escapeHtml(p.id)}" title="Disable extension">×</button>
+          </div>
+        </div>
+        <iframe class="saydo-ext-widget-frame" src="${pluginUrl(p)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(p.title || p.id)}"></iframe>
+      </div>`)
+      .join("");
+  }
+
+  // 3. Docked right-hand plugin sidebar (e.g. CodeBurn).
+  if (sidebarEl && shell) {
+    shell.classList.toggle("has-plugin-sidebar", sidebars.length > 0);
+    sidebarEl.hidden = sidebars.length === 0;
+    if (!sidebars.length) {
+      sidebarEl.dataset.extKey = "";
+      sidebarEl.innerHTML = "";
+      roamState.activeSidebarPluginId = null;
+    } else {
+      if (!sidebars.some((p) => p.id === roamState.activeSidebarPluginId)) {
+        roamState.activeSidebarPluginId = sidebars[0].id;
+      }
+      const current = sidebars.find((p) => p.id === roamState.activeSidebarPluginId) || sidebars[0];
+      const sbKey = `${current.id}:${current.updated_at_ms}|` + sidebars.map((p) => p.id).join(",");
+      if (sidebarEl.dataset.extKey !== sbKey) {
+        sidebarEl.dataset.extKey = sbKey;
+        const tabs = sidebars.length > 1
+          ? `<div class="plugin-sidebar-tabs">${sidebars
+              .map((p) => `<button type="button" class="plugin-sidebar-tab${p.id === current.id ? " is-active" : ""}" data-sb-plugin="${escapeHtml(p.id)}">${escapeHtml(p.title || p.id)}</button>`)
+              .join("")}</div>`
+          : "";
+        sidebarEl.innerHTML = `<div class="plugin-sidebar-head">
+            <strong>${escapeHtml(current.title || current.id)}</strong>
+            <div class="roam-bar-group">
+              <button type="button" class="roam-pill" data-ext-tab="${escapeHtml(current.id)}" title="Open in new tab">Tab</button>
+              <button type="button" class="roam-pill" data-ext-win="${escapeHtml(current.id)}" title="Open in window">Win</button>
+              <button type="button" class="roam-pill" data-ext-disable="${escapeHtml(current.id)}" title="Disable sidebar plugin">×</button>
+            </div>
+          </div>${tabs}
+          <iframe class="plugin-sidebar-frame" src="${pluginUrl(current)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(current.title || current.id)}"></iframe>`;
+      }
+    }
+  }
+}
+
+function renderRoamRoster() {
+  const el = document.getElementById("roam-participants");
+  const approvalsEl = document.getElementById("roam-approvals");
+  const callBtn = document.getElementById("roam-call-btn");
+  if (!el) return;
+  const voiceOn = document.getElementById("voice-row")?.dataset.voice && document.getElementById("voice-row").dataset.voice !== "off";
+  if (callBtn) {
+    callBtn.classList.toggle("is-live", Boolean(voiceOn));
+    callBtn.textContent = voiceOn ? "End Call" : "Call Roam";
+  }
+  const ctx = roamRoomContext();
+  if (ctx.members.length === 1) {
+    roamState.target = ctx.members[0].id;
+  } else if (!roamState.target || (roamState.target !== "all" && !ctx.members.some((m) => m.id === roamState.target))) {
+    roamState.target = ctx.isTeam ? "all" : (ctx.members[0]?.id || "all");
+  }
+
+  const working = new Set(state.app?.working || []);
+  const teamActive = activeActorsForChannel(ctx.channelId);
+  const chips = [
+    `<span class="roam-chip is-human"><span class="roam-dot"></span>You · Approver</span>`,
+  ];
+  if (ctx.isTeam && ctx.members.length > 1) {
+    chips.push(
+      `<button type="button" class="roam-chip${roamState.target === "all" ? " is-selected" : ""}" data-roam-target="all" title="Ask all agents in ${escapeHtml(ctx.label)}">All (${ctx.members.length})</button>`
+    );
+  }
+  for (const a of ctx.members) {
+    const active =
+      working.has(a.id) ||
+      teamActive.has(a.id.toLowerCase()) ||
+      teamActive.has((a.name || "").toLowerCase());
+    const selected = roamState.target === a.id;
+    chips.push(
+      `<button type="button" class="roam-chip${active ? " is-active" : ""}${selected ? " is-selected" : ""}" data-roam-target="${escapeHtml(a.id)}" title="Target ${escapeHtml(a.name)} for Board &amp; Plugins"><span class="roam-dot"></span>${escapeHtml(a.name)}${active ? " · live" : ""}</button>`
+    );
+  }
+  el.innerHTML = chips.join("");
+
+  const targetAgent = roamState.target && roamState.target !== "all" ? ctx.members.find((m) => m.id === roamState.target) : null;
+  const promptInput = document.getElementById("roam-plugin-prompt");
+  if (promptInput) {
+    promptInput.placeholder = targetAgent
+      ? `Ask ${targetAgent.name} to build a plugin…`
+      : `Ask ${ctx.label} to build a plugin…`;
+  }
+  const drawBtn = document.getElementById("roam-team-draw-btn");
+  if (drawBtn) {
+    drawBtn.textContent = targetAgent ? `Ask ${targetAgent.name} to Draw` : "Ask Team to Draw";
+  }
+
+  if (approvalsEl) {
+    const pendingPlugins = roamState.plugins.filter((p) => !p.approved);
+    const pendingPlans = state.app?.plans_waiting || [];
+    const btns = [];
+    for (const p of pendingPlugins) {
+      btns.push(`<button type="button" class="roam-approve-pill" data-roam-approve-plugin="${escapeHtml(p.id)}">Approve: ${escapeHtml(p.title)}</button>`);
+    }
+    if (pendingPlans.length) {
+      btns.push(`<button type="button" class="roam-approve-pill" data-roam-open-plan="${escapeHtml(pendingPlans[0])}">${pendingPlans.length} plan waiting</button>`);
+    }
+    approvalsEl.innerHTML = btns.join("");
+  }
+}
+
+function renderRoamPlugins() {
+  const list = document.getElementById("roam-plugins-list");
+  if (!list) return;
+  if (!roamState.plugins.length) {
+    list.innerHTML = `<p class="roam-muted">No plugins yet. Click <strong>Examples</strong> or ask an agent to build one above.</p>`;
+    return;
+  }
+  list.innerHTML = roamState.plugins
+    .map((p) => {
+      const badge = !p.approved
+        ? `<span class="roam-badge roam-badge-wait">Needs approval</span>`
+        : p.enabled
+          ? `<span class="roam-badge roam-badge-ok">Enabled</span>`
+          : `<span class="roam-badge roam-badge-ok">Approved</span>`;
+      const mountTag = `<span class="roam-mount">${escapeHtml(p.mount || "panel")}</span>`;
+      const collabs = (p.collaborators || []).join(", ") || p.created_by;
+      const canEnable = p.mount === "overlay" || p.mount === "widget" || p.mount === "sidebar";
+      return `<div class="roam-plugin-card">
+        <div class="roam-plugin-card-head"><strong>${escapeHtml(p.title || p.id)}</strong><div class="roam-bar-group">${mountTag}${badge}</div></div>
+        <div class="roam-muted">${escapeHtml(p.description || "Saydo plugin")} · by ${escapeHtml(collabs)}</div>
+        <div class="roam-plugin-actions">
+          ${p.approved
+            ? `<button type="button" class="roam-pill roam-pill-accent" data-plugin-open="${escapeHtml(p.id)}">Open</button>
+               <button type="button" class="roam-pill" data-plugin-tab="${escapeHtml(p.id)}" title="Open in new browser tab">Tab</button>
+               <button type="button" class="roam-pill" data-plugin-win="${escapeHtml(p.id)}" title="Open in separate window">Window</button>
+               ${canEnable ? `<button type="button" class="roam-pill${p.enabled ? " roam-pill-on" : ""}" data-plugin-toggle="${escapeHtml(p.id)}" data-plugin-next="${p.enabled ? "0" : "1"}">${p.enabled ? "Disable" : "Enable"}</button>` : ""}
+               <button type="button" class="roam-pill" data-plugin-revoke="${escapeHtml(p.id)}">Revoke</button>`
+            : `<button type="button" class="roam-pill roam-pill-accent" data-plugin-approve="${escapeHtml(p.id)}">Approve</button>`}
+          <button type="button" class="roam-pill" data-plugin-save-lib="${escapeHtml(p.id)}" title="Save plugin as a reusable Library template">Save</button>
+          <a class="roam-pill" href="/api/plugins/${encodeURIComponent(p.id)}/export" download="${escapeHtml(p.id)}.saydo-plugin.json" style="text-decoration:none" title="Download plugin JSON to share">Download</a>
+          <button type="button" class="roam-pill" data-plugin-delete="${escapeHtml(p.id)}">Delete</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+function resizeRoamCanvas() {
+  const canvas = document.getElementById("roam-canvas");
+  if (!canvas) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  renderRoamBoard();
+}
+
+function drawRoamItem(ctx, item) {
+  ctx.save();
+  ctx.strokeStyle = item.color || "#ffffff";
+  ctx.fillStyle = item.color || "#ffffff";
+  ctx.lineWidth = item.width || 3;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  let labelPt = null;
+
+  if (item.kind === "stroke" && Array.isArray(item.points) && item.points.length) {
+    ctx.beginPath();
+    ctx.moveTo(item.points[0][0], item.points[0][1]);
+    for (let i = 1; i < item.points.length; i++) ctx.lineTo(item.points[i][0], item.points[i][1]);
+    ctx.stroke();
+    labelPt = item.points[0];
+  } else if (item.kind === "circle") {
+    const x = item.x ?? 200, y = item.y ?? 200, r = item.r ?? 40;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(4, r), 0, Math.PI * 2);
+    ctx.stroke();
+    if (item.text) {
+      ctx.font = "600 22px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(item.text, x, y);
+    }
+    labelPt = [x + r + 4, y - r];
+  } else if (item.kind === "rect") {
+    const x = item.x ?? 100, y = item.y ?? 100, w = item.w ?? 120, h = item.h ?? 70;
+    ctx.strokeRect(x, y, w, h);
+    if (item.text) {
+      ctx.font = "500 15px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(item.text, x + w / 2, y + h / 2);
+    }
+    labelPt = [x, y - 6];
+  } else if (item.kind === "arrow") {
+    const x1 = item.x ?? 100, y1 = item.y ?? 100, x2 = item.x2 ?? 200, y2 = item.y2 ?? 200;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    const head = 12;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(ang - 0.5), y2 - head * Math.sin(ang - 0.5));
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(ang + 0.5), y2 - head * Math.sin(ang + 0.5));
+    ctx.stroke();
+    labelPt = [(x1 + x2) / 2, (y1 + y2) / 2 - 8];
+  } else if (item.kind === "text" && item.text) {
+    const x = item.x ?? 120, y = item.y ?? 120;
+    ctx.font = "500 18px system-ui, sans-serif";
+    ctx.fillText(item.text, x, y);
+    labelPt = [x, y - 18];
+  }
+
+  if (labelPt && item.author && item.author !== "human") {
+    ctx.font = "600 10px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(96, 165, 250, 0.85)";
+    ctx.fillText(item.author, labelPt[0], labelPt[1]);
+  }
+  ctx.restore();
+}
+
+function renderRoamBoard() {
+  const canvas = document.getElementById("roam-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+  ctx.save();
+  ctx.scale(roamState.zoom, roamState.zoom);
+  for (const item of roamState.board.items || []) drawRoamItem(ctx, item);
+  if (roamState.draft) drawRoamItem(ctx, roamState.draft);
+  ctx.restore();
+}
+
+function initRoam(on) {
+  const dlg = document.getElementById("roam-dialog");
+  const canvas = document.getElementById("roam-canvas");
+  if (!dlg || !canvas) return;
+
+  on("roam-close-btn", "click", () => dlg.close());
+  on("roam-call-btn", "click", () => {
+    document.getElementById("voice-btn")?.click();
+    setTimeout(renderRoamRoster, 150);
+  });
+  on("roam-plugins-toggle", "click", () => {
+    const drawer = document.getElementById("roam-plugins-drawer");
+    drawer.hidden = !drawer.hidden;
+    document.getElementById("roam-plugins-toggle").setAttribute("aria-expanded", String(!drawer.hidden));
+  });
+  on("roam-plugin-runner-close", "click", () => {
+    roamState.activeRunner = null;
+    document.getElementById("roam-plugin-runner").hidden = true;
+    document.getElementById("roam-plugin-frame").src = "about:blank";
+  });
+  on("roam-plugin-open-tab", "click", () => {
+    if (roamState.activeRunner) openPluginPopup(roamState.activeRunner, "tab");
+  });
+  on("roam-plugin-open-window", "click", () => {
+    if (roamState.activeRunner) openPluginPopup(roamState.activeRunner, "window");
+  });
+  on("roam-plugins-upload-btn", "click", () => {
+    document.getElementById("roam-plugins-upload-input")?.click();
+  });
+  on("roam-plugins-upload-input", "change", async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const json = JSON.parse(await file.text());
+      const manifest = await post("/api/plugins/import", json);
+      await loadRoamPlugins();
+      showToast(`Uploaded “${manifest.title || manifest.id}” — approve it before enabling`);
+    } catch (err) {
+      showToast(`Upload failed: ${err.message}`, true);
+    }
+  });
+  on("roam-plugins-library-btn", "click", () => {
+    dlg.close();
+    openLibraryDialog("plugin");
+  });
+  on("roam-plugins-examples-btn", "click", async () => {
+    const res = await post("/api/plugins/examples", {});
+    await loadRoamPlugins();
+    showToast(res.added ? `Added ${res.added} example plugin(s)` : "Example plugins already installed");
+  });
+  on("roam-export-btn", "click", () => {
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = "saydo-roam-board.png";
+    a.click();
+  });
+  on("roam-zoom-in", "click", () => {
+    roamState.zoom = Math.min(2.5, +(roamState.zoom + 0.15).toFixed(2));
+    document.getElementById("roam-zoom-label").textContent = `${Math.round(roamState.zoom * 100)}%`;
+    renderRoamBoard();
+  });
+  on("roam-zoom-out", "click", () => {
+    roamState.zoom = Math.max(0.5, +(roamState.zoom - 0.15).toFixed(2));
+    document.getElementById("roam-zoom-label").textContent = `${Math.round(roamState.zoom * 100)}%`;
+    renderRoamBoard();
+  });
+  on("roam-undo-btn", "click", async () => {
+    const items = roamState.board.items || [];
+    if (!items.length) return;
+    const popped = items[items.length - 1];
+    roamState.redoStack.push(popped);
+    roamState.board = await post("/api/board", { action: "replace", items: items.slice(0, -1) });
+    renderRoamBoard();
+  });
+  on("roam-redo-btn", "click", async () => {
+    const item = roamState.redoStack.pop();
+    if (!item) return;
+    roamState.board = await post("/api/board", { action: "append", items: [item] });
+    renderRoamBoard();
+  });
+  on("roam-clear-btn", "click", async () => {
+    roamState.redoStack = [];
+    roamState.board = await post("/api/board", { action: "clear" });
+    renderRoamBoard();
+  });
+  on("roam-team-draw-btn", "click", () => {
+    const ctx = roamRoomContext();
+    const single = roamState.target && roamState.target !== "all" ? ctx.members.find((m) => m.id === roamState.target) : null;
+    const prompt = window.prompt(
+      single ? `What should ${single.name} draw on the shared board?` : "What should the team draw together on the shared board?",
+      "Draw a simple architecture diagram using the board tool."
+    );
+    if (!prompt) return;
+    if (single) {
+      sendMessage(`Use the \`board\` tool to draw on the shared board: ${prompt}`, {
+        channel: single.id,
+        plan: false,
+        review: false,
+      });
+      showToast(`Asked ${single.name} to draw on the shared board`);
+    } else {
+      sendMessage(`@all Use the \`board\` tool to draw collaboratively on the shared board: ${prompt}`, {
+        channel: ctx.channelId,
+        plan: false,
+        review: false,
+      });
+      showToast("Asked the team to draw on the shared board");
+    }
+  });
+  on("roam-plugin-ask-form", "submit", (ev) => {
+    ev.preventDefault();
+    const input = document.getElementById("roam-plugin-prompt");
+    const desc = input.value.trim();
+    if (!desc) return;
+    input.value = "";
+    const ctx = roamRoomContext();
+    const single = roamState.target && roamState.target !== "all" ? ctx.members.find((m) => m.id === roamState.target) : null;
+    const guidance = "Build a real Saydo plugin using the `plugins` tool (do NOT simulate fake chat boxes or hardcode fake data; fetch live data from /api/ledger or /api/state; set mount='sidebar' for docked right-hand dashboards/tools like CodeBurn, mount='widget' for compact floating cards, or mount='overlay' with `<meta name=\"color-scheme\" content=\"dark light\">` and transparent background for real UI overlays).";
+    if (single) {
+      sendMessage(`${guidance} Request: ${desc}`, {
+        channel: single.id,
+        plan: false,
+        review: false,
+      });
+      showToast(`Asked ${single.name} to build the plugin (will wait for your approval)`);
+    } else {
+      sendMessage(`@all ${guidance} Request: ${desc}`, {
+        channel: ctx.channelId,
+        plan: false,
+        review: false,
+      });
+      showToast(`Asked ${ctx.label} to build the plugin (will wait for your approval)`);
+    }
+  });
+
+  const handleExtClick = async (ev) => {
+    const sbTab = ev.target.closest("[data-sb-plugin]");
+    if (sbTab) {
+      roamState.activeSidebarPluginId = sbTab.dataset.sbPlugin;
+      syncExtensions();
+      return;
+    }
+    const col = ev.target.closest("[data-ext-collapse]");
+    if (col) {
+      col.closest(".saydo-ext-widget")?.classList.toggle("is-collapsed");
+      return;
+    }
+    const tab = ev.target.closest("[data-ext-tab]");
+    if (tab) {
+      const p = roamState.plugins.find((x) => x.id === tab.dataset.extTab);
+      if (p) openPluginPopup(p, "tab");
+      return;
+    }
+    const win = ev.target.closest("[data-ext-win]");
+    if (win) {
+      const p = roamState.plugins.find((x) => x.id === win.dataset.extWin);
+      if (p) openPluginPopup(p, "window");
+      return;
+    }
+    const dis = ev.target.closest("[data-ext-disable]");
+    if (dis) {
+      await post(`/api/plugins/${encodeURIComponent(dis.dataset.extDisable)}/enable`, { enabled: false });
+      await loadRoamPlugins();
+    }
+  };
+  document.getElementById("saydo-extensions-host")?.addEventListener("click", handleExtClick);
+  document.getElementById("plugin-sidebar")?.addEventListener("click", handleExtClick);
+
+  dlg.addEventListener("click", async (ev) => {
+    const tgt = ev.target.closest("[data-roam-target]");
+    if (tgt) {
+      roamState.target = tgt.dataset.roamTarget;
+      renderRoamRoster();
+      return;
+    }
+    const sw = ev.target.closest("[data-color]");
+    if (sw) {
+      roamState.color = sw.dataset.color;
+      dlg.querySelectorAll(".roam-swatch").forEach((b) => b.classList.toggle("is-active", b === sw));
+      return;
+    }
+    const wb = ev.target.closest("[data-width]");
+    if (wb) {
+      roamState.width = Number(wb.dataset.width);
+      dlg.querySelectorAll(".roam-wbtn").forEach((b) => b.classList.toggle("is-active", b === wb));
+      return;
+    }
+    const tb = ev.target.closest("[data-roam-tool]");
+    if (tb) {
+      roamState.tool = tb.dataset.roamTool;
+      dlg.querySelectorAll("[data-roam-tool]").forEach((b) => b.classList.toggle("is-active", b === tb));
+      return;
+    }
+    const appr = ev.target.closest("[data-plugin-approve], [data-roam-approve-plugin]");
+    if (appr) {
+      const id = appr.dataset.pluginApprove || appr.dataset.roamApprovePlugin;
+      await post(`/api/plugins/${encodeURIComponent(id)}/approve`, { approved: true });
+      await loadRoamPlugins();
+      showToast(`Approved plugin ${id}`);
+      return;
+    }
+    const rev = ev.target.closest("[data-plugin-revoke]");
+    if (rev) {
+      const id = rev.dataset.pluginRevoke;
+      await post(`/api/plugins/${encodeURIComponent(id)}/approve`, { approved: false });
+      await loadRoamPlugins();
+      return;
+    }
+    const op = ev.target.closest("[data-plugin-open]");
+    if (op) {
+      const p = roamState.plugins.find((x) => x.id === op.dataset.pluginOpen);
+      if (!p) return;
+      roamState.activeRunner = p;
+      document.getElementById("roam-plugin-runner-title").textContent = p.title || p.id;
+      document.getElementById("roam-plugin-frame").src = pluginUrl(p);
+      document.getElementById("roam-plugin-runner").hidden = false;
+      return;
+    }
+    const tabBtn = ev.target.closest("[data-plugin-tab]");
+    if (tabBtn) {
+      const p = roamState.plugins.find((x) => x.id === tabBtn.dataset.pluginTab);
+      if (p) openPluginPopup(p, "tab");
+      return;
+    }
+    const winBtn = ev.target.closest("[data-plugin-win]");
+    if (winBtn) {
+      const p = roamState.plugins.find((x) => x.id === winBtn.dataset.pluginWin);
+      if (p) openPluginPopup(p, "window");
+      return;
+    }
+    const tog = ev.target.closest("[data-plugin-toggle]");
+    if (tog) {
+      const next = tog.dataset.pluginNext === "1";
+      await post(`/api/plugins/${encodeURIComponent(tog.dataset.pluginToggle)}/enable`, { enabled: next });
+      await loadRoamPlugins();
+      showToast(next ? "Extension enabled in Saydo UI" : "Extension disabled");
+      return;
+    }
+    const saveLib = ev.target.closest("[data-plugin-save-lib]");
+    if (saveLib) {
+      await post(`/api/library/from-plugin/${encodeURIComponent(saveLib.dataset.pluginSaveLib)}`, {});
+      showToast("Saved plugin to Library");
+      return;
+    }
+    const del = ev.target.closest("[data-plugin-delete]");
+    if (del) {
+      await fetch(`/api/plugins/${encodeURIComponent(del.dataset.pluginDelete)}`, { method: "DELETE" });
+      await loadRoamPlugins();
+      return;
+    }
+    const planBtn = ev.target.closest("[data-roam-open-plan]");
+    if (planBtn) {
+      dlg.close();
+      selectChannel(planBtn.dataset.roamOpenPlan);
+    }
+  });
+
+  const pt = (ev) => {
+    const r = canvas.getBoundingClientRect();
+    return [(ev.clientX - r.left) / roamState.zoom, (ev.clientY - r.top) / roamState.zoom];
+  };
+  canvas.addEventListener("pointerdown", async (ev) => {
+    const [x, y] = pt(ev);
+    if (roamState.tool === "text") {
+      const text = window.prompt("Text label:");
+      if (!text) return;
+      roamState.board = await post("/api/board", {
+        action: "append",
+        items: [{ kind: "text", x, y, text, color: roamState.color, width: roamState.width }],
+      });
+      renderRoamBoard();
+      return;
+    }
+    if (roamState.tool === "eraser") {
+      const kept = (roamState.board.items || []).filter((it) => {
+        const ix = it.x ?? (it.points?.[0]?.[0] ?? -999);
+        const iy = it.y ?? (it.points?.[0]?.[1] ?? -999);
+        return Math.hypot(ix - x, iy - y) > 28;
+      });
+      if (kept.length !== (roamState.board.items || []).length) {
+        roamState.board = await post("/api/board", { action: "replace", items: kept });
+        renderRoamBoard();
+      }
+      return;
+    }
+    canvas.setPointerCapture(ev.pointerId);
+    if (roamState.tool === "pen") {
+      roamState.draft = { kind: "stroke", color: roamState.color, width: roamState.width, points: [[x, y]] };
+    } else if (roamState.tool === "circle") {
+      roamState.draft = { kind: "circle", color: roamState.color, width: roamState.width, x, y, r: 4 };
+    } else if (roamState.tool === "arrow") {
+      roamState.draft = { kind: "arrow", color: roamState.color, width: roamState.width, x, y, x2: x, y2: y };
+    }
+    renderRoamBoard();
+  });
+  canvas.addEventListener("pointermove", (ev) => {
+    if (!roamState.draft) return;
+    const [x, y] = pt(ev);
+    if (roamState.draft.kind === "stroke") {
+      roamState.draft.points.push([x, y]);
+    } else if (roamState.draft.kind === "circle") {
+      roamState.draft.r = Math.hypot(x - roamState.draft.x, y - roamState.draft.y);
+    } else if (roamState.draft.kind === "arrow") {
+      roamState.draft.x2 = x;
+      roamState.draft.y2 = y;
+    }
+    renderRoamBoard();
+  });
+  canvas.addEventListener("pointerup", async () => {
+    if (!roamState.draft) return;
+    const item = roamState.draft;
+    roamState.draft = null;
+    roamState.redoStack = [];
+    roamState.board = await post("/api/board", { action: "append", items: [item] });
+    renderRoamBoard();
+  });
+  window.addEventListener("resize", () => {
+    if (dlg.open) resizeRoamCanvas();
+  });
 }
 
 async function triggerComputerKill() {
@@ -7792,6 +8602,7 @@ function applyRouteFromUrl() {
   try {
     await refreshState();
     applyRouteFromUrl();
+    loadRoamPlugins().catch(() => {});
     connectLive();
   } catch (err) {
     showToast(err.message, true);

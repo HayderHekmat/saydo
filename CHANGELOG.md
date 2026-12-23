@@ -19,6 +19,23 @@ Each release on GitHub has a Windows build attached: `saydo.exe`, a zip with the
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-23
+
+### Added
+
+- **Roam — Shared Board, Call Roam & Human Approval** (`crates/saydo-ui/src/roam.rs`, `BoardTool`, `LiveUpdate::Board`): dark dot-grid Scribl-style whiteboard (`Pen`, `Circle`, `Arrow`, `Text`, `Eraser`, 8 colors, 4 thicknesses, Undo/Redo, Zoom, PNG export) synchronized live over SSE (`/api/events`) and persisted in `.saydo/board.json`. Select specific agent(s) or **All** in the active room to draw or build directly; **Call Roam** reuses Saydo's hands-free voice loop with voice approval shortcuts (`"approve"` / `"decline"`).
+- **Saydo Plugins & Live UI Extensions** (`PluginsTool`, `PluginManifest`, `TemplateKind::Plugin`): agents work alone or collaborate on plugins in `.saydo/plugins/<id>/` with human-approval gating (`approved: false` on agent edits and imports; `403` until approved) and an **Enable / Disable** toggle (`POST /api/plugins/{id}/enable`). Four real mount targets: `panel` (drawer, new browser tab, or standalone popup window), `sidebar` (docked right-hand panel in `.app-shell` with tabs), `widget` (floating corner card), and `overlay` (transparent pass-through layer over the real Saydo UI).
+- **Plugin Library templates & sharing**: added `TemplateKind::Plugin` / `PluginBlueprint` to `Library` (`POST /api/library/from-plugin/{id}`, **Plugins** tab, template editor, secret scrubbing on save/export), plus **Download** (`GET /api/plugins/{id}/export`) and **Upload** (`POST /api/plugins/import`) using the same portable JSON format.
+- **Built-in starter plugins**: **CodeBurn** (`mount: "sidebar"`, live itemized AI bill & token tracker reading real `EventLedger` entries from `/api/ledger`, with `Today/7D/30D/Month/6M/Life`, `Agents/Models/Providers` breakdowns, 14-day chart, CSV export, and **Open Full Report**) and **Snow Overlay** (`mount: "overlay"`, real transparent snowfall over the live Saydo UI).
+- **Left rail direct Plugins button & instant hover hints**: added a dedicated **Plugins & Extensions** rail item (with pending-approval badge), a **Plugins** card in **Tools**, and instant CSS hover/focus tooltips across the left icon rail.
+- Updated `README.md`, `docs/site/`, and `docs/img/` with Roam and Plugins documentation, screenshots, and `roam-demo.gif`.
+
+### Fixed
+
+- Fixed `initRoam()` throwing `ReferenceError: on is not defined` by passing `on` from `wireEvents()`.
+- Fixed all Roam agent chips turning green when a team channel ran; green dots now track `working.has(a.id)` and actual step `actor`s in `state.liveProgress`.
+- Fixed Chromium rendering a solid opaque white backdrop over the dark Saydo UI on `mount: "overlay"` iframes by applying `color-scheme: normal` across `.saydo-ext-overlay`, `SNOW_OVERLAY_PLUGIN_HTML`, and served overlay HTML.
+
 ## [0.9.0] - 2026-12-23
 
 ### Added

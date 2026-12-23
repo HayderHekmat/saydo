@@ -42,7 +42,7 @@ The agents work in one folder that you choose, for example a code repository. Ev
 
 Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download one `.exe` from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
-The menu on the left has an icon rail with six views and, at its foot, **Settings**, **Restart** and **Quit**. The views are **Team Room**, **Plans & Approvals** (with a count of plans waiting for you), **Audit Log**, **MCP Servers**, **Routing & Costs** and **Vault** (secrets). Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens `saydo.exe`. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
+The menu on the left has an icon rail with nine views and, at its foot, **Settings**, **Restart** and **Quit**. The views are **Team Room**, **Roam** (shared whiteboard &amp; live call), **Plugins &amp; Extensions** (with a count of plugins waiting for approval), **Coder**, **Plans &amp; Approvals** (with a count of plans waiting for you), **Audit Log**, **Vault** (secrets), **MCP Servers** and **Routing &amp; Costs**. Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens `saydo.exe`. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
 
 <p align="center">
 <img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
@@ -114,15 +114,45 @@ Direct, crisp workspace assistant with zero filler. Loads optional `.saydo/IDENT
 <tr>
 <td width="50%" valign="middle">
 
-### Library: reusable agents, teams, goals &amp; workflows
+### Library: reusable agents, teams, goals, workflows &amp; plugins
 
-Open **Library** from the left rail (or **From library** on an empty chat) to browse built-in templates or save your own from any agent, team, routine, or message. Team templates bring their member agents into new folders; bundled schedules start paused, custom skills land as quarantined drafts, and exported JSON scrubs raw secrets and strips provider pins.
+Open **Library** from the left rail (or **From library** on an empty chat) to browse built-in templates—including **Apify &amp; Scraping** presets and **Extensions** (`CodeBurn`, `Snow Overlay`)—or save your own from any agent, team, routine, plugin, or message. Team templates bring their member agents into new folders; bundled schedules start paused, custom skills land as quarantined drafts, custom plugin templates install unapproved until reviewed in Roam, and exported JSON scrubs raw secrets and strips provider pins.
 
 [Command line &amp; Library →](#command-line)
 
 </td>
 <td width="50%">
-<img src="docs/img/library.png" alt="The Saydo Library modal showing ready-made agent, team, goal, and workflow templates" width="100%" />
+<img src="docs/img/library.png" alt="The Saydo Library modal showing ready-made agent, team, goal, workflow, and plugin templates" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Roam: shared whiteboard &amp; live call
+
+Click **Roam** in the left icon rail to sketch diagrams live with your agents on a shared canvas (`.saydo/board.json`). Draw freehand strokes, circles, rectangles, arrows, and text with color swatches, four brush thicknesses, undo/redo, zoom, and PNG export. Click **Ask Team to Draw** so multiple agents sketch together in real time with author labels, or press **Call Roam** to talk live with the team instead of typing.
+
+[How Roam works →](#what-you-can-do)
+
+</td>
+<td width="50%">
+<img src="docs/img/roam-demo.gif" alt="Animated demo of Roam inside Saydo: progressive multi-agent diagram drawing on the shared board, opening the Saydo Plugins drawer with CodeBurn, and enabling Snow Overlay over the live UI" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Saydo Plugins &amp; live UI extensions
+
+Open **Plugins** from the left rail or inside Roam to let agents create and collaborate on real plugins (`.saydo/plugins/<id>/`) backed by Saydo's live HTTP APIs (`/api/ledger`, `/api/state`, `/api/agents`, `/api/models`, `/api/board`). Every agent-authored plugin waits for human approval before running or enabling; revoking disables it immediately. Three mount targets are built in: **panel** (drawer, tab, or window), **widget** (floating live card), and **overlay** (transparent pass-through layer). Starter examples **CodeBurn** (itemized AI bill &amp; token tracker with CSV export) and **Snow Overlay** ship ready to inspect or restore via **Examples**.
+
+*CodeBurn figures in this picture use sample hash-chained ledger entries.*
+
+[Plugins &amp; files →](#files-in-a-folder)
+
+</td>
+<td width="50%">
+<img src="docs/img/plugins-live.png" alt="Live Saydo Team Room UI with Snow Overlay snowfall running transparently across the screen and the CodeBurn widget docked bottom-right showing sample ledger costs and token bars" width="100%" />
 </td>
 </tr>
 <tr>
@@ -343,7 +373,9 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Send the next request while one runs | Type it and press **Queue**, or say it in voice mode. It waits under **Queued next** and runs when the current reply ends |
 | Let agents look up code structure | Settings, Behaviour, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
-| Reuse agents, teams, goals and workflows | Open **Library** in the left rail (or Tools → **Library**). Add ready-made agent, team, goal or workflow templates, create or customize your own, click **Save to library** on any agent, team, routine or message, and import or export JSON. Team templates bring their member agents into new folders; bundled schedules start paused and custom skills start as drafts |
+| Reuse agents, teams, goals, workflows and plugins | Open **Library** in the left rail (or Tools → **Library**). Add ready-made agent, team, goal (including Apify &amp; Scraping), workflow, or plugin (`CodeBurn`, `Snow Overlay`) templates, create or customize your own, click **Save to library** on any agent, team, routine, plugin or message, and import or export JSON. Team templates bring their member agents into new folders; bundled schedules start paused, custom skills start as drafts, and custom plugins wait for human approval in Roam |
+| Sketch together or talk live in Roam | Click **Roam** in the left rail. Draw with pen, circle, arrow, text, or eraser, pick colors and brush thicknesses, undo/redo, zoom, or export PNG. Press **Ask Team to Draw** (or target one agent in the top roster) to sketch together live, and **Call Roam** to talk with the team by voice |
+| Build and run live UI plugins | Open **Plugins** from the left rail or Roam's **Plugins** button. Ask an agent to build a plugin (`panel`, `widget`, or `overlay` mount) backed by live Saydo APIs, review and **Approve** it, then open it in the drawer, a new tab, or a separate window—or **Enable** widgets and overlays right over the live UI. Click **Examples** to restore `CodeBurn` and `Snow Overlay` |
 | See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. A file written with the file tool shows its SHA-256 before and after, the exact diff, and a one-click **Revert** (or **Delete created file**) button backed by `.saydo/blobs/` snapshots (refuses if the file changed since the receipt, and logs every revert to the ledger); a command shows its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
 | Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Saydo runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Saydo is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
@@ -503,6 +535,9 @@ cargo run -p saydo-cli -- heartbeat --export-sidecar daily-check --tz Europe/Ber
 | `.saydo/agents.json` | The team: name, role, type, model, limit, icon |
 | `.saydo/chats/<agent>.jsonl` | Chat history per agent, and `crew.jsonl` for the team room |
 | `.saydo/ledger.jsonl` | The hash-chained activity log |
+| `.saydo/blobs/` | Content-addressed pre-edit file snapshots backing one-click receipt **Revert** |
+| `.saydo/board.json` | Real-time shared whiteboard items and version for **Roam** |
+| `.saydo/plugins/<id>/` | Plugin manifests (`plugin.json`) and static assets for **Saydo Plugins** (human approval required before serving) |
 | `.saydo/MEMORY.md`, `USER.md`, `episodes.jsonl` | Shared notes and what agents noted while working |
 | `.saydo/IDENTITY.md` or `IDENTITY.md` | Optional SaydoClaw identity notes loaded on demand for SaydoClaw turns |
 | `.saydo/HEARTBEAT.md` or `HEARTBEAT.md` | Optional SaydoClaw recurring check turned into a virtual scheduled routine (`cron: <5-field expr>` first line, hourly by default) |
@@ -595,6 +630,8 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - A command run by the shell tool is read to the end before its output is trimmed, and a timeout stops the command itself but not programs it started. Keep long-running or very chatty commands off the allow-list.
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
 - A team's **Works in** folder is stored with the team, in the open folder. Opening another folder shows that folder's teams instead. A team working in it is listed under **From other folders**, and a click opens the folder that holds the team. Only folders opened since Saydo started are searched for such teams. The **Ledger** view shows the open folder's log only, so a team working elsewhere logs into its own folder's `.saydo/ledger.jsonl`. Removing a team leaves its worktree and branch in place, and a new worktree starts at the repository's last commit, without uncommitted changes.
+- Agent-authored plugins in `.saydo/plugins/<id>/` start unapproved and cannot be served or enabled until you press **Approve**; revoking approval disables them immediately. Approved `widget` and `panel` iframes run with `allow-scripts allow-same-origin` so they can query live local Saydo endpoints (`/api/ledger`, `/api/state`, etc.)—only approve plugins whose code you trust. Overlay iframes run with `allow-scripts` only and `pointer-events: none`.
+- Changes to the Roam shared board (`.saydo/board.json`) are serialized within one running Saydo process and keep the most recent 2,000 items.
 - Changes to agents and teams are serialized inside one running program. Two Saydo programs on the same folder can still overwrite each other's change.
 - The hold before a destructive shell command knows a list of forms and does not read scripts or batch files: `python wipe.py` under an allowed `python` prefix runs at once. The card is answered by a request to the local server without a token, so a program on this machine that can reach `127.0.0.1` could press Allow once. A held command waits until it is answered or the turn is stopped; it does not expire.
 - A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
@@ -657,4 +694,4 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 Saydo is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
 
-<!-- Topics: local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, OpenClaw-style assistant, reusable agent templates, plan and approve, SHA-256 receipts, hash-chained audit log, voice agent, desktop computer use, MCP client, git agent, Ollama, Gemini, Claude, OpenAI, OpenRouter, Claude Code, Codex CLI, Antigravity CLI -->
+<!-- Topics: local AI agent harness, Rust coding agent, Windows AI agent, embedded coding agent, OpenClaw-style assistant, reusable agent templates, shared whiteboard, live UI plugins, AI cost tracker, Apify MCP, plan and approve, SHA-256 receipts, hash-chained audit log, one-click revert, voice agent, desktop computer use, MCP client, git agent, Ollama, Gemini, Claude, OpenAI, OpenRouter, Claude Code, Codex CLI, Hermes Agent, OpenClaw, Antigravity CLI -->
