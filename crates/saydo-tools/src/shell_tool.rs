@@ -1,22 +1,31 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
+use rightkit_sandbox::{
+    EnvPolicy, NetworkPolicy, ResourceAuthority, Sandbox, SandboxCommand, SandboxPolicy,
+};
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::Sentinel;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
-/// Unified allowlisted subprocess execution tool (`exec`) with surrogate secret injection and timeout.
+/// Unified allowlisted subprocess execution tool (`exec`) with surrogate secret injection,
+/// timeout, and optional OS-level confinement (`rightkit-sandbox`).
 #[derive(Debug, Clone)]
 pub struct ShellTool {
     timeout_secs: u64,
+    os_sandbox: bool,
 }
 
 impl Default for ShellTool {
     fn default() -> Self {
-        Self { timeout_secs: 30 }
+        Self {
+            timeout_secs: 30,
+            os_sandbox: false,
+        }
     }
 }
 
@@ -24,7 +33,18 @@ impl ShellTool {
     /// Creates a `ShellTool` with a custom per-invocation timeout in seconds.
     #[must_use]
     pub const fn with_timeout(timeout_secs: u64) -> Self {
-        Self { timeout_secs }
+        Self {
+            timeout_secs,
+            os_sandbox: false,
+        }
+    }
+
+    /// Enables or disables OS-level child process confinement (Windows AppContainer + kill-on-close
+    /// Job Object, Linux Landlock + seccomp, macOS Seatbelt).
+    #[must_use]
+    pub const fn with_os_sandbox(mut self, enabled: bool) -> Self {
+        self.os_sandbox = enabled;
+        self
     }
 }
 
@@ -83,6 +103,17 @@ impl Tool for ShellTool {
                 });
             };
 
+            if self.os_sandbox {
+                return run_os_sandboxed(
+                    program,
+                    rest,
+                    raw_cmd,
+                    sentinel.workspace_root(),
+                    self.timeout_secs,
+                )
+                .await;
+            }
+
             let mut cmd = Command::new(program);
             cmd.args(rest)
                 .current_dir(sentinel.workspace_root())
@@ -123,6 +154,114 @@ impl Tool for ShellTool {
             Ok(out.with_receipt(receipt))
         })
     }
+}
+
+/// Runs an allowlisted command inside an OS sandbox (`rightkit-sandbox`):
+/// Windows AppContainer + kill-on-close Job Object, Linux Landlock + seccomp, macOS Seatbelt.
+async fn run_os_sandboxed(
+    program: &str,
+    rest: &[String],
+    raw_cmd: &str,
+    workspace_root: &Path,
+    timeout_secs: u64,
+) -> Result<ToolOutput, ToolError> {
+    let program_owned = program.to_owned();
+    let args_owned = rest.to_vec();
+    let root = workspace_root.to_path_buf();
+    let deadline = Duration::from_secs(timeout_secs);
+
+    let output = tokio::task::spawn_blocking(move || {
+        let mut policy = SandboxPolicy::new()
+            .allow_read(&root)
+            .allow_write(&root)
+            .allow_exec(&root)
+            .network(NetworkPolicy::Deny)
+            .exec_any(true);
+
+        let mut env = EnvPolicy::default();
+        #[cfg(windows)]
+        {
+            for var in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
+                if !env.keep.iter().any(|k| k.eq_ignore_ascii_case(var)) {
+                    env.keep.push(var.to_owned());
+                }
+            }
+        }
+        policy = policy.env(env);
+
+        let cmd = SandboxCommand::new(&program_owned)
+            .args(&args_owned)
+            .cwd(&root)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+            .env("GIT_CONFIG_VALUE_0", "explicit");
+
+        let sandbox = Sandbox::new(ResourceAuthority::unlimited());
+        #[cfg(windows)]
+        let child = {
+            let env_for_spawn = policy.env.clone();
+            let mut profile = rightkit_sandbox::AppContainerProfile::for_policy(&policy)
+                .map_err(|e| std::io::Error::other(format!("os sandbox profile failed: {e}")))?;
+            // Best-effort read-only grant on a user-owned interpreter/tool directory (e.g.
+            // `%USERPROFILE%\.cargo\bin`, `%LOCALAPPDATA%\Programs\Python`). System directories
+            // like `C:\Windows\System32` or `Program Files` already allow ALL APPLICATION PACKAGES
+            // read/execute on stock Windows, so a denied re-ACL safely keeps the base profile.
+            if let Ok(resolved) = rightkit_sandbox::resolve_program(&program_owned)
+                && let Some(dir) = resolved.parent()
+                && !dir.starts_with(&root)
+            {
+                profile = match profile.with_grant(dir, false) {
+                    Ok(updated) => updated,
+                    Err(err) => err.profile,
+                };
+            }
+            sandbox
+                .spawn_in_profile(&profile, cmd, &env_for_spawn)
+                .map_err(|e| std::io::Error::other(format!("os sandbox spawn failed: {e}")))?
+        };
+        #[cfg(not(windows))]
+        let child = sandbox
+            .spawn(&policy, cmd)
+            .map_err(|e| std::io::Error::other(format!("os sandbox spawn failed: {e}")))?;
+        child.wait_with_output(deadline)
+    })
+    .await
+    .map_err(|e| ToolError::Io(std::io::Error::other(format!("sandbox task failed: {e}"))))??;
+
+    if output.timed_out {
+        return Err(ToolError::Timeout(timeout_secs));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut combined = if stderr.trim().is_empty() {
+        stdout.into_owned()
+    } else if stdout.trim().is_empty() {
+        stderr.into_owned()
+    } else {
+        format!("{stdout}\n[stderr]\n{stderr}")
+    };
+    if let Some(denial) = &output.denial {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&format!("[os sandbox denied: {:?}]", denial.category));
+    }
+
+    let code = output.status.and_then(|s| s.code()).unwrap_or(-1);
+    let ok = output.status.is_some_and(|s| s.success());
+    let receipt = json!({
+        "kind": "command",
+        "command": raw_cmd,
+        "exit_code": code,
+        "sandbox": "os",
+    });
+    let out = if ok {
+        ToolOutput::ok(combined)
+    } else {
+        ToolOutput::err(format!("exit code {code}:\n{combined}"))
+    };
+    Ok(out.with_receipt(receipt))
 }
 
 /// Removes the model provider API keys from a child process environment.
@@ -312,5 +451,64 @@ mod tests {
         });
         let argv = build_argv("echo --k={{SECRET:tok}} {{SECRET:tok}}", &sentinel).unwrap();
         assert_eq!(argv, vec!["echo", "--k=two words \"q", "two words \"q"]);
+    }
+
+    #[tokio::test]
+    async fn os_sandbox_allows_inside_and_blocks_outside_writes() {
+        let workspace = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let outside_target = outside.path().join("escaped_dir");
+
+        let mut sentinel = Sentinel::for_workspace(workspace.path()).unwrap();
+        let (allow_prefix, inside_cmd, outside_cmd) = if cfg!(windows) {
+            (
+                "cmd /c mkdir",
+                "cmd /c mkdir inside_ok".to_owned(),
+                format!("cmd /c mkdir \"{}\"", outside_target.display()),
+            )
+        } else {
+            (
+                "mkdir",
+                "mkdir inside_ok".to_owned(),
+                format!("mkdir \"{}\"", outside_target.display()),
+            )
+        };
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: allow_prefix.to_owned(),
+        });
+
+        let tool = ShellTool::default().with_os_sandbox(true);
+        let inside_res = tool
+            .execute(json!({"action": "exec", "command": inside_cmd}), &sentinel)
+            .await
+            .unwrap();
+        assert!(
+            inside_res.ok,
+            "expected workspace write to succeed under OS sandbox, got: {}",
+            inside_res.content
+        );
+        assert!(workspace.path().join("inside_ok").is_dir());
+        assert_eq!(
+            inside_res
+                .receipt
+                .as_ref()
+                .and_then(|r| r.get("sandbox"))
+                .and_then(Value::as_str),
+            Some("os")
+        );
+
+        let outside_res = tool
+            .execute(json!({"action": "exec", "command": outside_cmd}), &sentinel)
+            .await
+            .unwrap();
+        assert!(
+            !outside_res.ok,
+            "expected write outside workspace to be blocked by OS sandbox, got: {}",
+            outside_res.content
+        );
+        assert!(
+            !outside_target.exists(),
+            "OS sandbox must prevent creating directory outside workspace"
+        );
     }
 }

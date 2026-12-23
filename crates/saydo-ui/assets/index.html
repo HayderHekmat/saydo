@@ -903,6 +903,10 @@
         <form id="allowlist-form" class="stack-form" novalidate>
           <label class="field-label" for="cfg-allowlist">Commands agents may run (one per line; anything else is refused)</label>
           <textarea class="input mono-input" id="cfg-allowlist" name="exec_allowlist" rows="4" autocomplete="off" spellcheck="false" placeholder="cargo test"></textarea>
+          <label class="check-row" style="margin-top:4px;">
+            <input type="checkbox" id="cfg-os-sandbox" name="os_sandbox" />
+            <span><strong>OS sandbox for shell commands</strong> (beta) — confines allowed commands to this folder with network denied (Windows AppContainer + Job Object, Linux Landlock/seccomp, macOS Seatbelt).</span>
+          </label>
           <button type="submit" class="btn btn-secondary" id="allowlist-save-btn">Save commands</button>
         </form>
       </section>

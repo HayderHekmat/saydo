@@ -1,0 +1,45 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Saydo
+description: >-
+  Saydo web UI in a Docker sandbox. The primary workspace is the Saydo folder;
+  the UI listens on container port 8787 behind a login token.
+sourceUrl: https://github.com/HayderHekmat/saydo
+licenses: [Apache-2.0]
+
+kind: workload
+version: "0.3.0"
+
+args:
+  token:
+    required: true
+    pattern: '^[A-Za-z0-9._~-]{16,}$'
+    env: SAYDO_UI_TOKEN
+    description: Login token for the UI (at least 16 characters)
+
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+
+  # The UI keeps serving after the last shell session closes.
+  - type: com.docker.sandbox/long-running@1
+
+  - type: com.docker.sandbox/port@1
+    description: Saydo web UI
+    config: {name: saydo, container: 8787}
+
+  # Saydo must bind 0.0.0.0 for the port forward to reach it, so remote access
+  # is on and every request needs the token. Re-running is harmless: a second
+  # copy finds the port taken and exits.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command:
+            - sh
+            - -c
+            - >-
+              SAYDO_UI_ALLOW_REMOTE=1 SAYDO_UI_HOSTS=localhost,127.0.0.1
+              exec /usr/local/bin/saydo ui --host 0.0.0.0 --port 8787 --dir "$WORKSPACE_DIR" --no-open
+              >>/tmp/saydo-8787.log 2>&1
+          background: true
+          env: [WORKSPACE_DIR, SAYDO_UI_TOKEN]
+          description: Start the Saydo UI on the primary workspace

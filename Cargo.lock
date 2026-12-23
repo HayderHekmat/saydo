@@ -1845,6 +1845,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "rightkit-child-process"
+version = "0.5.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc709f5494a47a41c47f3771d5d1afaf2546f8a72f2495152acfb8daf20bc8b"
+dependencies = [
+ "libc",
+ "windows 0.62.2",
+ "zeroize",
+]
+
+[[package]]
+name = "rightkit-sandbox"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "214eac77b64d92355d39d97abdf1b55a537ea763eec5f1058ceee083f58daa86"
+dependencies = [
+ "libc",
+ "rightkit-child-process",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2027,6 +2049,7 @@ dependencies = [
  "chrono",
  "enigo",
  "reqwest",
+ "rightkit-sandbox",
  "saydo-gemini",
  "saydo-sentinel",
  "serde",
