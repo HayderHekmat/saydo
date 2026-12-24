@@ -122,6 +122,7 @@ async fn update_book<R>(cell: &Path, change: impl FnOnce(&mut RunBook) -> R) -> 
     let mut book = load_book(cell);
     let out = change(&mut book);
     let text = serde_json::to_string_pretty(&book)?;
+    fs::create_dir_all(cell.join(".saydo"))?;
     fs::write(book_path(cell), text)?;
     Ok(out)
 }

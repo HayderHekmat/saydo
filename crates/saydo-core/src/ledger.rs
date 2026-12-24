@@ -94,7 +94,7 @@ impl LedgerEntry {
         hasher.update(b"|");
         hasher.update(payload_str.as_bytes());
 
-        Ok(hex_encode(&hasher.finalize()))
+        Ok(format!("{:x}", hasher.finalize()))
     }
 }
 
@@ -110,16 +110,6 @@ fn canonicalize_json_value(mut val: serde_json::Value) -> Result<serde_json::Val
         val = next;
     }
     Ok(val)
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 /// Append-only SHA-256 hash-chained event ledger supporting recovery, verification, and ShareGPT export.

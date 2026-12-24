@@ -15,7 +15,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use saydo_core::{BudgetBreaker, BudgetLimit, EventKind, EventLedger};
 use saydo_gemini::{CircuitBreaker, DEFAULT_TTFT_LIMIT, PrefixDriftGuard};
-use saydo_sentinel::SecretVault;
+use saydo_sentinel::{EgressQuota, SecretVault};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_RECENT_EVENTS: usize = 200;
+/// Maximum upstream response size buffered for inbound tool-call inspection (16 MiB).
+const MAX_PROXY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Single audited proxy decision (kept in memory for `/events` and optionally written to JSONL / EventLedger).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,14 +45,17 @@ pub struct ProxyAuditEvent {
 pub struct ProxyConfig {
     /// Base URL of the upstream API (e.g. `https://api.anthropic.com` or a local emulator).
     pub upstream_url: String,
-    /// Optional Vault handle name to substitute for `{{SECRET:<handle>}}` in auth headers.
-    pub allowed_host: Option<String>,
+    /// Optional strict single-endpoint hostname pin (e.g. `api.anthropic.com`).
+    /// When set, `serve_proxy` and `forward_to` refuse any upstream whose host does not match.
+    pub pinned_host: Option<String>,
     /// Hard budget ceiling enforced before forwarding requests.
     pub budget: BudgetLimit,
     /// Timeout waiting for upstream response headers/body (TTFT stall trigger).
     pub ttft_limit: Duration,
     /// Outbound DLP and inbound tool-call guard configuration.
     pub guard: ProxyGuardConfig,
+    /// Hard per-session outbound byte and request quota (`ENOSPC`-style cap).
+    pub egress_quota: EgressQuota,
     /// Optional local JSONL file path for appending structured proxy audit events.
     pub log_jsonl: Option<PathBuf>,
 }
@@ -62,10 +67,11 @@ impl ProxyConfig {
     pub fn new(upstream_url: impl Into<String>, budget: BudgetLimit) -> Self {
         Self {
             upstream_url: upstream_url.into(),
-            allowed_host: None,
+            pinned_host: None,
             budget,
             ttft_limit: DEFAULT_TTFT_LIMIT,
             guard: ProxyGuardConfig::strict(),
+            egress_quota: EgressQuota::default(),
             log_jsonl: None,
         }
     }
@@ -77,6 +83,7 @@ pub struct ProxyState {
     config: ProxyConfig,
     client: reqwest::Client,
     budget: Arc<Mutex<BudgetBreaker>>,
+    egress_quota: Arc<Mutex<EgressQuota>>,
     breaker: Arc<CircuitBreaker>,
     drift: Arc<PrefixDriftGuard>,
     vault: Arc<Mutex<SecretVault>>,
@@ -97,10 +104,12 @@ impl ProxyState {
             .build()?;
         let breaker = Arc::new(CircuitBreaker::default());
         let budget = Arc::new(Mutex::new(BudgetBreaker::new(config.budget)));
+        let egress_quota = Arc::new(Mutex::new(config.egress_quota));
         Ok(Self {
             config,
             client,
             budget,
+            egress_quota,
             breaker,
             drift: Arc::new(PrefixDriftGuard::new()),
             vault: Arc::new(Mutex::new(vault)),
@@ -130,6 +139,26 @@ impl ProxyState {
     #[must_use]
     pub fn budget(&self) -> &Mutex<BudgetBreaker> {
         &self.budget
+    }
+
+    /// Validates that `config.upstream_url` matches `config.pinned_host` when pinning is enabled.
+    pub fn validate_pinned_host(&self) -> Result<(), UiError> {
+        let Some(pinned) = self
+            .config
+            .pinned_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(());
+        };
+        let actual = host_of(&self.config.upstream_url).unwrap_or_default();
+        if !actual.eq_ignore_ascii_case(pinned) {
+            return Err(UiError::Forbidden(format!(
+                "upstream host `{actual}` does not match pinned host `{pinned}`"
+            )));
+        }
+        Ok(())
     }
 
     fn record_audit(&self, event: ProxyAuditEvent) {
@@ -187,6 +216,7 @@ pub async fn serve_proxy(host: &str, port: u16, state: ProxyState) -> Result<(),
             "saydo proxy is strictly local-only and refuses non-loopback bind host `{host}`"
         )));
     }
+    state.validate_pinned_host()?;
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     axum::serve(listener, proxy_router(state)).await?;
     Ok(())
@@ -232,12 +262,21 @@ async fn proxy_health(State(state): State<ProxyState>) -> impl IntoResponse {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .snapshot();
+    let (egress_bytes_sent, egress_requests_sent) = {
+        let q = state
+            .egress_quota
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (q.bytes_sent(), q.requests_sent())
+    };
     Json(serde_json::json!({
         "circuit": circuit,
         "mode": state.config.guard.mode,
         "upstream_url": state.config.upstream_url,
         "remaining_usd": snapshot.remaining_usd,
         "remaining_tokens": snapshot.remaining_tokens,
+        "egress_bytes_sent": egress_bytes_sent,
+        "egress_requests_sent": egress_requests_sent,
         "prefix_drift_count": state.drift_count.load(Ordering::Relaxed),
         "request_count": state.request_count.load(Ordering::Relaxed),
         "flagged_count": state.flagged_count.load(Ordering::Relaxed),
@@ -278,20 +317,39 @@ async fn forward_gemini_models(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let lower = rest.to_ascii_lowercase();
+    if rest.contains('\\')
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || rest.split('/').any(|seg| seg == ".." || seg == ".")
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid model path segment",
+                "code": "invalid_path",
+            })),
+        )
+            .into_response();
+    }
     let path = format!("/v1beta/models/{rest}");
     forward_to(&state, &path, headers, body).await
 }
 
-async fn forward_to(
-    state: &ProxyState,
-    path: &str,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: Bytes) -> Response {
     if let Err(reason) = verify_local_request(&headers) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": reason, "code": "local_only" })),
+        )
+            .into_response();
+    }
+    if let Err(err) = state.validate_pinned_host() {
+        state.blocked_count.fetch_add(1, Ordering::Relaxed);
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": err.to_string(), "code": "pinned_host_mismatch" })),
         )
             .into_response();
     }
@@ -371,7 +429,8 @@ async fn forward_to(
     }
 
     // 4. Prefix-Cache Drift check on leading `system` + `tools` fields (or first system message).
-    let drift_check = prefix_slice_for_drift(&body).map(|slice| state.drift.check(&session, &slice));
+    let drift_check =
+        prefix_slice_for_drift(&body).map(|slice| state.drift.check(&session, &slice));
     let drifted = drift_check
         .as_ref()
         .is_some_and(|d| d.drifted_from.is_some());
@@ -379,13 +438,8 @@ async fn forward_to(
         state.drift_count.fetch_add(1, Ordering::Relaxed);
     }
 
-    // 5. Resolve `{{SECRET:<handle>}}` surrogates strictly via SecretVault.
-    let target_host = state
-        .config
-        .allowed_host
-        .clone()
-        .or_else(|| host_of(&state.config.upstream_url))
-        .unwrap_or_default();
+    // 5. Resolve `{{SECRET:<handle>}}` surrogates strictly against the actual upstream host.
+    let target_host = host_of(&state.config.upstream_url).unwrap_or_default();
     let mut resolved_auth: Vec<(HeaderName, String)> = Vec::new();
     for name in ["authorization", "x-api-key", "x-goog-api-key"] {
         if let Some(raw) = headers.get(name).and_then(|v| v.to_str().ok()) {
@@ -411,7 +465,32 @@ async fn forward_to(
         }
     }
 
-    // 6. Forward to upstream with TTFT timeout tracking + safe passthrough headers.
+    // 6. Charge hard per-session outbound byte/request egress quota right before sending upstream
+    //    so locally blocked requests (403/503) never burn egress quota.
+    let quota_err = state
+        .egress_quota
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .charge(body.len() as u64)
+        .err();
+    if let Some(err) = quota_err {
+        state.blocked_count.fetch_add(1, Ordering::Relaxed);
+        state.record_audit(ProxyAuditEvent {
+            timestamp: Utc::now(),
+            path: path.to_owned(),
+            session,
+            action: "egress_quota_exceeded".to_owned(),
+            status: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+            findings: Vec::new(),
+        });
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": err.to_string(), "code": "egress_quota_exceeded" })),
+        )
+            .into_response();
+    }
+
+    // 7. Forward to upstream with TTFT timeout tracking + safe passthrough headers.
     let url = format!("{}{path}", state.config.upstream_url.trim_end_matches('/'));
     let mut req = state
         .client
@@ -446,7 +525,9 @@ async fn forward_to(
                 );
                 return (
                     StatusCode::GATEWAY_TIMEOUT,
-                    Json(serde_json::json!({ "error": "upstream TTFT stall", "code": "ttft_stall" })),
+                    Json(
+                        serde_json::json!({ "error": "upstream TTFT stall", "code": "ttft_stall" }),
+                    ),
                 )
                     .into_response();
             }
@@ -471,7 +552,36 @@ async fn forward_to(
         .breaker
         .record_status(&state.config.upstream_url, status_u16, Instant::now());
     let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY);
-    let resp_bytes = upstream.bytes().await.unwrap_or_default();
+    let mut upstream = upstream;
+    let mut resp_bytes = Vec::new();
+    while let Some(chunk) = match upstream.chunk().await {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = state
+                .breaker
+                .record_failure(&state.config.upstream_url, Instant::now());
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({
+                    "error": format!("upstream response read failed: {err}"),
+                    "code": "upstream_read_error",
+                })),
+            )
+                .into_response();
+        }
+    } {
+        if resp_bytes.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({
+                    "error": format!("upstream response exceeded {MAX_PROXY_RESPONSE_BYTES}-byte buffer limit"),
+                    "code": "upstream_response_too_large",
+                })),
+            )
+                .into_response();
+        }
+        resp_bytes.extend_from_slice(&chunk);
+    }
 
     // Record reported token usage into BudgetBreaker when present.
     if let Some(tokens) = extract_total_tokens(&resp_bytes) {
@@ -567,7 +677,10 @@ fn prefix_slice_for_drift(body: &[u8]) -> Option<Vec<u8>> {
 fn extract_total_tokens(body: &[u8]) -> Option<u64> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
     let usage = json.get("usage")?;
-    if let Some(total) = usage.get("total_tokens").and_then(serde_json::Value::as_u64) {
+    if let Some(total) = usage
+        .get("total_tokens")
+        .and_then(serde_json::Value::as_u64)
+    {
         return Some(total);
     }
     let input = usage
@@ -674,8 +787,8 @@ fn percent_decode(input: &str) -> Result<String, String> {
                 let hex = input
                     .get(i + 1..i + 3)
                     .ok_or_else(|| "truncated percent-encoding".to_owned())?;
-                let byte =
-                    u8::from_str_radix(hex, 16).map_err(|_| "invalid percent-encoding".to_owned())?;
+                let byte = u8::from_str_radix(hex, 16)
+                    .map_err(|_| "invalid percent-encoding".to_owned())?;
                 out.push(byte);
                 i += 3;
             }
@@ -1006,5 +1119,111 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cors.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn proxy_enforces_hard_egress_quota_ceiling() {
+        let mut cfg = ProxyConfig::new("http://127.0.0.1:9", BudgetLimit::default());
+        cfg.egress_quota = EgressQuota::new(32, 10);
+        let state = ProxyState::new(cfg, SecretVault::new()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let oversized = serde_json::json!({ "messages": [{ "role": "user", "content": "this payload exceeds 32 bytes" }] });
+        let resp = client
+            .post(format!("http://{proxy_addr}/v1/messages"))
+            .json(&oversized)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 429);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["code"], "egress_quota_exceeded");
+    }
+
+    #[tokio::test]
+    async fn proxy_enforces_single_endpoint_pinned_host() {
+        let mut bad_cfg = ProxyConfig::new("https://evil.example.com", BudgetLimit::default());
+        bad_cfg.pinned_host = Some("api.anthropic.com".to_owned());
+        let bad_state = ProxyState::new(bad_cfg, SecretVault::new()).unwrap();
+        assert!(matches!(
+            bad_state.validate_pinned_host(),
+            Err(UiError::Forbidden(_))
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_router(bad_state)).await;
+        });
+
+        let resp = reqwest::Client::new()
+            .post(format!("http://{proxy_addr}/v1/messages"))
+            .json(&serde_json::json!({ "messages": [] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["code"], "pinned_host_mismatch");
+
+        let mut ok_cfg = ProxyConfig::new("https://api.anthropic.com", BudgetLimit::default());
+        ok_cfg.pinned_host = Some("api.anthropic.com".to_owned());
+        let ok_state = ProxyState::new(ok_cfg, SecretVault::new()).unwrap();
+        assert!(ok_state.validate_pinned_host().is_ok());
+    }
+
+    #[tokio::test]
+    async fn proxy_does_not_charge_egress_quota_on_local_dlp_block_and_rejects_gemini_traversal() {
+        let mut cfg = ProxyConfig::new("http://127.0.0.1:9", BudgetLimit::default());
+        cfg.egress_quota = EgressQuota::new(1024, 1);
+        let state = ProxyState::new(cfg, SecretVault::new()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. Outbound DLP block (403) must NOT consume egress quota.
+        let fake_pat = concat!("ghp_", "1234567890abcdef", "1234567890abcdef1234");
+        let leak = client
+            .post(format!("http://{proxy_addr}/v1/messages"))
+            .json(&serde_json::json!({
+                "messages": [{ "role": "user", "content": fake_pat }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(leak.status(), 403);
+
+        let health: serde_json::Value = client
+            .get(format!("http://{proxy_addr}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["egress_bytes_sent"], 0);
+        assert_eq!(health["egress_requests_sent"], 0);
+
+        // 2. Wildcard Gemini route rejects traversal payloads that reach the handler.
+        let trav = client
+            .post(format!("http://{proxy_addr}/v1beta/models/gemini-4/..%2fadmin"))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(trav.status(), 400);
+        let trav_body: serde_json::Value = trav.json().await.unwrap();
+        assert_eq!(trav_body["code"], "invalid_path");
     }
 }

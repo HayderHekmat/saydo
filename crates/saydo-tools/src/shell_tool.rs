@@ -53,7 +53,7 @@ impl Default for ShellTool {
     fn default() -> Self {
         Self {
             timeout_secs: 30,
-            os_sandbox: false,
+            os_sandbox: cfg!(any(windows, target_os = "linux", target_os = "macos")),
             output_sink: None,
         }
     }
@@ -321,6 +321,29 @@ impl Tool for ShellTool {
     }
 }
 
+/// Builds the canonical workspace-jailed `SandboxPolicy` shared by `ShellTool` and the
+/// boot-time Denial Canary so both enforce the exact same filesystem, network, and env policy.
+pub(crate) fn workspace_sandbox_policy(workspace_root: &Path) -> SandboxPolicy {
+    let mut policy = SandboxPolicy::new()
+        .allow_read(workspace_root)
+        .allow_write(workspace_root)
+        .allow_exec(workspace_root)
+        .network(NetworkPolicy::Deny)
+        .exec_any(true);
+
+    let mut env = EnvPolicy::default();
+    #[cfg(windows)]
+    {
+        for var in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
+            if !env.keep.iter().any(|k| k.eq_ignore_ascii_case(var)) {
+                env.keep.push(var.to_owned());
+            }
+        }
+    }
+    policy = policy.env(env);
+    policy
+}
+
 /// Runs an allowlisted command inside an OS sandbox (`rightkit-sandbox`):
 /// Windows AppContainer + kill-on-close Job Object, Linux Landlock + seccomp, macOS Seatbelt.
 async fn run_os_sandboxed(
@@ -336,23 +359,7 @@ async fn run_os_sandboxed(
     let deadline = Duration::from_secs(timeout_secs);
 
     let output = tokio::task::spawn_blocking(move || {
-        let mut policy = SandboxPolicy::new()
-            .allow_read(&root)
-            .allow_write(&root)
-            .allow_exec(&root)
-            .network(NetworkPolicy::Deny)
-            .exec_any(true);
-
-        let mut env = EnvPolicy::default();
-        #[cfg(windows)]
-        {
-            for var in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
-                if !env.keep.iter().any(|k| k.eq_ignore_ascii_case(var)) {
-                    env.keep.push(var.to_owned());
-                }
-            }
-        }
-        policy = policy.env(env);
+        let policy = workspace_sandbox_policy(&root);
 
         let cmd = SandboxCommand::new(&program_owned)
             .args(&args_owned)
@@ -429,10 +436,26 @@ async fn run_os_sandboxed(
     Ok(out.with_receipt(receipt))
 }
 
-/// Removes the model provider API keys from a child process environment.
+/// Removes all supported model provider API keys from a non-sandboxed child process environment.
 pub(crate) fn remove_model_keys(cmd: &mut Command) {
-    cmd.env_remove("GEMINI_API_KEY")
-        .env_remove("GOOGLE_API_KEY");
+    for var in [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENCODE_API_KEY",
+        "KILO_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+        "VERCEL_AI_GATEWAY_API_KEY",
+        "NVIDIA_API_KEY",
+        "LMSTUDIO_API_KEY",
+        "LLAMACPP_API_KEY",
+    ] {
+        cmd.env_remove(var);
+    }
 }
 
 /// Authorizes the surrogate form of `raw_cmd`, splits it, then resolves `{{SECRET:...}}`
@@ -514,7 +537,7 @@ mod tests {
     async fn shell_tool_rejects_ungranted_commands_and_runs_allowlisted() {
         let dir = tempdir().unwrap();
         let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        let tool = ShellTool::default();
+        let tool = ShellTool::default().with_os_sandbox(false);
 
         let denied = tool
             .execute(
@@ -693,9 +716,11 @@ mod tests {
 
         let events = Arc::new(std::sync::Mutex::new(Vec::<ShellStreamEvent>::new()));
         let sink_events = Arc::clone(&events);
-        let tool = ShellTool::default().with_output_sink(Arc::new(move |ev| {
-            sink_events.lock().unwrap().push(ev);
-        }));
+        let tool = ShellTool::default()
+            .with_os_sandbox(false)
+            .with_output_sink(Arc::new(move |ev| {
+                sink_events.lock().unwrap().push(ev);
+            }));
 
         let out = tool
             .execute(json!({"action": "exec", "command": "cargo --version"}), &sentinel)

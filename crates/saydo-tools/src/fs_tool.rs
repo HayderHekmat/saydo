@@ -621,7 +621,7 @@ mod tests {
     async fn fs_edit_matches_crlf_file_with_lf_old_text_and_preserves_crlf() {
         let dir = tempdir().unwrap();
         let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        let fs_tool = FsTool::default();
+        let fs_tool = FsTool;
         fs::write(
             dir.path().join("Dockerfile"),
             "FROM rust:1.88\r\nCOPY Cargo.toml ./\r\nRUN cargo build --release\r\n",

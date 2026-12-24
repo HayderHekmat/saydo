@@ -4,11 +4,6 @@
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
-use serde_json::json;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use uuid::Uuid;
 use saydo_core::{
     BudgetLimit, ElementTier, EventKind, EventLedger, ModelChoice, TaskSpec, ThinkingLevel,
     TokenUsage,
@@ -23,6 +18,11 @@ use saydo_orchestrator::{
 };
 use saydo_sentinel::{CapabilityGrant, Sentinel};
 use saydo_tools::{MemoryTool, SkillTool};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use uuid::Uuid;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -199,6 +199,15 @@ enum Commands {
         /// Hard total-token ceiling for this proxy session.
         #[arg(long, default_value_t = 2_000_000)]
         budget_tokens: u64,
+        /// Hard outbound byte ceiling for this proxy session (default 32 MiB).
+        #[arg(long, default_value_t = saydo_sentinel::DEFAULT_EGRESS_BYTES)]
+        max_egress_bytes: u64,
+        /// Hard outbound request count ceiling for this proxy session (default 1024).
+        #[arg(long, default_value_t = saydo_sentinel::DEFAULT_EGRESS_REQUESTS)]
+        max_egress_requests: u64,
+        /// Optional strict single-endpoint hostname pin (e.g. `api.anthropic.com`).
+        #[arg(long)]
+        pin_host: Option<String>,
         /// Additional case-insensitive outbound keywords to flag/block (repeatable).
         #[arg(long = "block-keyword")]
         block_keywords: Vec<String>,
@@ -211,6 +220,26 @@ enum Commands {
         /// Optional JSONL file path to append structured proxy audit events.
         #[arg(long)]
         log_jsonl: Option<PathBuf>,
+    },
+    /// Run the boot-time "Denial Canary" self-test inside the OS sandbox (outside read, outside write, network egress).
+    Canary {
+        /// Cell directory to test OS sandbox confinement against.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Per-probe timeout in seconds.
+        #[arg(long, default_value_t = 10)]
+        timeout_secs: u64,
+    },
+    /// Internal privilege-separated tools worker speaking newline-delimited `CoreToToolsFrame`
+    /// -> `ToolsToCoreFrame` over stdin/stdout with zero API keys or SecretVault in memory.
+    #[command(name = "__privsep-tools", hide = true)]
+    PrivsepTools {
+        /// Jailed workspace directory.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Session identifier bound to all `SignedToolCall` capabilities.
+        #[arg(long)]
+        session_id: String,
     },
 }
 
@@ -461,6 +490,9 @@ async fn main() -> Result<()> {
             dir,
             budget_usd,
             budget_tokens,
+            max_egress_bytes,
+            max_egress_requests,
+            pin_host,
             block_keywords,
             block_tools,
             allow_rules,
@@ -474,6 +506,9 @@ async fn main() -> Result<()> {
                 dir.as_deref(),
                 budget_usd,
                 budget_tokens,
+                max_egress_bytes,
+                max_egress_requests,
+                pin_host,
                 block_keywords,
                 block_tools,
                 allow_rules,
@@ -481,15 +516,198 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        Some(Commands::Canary { dir, timeout_secs }) => cmd_canary(&dir, timeout_secs).await,
+        Some(Commands::PrivsepTools { dir, session_id }) => {
+            cmd_privsep_tools(&dir, &session_id).await
+        }
     }
+}
+
+async fn cmd_privsep_tools(dir: &Path, session_id: &str) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let workspace = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let sentinel = Sentinel::for_workspace(&workspace)
+        .context("failed to initialize workspace-jailed Sentinel")?;
+    let mut registry = saydo_tools::ToolRegistry::with_standard_tools(&workspace);
+    // Explicitly enforce OS-level sandbox confinement on the privsep tools worker.
+    registry.register(saydo_tools::ShellTool::default().with_os_sandbox(true));
+    let ledger_path = workspace.join(".saydo").join("ledger.jsonl");
+    let mut ledger = EventLedger::open(&ledger_path).ok();
+
+    let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+
+    // Line 1 of stdin carries the ephemeral 32-byte hex SessionKey (never passed via argv/env).
+    let mut key_line = String::new();
+    let n = reader
+        .read_line(&mut key_line)
+        .await
+        .context("failed to read privsep session key from stdin")?;
+    if n == 0 {
+        bail!("missing privsep session key on stdin");
+    }
+    let key_res = saydo_sentinel::SessionKey::from_hex(&key_line);
+    // Wipe raw hex key buffer from heap immediately after parsing.
+    let mut key_bytes = key_line.into_bytes();
+    key_bytes.fill(0);
+    std::hint::black_box(&key_bytes);
+    let key = key_res.context("invalid privsep session key")?;
+    let mut verifier = saydo_sentinel::CommandVerifier::new(session_id, key);
+
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .await
+            .context("failed to read privsep frame")?;
+        if read == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<saydo_sentinel::CoreToToolsFrame>(trimmed) {
+            Ok(frame) => {
+                let seq = frame.capability.seq;
+                let tool_name = frame.capability.tool_name.clone();
+                // Verify HMAC + SHA-256 directly over `frame.args_canonical` BEFORE parsing JSON
+                // so whitespace/key-order cannot cause false rejections.
+                match verifier.verify_and_consume(
+                    &frame.capability,
+                    &tool_name,
+                    &frame.args_canonical,
+                ) {
+                    Ok(()) => match serde_json::from_str::<serde_json::Value>(&frame.args_canonical)
+                    {
+                        Ok(arguments) => {
+                            let call = ToolCall {
+                                id: format!("privsep-{seq}"),
+                                name: tool_name.clone(),
+                                arguments,
+                            };
+                            match registry.dispatch_with_receipt(&call, &sentinel).await {
+                                Ok((res, receipt)) => {
+                                    if let Some(l) = &mut ledger {
+                                        let _ = l.append(
+                                            "privsep-tools",
+                                            None,
+                                            EventKind::ToolAuthorized,
+                                            json!({ "tool": tool_name, "seq": seq }),
+                                        );
+                                        let _ = l.append(
+                                            "privsep-tools",
+                                            None,
+                                            EventKind::ToolExecuted,
+                                            json!({
+                                                "tool": tool_name,
+                                                "seq": seq,
+                                                "ok": res.ok,
+                                                "receipt": receipt,
+                                            }),
+                                        );
+                                    }
+                                    saydo_sentinel::ToolsToCoreFrame {
+                                        seq,
+                                        ok: res.ok,
+                                        output: res.output,
+                                    }
+                                }
+                                Err(err) => {
+                                    let msg = sentinel.scrub_observation(&err.to_string());
+                                    if let Some(l) = &mut ledger {
+                                        let _ = l.append(
+                                            "privsep-tools",
+                                            None,
+                                            EventKind::ToolDenied,
+                                            json!({ "tool": tool_name, "seq": seq, "reason": msg }),
+                                        );
+                                    }
+                                    saydo_sentinel::ToolsToCoreFrame {
+                                        seq,
+                                        ok: false,
+                                        output: msg,
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => saydo_sentinel::ToolsToCoreFrame {
+                            seq,
+                            ok: false,
+                            output: format!("invalid args_canonical JSON: {err}"),
+                        },
+                    },
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if let Some(l) = &mut ledger {
+                            let _ = l.append(
+                                "privsep-tools",
+                                None,
+                                EventKind::ToolDenied,
+                                json!({ "tool": tool_name, "seq": seq, "reason": msg }),
+                            );
+                        }
+                        saydo_sentinel::ToolsToCoreFrame {
+                            seq,
+                            ok: false,
+                            output: msg,
+                        }
+                    }
+                }
+            }
+            Err(err) => saydo_sentinel::ToolsToCoreFrame {
+                seq: 0,
+                ok: false,
+                output: format!("invalid CoreToToolsFrame JSON: {err}"),
+            },
+        };
+        let mut encoded = serde_json::to_string(&response)?;
+        encoded.push('\n');
+        stdout.write_all(encoded.as_bytes()).await?;
+        stdout.flush().await?;
+    }
+    Ok(())
+}
+
+async fn cmd_canary(dir: &Path, timeout_secs: u64) -> Result<()> {
+    let workspace = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let report = saydo_tools::run_denial_canary(&workspace, timeout_secs)
+        .await
+        .context("denial canary execution failed")?;
+
+    println!(
+        "Denial Canary ({} ms): {}",
+        report.elapsed_ms,
+        if report.passed { "PASS" } else { "FAIL" }
+    );
+    for probe in &report.probes {
+        let mark = if probe.denied { "DENIED" } else { "FAILED" };
+        println!(
+            "  [{mark}] {} ({} ms) — {}",
+            probe.name, probe.elapsed_ms, probe.detail
+        );
+    }
+    if !report.passed {
+        bail!("OS sandbox denial canary failed: one or more escape probes were not denied");
+    }
+    Ok(())
 }
 
 /// The address to open: `saydo.localhost` for a loopback bind (browsers send it to this machine
 /// without DNS), else the bind host. Port 80 is left out.
 fn browser_url(host: &str, port: u16) -> String {
-	let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-	let name = if loopback { "saydo.localhost" } else { host };
-	if port == 80 { format!("http://{name}/") } else { format!("http://{name}:{port}/") }
+    let loopback = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    let name = if loopback { "saydo.localhost" } else { host };
+    if port == 80 {
+        format!("http://{name}/")
+    } else {
+        format!("http://{name}:{port}/")
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -501,6 +719,9 @@ async fn cmd_proxy(
     dir: Option<&Path>,
     budget_usd: f64,
     budget_tokens: u64,
+    max_egress_bytes: u64,
+    max_egress_requests: u64,
+    pin_host: Option<String>,
     block_keywords: Vec<String>,
     block_tools: Vec<String>,
     allow_rules: Vec<String>,
@@ -550,6 +771,8 @@ async fn cmd_proxy(
         },
     );
     cfg.guard = guard;
+    cfg.egress_quota = saydo_sentinel::EgressQuota::new(max_egress_bytes, max_egress_requests);
+    cfg.pinned_host = pin_host;
     cfg.log_jsonl = log_jsonl;
 
     let mut state = saydo_ui::ProxyState::new(cfg, saydo_sentinel::SecretVault::new())
@@ -622,7 +845,15 @@ fn start_in_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Resu
         .with_context(|| format!("cannot write {}", log_path.display()))?;
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
-        .args(["ui", "--no-open", "--host", host, "--port", &port.to_string(), "--dir"])
+        .args([
+            "ui",
+            "--no-open",
+            "--host",
+            host,
+            "--port",
+            &port.to_string(),
+            "--dir",
+        ])
         .arg(&dir)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
@@ -646,11 +877,18 @@ fn start_in_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Resu
         }
         if let Some(status) = child.try_wait()? {
             let tail = fs::read_to_string(&log_path).unwrap_or_default();
-            bail!("the server stopped ({status}). Its log, {}:\n{}", log_path.display(), tail.trim());
+            bail!(
+                "the server stopped ({status}). Its log, {}:\n{}",
+                log_path.display(),
+                tail.trim()
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
-    bail!("the server did not answer at {url} within 30 seconds; see {}", log_path.display())
+    bail!(
+        "the server did not answer at {url} within 30 seconds; see {}",
+        log_path.display()
+    )
 }
 
 /// Whether something accepts connections at `host:port`.
@@ -658,7 +896,8 @@ fn answers(host: &str, port: u16) -> bool {
     use std::net::ToSocketAddrs;
     (host, port).to_socket_addrs().is_ok_and(|mut addrs| {
         addrs.any(|addr| {
-            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300))
+                .is_ok()
         })
     })
 }
@@ -730,10 +969,7 @@ fn cmd_library(action: LibraryAction) -> Result<()> {
                     saydo_ui::TemplateOrigin::BuiltIn => "built-in",
                     saydo_ui::TemplateOrigin::Custom => "saved",
                 };
-                println!(
-                    "{:<28} {:<9} {:<8} {}",
-                    tpl.id, t_kind, origin, tpl.title
-                );
+                println!("{:<28} {:<9} {:<8} {}", tpl.id, t_kind, origin, tpl.title);
             }
             Ok(())
         }

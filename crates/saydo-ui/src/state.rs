@@ -98,6 +98,10 @@ const fn default_true() -> bool {
     true
 }
 
+const fn default_os_sandbox() -> bool {
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
+}
+
 /// Operator-configured inbound webhook trigger (`POST /api/webhooks/{id}`).
 /// The shared secret lives strictly in the in-memory vault (`inhook_<id>`), never in `saydo.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,7 +129,8 @@ pub struct CellConfig {
     pub exec_allowlist: Vec<String>,
     /// Confine allowlisted shell commands in an OS-level sandbox (`rightkit-sandbox`:
     /// Windows AppContainer + kill-on-close Job Object, Linux Landlock/seccomp, macOS Seatbelt).
-    #[serde(default)]
+    /// Defaults to `true` on supported OSes; set `"os_sandbox": false` in `saydo.json` to opt out.
+    #[serde(default = "default_os_sandbox")]
     pub os_sandbox: bool,
     /// Default USD expenditure limit for runs & chats.
     pub default_budget_usd: f64,
@@ -175,7 +180,7 @@ impl Default for CellConfig {
     fn default() -> Self {
         Self {
             exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
-            os_sandbox: false,
+            os_sandbox: default_os_sandbox(),
             default_budget_usd: 1.0,
             advisor: AdvisorMode::Auto,
             byoa_preset: ByoaPreset::Agy,
@@ -568,6 +573,9 @@ pub struct AppState {
     demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Operator-owned template library JSON path (`library.json`).
     library_path: Arc<PathBuf>,
+    /// Per-session random 32-byte capability token required by `POST /api/chats/{id}/consent`
+    /// so unauthenticated local processes on `127.0.0.1` cannot approve destructive commands.
+    consent_token: Arc<saydo_sentinel::SessionKey>,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -715,6 +723,10 @@ impl AppState {
             .collect();
 
         let library_path = Arc::new(crate::library::default_library_path(&canonical));
+        let mut raw_token = [0_u8; 32];
+        raw_token[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+        raw_token[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+        let consent_token = Arc::new(saydo_sentinel::SessionKey::from_bytes(raw_token));
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
                 known_cells: vec![canonical.clone()],
@@ -734,7 +746,30 @@ impl AppState {
                     .into(),
             ),
             library_path,
+            consent_token,
         })
+    }
+
+    /// Returns the hex-encoded per-session capability token required to answer consent cards.
+    #[must_use]
+    pub fn consent_token(&self) -> String {
+        self.consent_token.to_hex()
+    }
+
+    /// Verifies `candidate` against this session's consent capability token in constant time.
+    #[must_use]
+    pub fn verify_consent_token(&self, candidate: &str) -> bool {
+        let expected = self.consent_token.to_hex();
+        let a = expected.as_bytes();
+        let b = candidate.trim().as_bytes();
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0_u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
     }
 
     /// Sets the pause before each simulated answer.

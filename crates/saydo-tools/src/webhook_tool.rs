@@ -1,10 +1,10 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use saydo_gemini::{ToolDescriptor, ToolSchema};
+pub use saydo_sentinel::hmac_sha256_hex;
 use saydo_sentinel::Sentinel;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -12,6 +12,8 @@ use std::time::Duration;
 const WEBHOOK_TIMEOUT_SECS: u64 = 30;
 /// Maximum response body characters returned to the model or test UI.
 const MAX_REPLY_CHARS: usize = 8_000;
+/// Maximum response body bytes buffered from an outbound webhook reply (64 KiB).
+const MAX_REPLY_BYTES: usize = 64 * 1024;
 /// Maximum JSON payload bytes allowed in a single outbound webhook call.
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
 /// Standard header carrying Saydo's HMAC-SHA256 signature (`sha256=<hex>`).
@@ -44,43 +46,6 @@ impl WebhookConfig {
         let url = reqwest::Url::parse(&self.url).ok()?;
         url.host_str().map(str::to_owned)
     }
-}
-
-/// Computes RFC 2104 HMAC-SHA256 over `data` using `key`, returned as lowercase hex.
-#[must_use]
-pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
-    const BLOCK_SIZE: usize = 64;
-    let mut key_block = [0_u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let digest = Sha256::digest(key);
-        key_block[..digest.len()].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36_u8; BLOCK_SIZE];
-    let mut opad = [0x5c_u8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let tag = outer.finalize();
-
-    let mut hex = String::with_capacity(tag.len() * 2);
-    for byte in tag {
-        use std::fmt::Write;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
 }
 
 /// Verifies a `sha256=<hex>` (or bare `<hex>`) HMAC-SHA256 signature in constant time.
@@ -278,6 +243,7 @@ pub async fn post_webhook(
     }
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(WEBHOOK_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("could not build HTTP client: {e}"))?;
@@ -301,16 +267,28 @@ pub async fn post_webhook(
         req = req.header(SIGNATURE_HEADER, format!("sha256={sig}"));
     }
 
-    let resp = req
+    let mut resp = req
         .body(body)
         .send()
         .await
         .map_err(|e| sentinel.scrub_observation(&e.to_string()))?;
     let status = resp.status().as_u16();
-    let bytes = resp
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| sentinel.scrub_observation(&e.to_string()))?;
+        .map_err(|e| sentinel.scrub_observation(&e.to_string()))?
+    {
+        let remaining = MAX_REPLY_BYTES.saturating_sub(bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        bytes.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
     let text = String::from_utf8_lossy(&bytes);
     let scrubbed = sentinel.scrub_observation(&text);
     let capped: String = scrubbed.chars().take(MAX_REPLY_CHARS).collect();

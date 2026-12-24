@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use saydo_gemini::{ImageAttachment, ToolCall, ToolDescriptor, ToolResult, ToolSchema};
-use saydo_sentinel::Sentinel;
+use saydo_sentinel::{CommandVerifier, Sentinel, SignedToolCall};
 
 /// Boxed future alias for async tool execution.
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
@@ -190,6 +190,20 @@ impl ToolRegistry {
             images: out.images,
         };
         Ok((result, receipt))
+    }
+
+    /// Dispatches a `ToolCall` only after verifying its `SignedToolCall` capability
+    /// directly over `args_canonical` in strict monotonic order via `CommandVerifier`.
+    pub async fn dispatch_signed(
+        &self,
+        call: &ToolCall,
+        args_canonical: &str,
+        capability: &SignedToolCall,
+        verifier: &mut CommandVerifier,
+        sentinel: &Sentinel,
+    ) -> Result<(ToolResult, Option<serde_json::Value>), ToolError> {
+        verifier.verify_and_consume(capability, &call.name, args_canonical)?;
+        self.dispatch_with_receipt(call, sentinel).await
     }
 }
 
