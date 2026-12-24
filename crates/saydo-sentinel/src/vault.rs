@@ -2,10 +2,53 @@ use crate::error::SentinelError;
 use crate::policy::{command_has_prefix, host_matches_domain};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::hint::black_box;
+
+/// Owned secret string whose backing bytes are explicitly overwritten with zeroes on drop
+/// (zero-unsafe equivalent of `zeroize::Zeroizing<String>`).
+#[derive(Clone)]
+pub(crate) struct SecretBytes(Vec<u8>);
+
+impl SecretBytes {
+    #[must_use]
+    pub(crate) fn new(value: String) -> Self {
+        Self(value.into_bytes())
+    }
+
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        // Constructed exclusively from valid UTF-8 `String`s.
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Overwrites every byte in the buffer with zero and prevents dead-store elimination.
+    pub(crate) fn wipe(&mut self) {
+        self.0.fill(0);
+        black_box(&self.0);
+        self.0.clear();
+    }
+}
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
 
 #[derive(Clone)]
 struct SecretEntry {
-    value: String,
+    value: SecretBytes,
     allowed_tools: Vec<String>,
     allowed_targets: Vec<String>,
 }
@@ -56,11 +99,16 @@ impl SecretVault {
         self.entries.insert(
             handle.into(),
             SecretEntry {
-                value: value.into(),
+                value: SecretBytes::new(value.into()),
                 allowed_tools,
                 allowed_targets,
             },
         );
+    }
+
+    /// Wipes every stored secret buffer in memory and empties the vault.
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 
     /// Resolves every `{{SECRET:<handle>}}` placeholder in `input` strictly if `(tool, target)` is authorized.
@@ -91,28 +139,16 @@ impl SecretVault {
                     reason: "unknown surrogate handle".to_owned(),
                 })?;
 
-            if !entry.allowed_tools.iter().any(|t| t == tool) {
+            if !target_is_authorized(tool, target, &entry.allowed_tools, &entry.allowed_targets) {
                 return Err(SentinelError::SecretDenied {
                     handle: handle.to_owned(),
-                    reason: format!("tool `{tool}` is not authorized for this secret"),
+                    reason: format!(
+                        "tool `{tool}` or target `{target}` is not authorized for this secret"
+                    ),
                 });
             }
 
-            // Shell targets are commands (whole leading tokens); every other target is a host.
-            if !entry.allowed_targets.iter().any(|allowed| {
-                if tool == "shell" {
-                    command_has_prefix(target, allowed)
-                } else {
-                    host_matches_domain(target, allowed)
-                }
-            }) {
-                return Err(SentinelError::SecretDenied {
-                    handle: handle.to_owned(),
-                    reason: format!("target `{target}` is not authorized for this secret"),
-                });
-            }
-
-            result.push_str(&entry.value);
+            result.push_str(entry.value.as_str());
             cursor = &after_prefix[end + "}}".len()..];
         }
         result.push_str(cursor);
@@ -127,12 +163,33 @@ impl SecretVault {
         let mut entries: Vec<_> = self.entries.iter().collect();
         entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.value.len()));
         for (handle, entry) in entries {
-            if !entry.value.is_empty() && sanitized.contains(&entry.value) {
-                sanitized = sanitized.replace(&entry.value, &format!("[REDACTED:{handle}]"));
+            let secret = entry.value.as_str();
+            if !secret.is_empty() && sanitized.contains(secret) {
+                sanitized = sanitized.replace(secret, &format!("[REDACTED:{handle}]"));
             }
         }
         sanitized
     }
+}
+
+/// Fail-closed authorization check for a secret's `(allowed_tools, allowed_targets)` policy.
+/// Empty `allowed_tools` or `allowed_targets` always denies access.
+pub(crate) fn target_is_authorized(
+    tool: &str,
+    target: &str,
+    allowed_tools: &[String],
+    allowed_targets: &[String],
+) -> bool {
+    if !allowed_tools.iter().any(|t| t == tool) {
+        return false;
+    }
+    allowed_targets.iter().any(|allowed| {
+        if tool == "shell" {
+            command_has_prefix(target, allowed)
+        } else {
+            host_matches_domain(target, allowed)
+        }
+    })
 }
 
 #[cfg(test)]

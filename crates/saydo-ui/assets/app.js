@@ -7434,7 +7434,11 @@ function wireEvents() {
       const allow = norm !== "decline";
       const cards = state.liveConsents.get(channel) || [];
       if (cards.length) {
-        post(`/api/chats/${encodeURIComponent(channel)}/consent`, { id: cards[0].id, allow })
+        post(`/api/chats/${encodeURIComponent(channel)}/consent`, {
+          id: cards[0].id,
+          allow,
+          token: state.app?.consent_token || "",
+        })
           .then(() => state.voiceSpeakFn?.(allow ? "Approved." : "Declined.", { isThought: true }))
           .catch(() => {});
         return;
@@ -7851,6 +7855,7 @@ function wireEvents() {
       post(`/api/chats/${encodeURIComponent(channel)}/consent`, {
         id: Number(card.dataset.consent),
         allow: consentBtn.dataset.consentAnswer === "allow",
+        token: state.app?.consent_token || "",
       }).catch((err) => showToast(err.message, true));
       return;
     }
@@ -8246,6 +8251,34 @@ function wireEvents() {
         showToast("Allowed commands saved");
       });
     } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  on("canary-run-btn", "click", async () => {
+    const badge = document.getElementById("canary-status-badge");
+    const btn = document.getElementById("canary-run-btn");
+    if (badge) badge.textContent = "Running escape probes…";
+    try {
+      await withBusyButton(btn, "Verifying…", async () => {
+        const report = await post("/api/canary", {});
+        const denied = (report.probes || []).filter((p) => p.denied).length;
+        const total = (report.probes || []).length;
+        if (badge) {
+          badge.textContent = report.passed
+            ? `Verified: ${denied}/${total} escape probes denied (${report.elapsed_ms} ms)`
+            : `FAILED: ${denied}/${total} probes denied (${report.elapsed_ms} ms)`;
+          badge.style.color = report.passed ? "var(--ok, #4ade80)" : "var(--danger, #ff2d38)";
+        }
+        showToast(
+          report.passed
+            ? `Sandbox verified: ${denied}/${total} escape probes denied`
+            : "Sandbox canary FAILED — check audit log",
+          !report.passed
+        );
+      });
+    } catch (err) {
+      if (badge) badge.textContent = `Error: ${err.message}`;
       showToast(err.message, true);
     }
   });

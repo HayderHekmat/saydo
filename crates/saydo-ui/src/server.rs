@@ -115,6 +115,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/fonts/{name}", get(serve_font))
         .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
+        .route("/api/canary", post(post_run_canary))
         .route("/api/quit", post(post_quit))
         .route("/api/restart", post(post_restart))
         .route("/api/events", get(get_events))
@@ -707,6 +708,8 @@ struct StateResponse {
     /// Lightweight git repository summary for the active folder, if inside one.
     #[serde(skip_serializing_if = "Option::is_none")]
     vcs: Option<VcsSummary>,
+    /// Per-session capability token required by `POST /api/chats/{id}/consent`.
+    consent_token: String,
 }
 
 /// Teams in the other `known` folders whose folder or worktree is `here`, with the folder that
@@ -844,11 +847,44 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         avatars: AVATARS.iter().map(|(name, _)| *name).collect(),
         has_rules_md: has_rules_md(&active_cell),
         vcs: vcs_summary(&active_cell).await,
+        consent_token: state.consent_token(),
     })
 }
 
 async fn get_state(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
     Ok(Json(build_state_response(&state).await?))
+}
+
+/// Runs the live OS-sandbox Denial Canary self-test against the active Cell and records
+/// the result in `.saydo/ledger.jsonl`.
+async fn post_run_canary(
+    State(state): State<AppState>,
+) -> Result<Json<saydo_tools::DenialCanaryReport>, UiError> {
+    let cell = state.active_cell().await;
+    let report = saydo_tools::run_denial_canary(&cell, 10)
+        .await
+        .map_err(|e| UiError::BadRequest(format!("denial canary failed: {e}")))?;
+
+    let ledger_path = cell.join(".saydo").join("ledger.jsonl");
+    if let Ok(mut ledger) = EventLedger::open(&ledger_path) {
+        let kind = if report.passed {
+            EventKind::ToolExecuted
+        } else {
+            EventKind::ToolDenied
+        };
+        let _ = ledger.append(
+            "canary",
+            None,
+            kind,
+            serde_json::json!({
+                "kind": "denial_canary",
+                "passed": report.passed,
+                "elapsed_ms": report.elapsed_ms,
+                "probes": report.probes,
+            }),
+        );
+    }
+    Ok(Json(report))
 }
 
 async fn get_vcs(State(state): State<AppState>) -> Json<Option<VcsDetails>> {
@@ -3366,15 +3402,33 @@ async fn post_chat_stop(
 struct ConsentReq {
     id: u64,
     allow: bool,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 /// Answers a destructive command that the turn in this chat holds for the person's OK. Only
-/// this endpoint answers; nothing an agent says or writes does.
+/// this endpoint answers; nothing an agent says or writes does. Requires the per-session
+/// capability token so unauthenticated local processes on `127.0.0.1` cannot approve commands.
 async fn post_chat_consent(
     State(state): State<AppState>,
     AxumPath(channel_id): AxumPath<String>,
+    headers: HeaderMap,
     Json(req): Json<ConsentReq>,
 ) -> Result<Json<serde_json::Value>, UiError> {
+    let presented = req
+        .token
+        .as_deref()
+        .or_else(|| {
+            headers
+                .get("x-saydo-consent-token")
+                .and_then(|v| v.to_str().ok())
+        })
+        .unwrap_or("");
+    if !state.verify_consent_token(presented) {
+        return Err(UiError::Forbidden(
+            "invalid or missing session consent capability token".to_owned(),
+        ));
+    }
     let channel = sanitize_identifier(&channel_id)?;
     let cell = state.active_cell().await;
     if !state
@@ -5333,10 +5387,6 @@ struct CursorStateReq {
     #[serde(default)]
     listening: bool,
     #[serde(default)]
-    label: Option<String>,
-    #[serde(default)]
-    transcript: Option<String>,
-    #[serde(default)]
     size: Option<u8>,
 }
 
@@ -5366,8 +5416,6 @@ async fn post_cursor_state(
     update_cursor_overlay(CursorOverlayEvent::State {
         mode,
         listening: req.listening,
-        label: req.label,
-        transcript: req.transcript,
     });
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -5519,14 +5567,16 @@ async fn post_plugin_import(
     let cell = state.active_cell().await;
     // Accepts either a Saydo LibraryTemplate JSON (`kind: "plugin", spec: {...}`)
     // or a direct plugin bundle `{ id, title, description, entry, mount, files }`.
-    let (id, title, description, entry, mount, files): (
+    type PluginBundleFields = (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
         std::collections::HashMap<String, String>,
-    ) = if val.get("kind").and_then(|v| v.as_str()) == Some("plugin") {
+    );
+    let (id, title, description, entry, mount, files): PluginBundleFields =
+        if val.get("kind").and_then(|v| v.as_str()) == Some("plugin") {
         let tpl: LibraryTemplate = serde_json::from_value(val)?;
         match tpl.payload {
             library::TemplatePayload::Plugin(bp) => (
@@ -5808,12 +5858,23 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         let client = reqwest::Client::new();
+        let token = state.consent_token();
         let answer = |id: u64, allow: bool| {
             client
                 .post(format!("{base}/api/chats/coordinator/consent"))
-                .json(&json!({ "id": id, "allow": allow }))
+                .json(&json!({ "id": id, "allow": allow, "token": token }))
                 .send()
         };
+
+        // Missing capability token is rejected with 403 even from 127.0.0.1.
+        let unauth = client
+            .post(format!("{base}/api/chats/coordinator/consent"))
+            .json(&json!({ "id": 1, "allow": true }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(unauth, reqwest::StatusCode::FORBIDDEN);
 
         // Nothing waits: refused.
         let status = answer(1, true).await.unwrap().status();

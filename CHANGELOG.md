@@ -19,6 +19,20 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.14.0] - 2026-12-24
+
+### Added
+
+- **Default-on OS-level child process sandbox & Denial Canary self-test** (`crates/saydo-tools/src/shell_tool.rs`, `canary.rs`, `crates/saydo-ui/src/state.rs`, `server.rs`, `assets/`, `crates/saydo-cli/src/main.rs`): flipped `os_sandbox` (`rightkit-sandbox`: Windows AppContainer + Job Object, Linux Landlock/seccomp, macOS Seatbelt) to default-on on supported OSes with graceful `"os_sandbox": false` opt-out; added `saydo canary --dir <cell>` and `POST /api/canary` + a **Verify Sandbox (Denial Canary)** button in Settings → Safety that actively probes outside-workspace read/write and network egress and logs the result in `.saydo/ledger.jsonl`.
+- **Formal verification of `saydo-sentinel` with Kani** (`crates/saydo-sentinel/src/proofs.rs`, `.github/workflows/security.yml`): added 5 `#[kani::proof]` harnesses verifying `SentinelPolicy::read_only()` non-escalation, `command_has_prefix` token boundaries, `host_matches_domain` anti-spoofing, fail-closed `SecretVault` resolution, and overflow-safe `EgressQuota` bounds, wired into Security CI and the README status table.
+- **Cryptographic `OrderedCommands`, per-session consent token, & `__privsep-tools` worker** (`crates/saydo-sentinel/src/command_pipe.rs`, `crates/saydo-tools/src/registry.rs`, `crates/saydo-orchestrator/src/engine.rs`, `crates/saydo-ui/src/state.rs`, `server.rs`, `assets/app.js`, `crates/saydo-cli/src/main.rs`, `tests/privsep_tools.rs`): added HMAC-SHA256 monotonic capability binding (`CommandAuthority` / `CommandVerifier` / `ToolRegistry::dispatch_signed`), closed the `127.0.0.1` "Allow once" gap with a per-session zeroizing capability token (`403` without token), and added the hidden `saydo __privsep-tools` async stdin/stdout worker with audit-ledger logging and integration tests.
+- **Hard `EgressQuota` & single-endpoint host pinning in `saydo proxy`** (`crates/saydo-ui/src/proxy.rs`, `crates/saydo-cli/src/main.rs`): added `--max-egress-bytes`, `--max-egress-requests`, and `--pin-host` CLI flags, hard `429 egress_quota_exceeded` ceilings charged right before upstream send, and strict single-endpoint host pinning (`403 pinned_host_mismatch`).
+- **Memory zeroization in `SecretVault`** (`crates/saydo-sentinel/src/vault.rs`): replaced plain `String` secret storage with safe zero-unsafe `SecretBytes` (`fill(0)` + `black_box` on `Drop`).
+
+### Fixed
+
+- **Proxy, webhook, plugin, & shell security hardening** (`crates/saydo-ui/src/proxy.rs`, `roam.rs`, `routines.rs`, `crates/saydo-tools/src/webhook_tool.rs`, `shell_tool.rs`): rejected `..` traversal segments on `/v1beta/models/{*rest}`, bounded proxy & webhook response buffering with `502` + circuit-breaker failure on read error, disabled HTTP redirects on outbound webhooks, validated all plugin files before writing + HTML-escaped fallback HTML in `save_plugin`, ensured `.saydo/` exists in `routines::update_book`, stripped all 14 provider API keys in `remove_model_keys`, and shared `workspace_sandbox_policy` + `saydo_sentinel::hmac_sha256_hex`.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

@@ -51,12 +51,10 @@ impl CursorOverlayMode {
 /// Commands dispatched to the floating desktop Cursor Companion process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CursorOverlayEvent {
-    /// Updates the orb mode, continuous listening indicator, action label, and live transcript.
+    /// Updates the orb mode and continuous listening indicator.
     State {
         mode: CursorOverlayMode,
         listening: bool,
-        label: Option<String>,
-        transcript: Option<String>,
     },
     /// Triggers an expanding luminous ripple at physical screen coordinates `(x, y)`.
     Ripple { x: i32, y: i32, kind: String },
@@ -107,16 +105,9 @@ fn sanitize_wire_field(raw: Option<&str>, max_chars: usize) -> String {
 #[must_use]
 pub fn format_overlay_command(event: &CursorOverlayEvent) -> String {
     match event {
-        CursorOverlayEvent::State {
-            mode,
-            listening,
-            label,
-            transcript,
-        } => {
-            let lbl = sanitize_wire_field(label.as_deref(), 64);
-            let txt = sanitize_wire_field(transcript.as_deref(), 96);
+        CursorOverlayEvent::State { mode, listening } => {
             let flag = if *listening { '1' } else { '0' };
-            format!("STATE\t{}\t{flag}\t{lbl}\t{txt}\n", mode.wire_str())
+            format!("STATE\t{}\t{flag}\n", mode.wire_str())
         }
         CursorOverlayEvent::Ripple { x, y, kind } => {
             let k = sanitize_wire_field(Some(kind.as_str()), 24);
@@ -153,7 +144,6 @@ enum OverlayWorkerMsg {
 #[derive(Default)]
 struct ListeningSnapshot {
     listening: bool,
-    transcript: Option<String>,
 }
 
 static LISTENING_STATE: OnceLock<Mutex<ListeningSnapshot>> = OnceLock::new();
@@ -340,17 +330,11 @@ pub fn update_cursor_overlay(event: CursorOverlayEvent) {
     );
     if let Ok(mut snap) = listening_cell().lock() {
         match &event {
-            CursorOverlayEvent::State {
-                listening,
-                transcript,
-                ..
-            } => {
+            CursorOverlayEvent::State { listening, .. } => {
                 snap.listening = *listening;
-                snap.transcript = transcript.clone();
             }
             CursorOverlayEvent::Hide => {
                 snap.listening = false;
-                snap.transcript = None;
             }
             CursorOverlayEvent::Size(_)
             | CursorOverlayEvent::Ripple { .. }
@@ -365,19 +349,17 @@ pub fn update_cursor_overlay(event: CursorOverlayEvent) {
 
 /// Updates the Cursor Companion with an active desktop action while preserving
 /// the continuous voice listening indicator (`listening`).
-pub fn notify_desktop_action(label: &str) {
+pub fn notify_desktop_action(_label: &str) {
     if overlay_disabled() {
         return;
     }
-    let (listening, transcript) = listening_cell()
+    let listening = listening_cell()
         .lock()
-        .map(|s| (s.listening, s.transcript.clone()))
-        .unwrap_or((false, None));
+        .map(|s| s.listening)
+        .unwrap_or(false);
     let event = CursorOverlayEvent::State {
         mode: CursorOverlayMode::Acting,
         listening,
-        label: Some(label.to_owned()),
-        transcript,
     };
     let _ = overlay_sender().try_send(OverlayWorkerMsg::Event {
         event,
@@ -420,7 +402,6 @@ pub fn shutdown_cursor_overlay() {
     }
     if let Ok(mut snap) = listening_cell().lock() {
         snap.listening = false;
-        snap.transcript = None;
     }
     if let Some(tx) = OVERLAY_TX.get() {
         let _ = tx.try_send(OverlayWorkerMsg::Shutdown);
@@ -737,7 +718,7 @@ namespace SaydoOverlay {
             try { Native.SetWindowDisplayAffinity(this.Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
         }
 
-        public void SetState(string newMode, bool listening, string label, string transcript) {
+        public void SetState(string newMode, bool listening) {
             lock (syncLock) {
                 mode = string.IsNullOrEmpty(newMode) ? "idle" : newMode;
                 listeningFlag = listening;
@@ -976,9 +957,7 @@ namespace SaydoOverlay {
                         } else if (cmd == "STATE" && parts.Length >= 3) {
                             string m = parts[1];
                             bool l = (parts[2] == "1");
-                            string lbl = parts.Length > 3 ? parts[3] : "";
-                            string tr = parts.Length > 4 ? parts[4] : "";
-                            companion.SetState(m, l, lbl, tr);
+                            companion.SetState(m, l);
                         } else if (cmd == "RIPPLE" && parts.Length >= 4) {
                             companion.TriggerRipple(parts[3]);
                         } else if (cmd == "HIGHLIGHT" && parts.Length >= 6) {
@@ -1020,10 +999,8 @@ mod tests {
         let state = format_overlay_command(&CursorOverlayEvent::State {
             mode: CursorOverlayMode::Acting,
             listening: true,
-            label: Some("Moving\tcursor\nnow".to_owned()),
-            transcript: Some("open\r\ngoogle".to_owned()),
         });
-        assert_eq!(state, "STATE\tacting\t1\tMoving cursor now\topen google\n");
+        assert_eq!(state, "STATE\tacting\t1\n");
 
         let ripple = format_overlay_command(&CursorOverlayEvent::Ripple {
             x: 640,
@@ -1048,13 +1025,17 @@ mod tests {
         let armed = format_overlay_command(&CursorOverlayEvent::State {
             mode: CursorOverlayMode::Armed,
             listening: false,
-            label: None,
-            transcript: None,
         });
-        assert_eq!(armed, "STATE\tarmed\t0\t\t\n");
+        assert_eq!(armed, "STATE\tarmed\t0\n");
 
-        assert_eq!(format_overlay_command(&CursorOverlayEvent::Size(1)), "SIZE\t1\n");
-        assert_eq!(format_overlay_command(&CursorOverlayEvent::Size(9)), "SIZE\t3\n");
+        assert_eq!(
+            format_overlay_command(&CursorOverlayEvent::Size(1)),
+            "SIZE\t1\n"
+        );
+        assert_eq!(
+            format_overlay_command(&CursorOverlayEvent::Size(9)),
+            "SIZE\t3\n"
+        );
         assert_eq!(format_overlay_command(&CursorOverlayEvent::Hide), "HIDE\n");
     }
 }

@@ -45,32 +45,33 @@ fn normalize_command(raw: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+const LEADING_FILLERS: &[&str] = &[
+    "hey saydo",
+    "ok saydo",
+    "saydo",
+    "hey",
+    "can you please",
+    "could you please",
+    "would you please",
+    "please",
+    "can you",
+    "could you",
+    "would you",
+    "go ahead and",
+    "just",
+    "now",
+    "من فضلك",
+    "لو سمحت",
+    "bitte",
+    "kannst du",
+];
+
 fn strip_leading_filler_raw(raw: &str) -> &str {
     let mut cur = raw.trim().trim_end_matches(['.', '!', '،', '؛']);
-    let prefixes = [
-        "hey saydo",
-        "ok saydo",
-        "saydo",
-        "hey",
-        "can you please",
-        "could you please",
-        "would you please",
-        "please",
-        "can you",
-        "could you",
-        "would you",
-        "go ahead and",
-        "just",
-        "now",
-        "من فضلك",
-        "لو سمحت",
-        "bitte",
-        "kannst du",
-    ];
     loop {
         let lower = cur.to_lowercase();
         let mut matched = false;
-        for p in prefixes {
+        for p in LEADING_FILLERS {
             if let Some(rest) = lower.strip_prefix(p)
                 && (rest.is_empty()
                     || rest.starts_with(char::is_whitespace)
@@ -93,30 +94,12 @@ fn strip_leading_filler_raw(raw: &str) -> &str {
 
 fn strip_conversational_fillers(norm: &str) -> String {
     let mut s = norm.trim();
-    let leading = [
-        "hey saydo ",
-        "ok saydo ",
-        "saydo ",
-        "hey ",
-        "can you please ",
-        "could you please ",
-        "would you please ",
-        "please ",
-        "can you ",
-        "could you ",
-        "would you ",
-        "go ahead and ",
-        "just ",
-        "now ",
-        "من فضلك ",
-        "لو سمحت ",
-        "bitte ",
-        "kannst du ",
-    ];
     loop {
         let mut changed = false;
-        for p in leading {
-            if let Some(rest) = s.strip_prefix(p) {
+        for p in LEADING_FILLERS {
+            if let Some(rest) = s.strip_prefix(p)
+                && rest.starts_with(' ')
+            {
                 s = rest.trim();
                 changed = true;
                 break;
@@ -211,13 +194,12 @@ fn extract_typed_text(raw: &str) -> Option<String> {
     let stripped = strip_leading_filler_raw(raw);
     let lower = stripped.to_lowercase();
     for prefix in ["type ", "write "] {
-        if let Some(rest_lower) = lower.strip_prefix(prefix) {
-            let _ = rest_lower;
-            if let Some(tail) = stripped.get(prefix.len()..) {
-                let text = tail.trim();
-                if !text.is_empty() && text.chars().count() <= 180 {
-                    return Some(text.to_owned());
-                }
+        if lower.starts_with(prefix)
+            && let Some(tail) = stripped.get(prefix.len()..)
+        {
+            let text = tail.trim();
+            if !text.is_empty() && text.chars().count() <= 180 {
+                return Some(text.to_owned());
             }
         }
     }
@@ -269,17 +251,8 @@ fn percent_encode_query(q: &str) -> String {
             }
             b' ' => encoded.push('+'),
             other => {
-                encoded.push('%');
-                let hi = other >> 4;
-                let lo = other & 0x0f;
-                let hex = |n: u8| -> char {
-                    match n {
-                        0..=9 => char::from(b'0' + n),
-                        _ => char::from(b'A' + (n - 10)),
-                    }
-                };
-                encoded.push(hex(hi));
-                encoded.push(hex(lo));
+                use std::fmt::Write as _;
+                let _ = write!(encoded, "%{other:02X}");
             }
         }
     }

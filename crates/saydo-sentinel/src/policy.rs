@@ -120,17 +120,8 @@ impl SentinelPolicy {
         let grants = self
             .grants
             .iter()
-            .filter_map(|g| match g {
-                CapabilityGrant::WritePath { path } => {
-                    Some(CapabilityGrant::ReadPath { path: path.clone() })
-                }
-                CapabilityGrant::ExecPrefix { .. } => None,
-                CapabilityGrant::McpServer { name } => {
-                    Some(CapabilityGrant::McpServerQueries { name: name.clone() })
-                }
-                CapabilityGrant::ComputerUseControl => Some(CapabilityGrant::ComputerUseObserve),
-                other => Some(other.clone()),
-            })
+            .cloned()
+            .filter_map(narrow_grant_read_only)
             .collect();
         Self {
             workspace_root: self.workspace_root.clone(),
@@ -656,12 +647,31 @@ fn prefix_names_marker(prefix: &str, marker: &str) -> bool {
     destructive_marker(prefix) == Some(marker)
 }
 
+/// Narrows a single `CapabilityGrant` for read-only mode (drops `ExecPrefix`, narrows
+/// `WritePath` -> `ReadPath`, `McpServer` -> `McpServerQueries`, `ComputerUseControl` -> `Observe`).
+pub(crate) fn narrow_grant_read_only(grant: CapabilityGrant) -> Option<CapabilityGrant> {
+    match grant {
+        CapabilityGrant::WritePath { path } => Some(CapabilityGrant::ReadPath { path }),
+        CapabilityGrant::ExecPrefix { .. } => None,
+        CapabilityGrant::McpServer { name } => Some(CapabilityGrant::McpServerQueries { name }),
+        CapabilityGrant::ComputerUseControl => Some(CapabilityGrant::ComputerUseObserve),
+        other => Some(other),
+    }
+}
+
 /// Whether `host` is `domain` itself or a `.domain` subdomain, ignoring ASCII case. An empty
 /// domain matches nothing.
 pub(crate) fn host_matches_domain(host: &str, domain: &str) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    let domain = domain.trim().to_ascii_lowercase();
-    !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+    let host = host.trim().as_bytes();
+    let domain = domain.trim().as_bytes();
+    if domain.is_empty() || host.len() < domain.len() {
+        return false;
+    }
+    if host.len() == domain.len() {
+        return host.eq_ignore_ascii_case(domain);
+    }
+    let split = host.len() - domain.len();
+    host[split - 1] == b'.' && host[split..].eq_ignore_ascii_case(domain)
 }
 
 /// Resolves `.` and `..` textually, without touching the filesystem. A `..` with no directory

@@ -306,6 +306,8 @@ pub struct Orchestrator<A: ModelAdapter> {
     stop: StopSignal,
     progress: Option<ProgressHandle>,
     consent: Option<ConsentHandle>,
+    command_authority: saydo_sentinel::CommandAuthority,
+    command_verifier: saydo_sentinel::CommandVerifier,
 }
 
 impl<A: ModelAdapter + 'static> Orchestrator<A> {
@@ -320,6 +322,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         config: OrchestratorConfig,
     ) -> Self {
         let budget = BudgetBreaker::new(config.budget_limit);
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let mut raw_key = [0_u8; 32];
+        raw_key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        raw_key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        let key = saydo_sentinel::SessionKey::from_bytes(raw_key);
+        let command_authority = saydo_sentinel::CommandAuthority::new(&session_id, key.clone());
+        let command_verifier = saydo_sentinel::CommandVerifier::new(session_id, key);
         Self {
             adapter,
             sentinel,
@@ -331,6 +340,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             stop: StopSignal::default(),
             progress: None,
             consent: None,
+            command_authority,
+            command_verifier,
         }
     }
 
@@ -1053,7 +1064,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
     /// grant of exactly that command. Stop, a decline, or nobody to ask refuses it; the model
     /// reads why and cannot answer for the person.
     async fn ask_consent(
-        &self,
+        &mut self,
         actor: &str,
         call: &ToolCall,
         what: String,
@@ -1095,9 +1106,21 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         }
         let mut once = self.sentinel.clone();
         once.grant(CapabilityGrant::ExecPrefix { prefix: command });
+        let args_canonical =
+            serde_json::to_string(&call.arguments).map_err(|e| ToolError::InvalidArgs {
+                tool: call.name.clone(),
+                reason: format!("failed to canonicalize tool arguments: {e}"),
+            })?;
+        let cap = self.command_authority.mint(&call.name, &args_canonical)?;
         let (result, receipt) = saydo_tools::with_input_stop(
             self.stop.watch(),
-            self.tools.dispatch_with_receipt(call, &once),
+            self.tools.dispatch_signed(
+                call,
+                &args_canonical,
+                &cap,
+                &mut self.command_verifier,
+                &once,
+            ),
         )
         .await?;
         // The receipt (and with it the ledger) says that a person allowed this one call.
@@ -1114,11 +1137,28 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         call: &ToolCall,
         receipts: &mut Vec<Value>,
     ) -> Result<ToolResult, OrchestratorError> {
-        let dispatched = saydo_tools::with_input_stop(
-            self.stop.watch(),
-            self.tools.dispatch_with_receipt(call, &self.sentinel),
-        )
-        .await;
+        let dispatched = match serde_json::to_string(&call.arguments) {
+            Ok(args_canonical) => match self.command_authority.mint(&call.name, &args_canonical) {
+                Ok(cap) => {
+                    saydo_tools::with_input_stop(
+                        self.stop.watch(),
+                        self.tools.dispatch_signed(
+                            call,
+                            &args_canonical,
+                            &cap,
+                            &mut self.command_verifier,
+                            &self.sentinel,
+                        ),
+                    )
+                    .await
+                }
+                Err(err) => Err(ToolError::Sentinel(err)),
+            },
+            Err(err) => Err(ToolError::InvalidArgs {
+                tool: call.name.clone(),
+                reason: format!("failed to canonicalize tool arguments: {err}"),
+            }),
+        };
         let dispatched = match dispatched {
             Err(ToolError::Sentinel(SentinelError::NeedsConsent { what, command })) => {
                 self.ask_consent(actor, call, what, command).await
@@ -1898,7 +1938,9 @@ mod tests {
         sentinel.grant(CapabilityGrant::ExecPrefix {
             prefix: "cargo --version".to_owned(),
         });
-        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        // `cargo --version` invokes the rustup shim under `%USERPROFILE%\.rustup` outside `tempdir`.
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(false));
         let frame = mk_frame(&tools);
 
         // Script:
@@ -2063,7 +2105,9 @@ mod tests {
     async fn fork_workers_shares_identical_prefix_fingerprint() {
         let dir = tempdir().unwrap();
         let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        // `cargo --version` invokes the rustup shim under `%USERPROFILE%\.rustup` outside `tempdir`.
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(false));
         let frame = mk_frame(&tools);
 
         let adapter = Arc::new(MockScriptedAdapter::new(vec![
@@ -2336,7 +2380,9 @@ mod tests {
     async fn a_stop_cuts_the_model_call_and_keeps_what_already_ran() {
         let dir = tempdir().unwrap();
         let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        // `cargo --version` invokes the rustup shim under `%USERPROFILE%\.rustup` outside `tempdir`.
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(false));
         let frame = mk_frame(&tools);
         let write = json!({"action": "write", "path": "kept.txt", "content": "done"});
         let adapter = Arc::new(StallingAdapter {
@@ -3208,7 +3254,9 @@ mod tests {
     #[tokio::test]
     async fn verify_after_edit_nudges_once_and_loop_detector_steers() {
         let dir = tempdir().unwrap();
-        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        // `cargo --version` invokes the rustup shim under `%USERPROFILE%\.rustup` outside `tempdir`.
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(false));
         let frame = mk_frame(&tools);
         let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
         sentinel.grant(CapabilityGrant::ExecPrefix {
@@ -3250,7 +3298,9 @@ mod tests {
     #[tokio::test]
     async fn malformed_saydo_tool_block_nudges_and_recovers() {
         let dir = tempdir().unwrap();
-        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        // `cargo --version` invokes the rustup shim under `%USERPROFILE%\.rustup` outside `tempdir`.
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(false));
         let frame = mk_frame(&tools);
         let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
 
@@ -3297,7 +3347,9 @@ mod tests {
     #[tokio::test]
     async fn live_progress_emits_turn_label_and_failure_detail() {
         let dir = tempdir().unwrap();
-        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        // `cargo --version` invokes the rustup shim under `%USERPROFILE%\.rustup` outside `tempdir`.
+        tools.register(saydo_tools::ShellTool::default().with_os_sandbox(false));
         let frame = mk_frame(&tools);
         let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
         sentinel.grant(CapabilityGrant::ExecPrefix {

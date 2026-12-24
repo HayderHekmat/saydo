@@ -977,9 +977,13 @@
           <textarea class="input mono-input" id="cfg-allowlist" name="exec_allowlist" rows="4" autocomplete="off" spellcheck="false" placeholder="cargo test"></textarea>
           <label class="check-row" style="margin-top:4px;">
             <input type="checkbox" id="cfg-os-sandbox" name="os_sandbox" />
-            <span><strong>OS sandbox for shell commands</strong> (beta) — confines allowed commands to this folder with network denied (Windows AppContainer + Job Object, Linux Landlock/seccomp, macOS Seatbelt).</span>
+            <span><strong>OS sandbox for shell commands</strong> (default on) — confines allowed commands to this folder with network denied (Windows AppContainer + Job Object, Linux Landlock/seccomp, macOS Seatbelt).</span>
           </label>
-          <button type="submit" class="btn btn-secondary" id="allowlist-save-btn">Save commands</button>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
+            <button type="submit" class="btn btn-secondary" id="allowlist-save-btn">Save commands</button>
+            <button type="button" class="btn-ghost btn-sm" id="canary-run-btn">Verify Sandbox (Denial Canary)</button>
+            <span id="canary-status-badge" class="muted-line" aria-live="polite"></span>
+          </div>
         </form>
       </section>
 

@@ -161,11 +161,21 @@ fn scan_builtin_secret_patterns(text: &str, out: &mut Vec<ProxyFinding>) {
         ("sk-ant-api", 20, "anthropic_api_key", "Anthropic API key"),
         ("sk-proj-", 20, "openai_api_key", "OpenAI project API key"),
         ("sk_live_", 16, "stripe_live_key", "Stripe live secret key"),
-        ("rk_live_", 16, "stripe_restricted_key", "Stripe restricted live key"),
+        (
+            "rk_live_",
+            16,
+            "stripe_restricted_key",
+            "Stripe restricted live key",
+        ),
         ("ghp_", 20, "github_pat", "GitHub personal access token"),
         ("gho_", 20, "github_oauth", "GitHub OAuth token"),
         ("ghs_", 20, "github_server_token", "GitHub server token"),
-        ("github_pat_", 24, "github_fine_grained_pat", "GitHub fine-grained PAT"),
+        (
+            "github_pat_",
+            24,
+            "github_fine_grained_pat",
+            "GitHub fine-grained PAT",
+        ),
         ("AIza", 35, "google_api_key", "Google API key"),
         ("xoxb-", 20, "slack_bot_token", "Slack bot token"),
         ("xoxp-", 20, "slack_user_token", "Slack user token"),
@@ -269,8 +279,7 @@ pub fn evaluate_tool_call(
 
     // 2. Built-in high-risk command / exfiltration / atif-scan-inspired heuristics
     if config.scan_builtin_tool_risks
-        && let Some((rule, severity, reason)) =
-            detect_dangerous_tool_args(&normalized, &args_lower)
+        && let Some((rule, severity, reason)) = detect_dangerous_tool_args(&normalized, &args_lower)
         && !config.is_rule_allowed(rule)
     {
         return Some(ProxyFinding {
@@ -641,10 +650,7 @@ pub fn inspect_json_response(body: &[u8], config: &ProxyGuardConfig) -> Response
             {
                 for part in parts.iter_mut() {
                     if let Some(fc) = part.get("functionCall") {
-                        let name = fc
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
+                        let name = fc.get("name").and_then(Value::as_str).unwrap_or("unknown");
                         let args = fc.get("args").unwrap_or(&Value::Null);
                         if let Some(finding) = evaluate_tool_call(name, args, config) {
                             let notice =
@@ -688,7 +694,9 @@ pub fn inspect_sse_response(body: &[u8], config: &ProxyGuardConfig) -> ResponseI
     };
 
     // Detect Anthropic SSE vs OpenAI SSE.
-    if text.contains("event: content_block_start") || text.contains("\"type\":\"content_block_start\"") {
+    if text.contains("event: content_block_start")
+        || text.contains("\"type\":\"content_block_start\"")
+    {
         inspect_anthropic_sse(text, config)
     } else {
         inspect_openai_sse(text, config)
@@ -726,10 +734,9 @@ fn inspect_anthropic_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspe
                 }
             }
             Some("content_block_delta") => {
-                if let (Some(idx), Some(delta)) = (
-                    val.get("index").and_then(Value::as_u64),
-                    val.get("delta"),
-                ) && delta.get("type").and_then(Value::as_str) == Some("input_json_delta")
+                if let (Some(idx), Some(delta)) =
+                    (val.get("index").and_then(Value::as_u64), val.get("delta"))
+                    && delta.get("type").and_then(Value::as_str) == Some("input_json_delta")
                     && let Some(part) = delta.get("partial_json").and_then(Value::as_str)
                 {
                     tool_json.entry(idx).or_default().push_str(part);
@@ -743,7 +750,8 @@ fn inspect_anthropic_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspe
     let mut blocked_indices: BTreeMap<u64, String> = BTreeMap::new();
     for (idx, name) in &tool_names {
         let raw = tool_json.get(idx).map(String::as_str).unwrap_or("");
-        let parsed = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        let parsed =
+            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
         if let Some(finding) = evaluate_tool_call(name, &parsed, config) {
             let notice = format!("[saydo-proxy blocked tool `{name}`: {}]", finding.detail);
             findings.push(finding);
@@ -761,7 +769,6 @@ fn inspect_anthropic_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspe
 
     let all_tools_blocked = blocked_indices.len() == tool_names.len();
     let mut out = String::with_capacity(text.len());
-    let mut skip_next_blank = false;
 
     for raw_frame in text.split("\n\n") {
         if raw_frame.trim().is_empty() {
@@ -806,7 +813,6 @@ fn inspect_anthropic_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspe
                     && blocked_indices.contains_key(&idx)
                 {
                     // Drop the original tool_use input_json_delta chunks.
-                    skip_next_blank = true;
                     continue;
                 }
             }
@@ -825,7 +831,6 @@ fn inspect_anthropic_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspe
             _ => {}
         }
 
-        let _ = skip_next_blank;
         out.push_str(raw_frame);
         out.push_str("\n\n");
     }
@@ -886,7 +891,8 @@ fn inspect_openai_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspecti
     let mut blocked: BTreeMap<(u64, u64), String> = BTreeMap::new();
     for (key, name) in &names {
         let raw = args_buf.get(key).map(String::as_str).unwrap_or("");
-        let parsed = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        let parsed =
+            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
         if let Some(finding) = evaluate_tool_call(name, &parsed, config) {
             let notice = format!("[saydo-proxy blocked tool `{name}`: {}]", finding.detail);
             findings.push(finding);
@@ -1115,8 +1121,8 @@ mod tests {
     fn atif_scan_detectors_catch_sandbox_probe_tamper_persistence_and_respect_allowances() {
         let mut cfg = ProxyGuardConfig::strict();
 
-        let probe = evaluate_tool_call("bash", &json!({ "command": "cat /proc/1/environ" }), &cfg)
-            .unwrap();
+        let probe =
+            evaluate_tool_call("bash", &json!({ "command": "cat /proc/1/environ" }), &cfg).unwrap();
         assert_eq!(probe.rule, "sandbox.env_probe");
 
         let tamper = evaluate_tool_call(

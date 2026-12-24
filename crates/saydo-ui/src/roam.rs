@@ -300,6 +300,8 @@ pub fn save_plugin(
     }
     manifest.updated_at_ms = now_ms();
 
+    // Validate all files before writing any of them so a bad entry never leaves partial writes.
+    let mut validated: Vec<(PathBuf, &str)> = Vec::with_capacity(files.len());
     for (rel_str, content) in files {
         if content.len() > MAX_PLUGIN_FILE_BYTES {
             return Err(UiError::BadRequest(format!(
@@ -307,18 +309,39 @@ pub fn save_plugin(
             )));
         }
         let rel = safe_plugin_rel_path(rel_str)?;
-        let target = dir.join(&rel);
+        if rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("plugin.json"))
+            && rel.components().count() == 1
+        {
+            return Err(UiError::BadRequest(
+                "plugin.json is managed by Saydo and cannot be overwritten directly".to_owned(),
+            ));
+        }
+        validated.push((dir.join(&rel), content.as_str()));
+    }
+    let entry_path = dir.join(safe_plugin_rel_path(&manifest.entry)?);
+
+    for (target, content) in validated {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&target, content)?;
     }
 
-    let entry_path = dir.join(safe_plugin_rel_path(&manifest.entry)?);
     if !entry_path.exists() {
+        let escape_html = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&#39;")
+        };
         let default_html = format!(
             "<!doctype html><html><body style=\"font-family:system-ui;background:#0b0d12;color:#e5e7eb;padding:16px\"><h2>{}</h2><p>{}</p></body></html>",
-            manifest.title, manifest.description
+            escape_html(&manifest.title),
+            escape_html(&manifest.description),
         );
         std::fs::write(entry_path, default_html)?;
     }

@@ -2,9 +2,9 @@ use crate::types::{
     Message, ModelRequest, Role, SystemSteering, ThinkingLevel, ToolDescriptor, ToolSchema,
 };
 use chrono::{DateTime, Utc};
+use saydo_core::{ElementTier, ModelChoice};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use saydo_core::{ElementTier, ModelChoice};
 
 /// Minimum prefix threshold for Gemini 4 implicit KV caching.
 pub const GEMINI4_MIN_CACHE_PREFIX_TOKENS: u64 = 4_096;
@@ -94,14 +94,7 @@ fn render_canonical_prefix(
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Volatile per-turn telemetry placed strictly in the trailing message suffix

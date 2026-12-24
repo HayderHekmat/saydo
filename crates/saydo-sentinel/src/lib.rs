@@ -4,11 +4,19 @@
 //! Host-side Sentinel capability firewall, canonical path-traversal jail,
 //! surrogate secret substitution, and bidirectional observation scrubbing.
 
+pub mod command_pipe;
 pub mod error;
 pub mod guard;
 pub mod policy;
+#[cfg(kani)]
+mod proofs;
 pub mod vault;
 
+pub use command_pipe::{
+    CommandAuthority, CommandVerifier, CoreToToolsFrame, DEFAULT_EGRESS_BYTES,
+    DEFAULT_EGRESS_REQUESTS, EgressQuota, MAX_SESSION_CALLS, SessionKey, SignedToolCall,
+    ToolsToCoreFrame, hmac_sha256_hex,
+};
 pub use error::SentinelError;
 pub use guard::Sentinel;
 pub use policy::{ActionRequest, CapabilityGrant, SentinelPolicy};

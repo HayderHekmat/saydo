@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: security-${{ github.ref }}
+  group: security-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -78,12 +78,36 @@ jobs:
       - name: Run proxy safety detection & latency benchmark
         run: cargo test -p saydo-ui --test proxy_benchmark -- --nocapture
 
+  kani-proofs:
+    name: Formal verification (Kani on saydo-sentinel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Kani Rust Verifier
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+      - name: Run formal proofs on saydo-sentinel
+        run: |
+          for h in \
+            prove_egress_quota_bounded_and_overflow_safe \
+            prove_vault_fail_closed_on_unauthorized_target \
+            prove_host_match_no_suffix_spoofing \
+            prove_command_prefix_no_partial_token_bypass \
+            prove_read_only_drops_all_writes_and_exec; do
+            echo "=== Kani harness: $h ==="
+            timeout -k 10 90 cargo kani -p saydo-sentinel --harness "$h" --default-unwind 16 --output-format=terse
+          done
+
   # Writes the results into the README table between the security-results markers.
   # Default branch only, never for pull requests. A push made with GITHUB_TOKEN does not
   # start another workflow run, so this cannot loop.
   readme:
     name: Update README results
-    needs: [audit, secrets, proxy-safety]
+    needs: [audit, secrets, proxy-safety, kani-proofs]
     if: always() && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -99,6 +123,7 @@ jobs:
           WARNINGS: ${{ needs.audit.outputs.warnings }}
           SECRETS_RESULT: ${{ needs.secrets.result }}
           PROXY_RESULT: ${{ needs.proxy-safety.result }}
+          KANI_RESULT: ${{ needs.kani-proofs.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'EOF'
@@ -116,13 +141,16 @@ jobs:
               e["SECRETS_RESULT"], "Did not finish, see the run")
           proxy = {"success": "Pass: 100% adversarial catch (32/32), 0% false positives (17/17)", "failure": "Fail: proxy safety regression detected"}.get(
               e["PROXY_RESULT"], "Did not finish, see the run")
+          kani = {"success": "Pass: 5/5 `saydo-sentinel` proofs verified", "failure": "Fail: Kani proof failure detected"}.get(
+              e["KANI_RESULT"], "Did not finish, see the run")
           day = datetime.date.today().isoformat()
           block = (
               "<!-- security-results:start -->\n"
               "| Check | Result |\n| :--- | :--- |\n"
               f"| Dependency advisories (`cargo audit`) | {audit} |\n"
               f"| Committed secrets (`gitleaks`) | {secrets} |\n"
-              f"| Proxy safety & DLP benchmark (`saydo proxy`) | {proxy} |\n\n"
+              f"| Proxy safety & DLP benchmark (`saydo proxy`) | {proxy} |\n"
+              f"| Formal verification (`cargo kani -p saydo-sentinel`) | {kani} |\n\n"
               f"Last checked {day} on the default branch ([run]({e['RUN_URL']})).\n"
               "<!-- security-results:end -->"
           )
