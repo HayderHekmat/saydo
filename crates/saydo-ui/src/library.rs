@@ -1209,6 +1209,7 @@ pub fn agent_profile_from_blueprint(id: String, name: String, bp: &AgentBlueprin
             model: bp.model.clone(),
             effort: bp.effort,
         },
+        skills: None,
     }
 }
 
@@ -2609,6 +2610,7 @@ mod tests {
                 model: Some("claude-sonnet-4-5".to_owned()),
                 effort: Some(ThinkingLevel::High),
             },
+            skills: None,
         });
         save_agents(cell_a.path(), &agents_a).unwrap();
         let team_a = TeamProfile {

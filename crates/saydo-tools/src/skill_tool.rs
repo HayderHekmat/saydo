@@ -1,11 +1,14 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::{
+    DEFAULT_SKILL_BLOCK_THRESHOLD, Sentinel, SkillScanReport, scan_skill_markdown_with_threshold,
+    scan_skill_parts,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
 /// Parsed open-standard `SKILL.md` capsule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,12 +23,16 @@ pub struct SkillCapsule {
     pub body: String,
     /// Source file path.
     pub path: PathBuf,
+    /// Deterministic static security scan report for this `SKILL.md`.
+    pub scan: SkillScanReport,
 }
 
 /// Unified `SKILL.md` loader and quarantined draft creator (`list`, `load`, `propose_draft`).
 #[derive(Debug, Clone)]
 pub struct SkillTool {
     skills_dir: PathBuf,
+    /// Optional per-agent allowlist of active skill names (`None` = all active skills).
+    allowed_skills: Option<Vec<String>>,
 }
 
 impl SkillTool {
@@ -34,16 +41,41 @@ impl SkillTool {
     pub fn new(workspace_root: &Path) -> Self {
         Self {
             skills_dir: workspace_root.join("skills"),
+            allowed_skills: None,
         }
     }
 
-    /// Scans `skills/` and `skills/drafts/` for valid `SKILL.md` capsules.
+    /// Restricts `list` and `load` to only the specified active skill names (`None` allows all).
+    #[must_use]
+    pub fn with_allowed_skills(mut self, allowed: Option<Vec<String>>) -> Self {
+        self.allowed_skills = allowed;
+        self
+    }
+
+    fn is_skill_allowed(&self, name: &str) -> bool {
+        match &self.allowed_skills {
+            None => true,
+            Some(list) => list.iter().any(|s| s == name),
+        }
+    }
+
+    /// Scans `skills/` and `skills/drafts/` for valid `SKILL.md` capsules using the default
+    /// security block threshold.
     pub fn discover(&self) -> Result<Vec<SkillCapsule>, ToolError> {
+        self.discover_with_threshold(DEFAULT_SKILL_BLOCK_THRESHOLD)
+    }
+
+    /// Scans `skills/` and `skills/drafts/` for valid `SKILL.md` capsules using a custom
+    /// `block_threshold` (`1..=100`).
+    pub fn discover_with_threshold(
+        &self,
+        block_threshold: u8,
+    ) -> Result<Vec<SkillCapsule>, ToolError> {
         let mut capsules = Vec::new();
         if !self.skills_dir.exists() {
             return Ok(capsules);
         }
-        collect_skills(&self.skills_dir, false, &mut capsules)?;
+        collect_skills(&self.skills_dir, false, block_threshold, &mut capsules)?;
         capsules.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(capsules)
     }
@@ -123,6 +155,7 @@ impl Tool for SkillTool {
                     let skills = self.discover()?;
                     let lines: Vec<String> = skills
                         .into_iter()
+                        .filter(|s| s.quarantined || self.is_skill_allowed(&s.name))
                         .map(|s| {
                             let tag = if s.quarantined { "[draft]" } else { "[active]" };
                             format!("{tag} {}: {}", s.name, s.description)
@@ -144,6 +177,9 @@ impl Tool for SkillTool {
                     match self.load_by_name(name)? {
                         Some(cap) if cap.quarantined => Ok(ToolOutput::err(format!(
                             "skill `{name}` is a quarantined draft under skills/drafts/ and cannot be loaded as guidance until an operator promotes it"
+                        ))),
+                        Some(_) if !self.is_skill_allowed(name) => Ok(ToolOutput::err(format!(
+                            "skill `{name}` is not enabled for this agent"
                         ))),
                         Some(cap) => Ok(ToolOutput::ok(cap.body)),
                         None => Ok(ToolOutput::err(format!("skill `{name}` not found"))),
@@ -171,9 +207,11 @@ impl Tool for SkillTool {
                             reason: "missing string `instructions`".to_owned(),
                         })?;
                     let path = self.propose_draft(name, description, instructions)?;
+                    let report = scan_skill_parts(name, description, instructions);
                     Ok(ToolOutput::ok(format!(
-                        "drafted quarantined skill at {}",
-                        path.display()
+                        "drafted quarantined skill at {} — security scan: {}",
+                        path.display(),
+                        report.summary()
                     )))
                 }
                 other => Err(ToolError::InvalidArgs {
@@ -188,6 +226,7 @@ impl Tool for SkillTool {
 fn collect_skills(
     dir: &Path,
     in_drafts: bool,
+    block_threshold: u8,
     out: &mut Vec<SkillCapsule>,
 ) -> Result<(), ToolError> {
     for entry in fs::read_dir(dir)? {
@@ -202,9 +241,9 @@ fn collect_skills(
                     base.trim_end_matches(['.', ' '])
                         .eq_ignore_ascii_case("drafts")
                 });
-            collect_skills(&path, is_draft_dir, out)?;
+            collect_skills(&path, is_draft_dir, block_threshold, out)?;
         } else if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
-            && let Some(cap) = parse_skill_md(&path, in_drafts)
+            && let Some(cap) = parse_skill_md(&path, in_drafts, block_threshold)
         {
             out.push(cap);
         }
@@ -213,7 +252,7 @@ fn collect_skills(
 }
 
 /// Parses one `SKILL.md`; an unreadable or malformed file yields `None` so discovery skips it.
-fn parse_skill_md(path: &Path, quarantined: bool) -> Option<SkillCapsule> {
+fn parse_skill_md(path: &Path, quarantined: bool, block_threshold: u8) -> Option<SkillCapsule> {
     let raw = fs::read_to_string(path).ok()?;
     let normalized = raw.replace("\r\n", "\n");
     let rest = normalized.strip_prefix("---\n")?;
@@ -230,12 +269,14 @@ fn parse_skill_md(path: &Path, quarantined: bool) -> Option<SkillCapsule> {
         }
     }
 
+    let scan = scan_skill_markdown_with_threshold(&normalized, block_threshold);
     Some(SkillCapsule {
         name: name?,
         description,
         quarantined,
         body: body.trim().to_owned(),
         path: path.to_path_buf(),
+        scan,
     })
 }
 

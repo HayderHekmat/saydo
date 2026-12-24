@@ -174,6 +174,14 @@ pub struct CellConfig {
     /// When to show a browser/OS desktop notification for finished turns, consents, or routines.
     #[serde(default)]
     pub notify_desktop: NotifyMode,
+    /// Cumulative risk score (`1..=100`, default `60`) at or above which `SKILL.md` drafts are
+    /// hard-blocked from activation. Critical findings are always blocked.
+    #[serde(default = "default_skill_block_threshold")]
+    pub skill_block_threshold: u8,
+}
+
+const fn default_skill_block_threshold() -> u8 {
+    saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD
 }
 
 impl Default for CellConfig {
@@ -196,6 +204,7 @@ impl Default for CellConfig {
             inbound_webhooks: Vec::new(),
             notify_sound: NotifyMode::default(),
             notify_desktop: NotifyMode::default(),
+            skill_block_threshold: default_skill_block_threshold(),
         }
     }
 }
@@ -377,6 +386,11 @@ pub struct AgentProfile {
     /// A pinned model stays in place when the tier escalates.
     #[serde(flatten)]
     pub choice: ModelChoice,
+    /// Optional list of active skill names enabled for this agent.
+    /// `None` (default) enables all active skills in the folder; `Some([])` disables all skills;
+    /// `Some(names)` limits this agent's prompt prefix and `skill` tool to only those skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
 }
 
 impl Default for AgentProfile {
@@ -393,6 +407,7 @@ impl Default for AgentProfile {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            skills: None,
         }
     }
 }
@@ -1167,8 +1182,16 @@ impl AppState {
         let sentinel = self.build_sentinel(cell_dir, &cell_cfg, read_only).await?;
 
         let actor = actor_name.into();
+        let allowed_skills = load_agents(roster_dir)
+            .ok()
+            .and_then(|list| list.into_iter().find(|a| a.id == actor))
+            .and_then(|a| a.skills);
         let mut tools = cell_tools(cell_dir, &cell_cfg);
-        let frame = compute_prefix_frame(cell_dir, &tools)?;
+        tools.register(
+            SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()),
+        );
+        let frame =
+            compute_prefix_frame_for_skills(cell_dir, &tools, allowed_skills.as_deref())?;
         let term_live = self.live().clone();
         let term_cell = cell_dir.to_path_buf();
         let term_actor = actor.clone();
@@ -1333,6 +1356,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            skills: None,
         },
         AgentProfile {
             id: "researcher".to_owned(),
@@ -1348,6 +1372,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            skills: None,
         },
         AgentProfile {
             id: "verifier".to_owned(),
@@ -1363,6 +1388,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            skills: None,
         },
         AgentProfile {
             id: "architect".to_owned(),
@@ -1378,6 +1404,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            skills: None,
         },
         AgentProfile {
             id: "advisor".to_owned(),
@@ -1392,6 +1419,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            skills: None,
         },
         coder_agent_profile(),
         saydoclaw_agent_profile(),
@@ -1414,6 +1442,7 @@ pub fn saydoclaw_agent_profile() -> AgentProfile {
         parent_id: None,
         created_by: None,
         choice: ModelChoice::default(),
+        skills: None,
     }
 }
 
@@ -1439,6 +1468,7 @@ pub fn coder_agent_profile() -> AgentProfile {
         parent_id: None,
         created_by: None,
         choice: ModelChoice::default(),
+        skills: None,
     }
 }
 
@@ -1693,10 +1723,26 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
 
 /// Computes the deterministic `PrefixFrame` for a Cell's active tools and active skills.
 pub fn compute_prefix_frame(cell_dir: &Path, tools: &ToolRegistry) -> Result<PrefixFrame, UiError> {
+    compute_prefix_frame_for_skills(cell_dir, tools, None)
+}
+
+/// Computes the deterministic `PrefixFrame` filtered to an optional per-agent skill allowlist
+/// (`None` includes all active skills; `Some([])` includes none).
+pub fn compute_prefix_frame_for_skills(
+    cell_dir: &Path,
+    tools: &ToolRegistry,
+    allowed_skills: Option<&[String]>,
+) -> Result<PrefixFrame, UiError> {
     let skills = SkillTool::new(cell_dir).discover()?;
     let skills_digest: Vec<(String, String)> = skills
         .into_iter()
-        .filter(|s| !s.quarantined)
+        .filter(|s| {
+            !s.quarantined
+                && match allowed_skills {
+                    None => true,
+                    Some(allow) => allow.iter().any(|name| name == &s.name),
+                }
+        })
         .map(|s| (s.name, s.description))
         .collect();
     let soul_raw =

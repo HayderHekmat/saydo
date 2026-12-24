@@ -10,6 +10,7 @@ pub mod guard;
 pub mod policy;
 #[cfg(kani)]
 mod proofs;
+pub mod skill_scan;
 pub mod vault;
 
 pub use command_pipe::{
@@ -20,4 +21,9 @@ pub use command_pipe::{
 pub use error::SentinelError;
 pub use guard::Sentinel;
 pub use policy::{ActionRequest, CapabilityGrant, SentinelPolicy};
+pub use skill_scan::{
+    DEFAULT_SKILL_BLOCK_THRESHOLD, SkillFinding, SkillRiskSeverity, SkillScanReport,
+    SkillScanVerdict, scan_skill_file, scan_skill_file_with_threshold, scan_skill_markdown,
+    scan_skill_markdown_with_threshold, scan_skill_parts, scan_skill_parts_with_threshold,
+};
 pub use vault::SecretVault;

@@ -59,4 +59,18 @@ mod tests {
         }
         assert_eq!(skill_template("no-such-template"), None);
     }
+
+    #[test]
+    fn every_builtin_template_passes_skill_security_scan() {
+        for (slug, text) in SKILL_TEMPLATES {
+            let report = saydo_sentinel::scan_skill_markdown(text);
+            assert_eq!(
+                report.verdict,
+                saydo_sentinel::SkillScanVerdict::Pass,
+                "{slug}: built-in template triggered unexpected security findings: {:?}",
+                report.findings
+            );
+            assert_eq!(report.risk_score, 0, "{slug}: expected 0 risk score");
+        }
+    }
 }

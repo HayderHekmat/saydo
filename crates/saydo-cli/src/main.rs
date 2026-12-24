@@ -165,6 +165,11 @@ enum Commands {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
+    /// Scan `SKILL.md` capsules for prompt injection, RCE, exfiltration, and tampering.
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
     /// Browse, apply, export, or import Library templates (agents, teams, goals, workflows).
     Library {
         #[command(subcommand)]
@@ -304,6 +309,22 @@ enum LibraryAction {
         /// Cell directory.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillAction {
+    /// Run the built-in static security scanner on a `SKILL.md` file or directory of skills.
+    Scan {
+        /// Path to a `SKILL.md` file, a skills directory, or a Cell directory.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Cumulative risk score (`1..=100`) at or above which a skill is blocked.
+        #[arg(long, default_value_t = saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD)]
+        threshold: u8,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -480,6 +501,7 @@ async fn main() -> Result<()> {
             prompt,
         }) => cmd_heartbeat(&dir, once, simulate, export_sidecar, &tz, &cron, &prompt).await,
         Some(Commands::Template { slug, dir }) => cmd_template(slug.as_deref(), &dir),
+        Some(Commands::Skill { action }) => cmd_skill(action),
         Some(Commands::Library { action }) => cmd_library(action),
         Some(Commands::Status { dir }) => cmd_status(&dir),
         Some(Commands::Proxy {
@@ -580,65 +602,66 @@ async fn cmd_privsep_tools(dir: &Path, session_id: &str) -> Result<()> {
                     &tool_name,
                     &frame.args_canonical,
                 ) {
-                    Ok(()) => match serde_json::from_str::<serde_json::Value>(&frame.args_canonical)
-                    {
-                        Ok(arguments) => {
-                            let call = ToolCall {
-                                id: format!("privsep-{seq}"),
-                                name: tool_name.clone(),
-                                arguments,
-                            };
-                            match registry.dispatch_with_receipt(&call, &sentinel).await {
-                                Ok((res, receipt)) => {
-                                    if let Some(l) = &mut ledger {
-                                        let _ = l.append(
-                                            "privsep-tools",
-                                            None,
-                                            EventKind::ToolAuthorized,
-                                            json!({ "tool": tool_name, "seq": seq }),
-                                        );
-                                        let _ = l.append(
-                                            "privsep-tools",
-                                            None,
-                                            EventKind::ToolExecuted,
-                                            json!({
-                                                "tool": tool_name,
-                                                "seq": seq,
-                                                "ok": res.ok,
-                                                "receipt": receipt,
-                                            }),
-                                        );
+                    Ok(()) => {
+                        match serde_json::from_str::<serde_json::Value>(&frame.args_canonical) {
+                            Ok(arguments) => {
+                                let call = ToolCall {
+                                    id: format!("privsep-{seq}"),
+                                    name: tool_name.clone(),
+                                    arguments,
+                                };
+                                match registry.dispatch_with_receipt(&call, &sentinel).await {
+                                    Ok((res, receipt)) => {
+                                        if let Some(l) = &mut ledger {
+                                            let _ = l.append(
+                                                "privsep-tools",
+                                                None,
+                                                EventKind::ToolAuthorized,
+                                                json!({ "tool": tool_name, "seq": seq }),
+                                            );
+                                            let _ = l.append(
+                                                "privsep-tools",
+                                                None,
+                                                EventKind::ToolExecuted,
+                                                json!({
+                                                    "tool": tool_name,
+                                                    "seq": seq,
+                                                    "ok": res.ok,
+                                                    "receipt": receipt,
+                                                }),
+                                            );
+                                        }
+                                        saydo_sentinel::ToolsToCoreFrame {
+                                            seq,
+                                            ok: res.ok,
+                                            output: res.output,
+                                        }
                                     }
-                                    saydo_sentinel::ToolsToCoreFrame {
-                                        seq,
-                                        ok: res.ok,
-                                        output: res.output,
-                                    }
-                                }
-                                Err(err) => {
-                                    let msg = sentinel.scrub_observation(&err.to_string());
-                                    if let Some(l) = &mut ledger {
-                                        let _ = l.append(
+                                    Err(err) => {
+                                        let msg = sentinel.scrub_observation(&err.to_string());
+                                        if let Some(l) = &mut ledger {
+                                            let _ = l.append(
                                             "privsep-tools",
                                             None,
                                             EventKind::ToolDenied,
                                             json!({ "tool": tool_name, "seq": seq, "reason": msg }),
                                         );
-                                    }
-                                    saydo_sentinel::ToolsToCoreFrame {
-                                        seq,
-                                        ok: false,
-                                        output: msg,
+                                        }
+                                        saydo_sentinel::ToolsToCoreFrame {
+                                            seq,
+                                            ok: false,
+                                            output: msg,
+                                        }
                                     }
                                 }
                             }
+                            Err(err) => saydo_sentinel::ToolsToCoreFrame {
+                                seq,
+                                ok: false,
+                                output: format!("invalid args_canonical JSON: {err}"),
+                            },
                         }
-                        Err(err) => saydo_sentinel::ToolsToCoreFrame {
-                            seq,
-                            ok: false,
-                            output: format!("invalid args_canonical JSON: {err}"),
-                        },
-                    },
+                    }
                     Err(err) => {
                         let msg = err.to_string();
                         if let Some(l) = &mut ledger {
@@ -944,6 +967,106 @@ fn cmd_template(slug: Option<&str>, dir: &Path) -> Result<()> {
     fs::create_dir_all(&skill_dir)?;
     fs::write(skill_dir.join("SKILL.md"), text)?;
     println!("Installed skill `{slug}` into {}", skill_dir.display());
+    Ok(())
+}
+
+fn cmd_skill(action: SkillAction) -> Result<()> {
+    match action {
+        SkillAction::Scan {
+            path,
+            threshold,
+            json: as_json,
+        } => {
+            let threshold = threshold.clamp(1, 100);
+            let mut targets = Vec::new();
+            if path.is_file() {
+                targets.push(path);
+            } else if path.is_dir() {
+                let skills_subdir = path.join("skills");
+                let root = if skills_subdir.is_dir() {
+                    skills_subdir
+                } else {
+                    path
+                };
+                collect_skill_md_files(&root, &mut targets)?;
+                targets.sort();
+            } else {
+                bail!("path `{}` does not exist", path.display());
+            }
+
+            if targets.is_empty() {
+                if as_json {
+                    println!("[]");
+                } else {
+                    println!("No SKILL.md files found.");
+                }
+                return Ok(());
+            }
+
+            let mut results = Vec::new();
+            let mut any_blocked = false;
+            for file in targets {
+                let report = saydo_sentinel::scan_skill_file_with_threshold(&file, threshold)
+                    .with_context(|| format!("failed to scan {}", file.display()))?;
+                if report.is_blocked() {
+                    any_blocked = true;
+                }
+                results.push((file, report));
+            }
+
+            if as_json {
+                let payload: Vec<serde_json::Value> = results
+                    .iter()
+                    .map(|(file, report)| {
+                        json!({
+                            "path": file.display().to_string(),
+                            "risk_score": report.risk_score,
+                            "block_threshold": report.block_threshold,
+                            "verdict": report.verdict,
+                            "findings": report.findings,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                for (file, report) in &results {
+                    println!(
+                        "{} — {} (threshold {}/100)",
+                        file.display(),
+                        report.summary(),
+                        report.block_threshold
+                    );
+                    for finding in &report.findings {
+                        println!(
+                            "  [{:?}] L{} {} ({}): {}",
+                            finding.severity,
+                            finding.line,
+                            finding.rule_id,
+                            finding.category,
+                            finding.message
+                        );
+                    }
+                }
+            }
+
+            if any_blocked {
+                bail!("one or more skills were blocked by the security scanner");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn collect_skill_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_skill_md_files(&path, out)?;
+        } else if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+            out.push(path);
+        }
+    }
     Ok(())
 }
 

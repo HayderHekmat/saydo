@@ -2453,6 +2453,10 @@ ${location.host}`;
     const sbxEl = document.getElementById("cfg-os-sandbox");
     if (sbxEl) sbxEl.checked = Boolean(data.config.os_sandbox);
   }
+  const threshEl = document.getElementById("cfg-skill-threshold");
+  if (threshEl && document.activeElement !== threshEl) {
+    threshEl.value = String(data.config.skill_block_threshold ?? 60);
+  }
 
   const savedChars = data.saved_prompt_chars || 0;
   // About four characters per token: a rough guide, not a bill. Zero until a long tool
@@ -5410,6 +5414,36 @@ async function loadActivity() {
 async function loadSkillsTable() {
   const [skills, templates] = await Promise.all([api("/api/skills"), api("/api/skills/templates")]);
   const skBody = document.getElementById("skills-tbody");
+  const renderScanCell = (scan) => {
+    const verdict = scan?.verdict || "pass";
+    const score = Number.isFinite(scan?.risk_score) ? scan.risk_score : 0;
+    const findings = Array.isArray(scan?.findings) ? scan.findings : [];
+    const cls = verdict === "block" ? "danger-text" : verdict === "warn" ? "warn-text" : "ok-text";
+    const label = verdict.toUpperCase();
+    const badge = `<span class="skill-scan-badge ${cls}" title="Risk score ${score}/100">${label} · ${score}</span>`;
+    if (!findings.length) return badge;
+    const items = findings
+      .slice(0, 5)
+      .map(
+        (f) =>
+          `<li><code>${escapeHtml(f.rule_id)}</code> (L${escapeHtml(String(f.line))}): ${escapeHtml(f.message)}</li>`
+      )
+      .join("");
+    return `${badge}<details class="skill-scan-details"><summary>${findings.length} finding${findings.length === 1 ? "" : "s"}</summary><ul>${items}</ul></details>`;
+  };
+  const skillByName = new Map((skills || []).map((s) => [s.name, s]));
+  const renderActionCell = (s) => {
+    const delBtn = `<button type="button" class="btn btn-danger" data-del-skill="${escapeHtml(s.name)}" data-del-quarantined="${s.quarantined ? "1" : "0"}">${s.quarantined ? "Delete" : "Remove"}</button>`;
+    if (!s.quarantined) {
+      return `<div class="skill-action-row">${delBtn}</div>`;
+    }
+    const verdict = s.scan?.verdict || "pass";
+    if (verdict === "block") {
+      return `<div class="skill-action-row"><span class="danger-text skill-blocked-label" title="Blocked by security scan. Edit or delete this draft.">Blocked</span>${delBtn}</div>`;
+    }
+    const label = verdict === "warn" ? "Review &amp; start" : "Start using";
+    return `<div class="skill-action-row"><button type="button" class="btn btn-secondary" data-promote="${escapeHtml(s.name)}">${label}</button>${delBtn}</div>`;
+  };
   skBody.innerHTML = (skills || []).length
     ? skills
         .map(
@@ -5417,29 +5451,75 @@ async function loadSkillsTable() {
       <tr>
         <td><code translate="no">${escapeHtml(s.name)}</code></td>
         <td class="${s.quarantined ? "warn-text" : "ok-text"}">${s.quarantined ? "Draft" : "In use"}</td>
+        <td>${renderScanCell(s.scan)}</td>
         <td>${escapeHtml(s.description)}</td>
-        <td>${
-          s.quarantined
-            ? `<button type="button" class="btn btn-secondary" data-promote="${escapeHtml(s.name)}">Start using</button>`
-            : ""
-        }</td>
+        <td>${renderActionCell(s)}</td>
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="4" class="muted-line">No skills yet. Add a ready-made one below.</td></tr>`;
+    : `<tr><td colspan="5" class="muted-line">No skills yet. Add a ready-made one below.</td></tr>`;
 
   skBody.querySelectorAll("[data-promote]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      try {
-        await withBusyButton(btn, "Adding…", async () => {
-          await post("/api/skills/promote", { name: btn.dataset.promote });
-          await refreshState();
-          await loadSkillsTable();
-          showToast("Skill is now in use");
-        });
-      } catch (e) {
-        showToast(e.message, true);
+      const skill = skillByName.get(btn.dataset.promote);
+      const doPromote = async (acknowledgeWarn) => {
+        try {
+          await withBusyButton(btn, "Adding…", async () => {
+            await post("/api/skills/promote", {
+              name: btn.dataset.promote,
+              acknowledge_warn: acknowledgeWarn,
+            });
+            await refreshState();
+            await loadSkillsTable();
+            showToast(acknowledgeWarn ? "Skill activated (warnings confirmed)" : "Skill is now in use");
+          });
+        } catch (e) {
+          showToast(e.message, true);
+        }
+      };
+      if (skill?.scan?.verdict === "warn") {
+        const lines = (skill.scan.findings || [])
+          .slice(0, 5)
+          .map((f) => `• [${f.severity}] L${f.line} ${f.rule_id}: ${f.message}`)
+          .join("\n");
+        openConfirmDialog(
+          `Security warnings on ${skill.name} (risk ${skill.scan.risk_score}/100)`,
+          `Review these findings before activating this skill:\n\n${lines}\n\nActivate it anyway?`,
+          "Confirm and activate",
+          () => doPromote(true)
+        );
+        return;
       }
+      await doPromote(false);
+    });
+  });
+
+  skBody.querySelectorAll("[data-del-skill]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const name = btn.dataset.delSkill;
+      const quarantined = btn.dataset.delQuarantined === "1";
+      const doDelete = async () => {
+        try {
+          await withBusyButton(btn, "Removing…", async () => {
+            await post("/api/skills/delete", { name, quarantined });
+            await refreshState();
+            await loadSkillsTable();
+            showToast(quarantined ? `Deleted draft ${name}` : `Removed skill ${name}`);
+          });
+        } catch (e) {
+          showToast(e.message, true);
+        }
+      };
+      if (!quarantined) {
+        openConfirmDialog(
+          `Remove skill ${name}?`,
+          `This removes skills/${name}/SKILL.md from this folder so agents can no longer load it.`,
+          "Remove skill",
+          doDelete
+        );
+        return;
+      }
+      await doDelete();
     });
   });
 
@@ -5575,6 +5655,12 @@ function openAgentDialog(agent = null, defaultParentId = null) {
     form.elements.agent_kind.value = agent.kind || "coworker";
     form.elements.agent_effort.value = agent.effort || "";
   }
+  const initialSkills = agent && Array.isArray(agent.skills) ? agent.skills : null;
+  const skillsMode = initialSkills === null ? "all" : initialSkills.length === 0 ? "none" : "selected";
+  if (form.elements.agent_skills_mode) {
+    form.elements.agent_skills_mode.value = skillsMode;
+  }
+  renderAgentSkillsPicker(initialSkills || []);
 	// The model list is built from the provider, so the saved model is chosen after it exists.
 	state.agentModelWanted = agent ? agent.model || "" : "";
   syncAgentModelFields();
@@ -5649,9 +5735,50 @@ function syncAgentModelFields() {
 	syncAgentPreview();
 }
 
+async function renderAgentSkillsPicker(selectedNames = []) {
+  const listEl = document.getElementById("agent-skills-list");
+  const form = document.getElementById("agent-form");
+  if (!listEl || !form) return;
+  const mode = form.elements.agent_skills_mode?.value || "all";
+  listEl.hidden = mode !== "selected";
+  const selectedSet = new Set(selectedNames);
+  try {
+    const skills = (await api("/api/skills")) || [];
+    const active = skills.filter((s) => !s.quarantined);
+    if (!active.length) {
+      listEl.innerHTML = `<p class="muted-line">No active skills in this folder yet. Add or promote skills under Settings → Skills.</p>`;
+    } else {
+      listEl.innerHTML = active
+        .map(
+          (s) => `
+          <label class="choice agent-skill-choice">
+            <input type="checkbox" name="agent_skill_item" value="${escapeHtml(s.name)}" ${selectedSet.has(s.name) ? "checked" : ""} />
+            <span><code translate="no">${escapeHtml(s.name)}</code> — ${escapeHtml(s.description)}</span>
+          </label>`
+        )
+        .join("");
+      listEl.querySelectorAll('input[name="agent_skill_item"]').forEach((cb) => {
+        cb.addEventListener("change", () => syncAgentPreview());
+      });
+    }
+  } catch {
+    listEl.innerHTML = `<p class="muted-line">Could not load folder skills.</p>`;
+  }
+  syncAgentPreview();
+}
+
 // The fields Save sends, read from the dialog.
 function agentPayload() {
 	const form = document.getElementById("agent-form");
+	const skillsMode = form.elements.agent_skills_mode?.value || "all";
+	let skills = null;
+	if (skillsMode === "none") {
+		skills = [];
+	} else if (skillsMode === "selected") {
+		skills = [...document.querySelectorAll('#agent-skills-list input[name="agent_skill_item"]:checked')].map(
+			(el) => el.value
+		);
+	}
 	return {
         id: state.editingAgentId,
         name: document.getElementById("agent-name-input").value.trim(),
@@ -5665,6 +5792,7 @@ function agentPayload() {
         kind: form.elements.agent_kind.value,
         icon: form.elements.agent_icon.value,
         parent_id: document.getElementById("agent-parent-input").value || null,
+        skills,
 	};
 }
 
@@ -6580,6 +6708,12 @@ function wireEvents() {
   on("agent-model-input", "change", syncAgentModelFields);
 	// The fit hints follow what the agent is said to do.
 	for (const id of ["agent-name-input", "agent-role-input", "agent-focus-input"]) on(id, "change", syncAgentModelFields);
+	on("agent-skills-mode-group", "change", () => {
+		const mode = document.getElementById("agent-form")?.elements.agent_skills_mode?.value || "all";
+		const listEl = document.getElementById("agent-skills-list");
+		if (listEl) listEl.hidden = mode !== "selected";
+		syncAgentPreview();
+	});
 	on("agent-form", "input", syncAgentPreview);
 	on("agent-form", "change", syncAgentPreview);
   on("agent-form", "submit", (e) => {
@@ -8322,6 +8456,14 @@ function wireEvents() {
     } catch (err) {
       setFieldError("secret-error", err.message, "sec-handle");
     }
+  });
+
+  on("cfg-skill-threshold", "change", async (e) => {
+    const raw = Number.parseInt(e.target.value, 10);
+    const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(1, raw)) : 60;
+    e.target.value = String(clamped);
+    await saveConfig({ skill_block_threshold: clamped }, `Skill block threshold set to ${clamped}/100`);
+    await loadSkillsTable();
   });
 
   on("skill-draft-form", "submit", async (e) => {

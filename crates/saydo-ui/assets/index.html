@@ -1040,12 +1040,18 @@
           <h3>Skills</h3>
           <p>A skill is a short how-to an agent loads when a task needs it. Only its one-line summary is always in the prompt.</p>
         </header>
+        <div class="skill-threshold-bar">
+          <label class="field-label" for="cfg-skill-threshold">Block threshold (1–100)</label>
+          <input class="input skill-threshold-input" id="cfg-skill-threshold" type="number" min="1" max="100" step="5" value="60" />
+          <span class="muted-line">Drafts at or above this score (or with any Critical finding) are hard-blocked; warnings require confirmation.</span>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>Skill</th>
                 <th>State</th>
+                <th>Security</th>
                 <th>Summary</th>
                 <th>Action</th>
               </tr>
@@ -1318,6 +1324,21 @@
 						<label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
 						<input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
 					</div>
+				</section>
+				<section class="config-card">
+					<div>
+						<h3 class="config-card-title">Skills</h3>
+						<p class="muted-line">Choose which active folder skills this agent sees in its prompt and can load.</p>
+					</div>
+					<fieldset class="choice-set">
+						<legend class="sr-only">Skill access mode</legend>
+						<div class="segmented" id="agent-skills-mode-group">
+							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="all" checked /><span>All active</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="selected" /><span>Selected only</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="none" /><span>None</span></label>
+						</div>
+					</fieldset>
+					<div class="agent-skills-list" id="agent-skills-list" hidden></div>
 				</section>
 				<section class="config-card">
 					<h3 class="config-card-title"><label for="agent-focus-input">System Rules &amp; Instructions</label></h3>
