@@ -8,16 +8,45 @@ use saydo_sentinel::Sentinel;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+/// One live output event emitted while a `shell.exec` command runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellStreamEvent {
+    /// Scrubbed command line.
+    pub command: String,
+    /// Event phase: `"start"`, `"stdout"`, `"stderr"`, or `"exit"`.
+    pub stream: &'static str,
+    /// Scrubbed output chunk (empty for `"start"` / `"exit"`).
+    pub chunk: String,
+    /// Exit status code on `"exit"`.
+    pub exit_code: Option<i32>,
+}
+
+/// Callback receiving live scrubbed output chunks from `ShellTool`.
+pub type ShellOutputSink = Arc<dyn Fn(ShellStreamEvent) + Send + Sync>;
+
 /// Unified allowlisted subprocess execution tool (`exec`) with surrogate secret injection,
 /// timeout, and optional OS-level confinement (`rightkit-sandbox`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ShellTool {
     timeout_secs: u64,
     os_sandbox: bool,
+    output_sink: Option<ShellOutputSink>,
+}
+
+impl std::fmt::Debug for ShellTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellTool")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("os_sandbox", &self.os_sandbox)
+            .field("has_output_sink", &self.output_sink.is_some())
+            .finish()
+    }
 }
 
 impl Default for ShellTool {
@@ -25,6 +54,7 @@ impl Default for ShellTool {
         Self {
             timeout_secs: 30,
             os_sandbox: false,
+            output_sink: None,
         }
     }
 }
@@ -36,6 +66,7 @@ impl ShellTool {
         Self {
             timeout_secs,
             os_sandbox: false,
+            output_sink: None,
         }
     }
 
@@ -44,6 +75,13 @@ impl ShellTool {
     #[must_use]
     pub const fn with_os_sandbox(mut self, enabled: bool) -> Self {
         self.os_sandbox = enabled;
+        self
+    }
+
+    /// Attaches a sink receiving live scrubbed stdout/stderr chunks while commands run.
+    #[must_use]
+    pub fn with_output_sink(mut self, sink: ShellOutputSink) -> Self {
+        self.output_sink = Some(sink);
         self
     }
 }
@@ -103,15 +141,47 @@ impl Tool for ShellTool {
                 });
             };
 
+            let scrubbed_cmd = sentinel.scrub_observation(raw_cmd);
             if self.os_sandbox {
-                return run_os_sandboxed(
+                if let Some(sink) = &self.output_sink {
+                    sink(ShellStreamEvent {
+                        command: scrubbed_cmd.clone(),
+                        stream: "start",
+                        chunk: String::new(),
+                        exit_code: None,
+                    });
+                }
+                let out = run_os_sandboxed(
                     program,
                     rest,
                     raw_cmd,
                     sentinel.workspace_root(),
                     self.timeout_secs,
                 )
-                .await;
+                .await?;
+                if let Some(sink) = &self.output_sink {
+                    if !out.content.is_empty() {
+                        sink(ShellStreamEvent {
+                            command: scrubbed_cmd.clone(),
+                            stream: if out.ok { "stdout" } else { "stderr" },
+                            chunk: sentinel.scrub_observation(&out.content),
+                            exit_code: None,
+                        });
+                    }
+                    let code = out
+                        .receipt
+                        .as_ref()
+                        .and_then(|r| r.get("exit_code"))
+                        .and_then(Value::as_i64)
+                        .map(|c| c as i32);
+                    sink(ShellStreamEvent {
+                        command: scrubbed_cmd,
+                        stream: "exit",
+                        chunk: String::new(),
+                        exit_code: code,
+                    });
+                }
+                return Ok(out);
             }
 
             let mut cmd = Command::new(program);
@@ -130,23 +200,118 @@ impl Tool for ShellTool {
                 .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
                 .env("GIT_CONFIG_VALUE_0", "explicit");
 
-            let output = timeout(Duration::from_secs(self.timeout_secs), cmd.output())
-                .await
-                .map_err(|_| ToolError::Timeout(self.timeout_secs))??;
+            let (stdout, stderr, code, success) = if let Some(sink) = &self.output_sink {
+                sink(ShellStreamEvent {
+                    command: scrubbed_cmd.clone(),
+                    stream: "start",
+                    chunk: String::new(),
+                    exit_code: None,
+                });
+                let mut child = cmd.spawn()?;
+                let mut out_pipe = child.stdout.take();
+                let mut err_pipe = child.stderr.take();
+                let run = async {
+                    let read_out = async {
+                        let mut acc = Vec::new();
+                        if let Some(mut pipe) = out_pipe.take() {
+                            let mut buf = [0u8; 4096];
+                            while let Ok(n) = pipe.read(&mut buf).await {
+                                if n == 0 {
+                                    break;
+                                }
+                                acc.extend_from_slice(&buf[..n]);
+                                let chunk =
+                                    sentinel.scrub_observation(&String::from_utf8_lossy(&buf[..n]));
+                                sink(ShellStreamEvent {
+                                    command: scrubbed_cmd.clone(),
+                                    stream: "stdout",
+                                    chunk,
+                                    exit_code: None,
+                                });
+                            }
+                        }
+                        acc
+                    };
+                    let read_err = async {
+                        let mut acc = Vec::new();
+                        if let Some(mut pipe) = err_pipe.take() {
+                            let mut buf = [0u8; 4096];
+                            while let Ok(n) = pipe.read(&mut buf).await {
+                                if n == 0 {
+                                    break;
+                                }
+                                acc.extend_from_slice(&buf[..n]);
+                                let chunk =
+                                    sentinel.scrub_observation(&String::from_utf8_lossy(&buf[..n]));
+                                sink(ShellStreamEvent {
+                                    command: scrubbed_cmd.clone(),
+                                    stream: "stderr",
+                                    chunk,
+                                    exit_code: None,
+                                });
+                            }
+                        }
+                        acc
+                    };
+                    let (out_bytes, err_bytes, status) =
+                        tokio::join!(read_out, read_err, child.wait());
+                    let status = status?;
+                    Ok::<_, std::io::Error>((
+                        String::from_utf8_lossy(&out_bytes).into_owned(),
+                        String::from_utf8_lossy(&err_bytes).into_owned(),
+                        status.code().unwrap_or(-1),
+                        status.success(),
+                    ))
+                };
+                match timeout(Duration::from_secs(self.timeout_secs), run).await {
+                    Ok(res) => {
+                        let (so, se, code, ok) = res?;
+                        sink(ShellStreamEvent {
+                            command: scrubbed_cmd,
+                            stream: "exit",
+                            chunk: String::new(),
+                            exit_code: Some(code),
+                        });
+                        (so, se, code, ok)
+                    }
+                    Err(_) => {
+                        sink(ShellStreamEvent {
+                            command: scrubbed_cmd,
+                            stream: "stderr",
+                            chunk: format!("\n[timed out after {} s]", self.timeout_secs),
+                            exit_code: None,
+                        });
+                        sink(ShellStreamEvent {
+                            command: sentinel.scrub_observation(raw_cmd),
+                            stream: "exit",
+                            chunk: String::new(),
+                            exit_code: Some(-1),
+                        });
+                        return Err(ToolError::Timeout(self.timeout_secs));
+                    }
+                }
+            } else {
+                let output = timeout(Duration::from_secs(self.timeout_secs), cmd.output())
+                    .await
+                    .map_err(|_| ToolError::Timeout(self.timeout_secs))??;
+                (
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                    output.status.code().unwrap_or(-1),
+                    output.status.success(),
+                )
+            };
 
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
             let combined = if stderr.trim().is_empty() {
-                stdout.into_owned()
+                stdout
             } else if stdout.trim().is_empty() {
-                stderr.into_owned()
+                stderr
             } else {
                 format!("{stdout}\n[stderr]\n{stderr}")
             };
 
-            let code = output.status.code().unwrap_or(-1);
             let receipt = json!({ "kind": "command", "command": raw_cmd, "exit_code": code });
-            let out = if output.status.success() {
+            let out = if success {
                 ToolOutput::ok(combined)
             } else {
                 ToolOutput::err(format!("exit code {code}:\n{combined}"))
@@ -510,5 +675,39 @@ mod tests {
             !outside_target.exists(),
             "OS sandbox must prevent creating directory outside workspace"
         );
+    }
+
+    #[tokio::test]
+    async fn shell_tool_streams_scrubbed_chunks_to_output_sink() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "cargo --version".to_owned(),
+        });
+        sentinel.register_secret(
+            "tok",
+            "cargo",
+            vec!["shell".to_owned()],
+            vec!["cargo".to_owned()],
+        );
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::<ShellStreamEvent>::new()));
+        let sink_events = Arc::clone(&events);
+        let tool = ShellTool::default().with_output_sink(Arc::new(move |ev| {
+            sink_events.lock().unwrap().push(ev);
+        }));
+
+        let out = tool
+            .execute(json!({"action": "exec", "command": "cargo --version"}), &sentinel)
+            .await
+            .unwrap();
+        assert!(out.ok);
+
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.first().map(|e| e.stream), Some("start"));
+        assert_eq!(recorded.last().map(|e| e.stream), Some("exit"));
+        assert_eq!(recorded.last().and_then(|e| e.exit_code), Some(0));
+        assert!(recorded.iter().any(|e| e.stream == "stdout" && !e.chunk.is_empty()));
+        assert!(recorded.iter().all(|e| !e.chunk.contains("cargo")));
     }
 }

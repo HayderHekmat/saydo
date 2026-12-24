@@ -81,6 +81,19 @@ pub enum ComputerUseMode {
     Control,
 }
 
+/// When to play a sound or show a desktop notification for agent/team events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyMode {
+    /// Notify only when the Saydo tab is hidden or unfocused.
+    #[default]
+    WhenHidden,
+    /// Always notify, even while the tab is focused.
+    Always,
+    /// Never notify.
+    Never,
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -150,6 +163,12 @@ pub struct CellConfig {
     /// Operator-configured inbound webhook triggers (`POST /api/webhooks/{id}`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbound_webhooks: Vec<InboundWebhookConfig>,
+    /// When to play an audio chime for finished turns, consents, or routines.
+    #[serde(default)]
+    pub notify_sound: NotifyMode,
+    /// When to show a browser/OS desktop notification for finished turns, consents, or routines.
+    #[serde(default)]
+    pub notify_desktop: NotifyMode,
 }
 
 impl Default for CellConfig {
@@ -170,6 +189,8 @@ impl Default for CellConfig {
             routines: Vec::new(),
             webhooks: Vec::new(),
             inbound_webhooks: Vec::new(),
+            notify_sound: NotifyMode::default(),
+            notify_desktop: NotifyMode::default(),
         }
     }
 }
@@ -1113,6 +1134,23 @@ impl AppState {
         let actor = actor_name.into();
         let mut tools = cell_tools(cell_dir, &cell_cfg);
         let frame = compute_prefix_frame(cell_dir, &tools)?;
+        let term_live = self.live().clone();
+        let term_cell = cell_dir.to_path_buf();
+        let term_actor = actor.clone();
+        tools.register(
+            saydo_tools::ShellTool::default()
+                .with_os_sandbox(cell_cfg.os_sandbox)
+                .with_output_sink(Arc::new(move |ev: saydo_tools::ShellStreamEvent| {
+                    term_live.terminal_event(
+                        &term_cell,
+                        &term_actor,
+                        ev.command,
+                        ev.stream,
+                        ev.chunk,
+                        ev.exit_code,
+                    );
+                })),
+        );
         tools.register(
             crate::agent_tool::AgentsTool::new(roster_dir, Some(actor.clone()))
                 .with_library_path(self.library_path()),

@@ -6,6 +6,7 @@
 
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
@@ -68,6 +69,8 @@ pub enum CursorOverlayEvent {
         label: Option<String>,
         duration_ms: u64,
     },
+    /// Sets the orb size preset: `1` (small), `2` (medium, default), or `3` (large).
+    Size(u8),
     /// Hides the cursor orb immediately without terminating the warm helper process.
     Hide,
 }
@@ -134,6 +137,7 @@ pub fn format_overlay_command(event: &CursorOverlayEvent) -> String {
             let lbl = sanitize_wire_field(label.as_deref(), 64);
             format!("HIGHLIGHT\t{x}\t{y}\t{w}\t{h}\t{ms}\t{lbl}\n")
         }
+        CursorOverlayEvent::Size(size) => format!("SIZE\t{}\n", (*size).clamp(1, 3)),
         CursorOverlayEvent::Hide => "HIDE\n".to_owned(),
     }
 }
@@ -154,6 +158,7 @@ struct ListeningSnapshot {
 
 static LISTENING_STATE: OnceLock<Mutex<ListeningSnapshot>> = OnceLock::new();
 static OVERLAY_TX: OnceLock<SyncSender<OverlayWorkerMsg>> = OnceLock::new();
+static ORB_SIZE: AtomicU8 = AtomicU8::new(2);
 
 fn listening_cell() -> &'static Mutex<ListeningSnapshot> {
     LISTENING_STATE.get_or_init(|| Mutex::new(ListeningSnapshot::default()))
@@ -270,6 +275,8 @@ impl OverlayHandle {
         if let Some((child, stdin)) = spawn_overlay_process() {
             self.child = Some(child);
             self.stdin = Some(stdin);
+            let size = ORB_SIZE.load(Ordering::Relaxed).clamp(1, 3);
+            let _ = self.write_line(&format!("SIZE\t{size}\n"));
             true
         } else {
             false
@@ -315,12 +322,16 @@ impl OverlayHandle {
 
 /// Updates the floating Cursor Companion overlay state or triggers a visual effect without blocking callers.
 pub fn update_cursor_overlay(event: CursorOverlayEvent) {
+    if let CursorOverlayEvent::Size(size) = &event {
+        ORB_SIZE.store((*size).clamp(1, 3), Ordering::Relaxed);
+    }
     if overlay_disabled() {
         return;
     }
     let spawn_if_needed = !matches!(
         event,
         CursorOverlayEvent::Hide
+            | CursorOverlayEvent::Size(_)
             | CursorOverlayEvent::State {
                 mode: CursorOverlayMode::Idle,
                 listening: false,
@@ -341,7 +352,9 @@ pub fn update_cursor_overlay(event: CursorOverlayEvent) {
                 snap.listening = false;
                 snap.transcript = None;
             }
-            CursorOverlayEvent::Ripple { .. } | CursorOverlayEvent::Highlight { .. } => {}
+            CursorOverlayEvent::Size(_)
+            | CursorOverlayEvent::Ripple { .. }
+            | CursorOverlayEvent::Highlight { .. } => {}
         }
     }
     let _ = overlay_sender().try_send(OverlayWorkerMsg::Event {
@@ -679,13 +692,14 @@ namespace SaydoOverlay {
         private string mode = "idle";
         private bool visibleFlag = false;
         private bool listeningFlag = false;
+        private int orbSizePreset = 2;
         private long rippleStartTick = 0;
         private string rippleKind = "click";
         private readonly System.Windows.Forms.Timer frameTimer;
         private readonly Bitmap frameBmp;
 
-        private const int CanvasW = 104;
-        private const int CanvasH = 104;
+        private const int CanvasW = 136;
+        private const int CanvasH = 136;
 
         public CursorCompanionForm(HighlightOverlayForm highlight) {
             this.highlightForm = highlight;
@@ -738,6 +752,12 @@ namespace SaydoOverlay {
             }
         }
 
+        public void SetSize(int preset) {
+            lock (syncLock) {
+                orbSizePreset = Math.Max(1, Math.Min(3, preset));
+            }
+        }
+
         public void HideOrb() {
             lock (syncLock) {
                 mode = "idle";
@@ -772,12 +792,14 @@ namespace SaydoOverlay {
             string curMode;
             bool curListening;
             bool shouldShow;
+            int curSize;
             long ripStart;
             string ripKind;
             lock (syncLock) {
                 curMode = mode;
                 curListening = listeningFlag;
                 shouldShow = visibleFlag;
+                curSize = orbSizePreset;
                 ripStart = rippleStartTick;
                 ripKind = rippleKind;
             }
@@ -799,10 +821,10 @@ namespace SaydoOverlay {
             if (!Native.GetCursorPos(out pt)) return;
 
             Rectangle screenBounds = Screen.FromPoint(new Point(pt.x, pt.y)).Bounds;
-            bool flipLeft = (pt.x + 76) > (screenBounds.Right - 4);
-            bool flipUp = (pt.y + 76) > (screenBounds.Bottom - 4);
-            int anchorX = flipLeft ? 70 : 34;
-            int anchorY = flipUp ? 70 : 34;
+            bool flipLeft = (pt.x + 92) > (screenBounds.Right - 4);
+            bool flipUp = (pt.y + 92) > (screenBounds.Bottom - 4);
+            int anchorX = flipLeft ? 90 : 46;
+            int anchorY = flipUp ? 90 : 46;
             int winX = pt.x - anchorX;
             int winY = pt.y - anchorY;
 
@@ -829,9 +851,11 @@ namespace SaydoOverlay {
                 }
 
                 if (shouldShow) {
-                    float orbCx = flipLeft ? (anchorX - 30f) : (anchorX + 30f);
-                    float orbCy = flipUp ? (anchorY - 30f) : (anchorY + 30f);
-                    float orbR = 15f;
+                    float sizeScale = curSize == 1 ? 0.78f : (curSize == 3 ? 1.35f : 1.0f);
+                    float offset = 28f + 6f * sizeScale;
+                    float orbCx = flipLeft ? (anchorX - offset) : (anchorX + offset);
+                    float orbCy = flipUp ? (anchorY - offset) : (anchorY + offset);
+                    float orbR = 15f * sizeScale;
 
                     // Signal Red mark on an obsidian medallion; amber ring while working,
                     // zinc ring and a dimmed mark while only armed.
@@ -900,7 +924,7 @@ namespace SaydoOverlay {
                     float markScale = curMode == "armed"
                         ? (float)(0.96 + 0.03 * Math.Sin(sec * 2.4))
                         : (float)(0.97 + 0.06 * Math.Abs(Math.Sin(sec * 5.0)));
-                    DrawSaydoMark(g, orbCx, orbCy, markColor, markScale);
+                    DrawSaydoMark(g, orbCx, orbCy, markColor, markScale * sizeScale);
                 }
             }
             Native.ApplyBitmap(this, frameBmp, winX, winY);
@@ -944,6 +968,11 @@ namespace SaydoOverlay {
                         } else if (cmd == "HIDE") {
                             companion.HideOrb();
                             highlight.HideBox();
+                        } else if (cmd == "SIZE" && parts.Length >= 2) {
+                            int sz;
+                            if (int.TryParse(parts[1], out sz)) {
+                                companion.SetSize(sz);
+                            }
                         } else if (cmd == "STATE" && parts.Length >= 3) {
                             string m = parts[1];
                             bool l = (parts[2] == "1");
@@ -1024,6 +1053,8 @@ mod tests {
         });
         assert_eq!(armed, "STATE\tarmed\t0\t\t\n");
 
+        assert_eq!(format_overlay_command(&CursorOverlayEvent::Size(1)), "SIZE\t1\n");
+        assert_eq!(format_overlay_command(&CursorOverlayEvent::Size(9)), "SIZE\t3\n");
         assert_eq!(format_overlay_command(&CursorOverlayEvent::Hide), "HIDE\n");
     }
 }

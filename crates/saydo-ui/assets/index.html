@@ -206,6 +206,10 @@
             </span>
           </button>
           <div class="summary-strip" id="summary-strip" role="status"></div>
+          <button type="button" class="btn-ghost btn-sm term-toggle-btn" id="term-toggle-btn" aria-expanded="false" aria-controls="chat-terminal" title="Toggle terminal">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>Terminal</span>
+          </button>
           <span class="stage-date" id="stage-date"></span>
           <button type="button" class="btn-ghost clear-chat" id="clear-chat-btn" aria-label="Clear chat" title="Clear chat"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
         </div>
@@ -229,6 +233,31 @@
         <div class="chat-column" id="chat-messages"></div>
       </main>
       <p class="sr-only" id="chat-live" role="status" aria-live="polite"></p>
+
+      <section class="chat-terminal" id="chat-terminal" aria-label="Terminal" hidden>
+        <div class="chat-terminal-head">
+          <span class="chat-terminal-title">Terminal</span>
+          <div class="inline-actions">
+            <label class="sr-only" for="term-timeout">Command timeout</label>
+            <select class="voice-select" id="term-timeout" aria-label="Command timeout" title="Command timeout">
+              <option value="60">1 min</option>
+              <option value="300">5 min</option>
+              <option value="600" selected>10 min</option>
+              <option value="1800">30 min</option>
+              <option value="3600">60 min</option>
+            </select>
+            <button type="button" class="btn-ghost btn-sm" id="term-send-chat" title="Copy terminal output into the chat composer">Send to chat</button>
+            <button type="button" class="btn-ghost btn-sm" id="term-clear">Clear</button>
+            <button type="button" class="btn-ghost btn-sm" id="term-close-btn" aria-label="Close terminal">Close</button>
+          </div>
+        </div>
+        <pre class="term-output" id="term-output" translate="no" aria-live="off"></pre>
+        <form class="term-form" id="term-form" novalidate>
+          <label class="sr-only" for="term-input">Run command in this folder</label>
+          <input class="input mono-input" id="term-input" name="terminal_command" type="text" autocomplete="off" spellcheck="false" placeholder="Run a command in this folder…" />
+          <button type="submit" class="btn btn-secondary btn-sm" id="term-run-btn">Run</button>
+        </form>
+      </section>
 
       <footer class="composer-dock">
         <button type="button" class="jump-latest" id="jump-latest-btn" hidden>
@@ -866,6 +895,43 @@
             </div>
             <input type="checkbox" class="switch" id="cfg-codegraph" name="code_graph" role="switch" />
           </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-notify-sound">Completion sound</label>
+              <p class="setting-hint">Play a short chime when an agent, team, or routine finishes or waits for approval.</p>
+            </div>
+            <select class="input" id="cfg-notify-sound" name="notify_sound">
+              <option value="when_hidden">When unfocused or another chat</option>
+              <option value="always">Always</option>
+              <option value="never">Never</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-notify-desktop">Desktop notifications</label>
+              <p class="setting-hint" id="cfg-notify-hint" role="status">Uses browser/OS notifications when an agent, team, or routine finishes or waits for approval.</p>
+              <button type="button" class="btn-ghost btn-inline" id="cfg-notify-test">Test notification</button>
+            </div>
+            <select class="input" id="cfg-notify-desktop" name="notify_desktop">
+              <option value="when_hidden">When unfocused or another chat</option>
+              <option value="always">Always</option>
+              <option value="never">Never</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-cursor-orb">Cursor orb</label>
+              <p class="setting-hint">Show a small status orb next to your mouse pointer while voice or an agent is active.</p>
+            </div>
+            <input type="checkbox" class="switch" id="cfg-cursor-orb" name="cursor_orb" role="switch" checked />
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-cursor-orb-size">Cursor orb size</label>
+              <p class="setting-hint" id="cfg-cursor-orb-size-label" role="status">Medium</p>
+            </div>
+            <input type="range" class="orb-size-slider" id="cfg-cursor-orb-size" name="cursor_orb_size" min="1" max="3" step="1" value="2" aria-valuetext="Medium" />
+          </div>
           <p class="field-error" id="config-error" role="alert" hidden></p>
         </section>
 
@@ -902,6 +968,12 @@
         </header>
         <form id="allowlist-form" class="stack-form" novalidate>
           <label class="field-label" for="cfg-allowlist">Commands agents may run (one per line; anything else is refused)</label>
+          <div class="allowlist-presets" role="group" aria-label="Command presets">
+            <button type="button" class="btn-ghost btn-sm" data-allowlist-preset="rust">+ Rust checks</button>
+            <button type="button" class="btn-ghost btn-sm" data-allowlist-preset="node">+ Node checks</button>
+            <button type="button" class="btn-ghost btn-sm" data-allowlist-preset="python">+ Python checks</button>
+            <button type="button" class="btn-ghost btn-sm" data-allowlist-preset="git">+ Git read-only</button>
+          </div>
           <textarea class="input mono-input" id="cfg-allowlist" name="exec_allowlist" rows="4" autocomplete="off" spellcheck="false" placeholder="cargo test"></textarea>
           <label class="check-row" style="margin-top:4px;">
             <input type="checkbox" id="cfg-os-sandbox" name="os_sandbox" />

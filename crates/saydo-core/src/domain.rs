@@ -582,20 +582,11 @@ pub fn openai_takes_effort(model: &str) -> bool {
 
 /// Price of one call of `model_id`. Gemini tier models and models without a known price use
 /// the tier's rates, so the spending limit never runs blind. Local/LAN endpoints and local CLIs
-/// carry their provider prefix (`ollama:...`, `compatible:...`, `claude-code:...`) and are free;
-/// remote HTTPS endpoints stay unprefixed.
-// ponytail: fixed table of the current Claude models; unknown hosted models are charged at the
-// tier's Gemini rates as an estimate. Read prices from the provider's model list if that matters.
+/// Per-million-token USD rates for billing / budget enforcement. Local servers, local CLIs,
+/// and flat-rate subscriptions (`chatgpt:...`, `agy:...`, `claude-code:...`) return `$0.00`
+/// so they never trip per-task API spending limits.
 #[must_use]
 pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
-    // Anthropic: cache reads cost a tenth of the input price.
-    let claude = |input: f64, output: f64| CostRates {
-        input_per_million: input,
-        cached_input_per_million: input * 0.1,
-        output_per_million: output,
-    };
-    let id = model_id.rsplit('/').next().unwrap_or(model_id);
-    // Local/LAN servers and local CLIs (plus ChatGPT plan) carry their provider prefix.
     let free = model_id.split_once(':').is_some_and(|(owner, _)| {
         owner == "chatgpt"
             || Provider::ALL
@@ -609,7 +600,43 @@ pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
             output_per_million: 0.0,
         };
     }
-    match id {
+    api_equivalent_rates(model_id, tier)
+}
+
+/// API-equivalent per-million-token USD rates for cost/savings reporting (CodeBurn-style).
+/// Local hardware servers (`ollama:`, `lmstudio:`, `llama-cpp:`, `compatible:`) stay `$0.00`,
+/// while subscription CLIs (`agy:`, `claude-code:`, `codex-cli:`, `chatgpt:`, etc.) are priced
+/// at their underlying model's API rates so dashboards show real API-equivalent value and cache
+/// savings.
+// ponytail: fixed table of current Claude/Gemini/OpenAI models; unknown models fall back to tier rates.
+#[must_use]
+pub fn api_equivalent_rates(model_id: &str, tier: ElementTier) -> CostRates {
+    let claude = |input: f64, output: f64| CostRates {
+        input_per_million: input,
+        cached_input_per_million: input * 0.1,
+        output_per_million: output,
+    };
+    let is_local = model_id.split_once(':').is_some_and(|(owner, _)| {
+        Provider::ALL
+            .iter()
+            .any(|p| p.kind() == ProviderKind::Local && p.id() == owner)
+    });
+    if is_local {
+        return CostRates {
+            input_per_million: 0.0,
+            cached_input_per_million: 0.0,
+            output_per_million: 0.0,
+        };
+    }
+    let unprefixed = model_id
+        .split_once(':')
+        .map_or(model_id, |(_, rest)| rest);
+    let id = unprefixed
+        .rsplit('/')
+        .next()
+        .unwrap_or(unprefixed)
+        .to_ascii_lowercase();
+    match id.as_str() {
         m if m.starts_with("claude-haiku-5-5") => claude(0.10, 0.50),
         m if m.starts_with("claude-sonnet-5") => claude(2.00, 10.00),
         m if m.starts_with("claude-opus-5-5") => claude(4.00, 20.00),
@@ -624,6 +651,14 @@ pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
         }
         m if m.starts_with("claude-sonnet-4") => claude(3.00, 15.00),
         m if m.starts_with("claude-haiku-4") => claude(1.00, 5.00),
+        m if m.contains("neon") || m.contains("orchestrator") => ElementTier::Neon.default_rates(),
+        m if m.contains("carbon") || m.contains("helium") => ElementTier::Carbon.default_rates(),
+        m if m.contains("hydrogen") => ElementTier::Hydrogen.default_rates(),
+        m if m.starts_with("gpt-5") || m.starts_with("o3") || m.starts_with("o4") => CostRates {
+            input_per_million: 1.25,
+            cached_input_per_million: 0.125,
+            output_per_million: 10.00,
+        },
         _ => tier.default_rates(),
     }
 }
@@ -859,6 +894,26 @@ impl TaskSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_equivalent_rates_prices_subscription_clis_but_keeps_local_free() {
+        // Subscription CLIs stay $0 for budget enforcement...
+        assert_eq!(
+            rates_for_model("agy:gemini-helium-medium", ElementTier::Hydrogen).input_per_million,
+            0.0
+        );
+        // ...but report real API-equivalent rates for cost/savings visibility.
+        let helium = api_equivalent_rates("agy:gemini-helium-medium", ElementTier::Hydrogen);
+        assert!(helium.input_per_million > 0.0);
+        assert!(helium.cached_input_per_million < helium.input_per_million);
+        let sonnet = api_equivalent_rates("claude-code:claude-sonnet-4-5", ElementTier::Carbon);
+        assert_eq!(sonnet.input_per_million, 3.00);
+        // Local hardware servers remain $0.
+        assert_eq!(
+            api_equivalent_rates("ollama:qwen3:32b", ElementTier::Hydrogen).input_per_million,
+            0.0
+        );
+    }
 
     #[test]
     fn an_effort_the_model_cannot_take_is_refused() {

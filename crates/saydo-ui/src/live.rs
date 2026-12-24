@@ -92,6 +92,15 @@ pub enum LiveUpdate {
     Board { version: u64, author: String },
     /// A Saydo plugin was created, updated, approved, or deleted.
     Plugins { id: String },
+    /// Live stdout/stderr/exit update from an agent `shell.exec` or the UI Terminal panel.
+    Terminal {
+        source: String,
+        command: String,
+        stream: String,
+        chunk: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
 }
 
 /// An update and the Cell it belongs to.
@@ -310,6 +319,28 @@ impl LiveTurns {
         );
     }
 
+    /// Streams a terminal output event (`start`, `stdout`, `stderr`, `exit`) to open pages.
+    pub fn terminal_event(
+        &self,
+        cell: &Path,
+        source: impl Into<String>,
+        command: impl Into<String>,
+        stream: impl Into<String>,
+        chunk: impl Into<String>,
+        exit_code: Option<i32>,
+    ) {
+        self.publish(
+            cell,
+            LiveUpdate::Terminal {
+                source: source.into(),
+                command: command.into(),
+                stream: stream.into(),
+                chunk: chunk.into(),
+                exit_code,
+            },
+        );
+    }
+
     /// Tells the open pages that the shared Roam board changed.
     pub fn board_updated(&self, cell: &Path, version: u64, author: &str) {
         self.publish(
@@ -422,6 +453,7 @@ mod tests {
             actor: "verifier".to_owned(),
             summary: summary.to_owned(),
             ok: None,
+            detail: None,
             timestamp_ms: Utc::now().timestamp_millis(),
         }
     }
