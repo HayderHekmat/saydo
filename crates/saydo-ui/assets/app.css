@@ -384,6 +384,19 @@ kbd {
   font-weight: 600;
 }
 
+.agent-skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding-top: 4px;
+}
+
+.agent-skill-choice {
+  font-size: var(--text-sm);
+}
+
 /* 3-Region Calm Shell */
 .app-shell {
   display: grid;

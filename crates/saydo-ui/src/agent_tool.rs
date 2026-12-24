@@ -448,6 +448,7 @@ impl AgentsTool {
             parent_id: parent_id.clone(),
             created_by,
             choice,
+            skills: None,
         };
         agents.push(profile.clone());
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;

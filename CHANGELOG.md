@@ -21,6 +21,8 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ### Added
 
+- **Active skill removal & per-agent skill selection** (`crates/saydo-tools/src/skill_tool.rs`, `crates/saydo-ui/src/state.rs`, `server.rs`, `assets/`): extended `POST /api/skills/delete` and **Settings → Skills** with a **Remove** button for active skills, and added optional per-agent `skills` selection (**All active**, **Selected only**, or **None**) in the Agent dialog that filters both the agent's `PrefixFrame` and its `skill` tool.
+
 - **Built-in zero-dependency `SKILL.md` security scanner (`saydo skill scan`)** (`crates/saydo-sentinel/src/skill_scan.rs`, `crates/saydo-tools/src/skill_tool.rs`, `templates.rs`, `crates/saydo-ui/src/state.rs`, `server.rs`, `assets/`, `crates/saydo-cli/src/main.rs`): static offline scanner (inspired by NVIDIA SkillSpector) detecting prompt injection, invisible/bidi Unicode smuggling, forged harness tags, pipe-to-shell RCE, destructive commands, host persistence, credential harvesting, exfiltration sinks, raw secret literals, harness/sandbox tampering, and covert MCP tool poisoning; surfaces `0–100` `PASS / WARN / BLOCK` badges, line-level findings, a configurable `skill_block_threshold` (`1..=100`, default `60`), and draft deletion (`POST /api/skills/delete`) in **Settings → Skills**, adds `POST /api/skills/scan`, logs scan verdicts to `.saydo/ledger.jsonl`, hard-blocks `BLOCK` drafts and requires `acknowledge_warn: true` for `WARN` drafts on `POST /api/skills/promote`, and adds `saydo skill scan <path> [--threshold 60] [--json]`.
 
 ## [0.14.0] - 2026-12-24

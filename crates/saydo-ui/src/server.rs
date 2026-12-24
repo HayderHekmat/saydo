@@ -2813,6 +2813,9 @@ struct UpsertAgentReq {
     /// `provider`, `model` and `effort`; each one absent or null means automatic.
     #[serde(flatten)]
     choice: ModelChoice,
+    /// Optional per-agent skill allowlist (`None` = all active skills, `Some([])` = no skills).
+    #[serde(default)]
+    skills: Option<Vec<String>>,
 }
 
 async fn post_agent(
@@ -2875,6 +2878,16 @@ async fn post_agent(
         .iter()
         .find(|a| a.id == id)
         .and_then(|a| a.created_by.clone());
+    let skills = req.skills.map(|list| {
+        let mut clean = Vec::new();
+        for raw in list {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !clean.iter().any(|s| s == trimmed) {
+                clean.push(trimmed.to_owned());
+            }
+        }
+        clean
+    });
     let profile = AgentProfile {
         id: id.clone(),
         name: clean_name.to_owned(),
@@ -2887,6 +2900,7 @@ async fn post_agent(
         parent_id,
         created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
         choice,
+        skills,
     };
     // An edit keeps the agent's place in the list.
     match agents.iter_mut().find(|a| a.id == id) {
@@ -4916,6 +4930,9 @@ async fn post_skill_promote(
 #[derive(Debug, Deserialize)]
 struct DeleteSkillReq {
     name: String,
+    /// Optional disambiguator when both a draft and an active skill share a name.
+    #[serde(default)]
+    quarantined: Option<bool>,
 }
 
 async fn post_skill_delete(
@@ -4935,13 +4952,18 @@ async fn post_skill_delete(
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
     };
-    let draft = tool
+    let target = tool
         .discover_with_threshold(threshold)?
         .into_iter()
-        .find(|s| s.quarantined && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted)))
-        .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
-    fs::remove_file(&draft.path)?;
-    if let Some(parent) = draft.path.parent() {
+        .find(|s| {
+            req.quarantined.is_none_or(|q| s.quarantined == q)
+                && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted))
+        })
+        .ok_or_else(|| UiError::NotFound(format!("skill `{wanted}` not found")))?;
+    let was_draft = target.quarantined;
+    let deleted_name = target.name.clone();
+    fs::remove_file(&target.path)?;
+    if let Some(parent) = target.path.parent() {
         let _ = fs::remove_dir(parent);
     }
     if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
@@ -4950,8 +4972,8 @@ async fn post_skill_delete(
             ledger.last_seq(),
             EventKind::ToolAuthorized,
             serde_json::json!({
-                "action": "skill.draft_deleted",
-                "skill": draft.name,
+                "action": if was_draft { "skill.draft_deleted" } else { "skill.deleted" },
+                "skill": deleted_name,
             }),
         );
     }
@@ -9630,5 +9652,55 @@ mod tests {
             .find(|s| s["name"] == "git-cleanup")
             .unwrap();
         assert_eq!(active["quarantined"], false);
+
+        // Active (in-use) skills can also be removed via `/api/skills/delete`.
+        let after_remove_active: serde_json::Value = client
+            .post(format!("{base}/api/skills/delete"))
+            .json(&json!({ "name": "git-cleanup", "quarantined": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !after_remove_active
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "git-cleanup")
+        );
+
+        // Per-agent skill selection persists via `/api/agents` and filters `PrefixFrame`.
+        let agents_after: serde_json::Value = client
+            .post(format!("{base}/api/agents"))
+            .json(&json!({
+                "name": "Focused",
+                "role": "Only needs no skills",
+                "system_focus": "Be concise",
+                "kind": "coworker",
+                "skills": []
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let focused = agents_after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "focused")
+            .unwrap();
+        assert_eq!(focused["skills"], json!([]));
+
+        let tools = saydo_tools::ToolRegistry::with_standard_tools(dir.path());
+        let all_frame =
+            crate::state::compute_prefix_frame_for_skills(dir.path(), &tools, None).unwrap();
+        let none_frame =
+            crate::state::compute_prefix_frame_for_skills(dir.path(), &tools, Some(&[])).unwrap();
+        assert!(!all_frame.skills_digest.is_empty());
+        assert!(none_frame.skills_digest.is_empty());
     }
 }

@@ -5433,9 +5433,11 @@ async function loadSkillsTable() {
   };
   const skillByName = new Map((skills || []).map((s) => [s.name, s]));
   const renderActionCell = (s) => {
-    if (!s.quarantined) return "";
+    const delBtn = `<button type="button" class="btn btn-danger" data-del-skill="${escapeHtml(s.name)}" data-del-quarantined="${s.quarantined ? "1" : "0"}">${s.quarantined ? "Delete" : "Remove"}</button>`;
+    if (!s.quarantined) {
+      return `<div class="skill-action-row">${delBtn}</div>`;
+    }
     const verdict = s.scan?.verdict || "pass";
-    const delBtn = `<button type="button" class="btn btn-danger" data-del-skill="${escapeHtml(s.name)}">Delete</button>`;
     if (verdict === "block") {
       return `<div class="skill-action-row"><span class="danger-text skill-blocked-label" title="Blocked by security scan. Edit or delete this draft.">Blocked</span>${delBtn}</div>`;
     }
@@ -5494,16 +5496,30 @@ async function loadSkillsTable() {
 
   skBody.querySelectorAll("[data-del-skill]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      try {
-        await withBusyButton(btn, "Deleting…", async () => {
-          await post("/api/skills/delete", { name: btn.dataset.delSkill });
-          await refreshState();
-          await loadSkillsTable();
-          showToast(`Deleted draft ${btn.dataset.delSkill}`);
-        });
-      } catch (e) {
-        showToast(e.message, true);
+      const name = btn.dataset.delSkill;
+      const quarantined = btn.dataset.delQuarantined === "1";
+      const doDelete = async () => {
+        try {
+          await withBusyButton(btn, "Removing…", async () => {
+            await post("/api/skills/delete", { name, quarantined });
+            await refreshState();
+            await loadSkillsTable();
+            showToast(quarantined ? `Deleted draft ${name}` : `Removed skill ${name}`);
+          });
+        } catch (e) {
+          showToast(e.message, true);
+        }
+      };
+      if (!quarantined) {
+        openConfirmDialog(
+          `Remove skill ${name}?`,
+          `This removes skills/${name}/SKILL.md from this folder so agents can no longer load it.`,
+          "Remove skill",
+          doDelete
+        );
+        return;
       }
+      await doDelete();
     });
   });
 
@@ -5639,6 +5655,12 @@ function openAgentDialog(agent = null, defaultParentId = null) {
     form.elements.agent_kind.value = agent.kind || "coworker";
     form.elements.agent_effort.value = agent.effort || "";
   }
+  const initialSkills = agent && Array.isArray(agent.skills) ? agent.skills : null;
+  const skillsMode = initialSkills === null ? "all" : initialSkills.length === 0 ? "none" : "selected";
+  if (form.elements.agent_skills_mode) {
+    form.elements.agent_skills_mode.value = skillsMode;
+  }
+  renderAgentSkillsPicker(initialSkills || []);
 	// The model list is built from the provider, so the saved model is chosen after it exists.
 	state.agentModelWanted = agent ? agent.model || "" : "";
   syncAgentModelFields();
@@ -5713,9 +5735,50 @@ function syncAgentModelFields() {
 	syncAgentPreview();
 }
 
+async function renderAgentSkillsPicker(selectedNames = []) {
+  const listEl = document.getElementById("agent-skills-list");
+  const form = document.getElementById("agent-form");
+  if (!listEl || !form) return;
+  const mode = form.elements.agent_skills_mode?.value || "all";
+  listEl.hidden = mode !== "selected";
+  const selectedSet = new Set(selectedNames);
+  try {
+    const skills = (await api("/api/skills")) || [];
+    const active = skills.filter((s) => !s.quarantined);
+    if (!active.length) {
+      listEl.innerHTML = `<p class="muted-line">No active skills in this folder yet. Add or promote skills under Settings → Skills.</p>`;
+    } else {
+      listEl.innerHTML = active
+        .map(
+          (s) => `
+          <label class="choice agent-skill-choice">
+            <input type="checkbox" name="agent_skill_item" value="${escapeHtml(s.name)}" ${selectedSet.has(s.name) ? "checked" : ""} />
+            <span><code translate="no">${escapeHtml(s.name)}</code> — ${escapeHtml(s.description)}</span>
+          </label>`
+        )
+        .join("");
+      listEl.querySelectorAll('input[name="agent_skill_item"]').forEach((cb) => {
+        cb.addEventListener("change", () => syncAgentPreview());
+      });
+    }
+  } catch {
+    listEl.innerHTML = `<p class="muted-line">Could not load folder skills.</p>`;
+  }
+  syncAgentPreview();
+}
+
 // The fields Save sends, read from the dialog.
 function agentPayload() {
 	const form = document.getElementById("agent-form");
+	const skillsMode = form.elements.agent_skills_mode?.value || "all";
+	let skills = null;
+	if (skillsMode === "none") {
+		skills = [];
+	} else if (skillsMode === "selected") {
+		skills = [...document.querySelectorAll('#agent-skills-list input[name="agent_skill_item"]:checked')].map(
+			(el) => el.value
+		);
+	}
 	return {
         id: state.editingAgentId,
         name: document.getElementById("agent-name-input").value.trim(),
@@ -5729,6 +5792,7 @@ function agentPayload() {
         kind: form.elements.agent_kind.value,
         icon: form.elements.agent_icon.value,
         parent_id: document.getElementById("agent-parent-input").value || null,
+        skills,
 	};
 }
 
@@ -6644,6 +6708,12 @@ function wireEvents() {
   on("agent-model-input", "change", syncAgentModelFields);
 	// The fit hints follow what the agent is said to do.
 	for (const id of ["agent-name-input", "agent-role-input", "agent-focus-input"]) on(id, "change", syncAgentModelFields);
+	on("agent-skills-mode-group", "change", () => {
+		const mode = document.getElementById("agent-form")?.elements.agent_skills_mode?.value || "all";
+		const listEl = document.getElementById("agent-skills-list");
+		if (listEl) listEl.hidden = mode !== "selected";
+		syncAgentPreview();
+	});
 	on("agent-form", "input", syncAgentPreview);
 	on("agent-form", "change", syncAgentPreview);
   on("agent-form", "submit", (e) => {

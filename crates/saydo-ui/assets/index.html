@@ -1326,6 +1326,21 @@
 					</div>
 				</section>
 				<section class="config-card">
+					<div>
+						<h3 class="config-card-title">Skills</h3>
+						<p class="muted-line">Choose which active folder skills this agent sees in its prompt and can load.</p>
+					</div>
+					<fieldset class="choice-set">
+						<legend class="sr-only">Skill access mode</legend>
+						<div class="segmented" id="agent-skills-mode-group">
+							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="all" checked /><span>All active</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="selected" /><span>Selected only</span></label>
+							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="none" /><span>None</span></label>
+						</div>
+					</fieldset>
+					<div class="agent-skills-list" id="agent-skills-list" hidden></div>
+				</section>
+				<section class="config-card">
 					<h3 class="config-card-title"><label for="agent-focus-input">System Rules &amp; Instructions</label></h3>
 					<textarea class="input mono-input" id="agent-focus-input" name="agent_focus" rows="3" autocomplete="off" placeholder="Check edge cases first. Be brief." required></textarea>
 				</section>

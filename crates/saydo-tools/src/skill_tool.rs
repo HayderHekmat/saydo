@@ -31,6 +31,8 @@ pub struct SkillCapsule {
 #[derive(Debug, Clone)]
 pub struct SkillTool {
     skills_dir: PathBuf,
+    /// Optional per-agent allowlist of active skill names (`None` = all active skills).
+    allowed_skills: Option<Vec<String>>,
 }
 
 impl SkillTool {
@@ -39,6 +41,21 @@ impl SkillTool {
     pub fn new(workspace_root: &Path) -> Self {
         Self {
             skills_dir: workspace_root.join("skills"),
+            allowed_skills: None,
+        }
+    }
+
+    /// Restricts `list` and `load` to only the specified active skill names (`None` allows all).
+    #[must_use]
+    pub fn with_allowed_skills(mut self, allowed: Option<Vec<String>>) -> Self {
+        self.allowed_skills = allowed;
+        self
+    }
+
+    fn is_skill_allowed(&self, name: &str) -> bool {
+        match &self.allowed_skills {
+            None => true,
+            Some(list) => list.iter().any(|s| s == name),
         }
     }
 
@@ -138,6 +155,7 @@ impl Tool for SkillTool {
                     let skills = self.discover()?;
                     let lines: Vec<String> = skills
                         .into_iter()
+                        .filter(|s| s.quarantined || self.is_skill_allowed(&s.name))
                         .map(|s| {
                             let tag = if s.quarantined { "[draft]" } else { "[active]" };
                             format!("{tag} {}: {}", s.name, s.description)
@@ -159,6 +177,9 @@ impl Tool for SkillTool {
                     match self.load_by_name(name)? {
                         Some(cap) if cap.quarantined => Ok(ToolOutput::err(format!(
                             "skill `{name}` is a quarantined draft under skills/drafts/ and cannot be loaded as guidance until an operator promotes it"
+                        ))),
+                        Some(_) if !self.is_skill_allowed(name) => Ok(ToolOutput::err(format!(
+                            "skill `{name}` is not enabled for this agent"
                         ))),
                         Some(cap) => Ok(ToolOutput::ok(cap.body)),
                         None => Ok(ToolOutput::err(format!("skill `{name}` not found"))),
