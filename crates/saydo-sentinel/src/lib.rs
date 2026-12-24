@@ -22,7 +22,8 @@ pub use error::SentinelError;
 pub use guard::Sentinel;
 pub use policy::{ActionRequest, CapabilityGrant, SentinelPolicy};
 pub use skill_scan::{
-    SkillFinding, SkillRiskSeverity, SkillScanReport, SkillScanVerdict, scan_skill_file,
-    scan_skill_markdown, scan_skill_parts,
+    DEFAULT_SKILL_BLOCK_THRESHOLD, SkillFinding, SkillRiskSeverity, SkillScanReport,
+    SkillScanVerdict, scan_skill_file, scan_skill_file_with_threshold, scan_skill_markdown,
+    scan_skill_markdown_with_threshold, scan_skill_parts, scan_skill_parts_with_threshold,
 };
 pub use vault::SecretVault;

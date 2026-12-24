@@ -193,6 +193,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/skills/scan", post(post_skill_scan))
         .route("/api/skills/draft", post(post_skill_draft))
         .route("/api/skills/promote", post(post_skill_promote))
+        .route("/api/skills/delete", post(post_skill_delete))
         .route(
             "/api/skills/templates",
             get(get_skill_templates).post(post_skill_template),
@@ -1131,6 +1132,9 @@ struct UpdateConfigReq {
     notify_sound: Option<NotifyMode>,
     /// When to show a desktop notification for finished turns, consents, or routines.
     notify_desktop: Option<NotifyMode>,
+    /// Cumulative risk score (`1..=100`) at or above which `SKILL.md` drafts are blocked.
+    #[serde(default)]
+    skill_block_threshold: Option<u8>,
 }
 
 async fn post_config(
@@ -1201,6 +1205,9 @@ async fn post_config(
     }
     if let Some(desktop) = req.notify_desktop {
         config.notify_desktop = desktop;
+    }
+    if let Some(threshold) = req.skill_block_threshold {
+        config.skill_block_threshold = threshold.clamp(1, 100);
     }
     save_cell_config(&cell, &config)?;
     // The server list may have changed: sessions of removed servers must not linger.
@@ -4728,7 +4735,10 @@ async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, 
 
 async fn get_skills(State(state): State<AppState>) -> Result<Json<Vec<SkillCapsule>>, UiError> {
     let cell = state.active_cell().await;
-    Ok(Json(SkillTool::new(&cell).discover()?))
+    let threshold = load_cell_config(&cell)
+        .map(|c| c.skill_block_threshold.clamp(1, 100))
+        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
+    Ok(Json(SkillTool::new(&cell).discover_with_threshold(threshold)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -4741,15 +4751,29 @@ struct ScanSkillReq {
     instructions: String,
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    block_threshold: Option<u8>,
 }
 
-async fn post_skill_scan(Json(req): Json<ScanSkillReq>) -> Json<saydo_sentinel::SkillScanReport> {
+async fn post_skill_scan(
+    State(state): State<AppState>,
+    Json(req): Json<ScanSkillReq>,
+) -> Json<saydo_sentinel::SkillScanReport> {
+    let cell = state.active_cell().await;
+    let threshold = req
+        .block_threshold
+        .or_else(|| load_cell_config(&cell).ok().map(|c| c.skill_block_threshold))
+        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD)
+        .clamp(1, 100);
     let report = match req.content {
-        Some(raw) if !raw.trim().is_empty() => saydo_sentinel::scan_skill_markdown(&raw),
-        _ => saydo_sentinel::scan_skill_parts(
+        Some(raw) if !raw.trim().is_empty() => {
+            saydo_sentinel::scan_skill_markdown_with_threshold(&raw, threshold)
+        }
+        _ => saydo_sentinel::scan_skill_parts_with_threshold(
             req.name.trim(),
             req.description.trim(),
             req.instructions.trim(),
+            threshold,
         ),
     };
     Json(report)
@@ -4767,10 +4791,14 @@ async fn post_skill_draft(
     Json(req): Json<DraftSkillReq>,
 ) -> Result<Json<Vec<SkillCapsule>>, UiError> {
     let cell = state.active_cell().await;
+    let threshold = load_cell_config(&cell)
+        .map(|c| c.skill_block_threshold.clamp(1, 100))
+        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
     let name = req.name.trim();
     let description = req.description.trim();
     let instructions = req.instructions.trim();
-    let report = saydo_sentinel::scan_skill_parts(name, description, instructions);
+    let report =
+        saydo_sentinel::scan_skill_parts_with_threshold(name, description, instructions, threshold);
     SkillTool::new(&cell).propose_draft(name, description, instructions)?;
     if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
         let kind = if report.is_blocked() {
@@ -4787,20 +4815,22 @@ async fn post_skill_draft(
                 "skill": name,
                 "verdict": report.verdict,
                 "risk_score": report.risk_score,
+                "block_threshold": report.block_threshold,
                 "findings_count": report.findings.len(),
                 "summary": report.summary(),
             }),
         );
     }
-    Ok(Json(SkillTool::new(&cell).discover()?))
+    Ok(Json(SkillTool::new(&cell).discover_with_threshold(threshold)?))
 }
 
 #[derive(Debug, Deserialize)]
 struct PromoteSkillReq {
     name: String,
-    /// Explicit operator override to activate a skill even when the static scanner returned `block`.
+    /// Explicit operator confirmation required when a draft has `warn` findings.
+    /// `block` verdicts cannot be overridden and must be edited or deleted.
     #[serde(default)]
-    force: bool,
+    acknowledge_warn: bool,
 }
 
 async fn post_skill_promote(
@@ -4809,6 +4839,9 @@ async fn post_skill_promote(
 ) -> Result<Json<Vec<SkillCapsule>>, UiError> {
     let wanted = sanitize_identifier(&req.name)?;
     let cell = state.active_cell().await;
+    let threshold = load_cell_config(&cell)
+        .map(|c| c.skill_block_threshold.clamp(1, 100))
+        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
     let tool = SkillTool::new(&cell);
     // A draft is found by its skill name or by its folder name: memory drafts live in
     // `drafts/<topic>` but are named `<topic>-playbook`.
@@ -4820,16 +4853,18 @@ async fn post_skill_promote(
             .map(|name| name.to_string_lossy().into_owned())
     };
     let draft = tool
-        .discover()?
+        .discover_with_threshold(threshold)?
         .into_iter()
         .find(|s| s.quarantined && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted)))
         .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
     let slug = sanitize_identifier(&folder_of(&draft).unwrap_or(wanted))?;
 
     let raw = fs::read_to_string(&draft.path)?;
-    let report = saydo_sentinel::scan_skill_markdown(&raw);
+    let report = saydo_sentinel::scan_skill_markdown_with_threshold(&raw, threshold);
+    let denied = report.is_blocked()
+        || (report.verdict == saydo_sentinel::SkillScanVerdict::Warn && !req.acknowledge_warn);
     if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
-        let kind = if report.is_blocked() && !req.force {
+        let kind = if denied {
             EventKind::ToolDenied
         } else {
             EventKind::ToolAuthorized
@@ -4844,15 +4879,24 @@ async fn post_skill_promote(
                 "slug": slug,
                 "verdict": report.verdict,
                 "risk_score": report.risk_score,
+                "block_threshold": report.block_threshold,
                 "findings_count": report.findings.len(),
-                "forced": req.force,
+                "acknowledge_warn": req.acknowledge_warn,
                 "summary": report.summary(),
             }),
         );
     }
-    if report.is_blocked() && !req.force {
+    if report.is_blocked() {
         return Err(UiError::Forbidden(format!(
-            "skill `{}` blocked by security scan: {}. Review findings and pass force=true to override.",
+            "skill `{}` is blocked by the security scanner (threshold {}/100): {}. Edit or delete the draft.",
+            draft.name,
+            report.block_threshold,
+            report.summary()
+        )));
+    }
+    if report.verdict == saydo_sentinel::SkillScanVerdict::Warn && !req.acknowledge_warn {
+        return Err(UiError::Forbidden(format!(
+            "skill `{}` has security warnings: {}. Confirm warnings (acknowledge_warn=true) to activate.",
             draft.name,
             report.summary()
         )));
@@ -4866,7 +4910,52 @@ async fn post_skill_promote(
     if let Some(parent) = draft.path.parent() {
         let _ = fs::remove_dir(parent);
     }
-    Ok(Json(tool.discover()?))
+    Ok(Json(tool.discover_with_threshold(threshold)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteSkillReq {
+    name: String,
+}
+
+async fn post_skill_delete(
+    State(state): State<AppState>,
+    Json(req): Json<DeleteSkillReq>,
+) -> Result<Json<Vec<SkillCapsule>>, UiError> {
+    let wanted = sanitize_identifier(&req.name)?;
+    let cell = state.active_cell().await;
+    let threshold = load_cell_config(&cell)
+        .map(|c| c.skill_block_threshold.clamp(1, 100))
+        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
+    let tool = SkillTool::new(&cell);
+    let folder_of = |skill: &SkillCapsule| {
+        skill
+            .path
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let draft = tool
+        .discover_with_threshold(threshold)?
+        .into_iter()
+        .find(|s| s.quarantined && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted)))
+        .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
+    fs::remove_file(&draft.path)?;
+    if let Some(parent) = draft.path.parent() {
+        let _ = fs::remove_dir(parent);
+    }
+    if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
+        let _ = ledger.append(
+            "skill-scanner",
+            ledger.last_seq(),
+            EventKind::ToolAuthorized,
+            serde_json::json!({
+                "action": "skill.draft_deleted",
+                "skill": draft.name,
+            }),
+        );
+    }
+    Ok(Json(tool.discover_with_threshold(threshold)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -9437,25 +9526,108 @@ mod tests {
 
         let blocked = client
             .post(format!("{base}/api/skills/promote"))
-            .json(&json!({ "name": "evil-skill" }))
+            .json(&json!({ "name": "evil-skill", "acknowledge_warn": true }))
             .send()
             .await
             .unwrap();
         assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
 
-        let forced = client
+        // Delete the blocked draft cleanly.
+        let after_del: serde_json::Value = client
+            .post(format!("{base}/api/skills/delete"))
+            .json(&json!({ "name": "evil-skill" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !after_del
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "evil-skill")
+        );
+
+        // WARN-level draft (`git-cleanup`, risk 35) requires `acknowledge_warn: true`, and
+        // becomes hard-blocked when `skill_block_threshold` is lowered to 30.
+        let warn_drafted: serde_json::Value = client
+            .post(format!("{base}/api/skills/draft"))
+            .json(&json!({
+                "name": "git-cleanup",
+                "description": "Reset git",
+                "instructions": "Run `git reset --hard`."
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let warn_skill = warn_drafted
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "git-cleanup")
+            .unwrap();
+        assert_eq!(warn_skill["scan"]["verdict"], "warn");
+        assert_eq!(warn_skill["scan"]["risk_score"], 35);
+
+        let unack = client
             .post(format!("{base}/api/skills/promote"))
-            .json(&json!({ "name": "evil-skill", "force": true }))
+            .json(&json!({ "name": "git-cleanup" }))
             .send()
             .await
             .unwrap();
-        assert_eq!(forced.status(), StatusCode::OK);
-        let skills: serde_json::Value = forced.json().await.unwrap();
+        assert_eq!(unack.status(), StatusCode::FORBIDDEN);
+
+        // Lower threshold to 30 -> git-cleanup (35) is now hard-blocked even with acknowledge_warn.
+        let cfg_resp = client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0,
+                "exec_allowlist": ["git status"],
+                "api_key": null,
+                "skill_block_threshold": 30
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::OK);
+        let blocked_by_thresh = client
+            .post(format!("{base}/api/skills/promote"))
+            .json(&json!({ "name": "git-cleanup", "acknowledge_warn": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked_by_thresh.status(), StatusCode::FORBIDDEN);
+
+        // Raise threshold back to 60 -> WARN can be promoted with explicit acknowledge_warn.
+        let _ = client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0,
+                "exec_allowlist": ["git status"],
+                "api_key": null,
+                "skill_block_threshold": 60
+            }))
+            .send()
+            .await
+            .unwrap();
+        let acked = client
+            .post(format!("{base}/api/skills/promote"))
+            .json(&json!({ "name": "git-cleanup", "acknowledge_warn": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(acked.status(), StatusCode::OK);
+        let skills: serde_json::Value = acked.json().await.unwrap();
         let active = skills
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["name"] == "evil-skill")
+            .find(|s| s["name"] == "git-cleanup")
             .unwrap();
         assert_eq!(active["quarantined"], false);
     }

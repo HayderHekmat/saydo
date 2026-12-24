@@ -356,6 +356,34 @@ kbd {
   margin: 2px 0;
 }
 
+.skill-threshold-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.skill-threshold-bar .field-label {
+  margin: 0;
+}
+
+.skill-threshold-input {
+  width: 76px;
+}
+
+.skill-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.skill-blocked-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
 /* 3-Region Calm Shell */
 .app-shell {
   display: grid;

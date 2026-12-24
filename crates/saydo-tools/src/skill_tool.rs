@@ -1,7 +1,10 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::{Sentinel, SkillScanReport, scan_skill_markdown, scan_skill_parts};
+use saydo_sentinel::{
+    DEFAULT_SKILL_BLOCK_THRESHOLD, Sentinel, SkillScanReport, scan_skill_markdown_with_threshold,
+    scan_skill_parts,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -39,13 +42,23 @@ impl SkillTool {
         }
     }
 
-    /// Scans `skills/` and `skills/drafts/` for valid `SKILL.md` capsules.
+    /// Scans `skills/` and `skills/drafts/` for valid `SKILL.md` capsules using the default
+    /// security block threshold.
     pub fn discover(&self) -> Result<Vec<SkillCapsule>, ToolError> {
+        self.discover_with_threshold(DEFAULT_SKILL_BLOCK_THRESHOLD)
+    }
+
+    /// Scans `skills/` and `skills/drafts/` for valid `SKILL.md` capsules using a custom
+    /// `block_threshold` (`1..=100`).
+    pub fn discover_with_threshold(
+        &self,
+        block_threshold: u8,
+    ) -> Result<Vec<SkillCapsule>, ToolError> {
         let mut capsules = Vec::new();
         if !self.skills_dir.exists() {
             return Ok(capsules);
         }
-        collect_skills(&self.skills_dir, false, &mut capsules)?;
+        collect_skills(&self.skills_dir, false, block_threshold, &mut capsules)?;
         capsules.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(capsules)
     }
@@ -192,6 +205,7 @@ impl Tool for SkillTool {
 fn collect_skills(
     dir: &Path,
     in_drafts: bool,
+    block_threshold: u8,
     out: &mut Vec<SkillCapsule>,
 ) -> Result<(), ToolError> {
     for entry in fs::read_dir(dir)? {
@@ -206,9 +220,9 @@ fn collect_skills(
                     base.trim_end_matches(['.', ' '])
                         .eq_ignore_ascii_case("drafts")
                 });
-            collect_skills(&path, is_draft_dir, out)?;
+            collect_skills(&path, is_draft_dir, block_threshold, out)?;
         } else if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
-            && let Some(cap) = parse_skill_md(&path, in_drafts)
+            && let Some(cap) = parse_skill_md(&path, in_drafts, block_threshold)
         {
             out.push(cap);
         }
@@ -217,7 +231,7 @@ fn collect_skills(
 }
 
 /// Parses one `SKILL.md`; an unreadable or malformed file yields `None` so discovery skips it.
-fn parse_skill_md(path: &Path, quarantined: bool) -> Option<SkillCapsule> {
+fn parse_skill_md(path: &Path, quarantined: bool, block_threshold: u8) -> Option<SkillCapsule> {
     let raw = fs::read_to_string(path).ok()?;
     let normalized = raw.replace("\r\n", "\n");
     let rest = normalized.strip_prefix("---\n")?;
@@ -234,7 +248,7 @@ fn parse_skill_md(path: &Path, quarantined: bool) -> Option<SkillCapsule> {
         }
     }
 
-    let scan = scan_skill_markdown(&normalized);
+    let scan = scan_skill_markdown_with_threshold(&normalized, block_threshold);
     Some(SkillCapsule {
         name: name?,
         description,

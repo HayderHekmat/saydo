@@ -1040,6 +1040,11 @@
           <h3>Skills</h3>
           <p>A skill is a short how-to an agent loads when a task needs it. Only its one-line summary is always in the prompt.</p>
         </header>
+        <div class="skill-threshold-bar">
+          <label class="field-label" for="cfg-skill-threshold">Block threshold (1–100)</label>
+          <input class="input skill-threshold-input" id="cfg-skill-threshold" type="number" min="1" max="100" step="5" value="60" />
+          <span class="muted-line">Drafts at or above this score (or with any Critical finding) are hard-blocked; warnings require confirmation.</span>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>

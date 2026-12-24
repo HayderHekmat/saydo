@@ -2453,6 +2453,10 @@ ${location.host}`;
     const sbxEl = document.getElementById("cfg-os-sandbox");
     if (sbxEl) sbxEl.checked = Boolean(data.config.os_sandbox);
   }
+  const threshEl = document.getElementById("cfg-skill-threshold");
+  if (threshEl && document.activeElement !== threshEl) {
+    threshEl.value = String(data.config.skill_block_threshold ?? 60);
+  }
 
   const savedChars = data.saved_prompt_chars || 0;
   // About four characters per token: a rough guide, not a bill. Zero until a long tool
@@ -5428,6 +5432,16 @@ async function loadSkillsTable() {
     return `${badge}<details class="skill-scan-details"><summary>${findings.length} finding${findings.length === 1 ? "" : "s"}</summary><ul>${items}</ul></details>`;
   };
   const skillByName = new Map((skills || []).map((s) => [s.name, s]));
+  const renderActionCell = (s) => {
+    if (!s.quarantined) return "";
+    const verdict = s.scan?.verdict || "pass";
+    const delBtn = `<button type="button" class="btn btn-danger" data-del-skill="${escapeHtml(s.name)}">Delete</button>`;
+    if (verdict === "block") {
+      return `<div class="skill-action-row"><span class="danger-text skill-blocked-label" title="Blocked by security scan. Edit or delete this draft.">Blocked</span>${delBtn}</div>`;
+    }
+    const label = verdict === "warn" ? "Review &amp; start" : "Start using";
+    return `<div class="skill-action-row"><button type="button" class="btn btn-secondary" data-promote="${escapeHtml(s.name)}">${label}</button>${delBtn}</div>`;
+  };
   skBody.innerHTML = (skills || []).length
     ? skills
         .map(
@@ -5437,11 +5451,7 @@ async function loadSkillsTable() {
         <td class="${s.quarantined ? "warn-text" : "ok-text"}">${s.quarantined ? "Draft" : "In use"}</td>
         <td>${renderScanCell(s.scan)}</td>
         <td>${escapeHtml(s.description)}</td>
-        <td>${
-          s.quarantined
-            ? `<button type="button" class="btn ${s.scan?.verdict === "block" ? "btn-danger" : "btn-secondary"}" data-promote="${escapeHtml(s.name)}">${s.scan?.verdict === "block" ? "Review & override" : "Start using"}</button>`
-            : ""
-        }</td>
+        <td>${renderActionCell(s)}</td>
       </tr>`
         )
         .join("")
@@ -5450,32 +5460,50 @@ async function loadSkillsTable() {
   skBody.querySelectorAll("[data-promote]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const skill = skillByName.get(btn.dataset.promote);
-      const doPromote = async (force) => {
+      const doPromote = async (acknowledgeWarn) => {
         try {
           await withBusyButton(btn, "Adding…", async () => {
-            await post("/api/skills/promote", { name: btn.dataset.promote, force });
+            await post("/api/skills/promote", {
+              name: btn.dataset.promote,
+              acknowledge_warn: acknowledgeWarn,
+            });
             await refreshState();
             await loadSkillsTable();
-            showToast(force ? "Skill activated (security override)" : "Skill is now in use");
+            showToast(acknowledgeWarn ? "Skill activated (warnings confirmed)" : "Skill is now in use");
           });
         } catch (e) {
           showToast(e.message, true);
         }
       };
-      if (skill?.scan?.verdict === "block") {
+      if (skill?.scan?.verdict === "warn") {
         const lines = (skill.scan.findings || [])
-          .slice(0, 4)
+          .slice(0, 5)
           .map((f) => `• [${f.severity}] L${f.line} ${f.rule_id}: ${f.message}`)
           .join("\n");
         openConfirmDialog(
-          `Blocked skill: ${skill.name} (risk ${skill.scan.risk_score}/100)`,
-          `The built-in security scanner blocked this draft skill:\n\n${lines}\n\nActivate it anyway?`,
-          "Override and activate",
+          `Security warnings on ${skill.name} (risk ${skill.scan.risk_score}/100)`,
+          `Review these findings before activating this skill:\n\n${lines}\n\nActivate it anyway?`,
+          "Confirm and activate",
           () => doPromote(true)
         );
         return;
       }
       await doPromote(false);
+    });
+  });
+
+  skBody.querySelectorAll("[data-del-skill]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await withBusyButton(btn, "Deleting…", async () => {
+          await post("/api/skills/delete", { name: btn.dataset.delSkill });
+          await refreshState();
+          await loadSkillsTable();
+          showToast(`Deleted draft ${btn.dataset.delSkill}`);
+        });
+      } catch (e) {
+        showToast(e.message, true);
+      }
     });
   });
 
@@ -8358,6 +8386,14 @@ function wireEvents() {
     } catch (err) {
       setFieldError("secret-error", err.message, "sec-handle");
     }
+  });
+
+  on("cfg-skill-threshold", "change", async (e) => {
+    const raw = Number.parseInt(e.target.value, 10);
+    const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(1, raw)) : 60;
+    e.target.value = String(clamped);
+    await saveConfig({ skill_block_threshold: clamped }, `Skill block threshold set to ${clamped}/100`);
+    await loadSkillsTable();
   });
 
   on("skill-draft-form", "submit", async (e) => {

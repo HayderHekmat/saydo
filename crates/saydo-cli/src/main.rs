@@ -319,6 +319,9 @@ enum SkillAction {
         /// Path to a `SKILL.md` file, a skills directory, or a Cell directory.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Cumulative risk score (`1..=100`) at or above which a skill is blocked.
+        #[arg(long, default_value_t = saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD)]
+        threshold: u8,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
@@ -971,8 +974,10 @@ fn cmd_skill(action: SkillAction) -> Result<()> {
     match action {
         SkillAction::Scan {
             path,
+            threshold,
             json: as_json,
         } => {
+            let threshold = threshold.clamp(1, 100);
             let mut targets = Vec::new();
             if path.is_file() {
                 targets.push(path);
@@ -1001,7 +1006,7 @@ fn cmd_skill(action: SkillAction) -> Result<()> {
             let mut results = Vec::new();
             let mut any_blocked = false;
             for file in targets {
-                let report = saydo_sentinel::scan_skill_file(&file)
+                let report = saydo_sentinel::scan_skill_file_with_threshold(&file, threshold)
                     .with_context(|| format!("failed to scan {}", file.display()))?;
                 if report.is_blocked() {
                     any_blocked = true;
@@ -1016,6 +1021,7 @@ fn cmd_skill(action: SkillAction) -> Result<()> {
                         json!({
                             "path": file.display().to_string(),
                             "risk_score": report.risk_score,
+                            "block_threshold": report.block_threshold,
                             "verdict": report.verdict,
                             "findings": report.findings,
                         })
@@ -1024,7 +1030,12 @@ fn cmd_skill(action: SkillAction) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 for (file, report) in &results {
-                    println!("{} — {}", file.display(), report.summary());
+                    println!(
+                        "{} — {} (threshold {}/100)",
+                        file.display(),
+                        report.summary(),
+                        report.block_threshold
+                    );
                     for finding in &report.findings {
                         println!(
                             "  [{:?}] L{} {} ({}): {}",

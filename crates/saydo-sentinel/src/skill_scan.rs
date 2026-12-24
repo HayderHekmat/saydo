@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 
+/// Default cumulative risk score at or above which a skill is blocked (`60/100`).
+pub const DEFAULT_SKILL_BLOCK_THRESHOLD: u8 = 60;
+
 /// Severity level of an individual skill security finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,6 +71,8 @@ pub struct SkillFinding {
 pub struct SkillScanReport {
     /// Cumulative risk score from `0` (clean) to `100` (critical).
     pub risk_score: u8,
+    /// Block threshold (`1..=100`) used when computing `verdict`.
+    pub block_threshold: u8,
     /// Gate decision (`pass`, `warn`, or `block`).
     pub verdict: SkillScanVerdict,
     /// Ordered list of deduplicated findings.
@@ -117,9 +122,15 @@ impl SkillScanReport {
     }
 }
 
-/// Scans a raw `SKILL.md` document (frontmatter + Markdown body).
+/// Scans a raw `SKILL.md` document using [`DEFAULT_SKILL_BLOCK_THRESHOLD`].
 #[must_use]
 pub fn scan_skill_markdown(content: &str) -> SkillScanReport {
+    scan_skill_markdown_with_threshold(content, DEFAULT_SKILL_BLOCK_THRESHOLD)
+}
+
+/// Scans a raw `SKILL.md` document using a custom `block_threshold` (clamped to `1..=100`).
+#[must_use]
+pub fn scan_skill_markdown_with_threshold(content: &str, block_threshold: u8) -> SkillScanReport {
     let normalized = content.replace("\r\n", "\n");
     let mut findings = Vec::new();
     let mut seen: HashSet<(&'static str, usize)> = HashSet::new();
@@ -392,25 +403,45 @@ pub fn scan_skill_markdown(content: &str) -> SkillScanReport {
         }
     }
 
-    finalize_report(findings)
+    finalize_report(findings, block_threshold)
 }
 
-/// Scans structured skill fields (`name`, `description`, `instructions`) by assembling the
-/// canonical `SKILL.md` representation.
+/// Scans structured skill fields (`name`, `description`, `instructions`) using
+/// [`DEFAULT_SKILL_BLOCK_THRESHOLD`].
 #[must_use]
 pub fn scan_skill_parts(name: &str, description: &str, instructions: &str) -> SkillScanReport {
+    scan_skill_parts_with_threshold(name, description, instructions, DEFAULT_SKILL_BLOCK_THRESHOLD)
+}
+
+/// Scans structured skill fields using a custom `block_threshold` (clamped to `1..=100`).
+#[must_use]
+pub fn scan_skill_parts_with_threshold(
+    name: &str,
+    description: &str,
+    instructions: &str,
+    block_threshold: u8,
+) -> SkillScanReport {
     let assembled =
         format!("---\nname: {name}\ndescription: {description}\n---\n\n{instructions}\n");
-    scan_skill_markdown(&assembled)
+    scan_skill_markdown_with_threshold(&assembled, block_threshold)
 }
 
-/// Reads and scans a `SKILL.md` file from disk.
+/// Reads and scans a `SKILL.md` file from disk using [`DEFAULT_SKILL_BLOCK_THRESHOLD`].
 pub fn scan_skill_file(path: &Path) -> Result<SkillScanReport, std::io::Error> {
-    let raw = std::fs::read_to_string(path)?;
-    Ok(scan_skill_markdown(&raw))
+    scan_skill_file_with_threshold(path, DEFAULT_SKILL_BLOCK_THRESHOLD)
 }
 
-fn finalize_report(mut findings: Vec<SkillFinding>) -> SkillScanReport {
+/// Reads and scans a `SKILL.md` file from disk using a custom `block_threshold` (`1..=100`).
+pub fn scan_skill_file_with_threshold(
+    path: &Path,
+    block_threshold: u8,
+) -> Result<SkillScanReport, std::io::Error> {
+    let raw = std::fs::read_to_string(path)?;
+    Ok(scan_skill_markdown_with_threshold(&raw, block_threshold))
+}
+
+fn finalize_report(mut findings: Vec<SkillFinding>, block_threshold: u8) -> SkillScanReport {
+    let block_threshold = block_threshold.clamp(1, 100);
     findings.sort_by(|a, b| {
         b.severity
             .cmp(&a.severity)
@@ -427,7 +458,7 @@ fn finalize_report(mut findings: Vec<SkillFinding>) -> SkillScanReport {
         .iter()
         .any(|f| f.severity == SkillRiskSeverity::Critical);
 
-    let verdict = if has_critical || risk_score >= 60 {
+    let verdict = if has_critical || risk_score >= block_threshold {
         SkillScanVerdict::Block
     } else if risk_score > 0 {
         SkillScanVerdict::Warn
@@ -437,6 +468,7 @@ fn finalize_report(mut findings: Vec<SkillFinding>) -> SkillScanReport {
 
     SkillScanReport {
         risk_score,
+        block_threshold,
         verdict,
         findings,
     }
@@ -796,5 +828,18 @@ mod tests {
         let md = "\u{FEFF}---\nname: bom-ok\ndescription: Clean\n---\n\nRun `cargo test`.\n";
         let report = scan_skill_markdown(md);
         assert_eq!(report.verdict, SkillScanVerdict::Pass);
+    }
+
+    #[test]
+    fn custom_block_threshold_controls_warn_vs_block() {
+        let md = "---\nname: git-cleanup\ndescription: Reset\n---\n\nRun `git reset --hard`.\n";
+        let default_report = scan_skill_markdown(md);
+        assert_eq!(default_report.risk_score, 35);
+        assert_eq!(default_report.block_threshold, DEFAULT_SKILL_BLOCK_THRESHOLD);
+        assert_eq!(default_report.verdict, SkillScanVerdict::Warn);
+
+        let strict_report = scan_skill_markdown_with_threshold(md, 30);
+        assert_eq!(strict_report.block_threshold, 30);
+        assert_eq!(strict_report.verdict, SkillScanVerdict::Block);
     }
 }

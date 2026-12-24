@@ -174,6 +174,14 @@ pub struct CellConfig {
     /// When to show a browser/OS desktop notification for finished turns, consents, or routines.
     #[serde(default)]
     pub notify_desktop: NotifyMode,
+    /// Cumulative risk score (`1..=100`, default `60`) at or above which `SKILL.md` drafts are
+    /// hard-blocked from activation. Critical findings are always blocked.
+    #[serde(default = "default_skill_block_threshold")]
+    pub skill_block_threshold: u8,
+}
+
+const fn default_skill_block_threshold() -> u8 {
+    saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD
 }
 
 impl Default for CellConfig {
@@ -196,6 +204,7 @@ impl Default for CellConfig {
             inbound_webhooks: Vec::new(),
             notify_sound: NotifyMode::default(),
             notify_desktop: NotifyMode::default(),
+            skill_block_threshold: default_skill_block_threshold(),
         }
     }
 }
