@@ -57,6 +57,16 @@
 				<h2>Privacy</h2>
 				<p>This page sets no cookies and loads no analytics, fonts or scripts from other sites. It is hosted on GitHub Pages; GitHub logs visitors' IP addresses for security, see the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>.</p>
 				<p>The Saydo program runs on your computer. It sends your requests only to the model provider you configure, with your own key or sign-in, and stores its data as plain files in the folder you choose. Voice mode uses your browser's built-in speech recognition and speech output; Chrome and Edge may send the microphone audio to Google's or Microsoft's speech service.</p>
+
+				<h3>GDPR readiness</h3>
+				<p>Saydo is built to support technical and organizational measures under the EU General Data Protection Regulation (GDPR). Overall compliance still depends on your legal basis and any external model provider you connect (and its DPA).</p>
+				<ul>
+					<li><strong>Privacy by design &amp; data minimization (Art. 5, Art. 25):</strong> Local-first binary with no Saydo cloud, no accounts, no cookies, and no telemetry; API keys and Vault secrets live in memory only, and agents are jailed to one folder.</li>
+					<li><strong>Data residency (Art. 44–49):</strong> Use local servers (<code>Ollama</code>, <code>LM Studio</code>, <code>llama.cpp</code>) for zero external data transfers, or connect a cloud provider directly under your own contract.</li>
+					<li><strong>Security of processing (Art. 32):</strong> <code>saydo proxy</code> scans outbound requests on <code>127.0.0.1</code> for leaked secrets and custom <code>--block-keyword</code> terms before they leave your machine; Vault secrets are scrubbed from prompts, terminal output, and logs.</li>
+					<li><strong>Erasure &amp; portability (Art. 17, Art. 20):</strong> All state lives in plain JSON, Markdown, and JSONL files inside one folder (<code>.saydo/</code>, <code>saydo.json</code>)—inspect, export, forget individual notes, clear chats, or delete <code>.saydo/</code> at any time.</li>
+					<li><strong>Accountability &amp; audit trail (Art. 5(2), Art. 30):</strong> Every model call, tool call, approval, revert, and refusal is logged in the SHA-256 hash-chained <code>.saydo/ledger.jsonl</code> (verifiable offline with <code>saydo ledger verify</code>).</li>
+				</ul>
 			</div>
 		</section>
 

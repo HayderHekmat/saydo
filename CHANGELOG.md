@@ -19,6 +19,23 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.13.0] - 2026-12-24
+
+### Added
+
+- **Docked chat Terminal & live `shell.exec` streaming** (`crates/saydo-tools/src/shell_tool.rs`, `crates/saydo-ui/src/live.rs`, `state.rs`, `server.rs`, `assets/`): added a **Terminal** toggle in the chat header opening a docked terminal pane above the composer that live-streams scrubbed stdout/stderr/exit chunks from agent `shell.exec` calls over SSE, runs one-shot local commands via `POST /api/terminal/run` with a selectable timeout (1–60 min, clamped to `10..=3600` s, 256 KB buffered cap, secret-scrubbed, CSRF/host-checked by `guard_access`), and offers **Send to chat** and **Clear**.
+- **One-click Safety allowlist presets** (`crates/saydo-ui/assets/index.html`, `app.js`, `app.css`): added **+ Rust checks**, **+ Node checks**, **+ Python checks**, and **+ Git read-only** buttons under **Settings → Safety**.
+- **Cursor orb Behaviour controls & 3-size slider** (`crates/saydo-tools/src/cursor_overlay.rs`, `crates/saydo-ui/src/server.rs`, `assets/`): added a **Cursor orb** toggle and **Cursor orb size** slider (`Small`, `Medium`, `Large`) under **Settings → Behaviour**, synced with `localStorage` and the voice bar, backed by `CursorOverlayEvent::Size(u8)` (`SIZE\t<1|2|3>`) and an enlarged `136×136` overlay canvas.
+- **API-equivalent cost & cache savings tracking** (`crates/saydo-core/src/domain.rs`, `crates/saydo-ui/src/viz.rs`, `crates/saydo-gemini/src/byoa.rs`): added `api_equivalent_rates()` so subscription CLIs (`agy:`, `claude-code:`, `codex-cli:`, `chatgpt:`) show real API-equivalent cost and cache savings in **By model** while `rates_for_model()` keeps them at `$0.00` for budget enforcement and local hardware servers (`ollama:`, `lmstudio:`, `llama-cpp:`) remain `$0.00`. Normalized `agy`'s separate `cache_read_tokens` into `input_tokens`.
+- **Live trace clarity, expandable actions & low-runway steering** (`crates/saydo-orchestrator/src/engine.rs`, `crates/saydo-sentinel/src/policy.rs`, `guard.rs`, `crates/saydo-ui/assets/`): added scrubbed `detail` badges on failed actions (`blocked · not in allowlist`, `not found`, `permission denied`, `timed out`, `exit <code>`), disambiguated turns (`Thinking (turn N)…`) from actions (`Show N earlier actions` expandable button), included granted `ExecPrefix` values in Sentinel denial messages, added an advance `low_runway` warning before tools switch off with explicit wrap-up notices, raised active `Coder` `max_turns` from `12` to `20`, and formatted `fs.search` live summaries with the query.
+- **Docs & GDPR readiness** (`README.md`, `docs/site/index.html`, `guide.html`, `imprint.html`): documented the chat Terminal, Safety presets, CRLF-safe `fs.edit`, expandable live trace, Known limits update, and GDPR technical/organizational readiness.
+
+### Fixed
+
+- **Warm `agy` stream session ping-pong & memory usage** (`crates/saydo-gemini/src/byoa.rs`): separated trailing `[SYSTEM_STEERING ...]` messages from logical turns via `split_logical_turns()`, required exact continuation length and matching `tool_calls` hash in `find_delta_start()`, neutralised `[ASSISTANT_TOOL_CALL]` arguments and `"TRUNCATED_HISTORY"` section tags, preserved `tail` when `system_section + tail` exceeds `MAX_CLI_PROMPT_CHARS`, and added a 3-minute idle TTL reaper with a global 3-session LRU pool cap (`MAX_AGY_POOL_TOTAL = 3`) to prevent idle `agy.EXE` processes from accumulating RAM.
+- **Windows CRLF `fs.edit` matching** (`crates/saydo-tools/src/fs_tool.rs`): falls back to CRLF-normalized matching when LF `old_text` misses a `\r\n` file and preserves the file's original CRLF line endings.
+- **UI avatar spacing & side-panel team avatar sizing** (`crates/saydo-ui/assets/app.js`, `app.css`): tightened avatar-to-name spacing in chat headers/messages and side-panel cards, and matched the side-panel Team Room avatar size to the agent cards.
+
 ## [0.12.1] - 2026-12-23
 
 ### Added

@@ -30,6 +30,8 @@ const state = {
   busySince: new Map(),
   // The steps each working chat has taken so far: channel id -> steps, oldest first.
   liveProgress: new Map(),
+  // Trace lanes whose earlier actions are expanded: `${channelId}\0${actor}`.
+  expandedLanes: new Set(),
   // Destructive commands each working chat holds for an answer: channel id -> cards.
   liveConsents: new Map(),
   voiceSpeakFn: null,
@@ -2431,6 +2433,9 @@ ${location.host}`;
   setField("cfg-codegraph", "checked", Boolean(data.code_graph_enabled));
   setField("cfg-computer-use", "value", data.config.computer_use || "off");
   setField("cfg-fast-decision", "checked", data.config.fast_decision !== false);
+  setField("cfg-notify-sound", "value", data.config.notify_sound || "when_hidden");
+  setField("cfg-notify-desktop", "value", data.config.notify_desktop || "when_hidden");
+  updateNotifyPermissionHint();
   const graphBox = document.getElementById("cfg-codegraph");
   graphBox.disabled = !data.code_graph_available;
   document.getElementById("cfg-codegraph-hint").textContent = !data.code_graph_available
@@ -2645,6 +2650,86 @@ function connectLive() {
   };
 }
 
+function updateNotifyPermissionHint() {
+  const hint = document.getElementById("cfg-notify-hint");
+  if (!hint) return;
+  if (typeof Notification === "undefined") {
+    hint.textContent = "This browser does not support desktop notifications.";
+    return;
+  }
+  if (Notification.permission === "denied") {
+    hint.textContent = "Desktop notifications are blocked in browser site settings.";
+  } else if (Notification.permission === "granted") {
+    hint.textContent = "Uses browser/OS notifications when an agent, team, or routine finishes or waits for approval.";
+  } else {
+    hint.textContent = "Click Test notification or pick a mode to allow browser/OS notifications.";
+  }
+}
+
+function shouldNotify(mode, backgroundChat = false) {
+  if (mode === "never") return false;
+  if (mode === "always") return true;
+  const unfocused = document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus());
+  return unfocused || backgroundChat;
+}
+
+function playNotifyChime(kind = "done") {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes =
+      kind === "consent" ? [659.25, 880] : kind === "error" ? [440, 329.63] : [587.33, 880];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = ctx.currentTime + idx * 0.1;
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.06, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.19);
+      if (idx === notes.length - 1) osc.onended = () => ctx.close();
+    });
+  } catch {
+    // Ignore when audio output is unavailable or blocked before user gesture.
+  }
+}
+
+function sendDesktopNotification(title, body, tag) {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+  } catch {
+    // Ignore environments that disallow the Notification constructor.
+  }
+}
+
+function notifyAgentEvent(kind, title, body, channel) {
+  const cfg = state.app?.config || {};
+  const backgroundChat = Boolean(channel && channel !== state.activeChannel);
+  const soundMode = cfg.notify_sound || "when_hidden";
+  const desktopMode = cfg.notify_desktop || "when_hidden";
+  if (shouldNotify(soundMode, backgroundChat)) playNotifyChime(kind);
+  if (shouldNotify(desktopMode, backgroundChat)) {
+    const tag = channel ? `saydo-${kind}-${channel}` : `saydo-${kind}`;
+    sendDesktopNotification(title, body, tag);
+  }
+}
+
+function clearExpandedLanes(channel) {
+  const prefix = `${channel}\0`;
+  for (const key of [...state.expandedLanes]) {
+    if (key.startsWith(prefix)) state.expandedLanes.delete(key);
+  }
+}
+
 function applyLiveUpdate(update) {
   if (!state.app) return;
   const { channel } = update;
@@ -2667,6 +2752,7 @@ function applyLiveUpdate(update) {
     working.add(channel);
     state.liveProgress.set(channel, []);
     state.liveConsents.set(channel, []);
+    clearExpandedLanes(channel);
     if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
   } else if (update.type === "consent") {
     const cards = state.liveConsents.get(channel) ?? [];
@@ -2680,6 +2766,12 @@ function applyLiveUpdate(update) {
     } else if (!state.remote.has(channel)) {
       state.voiceSpeakFn?.(`${update.actor} asks to run ${update.command}. Allow once, or decline.`, { isThought: true });
     }
+    notifyAgentEvent(
+      "consent",
+      `${chatName(channel)} needs approval`,
+      `${update.actor} asks to run ${update.command}`,
+      channel,
+    );
     return;
   } else if (update.type === "consent_answered") {
     state.liveConsents.set(channel, (state.liveConsents.get(channel) ?? []).filter((card) => card.id !== update.id));
@@ -2708,9 +2800,22 @@ function applyLiveUpdate(update) {
     return;
   } else if (update.type === "finished") {
     working.delete(channel);
+    clearExpandedLanes(channel);
+    notifyAgentEvent(
+      "done",
+      `${chatName(channel)} finished`,
+      "Agent or team turn completed.",
+      channel,
+    );
     scheduleStateRefresh();
   } else if (update.type === "routine") {
     showToast(`Routine ${update.name} ${update.ok ? "finished in" : "failed in"} ${chatName(channel)}`, !update.ok);
+    notifyAgentEvent(
+      update.ok ? "done" : "error",
+      `Routine ${update.name} ${update.ok ? "finished" : "failed"}`,
+      `In ${chatName(channel)}`,
+      channel,
+    );
     if (document.getElementById("stab-routines").classList.contains("is-active")) {
       loadRoutines().catch(() => {});
     }
@@ -2725,6 +2830,9 @@ function applyLiveUpdate(update) {
     return;
   } else if (update.type === "plugins") {
     loadRoamPlugins().catch(() => {});
+    return;
+  } else if (update.type === "terminal") {
+    appendTerminalEvent(update);
     return;
   }
   state.app.working = [...working];
@@ -3083,7 +3191,7 @@ function renderAgentsHierarchy() {
       return `
         <div class="team-card">
           <div class="agent-card-head">
-            ${avatarHtml(null, "avatar-sm")}
+            ${avatarHtml(null, "")}
             <div class="agent-card-title">
               <div class="agent-card-name-row">
                 <strong translate="no">${escapeHtml(t.name)}</strong>
@@ -4646,7 +4754,12 @@ function foldSteps(steps = []) {
       lane.lines.push({ state: "run", text: step.summary, at: step.timestamp_ms });
     } else if (step.kind === "action_done") {
       const open = lane.lines.findLast((line) => line.state === "run");
-      const done = { state: step.ok === false ? "fail" : "ok", text: step.summary.replace(/ ok$/, "") };
+      const failed = step.ok === false;
+      const done = {
+        state: failed ? "fail" : "ok",
+        text: step.summary.replace(/ (ok|failed)$/, ""),
+        detail: failed ? (step.detail || "failed") : "",
+      };
       if (open) Object.assign(open, done, { ms: step.timestamp_ms - open.at });
       else lane.lines.push(done);
     }
@@ -4681,16 +4794,26 @@ function lanesHtml(channelId, lanes) {
   return [...lanes]
     .map(([actor, lane]) => {
       const agent = agentById(actor);
+      const laneKey = `${channelId}\0${actor}`;
       const earlier = lane.lines.length - LANE_TAIL;
-      const lines = lane.lines.slice(-LANE_TAIL).map(
-        (line) =>
-          `<li class="step is-${line.state}">${stepIcon(line.state)}<span class="step-text">${escapeHtml(line.text)}</span>${
-            line.ms >= 100 ? `<span class="step-time">${fmtSecs.format(line.ms / 1000)} s</span>` : ""
-          }</li>`
-      );
+      const expanded = earlier > 0 && state.expandedLanes.has(laneKey);
+      const visible = expanded ? lane.lines : lane.lines.slice(-LANE_TAIL);
+      const lines = visible.map((line) => {
+        const reason =
+          line.state === "fail" && line.detail
+            ? `<span class="step-reason">${escapeHtml(line.detail)}</span>`
+            : "";
+        return `<li class="step is-${line.state}">${stepIcon(line.state)}<span class="step-text">${escapeHtml(line.text)}${reason}</span>${
+          line.ms >= 100 ? `<span class="step-time">${fmtSecs.format(line.ms / 1000)} s</span>` : ""
+        }</li>`;
+      });
       if (earlier > 0) {
+        const actionWord = earlier === 1 ? "action" : "actions";
+        const label = expanded
+          ? `Hide ${fmtInt.format(earlier)} earlier ${actionWord}`
+          : `Show ${fmtInt.format(earlier)} earlier ${actionWord}`;
         lines.unshift(
-          `<li class="step is-more"><span></span><span>${fmtInt.format(earlier)} earlier ${earlier === 1 ? "step" : "steps"}</span></li>`
+          `<li class="step is-more"><span></span><button type="button" class="step-more-btn" data-toggle-earlier="${escapeHtml(laneKey)}" aria-expanded="${expanded}">${label}</button></li>`
         );
       }
       if (lane.now) {
@@ -5883,6 +6006,55 @@ function wireTablistKeyboard(tablist) {
   });
 }
 
+// ponytail: plain `<pre>` ring buffer capped at 40 KB; switch to xterm.js only if full interactive TUIs are needed.
+const TERM_MAX_CHARS = 40_000;
+const ALLOWLIST_PRESETS = {
+  rust: ["cargo check", "cargo test", "cargo fmt", "cargo clippy", "cargo build"],
+  node: ["npm test", "npm run build", "npm run lint", "npx tsc --noEmit"],
+  python: ["pytest", "python -m pytest", "ruff check"],
+  git: ["git status", "git diff", "git log"],
+};
+
+function setChatTerminal(open) {
+  const pane = document.getElementById("chat-terminal");
+  const btn = document.getElementById("term-toggle-btn");
+  if (!pane || !btn) return;
+  pane.hidden = !open;
+  btn.classList.toggle("is-active", open);
+  btn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    const out = document.getElementById("term-output");
+    if (out) out.scrollTop = out.scrollHeight;
+    document.getElementById("term-input")?.focus();
+  } else {
+    moveFocusOut(pane, "term-toggle-btn");
+  }
+}
+
+function appendTerminalEvent(ev) {
+  const el = document.getElementById("term-output");
+  if (!el) return;
+  const follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  const span = document.createElement("span");
+  if (ev.stream === "start") {
+    span.className = "term-line-cmd";
+    const who = ev.source && ev.source !== "you" ? `[${ev.source}] ` : "";
+    span.textContent = `${el.textContent ? "\n" : ""}${who}$ ${ev.command}\n`;
+  } else if (ev.stream === "exit") {
+    span.className = ev.exit_code === 0 ? "term-line-ok" : "term-line-err";
+    const lead = el.textContent && !el.textContent.endsWith("\n") ? "\n" : "";
+    span.textContent = `${lead}[exit ${ev.exit_code ?? -1}]\n`;
+  } else {
+    span.className = ev.stream === "stderr" ? "term-line-err" : "term-line-out";
+    span.textContent = ev.chunk || "";
+  }
+  el.appendChild(span);
+  while (el.textContent.length > TERM_MAX_CHARS && el.firstChild) {
+    el.removeChild(el.firstChild);
+  }
+  if (follow) el.scrollTop = el.scrollHeight;
+}
+
 function readAllowlist() {
   return document
     .getElementById("cfg-allowlist")
@@ -5897,9 +6069,11 @@ async function switchCell(path) {
   state.dirtyForms.clear();
   state.models = null;
   // So does everything kept per chat: the same chat id in the new folder is another chat.
-  for (const perChat of [state.busy, state.busySince, state.liveProgress, state.stopping, state.remote, state.queuedCommands, state.attachments]) {
+  for (const perChat of [state.busy, state.busySince, state.liveProgress, state.expandedLanes, state.stopping, state.remote, state.queuedCommands, state.attachments]) {
     perChat.clear();
   }
+  const termOut = document.getElementById("term-output");
+  if (termOut) termOut.textContent = "";
   renderAttachments();
   renderAppState(data);
   // The stream follows one folder: start it again for this one.
@@ -6509,6 +6683,9 @@ function wireEvents() {
   const optVoiceAuto = document.getElementById("opt-voice-auto");
   const optVoiceSpeak = document.getElementById("opt-voice-speak");
   const optCursorOrb = document.getElementById("opt-cursor-orb");
+  const cfgCursorOrb = document.getElementById("cfg-cursor-orb");
+  const cfgCursorOrbSize = document.getElementById("cfg-cursor-orb-size");
+  const cfgCursorOrbSizeLabel = document.getElementById("cfg-cursor-orb-size-label");
   const optWakeWord = document.getElementById("opt-wake-word");
   const voiceWakeInput = document.getElementById("voice-wake-word");
 
@@ -6597,10 +6774,26 @@ function wireEvents() {
   let wakeAwakeUntil = 0;
   let wakeSleepTimer = 0;
 
-  if (optCursorOrb) {
-    const savedOrb = localStorage.getItem("saydo_cursor_orb");
-    optCursorOrb.checked = savedOrb !== "0";
-  }
+  const ORB_SIZE_NAMES = { 1: "Small", 2: "Medium", 3: "Large" };
+  const clampOrbSize = (val) => {
+    const n = Number(val);
+    return n === 1 || n === 3 ? n : 2;
+  };
+  const readOrbSize = () => clampOrbSize(cfgCursorOrbSize ? cfgCursorOrbSize.value : localStorage.getItem("saydo_cursor_orb_size"));
+  const syncOrbControls = (enabled, size) => {
+    if (optCursorOrb) optCursorOrb.checked = enabled;
+    if (cfgCursorOrb) cfgCursorOrb.checked = enabled;
+    if (cfgCursorOrbSize) {
+      cfgCursorOrbSize.value = String(size);
+      cfgCursorOrbSize.disabled = !enabled;
+      cfgCursorOrbSize.setAttribute("aria-valuetext", ORB_SIZE_NAMES[size]);
+    }
+    if (cfgCursorOrbSizeLabel) cfgCursorOrbSizeLabel.textContent = ORB_SIZE_NAMES[size];
+  };
+  syncOrbControls(
+    localStorage.getItem("saydo_cursor_orb") !== "0",
+    clampOrbSize(localStorage.getItem("saydo_cursor_orb_size"))
+  );
 
   if (optWakeWord && voiceWakeInput) {
     optWakeWord.checked = localStorage.getItem("saydo_wake_enabled") === "1";
@@ -6692,7 +6885,7 @@ function wireEvents() {
     return { awake: false, command: "" };
   };
 
-  const cursorOrbEnabled = () => (optCursorOrb ? optCursorOrb.checked : true);
+  const cursorOrbEnabled = () => (cfgCursorOrb ? cfgCursorOrb.checked : optCursorOrb ? optCursorOrb.checked : true);
 
   const sendOverlayPayload = (payload) => {
     post("/api/cursor/state", payload).catch(() => {});
@@ -6724,6 +6917,7 @@ function wireEvents() {
       active: Boolean(active),
       mode: cleanMode,
       listening: Boolean(listening),
+      size: readOrbSize(),
     };
     if (immediate || !active || stateChanged) {
       sendOverlayPayload(payload);
@@ -6732,21 +6926,35 @@ function wireEvents() {
     }
   };
 
+  const onCursorOrbToggle = (enabled) => {
+    localStorage.setItem("saydo_cursor_orb", enabled ? "1" : "0");
+    syncOrbControls(enabled, readOrbSize());
+    if (!enabled) {
+      pushCursorOverlay({ active: false, mode: "idle", listening: false, immediate: true });
+    } else if (voiceActive || state.busy.has(state.activeChannel)) {
+      const working = state.busy.has(state.activeChannel);
+      const awake = isAwakeNow();
+      pushCursorOverlay({
+        active: true,
+        mode: voiceSpeaking ? "speaking" : working ? "working" : awake ? "listening" : "armed",
+        listening: voiceActive && awake && !voiceSpeaking && !working,
+        immediate: true,
+      });
+    }
+  };
+
   if (optCursorOrb) {
-    optCursorOrb.addEventListener("change", () => {
-      localStorage.setItem("saydo_cursor_orb", optCursorOrb.checked ? "1" : "0");
-      if (!optCursorOrb.checked) {
-        pushCursorOverlay({ active: false, mode: "idle", listening: false, immediate: true });
-      } else if (voiceActive || state.busy.has(state.activeChannel)) {
-        const working = state.busy.has(state.activeChannel);
-        const awake = isAwakeNow();
-        pushCursorOverlay({
-          active: true,
-          mode: voiceSpeaking ? "speaking" : working ? "working" : awake ? "listening" : "armed",
-          listening: voiceActive && awake && !voiceSpeaking && !working,
-          immediate: true,
-        });
-      }
+    optCursorOrb.addEventListener("change", () => onCursorOrbToggle(optCursorOrb.checked));
+  }
+  if (cfgCursorOrb) {
+    cfgCursorOrb.addEventListener("change", () => onCursorOrbToggle(cfgCursorOrb.checked));
+  }
+  if (cfgCursorOrbSize) {
+    cfgCursorOrbSize.addEventListener("input", () => {
+      const size = readOrbSize();
+      localStorage.setItem("saydo_cursor_orb_size", String(size));
+      syncOrbControls(cursorOrbEnabled(), size);
+      sendOverlayPayload({ active: false, size });
     });
   }
 
@@ -7626,6 +7834,15 @@ function wireEvents() {
     }
     const stopBtn = ev.target.closest("[data-stop-turn]");
     if (stopBtn) return stopTurn(stopBtn.closest("[data-pending]").dataset.pending, stopBtn);
+    const toggleEarlier = ev.target.closest("[data-toggle-earlier]");
+    if (toggleEarlier) {
+      const key = toggleEarlier.dataset.toggleEarlier;
+      if (state.expandedLanes.has(key)) state.expandedLanes.delete(key);
+      else state.expandedLanes.add(key);
+      const channel = toggleEarlier.closest("[data-pending]")?.dataset.pending;
+      if (channel) renderPending(channel);
+      return;
+    }
     const consentBtn = ev.target.closest("[data-consent-answer]");
     if (consentBtn) {
       const card = consentBtn.closest("[data-consent]");
@@ -7899,6 +8116,44 @@ function wireEvents() {
   on("cfg-codegraph", "change", (e) => saveConfig({ code_graph: e.currentTarget.checked }));
   on("cfg-computer-use", "change", (e) => saveConfig({ computer_use: e.currentTarget.value }));
   on("cfg-fast-decision", "change", (e) => saveConfig({ fast_decision: e.currentTarget.checked }));
+  on("cfg-notify-sound", "change", (e) => {
+    const mode = e.currentTarget.value;
+    saveConfig({ notify_sound: mode }, "Sound setting saved");
+    if (mode !== "never") playNotifyChime("done");
+  });
+  on("cfg-notify-desktop", "change", async (e) => {
+    const mode = e.currentTarget.value;
+    if (mode !== "never" && typeof Notification !== "undefined" && Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // User dismissed or browser blocked prompt.
+      }
+      updateNotifyPermissionHint();
+    }
+    saveConfig({ notify_desktop: mode }, "Notification setting saved");
+  });
+  on("cfg-notify-test", "click", async () => {
+    playNotifyChime("done");
+    if (typeof Notification === "undefined") {
+      showToast("Played chime (desktop notifications are not supported here)");
+      return;
+    }
+    if (Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore prompt errors.
+      }
+      updateNotifyPermissionHint();
+    }
+    if (Notification.permission === "granted") {
+      sendDesktopNotification("Saydo test notification", "You will be notified when an agent or team finishes.", "saydo-test");
+      showToast("Test notification sent");
+    } else {
+      showToast("Played chime (allow notifications in browser settings for desktop popups)");
+    }
+  });
   on("cfg-byoa-preset", "change", async (e) => {
     await saveConfig({ byoa_preset: e.currentTarget.value });
     renderProviderSettings(true);
@@ -7916,6 +8171,65 @@ function wireEvents() {
   });
   on("cfg-allowlist", "input", () => state.dirtyForms.add("allowlist"));
   on("cfg-os-sandbox", "change", () => state.dirtyForms.add("allowlist"));
+
+  document.querySelectorAll("[data-allowlist-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const additions = ALLOWLIST_PRESETS[btn.dataset.allowlistPreset] || [];
+      const current = readAllowlist();
+      const merged = [...current];
+      for (const cmd of additions) {
+        if (!merged.includes(cmd)) merged.push(cmd);
+      }
+      const box = document.getElementById("cfg-allowlist");
+      box.value = merged.join("\n");
+      state.dirtyForms.add("allowlist");
+      box.focus();
+    });
+  });
+
+  on("term-toggle-btn", "click", () => {
+    const pane = document.getElementById("chat-terminal");
+    setChatTerminal(Boolean(pane?.hidden));
+  });
+  on("term-close-btn", "click", () => setChatTerminal(false));
+
+  on("term-form", "submit", async (e) => {
+    e.preventDefault();
+    const input = document.getElementById("term-input");
+    const command = input.value.trim();
+    if (!command) return;
+    input.value = "";
+    try {
+      const timeout_secs = Number(document.getElementById("term-timeout")?.value) || 600;
+      await withBusyButton(document.getElementById("term-run-btn"), "Running…", async () => {
+        await post("/api/terminal/run", { command, timeout_secs });
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      input.focus();
+    }
+  });
+
+  on("term-clear", "click", () => {
+    const out = document.getElementById("term-output");
+    if (out) out.textContent = "";
+  });
+
+  on("term-send-chat", "click", () => {
+    const text = (document.getElementById("term-output")?.textContent || "").trim();
+    if (!text) {
+      showToast("Terminal output is empty", true);
+      return;
+    }
+    const snippet = text.length > 8000 ? text.slice(-8000) : text;
+    const chatInput = document.getElementById("chat-input");
+    const prefix = chatInput.value.trim() ? `${chatInput.value.trim()}\n\n` : "";
+    chatInput.value = `${prefix}Terminal output:\n\`\`\`text\n${snippet}\n\`\`\``;
+    chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+    chatInput.focus();
+    showToast("Terminal output added to message");
+  });
 
   on("allowlist-form", "submit", async (e) => {
     e.preventDefault();

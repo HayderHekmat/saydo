@@ -100,6 +100,18 @@ impl SentinelPolicy {
         &self.grants
     }
 
+    /// Returns all currently allowlisted shell command prefixes (`ExecPrefix` grants).
+    #[must_use]
+    pub fn exec_allowlist(&self) -> Vec<&str> {
+        self.grants
+            .iter()
+            .filter_map(|g| match g {
+                CapabilityGrant::ExecPrefix { prefix } => Some(prefix.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Derives an advise-only policy: every `WritePath` becomes a `ReadPath`, every
     /// `ExecPrefix` is dropped and every `McpServer` is narrowed to `McpServerQueries`, so the
     /// holder can inspect the workspace but not change it.
@@ -315,10 +327,27 @@ impl SentinelPolicy {
                 what: what.to_owned(),
                 command: trimmed.to_owned(),
             }),
-            _ => Err(SentinelError::CapabilityDenied {
-                action: "shell.exec".to_owned(),
-                reason: format!("command `{trimmed}` does not match any granted ExecPrefix"),
-            }),
+            _ => {
+                let allowed = self.exec_allowlist();
+                let hint = if allowed.is_empty() {
+                    "no shell commands are currently allowlisted; ask the user to allow it under Settings -> Safety".to_owned()
+                } else {
+                    format!(
+                        "allowed prefixes: {}; do not retry unallowed commands — ask the user to add the prefix under Settings -> Safety",
+                        allowed
+                            .iter()
+                            .map(|p| format!("`{p}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                Err(SentinelError::CapabilityDenied {
+                    action: "shell.exec".to_owned(),
+                    reason: format!(
+                        "command `{trimmed}` does not match any granted ExecPrefix ({hint})"
+                    ),
+                })
+            }
         }
     }
 
@@ -1092,5 +1121,25 @@ mod tests {
                 "expected NeedsConsent({expected}) for `{cmd}`"
             );
         }
+    }
+
+    #[test]
+    fn exec_denial_lists_allowed_prefixes() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        let err = policy.authorize_exec("cargo test").unwrap_err();
+        assert!(err.to_string().contains("no shell commands are currently allowlisted"));
+
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "cargo --version".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git status".to_owned(),
+        });
+        assert_eq!(policy.exec_allowlist(), vec!["cargo --version", "git status"]);
+        let err = policy.authorize_exec("cargo test --no-run").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("does not match any granted ExecPrefix"));
+        assert!(msg.contains("`cargo --version`, `git status`"));
     }
 }

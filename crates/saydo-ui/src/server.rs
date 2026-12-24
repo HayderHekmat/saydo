@@ -7,8 +7,8 @@ use crate::live::{LiveUpdate, RunningTurn};
 use crate::routines::{self, Routine, RoutineRun, RunStatus};
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
-    ExecutionBackend, InboundWebhookConfig, PLAN_DECLINED, RunHistoryEntry, SecretPublicInfo,
-    TeamProfile,
+    ExecutionBackend, InboundWebhookConfig, NotifyMode, PLAN_DECLINED, RunHistoryEntry,
+    SecretPublicInfo, TeamProfile,
     append_chat_message, build_simulated_agent_adapter, build_simulated_fork_adapter,
 	git_checkout, team_worktree, teams_sharing,
     build_simulated_plan_adapter, cell_tools, chat_memory, clean_display_path, clear_chat,
@@ -221,6 +221,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/plugins/{id}", delete(delete_plugin_route))
         .route("/api/plugins/{id}/files/{*path}", get(get_plugin_file))
         .route("/api/board", get(get_board).post(post_board))
+        .route("/api/terminal/run", post(post_terminal_run))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
@@ -856,6 +857,167 @@ async fn get_vcs(State(state): State<AppState>) -> Json<Option<VcsDetails>> {
 }
 
 #[derive(Debug, Deserialize)]
+struct TerminalRunReq {
+    command: String,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct TerminalRunRes {
+    command: String,
+    exit_code: i32,
+    ok: bool,
+    output: String,
+}
+
+/// Runs a human-submitted command in the active folder, streaming scrubbed stdout/stderr over SSE.
+// ponytail: one-shot piped command via native shell; upgrade to portable-pty only if interactive TUIs are needed.
+async fn post_terminal_run(
+    State(state): State<AppState>,
+    Json(req): Json<TerminalRunReq>,
+) -> Result<Json<TerminalRunRes>, UiError> {
+    use tokio::io::AsyncReadExt;
+
+    let command = req.command.trim();
+    if command.is_empty() {
+        return Err(UiError::BadRequest("command cannot be empty".to_owned()));
+    }
+    const DEFAULT_TIMEOUT_SECS: u64 = 600;
+    const MIN_TIMEOUT_SECS: u64 = 10;
+    const MAX_TIMEOUT_SECS: u64 = 3_600;
+    const MAX_OUT_BYTES: usize = 256 * 1024;
+    let timeout_secs = req
+        .timeout_secs
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell)?;
+    let sentinel = state.build_sentinel(&cell, &cfg, false).await?;
+    let live = state.live().clone();
+    let scrubbed_cmd = sentinel.scrub_observation(command);
+
+    live.terminal_event(&cell, "you", &scrubbed_cmd, "start", "", None);
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", command]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+    cmd.current_dir(&cell)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GOOGLE_API_KEY")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+        .env("GIT_CONFIG_VALUE_0", "explicit");
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| UiError::BadRequest(format!("could not start shell: {e}")))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+
+    let run = async {
+        let read_pipe = |mut pipe: Option<tokio::process::ChildStdout>,
+                         stream_name: &'static str| {
+            let live = live.clone();
+            let cell = cell.clone();
+            let sentinel = sentinel.clone();
+            let scrubbed_cmd = scrubbed_cmd.clone();
+            async move {
+                let mut acc = Vec::new();
+                if let Some(mut p) = pipe.take() {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = p.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if acc.len() < MAX_OUT_BYTES {
+                            let take = (MAX_OUT_BYTES - acc.len()).min(n);
+                            acc.extend_from_slice(&buf[..take]);
+                        }
+                        let chunk = sentinel.scrub_observation(&String::from_utf8_lossy(&buf[..n]));
+                        live.terminal_event(&cell, "you", &scrubbed_cmd, stream_name, chunk, None);
+                    }
+                }
+                acc
+            }
+        };
+        let read_err = async {
+            let mut acc = Vec::new();
+            if let Some(mut p) = err_pipe.take() {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = p.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    if acc.len() < MAX_OUT_BYTES {
+                        let take = (MAX_OUT_BYTES - acc.len()).min(n);
+                        acc.extend_from_slice(&buf[..take]);
+                    }
+                    let chunk = sentinel.scrub_observation(&String::from_utf8_lossy(&buf[..n]));
+                    live.terminal_event(&cell, "you", &scrubbed_cmd, "stderr", chunk, None);
+                }
+            }
+            acc
+        };
+        let (out_bytes, err_bytes, status) =
+            tokio::join!(read_pipe(out_pipe.take(), "stdout"), read_err, child.wait());
+        let status = status.map_err(|e| UiError::BadRequest(format!("command wait failed: {e}")))?;
+        Ok::<_, UiError>((out_bytes, err_bytes, status))
+    };
+
+    let (out_bytes, err_bytes, exit_code, ok) =
+        match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), run).await {
+            Ok(Ok((o, e, status))) => (o, e, status.code().unwrap_or(-1), status.success()),
+            Ok(Err(err)) => {
+                live.terminal_event(&cell, "you", &scrubbed_cmd, "exit", "", Some(-1));
+                return Err(err);
+            }
+            Err(_) => {
+                let msg = format!("\n[timed out after {timeout_secs} s]");
+                live.terminal_event(&cell, "you", &scrubbed_cmd, "stderr", &msg, None);
+                live.terminal_event(&cell, "you", &scrubbed_cmd, "exit", "", Some(-1));
+                return Ok(Json(TerminalRunRes {
+                    command: scrubbed_cmd,
+                    exit_code: -1,
+                    ok: false,
+                    output: msg,
+                }));
+            }
+        };
+
+    live.terminal_event(&cell, "you", &scrubbed_cmd, "exit", "", Some(exit_code));
+    let stdout = sentinel.scrub_observation(&String::from_utf8_lossy(&out_bytes));
+    let stderr = sentinel.scrub_observation(&String::from_utf8_lossy(&err_bytes));
+    let output = if stderr.trim().is_empty() {
+        stdout
+    } else if stdout.trim().is_empty() {
+        stderr
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
+    Ok(Json(TerminalRunRes {
+        command: scrubbed_cmd,
+        exit_code,
+        ok,
+        output,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
 struct SelectCellReq {
     path: String,
 }
@@ -891,6 +1053,10 @@ struct UpdateConfigReq {
     computer_use: Option<ComputerUseMode>,
     /// Toggle for zero-token + Decision 2 fast desktop command routing.
     fast_decision: Option<bool>,
+    /// When to play an audio chime for finished turns, consents, or routines.
+    notify_sound: Option<NotifyMode>,
+    /// When to show a desktop notification for finished turns, consents, or routines.
+    notify_desktop: Option<NotifyMode>,
 }
 
 async fn post_config(
@@ -955,6 +1121,12 @@ async fn post_config(
     }
     if let Some(fast) = req.fast_decision {
         config.fast_decision = fast;
+    }
+    if let Some(sound) = req.notify_sound {
+        config.notify_sound = sound;
+    }
+    if let Some(desktop) = req.notify_desktop {
+        config.notify_desktop = desktop;
     }
     save_cell_config(&cell, &config)?;
     // The server list may have changed: sessions of removed servers must not linger.
@@ -3399,11 +3571,11 @@ fn coding_mode(mode: &str) -> Option<(&'static str, bool)> {
             true,
         )),
         "debug" => Some((
-            "\n\n[Mode: debug. Find the root cause first, apply the smallest targeted fix with `fs.edit`, and run an allowlisted check to verify.]",
+            "\n\n[Mode: debug. Find the root cause first, apply the smallest targeted fix with `fs` (`action: \"edit\"`), and run an allowlisted check to verify.]",
             false,
         )),
         "code" => Some((
-            "\n\n[Mode: code. Prefer `fs.edit` for targeted edits, keep changes minimal, and verify with an allowlisted command.]",
+            "\n\n[Mode: code. Prefer `fs` (`action: \"edit\"` for targeted edits, `action: \"write\"` for new files), keep changes minimal, and verify with an allowlisted command.]",
             false,
         )),
         _ => None,
@@ -3455,7 +3627,11 @@ fn chat_task(
     task.initial_tier = agent.default_tier;
     task.choice.clone_from(&agent.choice);
     task.prior_turns = prior;
-    task.verify_after_edit = !mode_read_only && agent.kind != AgentKind::Advisor && is_coder_agent(agent);
+    let is_active_coder = !mode_read_only && agent.kind != AgentKind::Advisor && is_coder_agent(agent);
+    task.verify_after_edit = is_active_coder;
+    if is_active_coder {
+        task.max_turns = 20;
+    }
     (task, mode_read_only)
 }
 
@@ -5160,11 +5336,19 @@ struct CursorStateReq {
     label: Option<String>,
     #[serde(default)]
     transcript: Option<String>,
+    #[serde(default)]
+    size: Option<u8>,
 }
 
 async fn post_cursor_state(
     Json(req): Json<CursorStateReq>,
 ) -> Result<Json<serde_json::Value>, UiError> {
+    if let Some(size) = req.size {
+        update_cursor_overlay(CursorOverlayEvent::Size(size.clamp(1, 3)));
+        if !req.active && req.mode.is_none() {
+            return Ok(Json(serde_json::json!({ "ok": true })));
+        }
+    }
     let mode_str = req.mode.as_deref().unwrap_or("").trim();
     if !req.active || mode_str.eq_ignore_ascii_case("idle") {
         update_cursor_overlay(CursorOverlayEvent::Hide);
@@ -8739,5 +8923,81 @@ mod tests {
                 .iter()
                 .all(|t| t["id"] != goal_id)
         );
+    }
+
+    #[test]
+    fn chat_task_raises_max_turns_only_for_active_coder() {
+        let coder = AgentProfile {
+            id: "coder".to_owned(),
+            name: "Coder".to_owned(),
+            role: "Embedded coder".to_owned(),
+            kind: AgentKind::Coder,
+            ..AgentProfile::default()
+        };
+        let coworker = AgentProfile {
+            id: "coordinator".to_owned(),
+            name: "Coordinator".to_owned(),
+            role: "Lead".to_owned(),
+            kind: AgentKind::Coworker,
+            ..AgentProfile::default()
+        };
+        let (active_coder, ro_active) = chat_task(&coder, &[], "implement", "build");
+        assert!(!ro_active);
+        assert_eq!(active_coder.max_turns, 20);
+        assert!(active_coder.verify_after_edit);
+
+        let (plan_coder, ro_plan) = chat_task(&coder, &[], "plan it", "plan");
+        assert!(ro_plan);
+        assert_eq!(plan_coder.max_turns, 12);
+        assert!(!plan_coder.verify_after_edit);
+
+        let (normal_coworker, ro_coworker) = chat_task(&coworker, &[], "hi", "");
+        assert!(!ro_coworker);
+        assert_eq!(normal_coworker.max_turns, 12);
+        assert!(!normal_coworker.verify_after_edit);
+    }
+
+    #[tokio::test]
+    async fn terminal_run_rejects_empty_and_streams_scrubbed_output() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        state
+            .upsert_secret(
+                "demo_tok".to_owned(),
+                "SUPER_SECRET_42".to_owned(),
+                vec!["shell".to_owned()],
+                vec!["echo".to_owned()],
+            )
+            .await
+            .unwrap();
+        let app = build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let empty = client
+            .post(format!("{base}/api/terminal/run"))
+            .json(&json!({ "command": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+
+        let ok = client
+            .post(format!("{base}/api/terminal/run"))
+            .json(&json!({ "command": "echo hello_SUPER_SECRET_42" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body: serde_json::Value = ok.json().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["exit_code"], 0);
+        let out = body["output"].as_str().unwrap();
+        assert!(out.contains("hello_"));
+        assert!(!out.contains("SUPER_SECRET_42"));
     }
 }

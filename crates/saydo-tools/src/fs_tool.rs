@@ -159,7 +159,24 @@ impl Tool for FsTool {
                         )));
                     }
                     let current = fs::read_to_string(&safe_path)?;
-                    let count = current.matches(old_text).count();
+                    // LLM tool calls use LF (`\n`), while Windows files often use CRLF (`\r\n`).
+                    // Fall back to CRLF-normalized matching when exact match misses so edits
+                    // succeed and preserve the file's original line endings.
+                    let (effective_old, effective_new);
+                    let (needle, replacement): (&str, &str) =
+                        if current.contains(old_text) {
+                            (old_text, new_text)
+                        } else if current.contains("\r\n")
+                            && !old_text.contains("\r\n")
+                            && old_text.contains('\n')
+                        {
+                            effective_old = old_text.replace('\n', "\r\n");
+                            effective_new = new_text.replace("\r\n", "\n").replace('\n', "\r\n");
+                            (&effective_old, &effective_new)
+                        } else {
+                            (old_text, new_text)
+                        };
+                    let count = current.matches(needle).count();
                     if count == 0 {
                         return Ok(ToolOutput::err(format!(
                             "`old_text` was not found in {raw_path}; read the relevant lines first and match them exactly"
@@ -171,9 +188,9 @@ impl Tool for FsTool {
                         )));
                     }
                     let updated = if replace_all {
-                        current.replace(old_text, new_text)
+                        current.replace(needle, replacement)
                     } else {
-                        current.replacen(old_text, new_text, 1)
+                        current.replacen(needle, replacement, 1)
                     };
                     let before = sha256_hex(current.as_bytes());
                     save_blob(sentinel.workspace_root(), &before, current.as_bytes());
@@ -598,5 +615,35 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(ro, ToolError::Sentinel(_)));
+    }
+
+    #[tokio::test]
+    async fn fs_edit_matches_crlf_file_with_lf_old_text_and_preserves_crlf() {
+        let dir = tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let fs_tool = FsTool::default();
+        fs::write(
+            dir.path().join("Dockerfile"),
+            "FROM rust:1.88\r\nCOPY Cargo.toml ./\r\nRUN cargo build --release\r\n",
+        )
+        .unwrap();
+
+        let edited = fs_tool
+            .execute(
+                json!({
+                    "action": "edit",
+                    "path": "Dockerfile",
+                    "old_text": "COPY Cargo.toml ./\nRUN cargo build --release",
+                    "new_text": "COPY Cargo.toml ./\nCOPY report-template.html ./\nRUN cargo build --release"
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(edited.ok, "unexpected error: {}", edited.content);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Dockerfile")).unwrap(),
+            "FROM rust:1.88\r\nCOPY Cargo.toml ./\r\nCOPY report-template.html ./\r\nRUN cargo build --release\r\n"
+        );
     }
 }

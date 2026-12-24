@@ -52,6 +52,12 @@ impl Sentinel {
         self.policy.is_read_only()
     }
 
+    /// Returns all currently allowlisted shell command prefixes (`ExecPrefix` grants).
+    #[must_use]
+    pub fn exec_allowlist(&self) -> Vec<&str> {
+        self.policy.exec_allowlist()
+    }
+
     /// Authorizes a call to an operator-configured MCP server.
     pub fn authorize_mcp(&self, server: &str) -> Result<(), SentinelError> {
         self.policy.authorize_mcp(server)

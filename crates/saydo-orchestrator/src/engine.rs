@@ -12,7 +12,7 @@ use saydo_core::{
 };
 use saydo_gemini::{
     Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixFrame, Role, SystemSteering,
-    ThinkingLevel, ToolCall, ToolResult, ToolSchema, VolatileSuffix,
+    ThinkingLevel, ToolCall, ToolResult, ToolSchema, VolatileSuffix, has_unparsed_saydo_tool_block,
 };
 use saydo_sentinel::{CapabilityGrant, Sentinel, SentinelError};
 use saydo_tools::{ToolError, ToolRegistry};
@@ -244,6 +244,9 @@ pub struct LiveProgressEvent {
     /// Tool success flag when `kind == "action_done"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
+    /// Short human-readable detail (e.g. failure reason when `ok == Some(false)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// Unix epoch milliseconds when emitted.
     pub timestamp_ms: i64,
 }
@@ -348,6 +351,17 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
     }
 
     fn emit_progress(&self, kind: &str, actor: &str, summary: impl Into<String>, ok: Option<bool>) {
+        self.emit_progress_detail(kind, actor, summary, ok, None);
+    }
+
+    fn emit_progress_detail(
+        &self,
+        kind: &str,
+        actor: &str,
+        summary: impl Into<String>,
+        ok: Option<bool>,
+        detail: Option<String>,
+    ) {
         if let Some(handle) = &self.progress {
             (handle.0)(LiveProgressEvent {
                 kind: kind.to_owned(),
@@ -355,6 +369,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 // The same scrub as the receipt: a step never shows a secret.
                 summary: self.sentinel.scrub_observation(&summary.into()),
                 ok,
+                detail: detail.map(|d| self.sentinel.scrub_observation(&d)),
                 timestamp_ms: Utc::now().timestamp_millis(),
             });
         }
@@ -371,6 +386,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 actor: actor.clone(),
                 summary: sentinel.scrub_observation(text),
                 ok: None,
+                detail: None,
                 timestamp_ms: Utc::now().timestamp_millis(),
             });
         }))
@@ -387,6 +403,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 actor: actor.clone(),
                 summary: sentinel.scrub_observation(text),
                 ok: None,
+                detail: None,
                 timestamp_ms: Utc::now().timestamp_millis(),
             });
         }))
@@ -510,6 +527,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let mut identical_io_streak = 0_usize;
         let mut edited_since_verify = false;
         let mut nudged_verify = false;
+        let mut warned_runway = false;
+        let mut malformed_tool_retries = 0_usize;
         // Cost of the most expensive model turn so far, for sizing the reserve.
         let mut largest_turn_usd = 0.0_f64;
         let mut largest_turn_tokens = 0_u64;
@@ -575,6 +594,25 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                                 what is unfinished."
                         .to_owned(),
                 });
+            } else if !warned_runway && turn_idx > 0 {
+                let turns_left = task.max_turns.saturating_sub(turn_idx + 1);
+                let tight_turns = task.max_turns >= 4 && turns_left <= 2;
+                let tight_budget = !affordable(&self.budget, 2);
+                if tight_turns || tight_budget {
+                    warned_runway = true;
+                    let directive = if tight_budget {
+                        "Low runway: the spending limit reserve is nearly reached and tools will \
+                         turn off on the next turn. Stop broad reading/searching and apply your \
+                         pending file edits now."
+                    } else {
+                        "Low runway: only 1-2 tool turns remain before tools turn off. Stop broad \
+                         reading/searching and apply your pending file edits now."
+                    };
+                    steering.push(SystemSteering {
+                        reason: "low_runway".to_owned(),
+                        directive: directive.to_owned(),
+                    });
+                }
             }
 
             let tier = router.current_tier();
@@ -600,12 +638,23 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // Set after compiling: a pin changes where the request goes, never the prefix.
             compiled.request.choice.clone_from(&task.choice);
 
-            self.emit_progress(
-                "thinking",
-                &actor,
-                format!("Thinking (step {})…", turn_idx + 1),
-                None,
-            );
+            let thinking_line = if tools_off {
+                if budget_low {
+                    format!(
+                        "Wrapping up (spending limit reserve reached, turn {})…",
+                        turn_idx + 1
+                    )
+                } else {
+                    format!(
+                        "Wrapping up (turn {}/{}, final answer)…",
+                        turn_idx + 1,
+                        task.max_turns
+                    )
+                }
+            } else {
+                format!("Thinking (turn {})…", turn_idx + 1)
+            };
+            self.emit_progress("thinking", &actor, thinking_line, None);
 
             let response = tokio::select! {
                 biased;
@@ -664,20 +713,52 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // With tools off, the text is the answer even when the model asks for a tool
             // anyway. That call is never run.
             if response.tool_calls.is_empty() || (tools_off && !response.text.trim().is_empty()) {
+                // Recover when a BYOA CLI model emits a malformed or truncated `saydo_tool` JSON
+                // block instead of silently marking the turn completed with unexecuted tool text.
+                if response.tool_calls.is_empty()
+                    && has_unparsed_saydo_tool_block(&response.text)
+                    && malformed_tool_retries < 2
+                    && !tools_off
+                    && !last_turn
+                    && budget_trip.is_none()
+                {
+                    malformed_tool_retries += 1;
+                    self.emit_progress("thinking", &actor, "Retrying malformed tool call…", None);
+                    let steer = SystemSteering {
+                        reason: "malformed_tool_call".to_owned(),
+                        directive: "Your previous reply contained a malformed or truncated `saydo_tool` JSON block that could not be parsed, so NO tool ran. Re-emit the tool call as valid JSON with top-level `\"name\"` and `\"arguments\"` (for files use `\"name\": \"fs\"` with `\"action\": \"write\"` or `\"edit\"`, and properly escape quotes/newlines inside string values)."
+                            .to_owned(),
+                    };
+                    self.ledger
+                        .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+                    steering.push(steer);
+                    continue 'turns;
+                }
                 // gitagent-style check: nudge once if files were edited with no verification run.
+                let allowed_exec = self.sentinel.exec_allowlist();
                 if response.tool_calls.is_empty()
                     && task.verify_after_edit
                     && edited_since_verify
                     && !nudged_verify
+                    && !allowed_exec.is_empty()
                     && !tools_off
                     && !last_turn
                     && budget_trip.is_none()
                 {
                     nudged_verify = true;
+                    let prefixes = allowed_exec
+                        .iter()
+                        .map(|p| format!("`{p}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let steer = SystemSteering {
                         reason: "verify_after_edit".to_owned(),
-                        directive: "You edited files without running a verification command afterward. Run an allowlisted check or test with `shell` now, or if none is allowlisted say so explicitly and report what changed."
-                            .to_owned(),
+                        directive: format!(
+                            "You edited files without running a verification command afterward. \
+                             Allowlisted shell prefixes: {prefixes}. Run a matching verification \
+                             command with `shell` if one applies; do NOT try unallowed commands — \
+                             if none applies, state that explicitly and report what changed."
+                        ),
                     };
                     self.ledger
                         .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
@@ -790,11 +871,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         edited_since_verify = false;
                     }
                 }
-                self.emit_progress(
+                let failure_detail = (!result.ok).then(|| summarize_failure(&result.output));
+                self.emit_progress_detail(
                     "action_done",
                     &actor,
                     describe_call(call, result.ok),
                     Some(result.ok),
+                    failure_detail,
                 );
                 if outcome.tool_events.len() < MAX_TOOL_EVENTS {
                     outcome.tool_events.push(
@@ -1491,17 +1574,93 @@ fn describe_call(call: &ToolCall, ok: bool) -> String {
         line.push('.');
         line.push_str(action);
     }
-    let target = [
-        "path", "command", "query", "name", "topic", "tool", "server", "question",
-    ]
-    .iter()
-    .find_map(|key| text(key));
-    if let Some(target) = target {
-        line.push(' ');
-        line.extend(target.chars().take(80));
+    if call.name == "fs" && text("action") == Some("search") {
+        if let Some(query) = text("query") {
+            line.push_str(" \"");
+            line.extend(query.chars().take(60));
+            line.push('"');
+            if let Some(path) = text("path")
+                && path != "."
+                && !path.is_empty()
+            {
+                line.push_str(" in ");
+                line.extend(path.chars().take(40));
+            }
+        } else if let Some(path) = text("path") {
+            line.push(' ');
+            line.extend(path.chars().take(80));
+        }
+    } else {
+        let target = [
+            "command", "query", "path", "name", "topic", "tool", "server", "question",
+        ]
+        .iter()
+        .find_map(|key| text(key));
+        if let Some(target) = target {
+            line.push(' ');
+            line.extend(target.chars().take(80));
+        }
     }
     line.push_str(if ok { " ok" } else { " failed" });
     line
+}
+
+/// Distills a failed tool output into a short plain-language label for the live trace.
+fn summarize_failure(output: &str) -> String {
+    let trimmed = output.trim();
+    if let Some(rest) = trimmed.strip_prefix("SENTINEL_DENIED:") {
+        if rest.contains("does not match any granted ExecPrefix") {
+            return "blocked · not in allowlist".to_owned();
+        }
+        if rest.contains("metacharacters") {
+            return "blocked · shell chaining".to_owned();
+        }
+        if rest.contains("did not allow") {
+            return "declined".to_owned();
+        }
+        if rest.contains("stopped before") {
+            return "stopped".to_owned();
+        }
+        return "blocked by safety".to_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("TOOL_ERROR:") {
+        let lower = rest.to_ascii_lowercase();
+        if lower.contains("timed out") {
+            return "timed out".to_owned();
+        }
+        if lower.contains("no such file")
+            || lower.contains("cannot find the file")
+            || lower.contains("cannot find the path")
+            || lower.contains("os error 2")
+            || lower.contains("os error 3")
+            || lower.contains("not found")
+        {
+            return "not found".to_owned();
+        }
+        if lower.contains("permission denied")
+            || lower.contains("access is denied")
+            || lower.contains("os error 5")
+        {
+            return "permission denied".to_owned();
+        }
+        return "tool error".to_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("exit code ") {
+        let code: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
+        if !code.is_empty() {
+            return format!("exit {code}");
+        }
+    }
+    if trimmed.contains("`old_text` was not found") {
+        return "text not found".to_owned();
+    }
+    if trimmed.contains("`old_text` matches ") {
+        return "multiple matches".to_owned();
+    }
+    "failed".to_owned()
 }
 
 fn describe_call_live(call: &ToolCall) -> String {
@@ -3086,5 +3245,181 @@ mod tests {
             e.kind == EventKind::SteeringInjected
                 && e.payload["reason"].as_str() == Some("verify_after_edit")
         }));
+    }
+
+    #[tokio::test]
+    async fn malformed_saydo_tool_block_nudges_and_recovers() {
+        let dir = tempdir().unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = mk_frame(&tools);
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+
+        let adapter = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![
+            reply(
+                "```saydo_tool\n{\"name\": \"fs\", \"arguments\": {\"action\": \"write\", \"content\": \"broken",
+                Vec::new(),
+            ),
+            reply(
+                "Retrying cleanly.",
+                vec![ToolCall {
+                    id: "c1".to_owned(),
+                    name: "fs".to_owned(),
+                    arguments: json!({"action": "write", "path": "report.html", "content": "<h1>OK</h1>"}),
+                }],
+            ),
+            reply("Wrote report.html.", Vec::new()),
+        ]));
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let out = orch
+            .run_task(&TaskSpec::new("t-malformed", "Write report.html"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        assert_eq!(out.turns_executed, 3);
+        assert_eq!(out.answer, "Wrote report.html.");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("report.html")).unwrap(),
+            "<h1>OK</h1>"
+        );
+        assert!(orch.ledger().entries().iter().any(|e| {
+            e.kind == EventKind::SteeringInjected
+                && e.payload["reason"].as_str() == Some("malformed_tool_call")
+        }));
+    }
+
+    #[tokio::test]
+    async fn live_progress_emits_turn_label_and_failure_detail() {
+        let dir = tempdir().unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = mk_frame(&tools);
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "cargo --version".to_owned(),
+        });
+
+        let adapter = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![
+            reply(
+                "Checking cargo test.",
+                vec![ToolCall {
+                    id: "c1".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: json!({"action": "exec", "command": "cargo test --no-run"}),
+                }],
+            ),
+            reply("Blocked by allowlist.", Vec::new()),
+        ]));
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::<LiveProgressEvent>::new()));
+        let sink_events = Arc::clone(&events);
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_progress(Arc::new(move |ev| {
+            sink_events.lock().unwrap().push(ev);
+        }));
+
+        let out = orch
+            .run_task(&TaskSpec::new("t-detail", "Run cargo test"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+
+        let recorded = events.lock().unwrap();
+        assert!(recorded
+            .iter()
+            .any(|e| e.kind == "thinking" && e.summary == "Thinking (turn 1)…"));
+        let done = recorded
+            .iter()
+            .find(|e| e.kind == "action_done")
+            .expect("action_done emitted");
+        assert_eq!(done.ok, Some(false));
+        assert_eq!(done.detail.as_deref(), Some("blocked · not in allowlist"));
+
+        assert_eq!(summarize_failure("exit code 101:\nerror[E0425]"), "exit 101");
+        assert_eq!(
+            summarize_failure("TOOL_ERROR: command timed out after 30s"),
+            "timed out"
+        );
+        assert_eq!(
+            summarize_failure("`old_text` was not found in Dockerfile"),
+            "text not found"
+        );
+        assert_eq!(
+            summarize_failure(
+                "TOOL_ERROR: I/O error: The system cannot find the path specified. (os error 3)"
+            ),
+            "not found"
+        );
+        assert_eq!(
+            describe_call(
+                &ToolCall {
+                    id: "s1".to_owned(),
+                    name: "fs".to_owned(),
+                    arguments: json!({"action": "search", "path": ".", "query": "key_value_store"}),
+                },
+                true
+            ),
+            "fs.search \"key_value_store\" ok"
+        );
+        assert_eq!(
+            describe_call(
+                &ToolCall {
+                    id: "s2".to_owned(),
+                    name: "fs".to_owned(),
+                    arguments: json!({"action": "search", "path": "crates/actor", "query": "SUMMARY"}),
+                },
+                true
+            ),
+            "fs.search \"SUMMARY\" in crates/actor ok"
+        );
+    }
+
+    #[tokio::test]
+    async fn low_runway_warns_before_tools_disable_and_explains_wrap_up() {
+        let dir = tempdir().unwrap();
+        let list = || vec![call("1", "fs", json!({"action": "list", "path": "."}))];
+        let script = vec![
+            reply("Turn 1", list()),
+            reply("Turn 2", list()),
+            reply("Turn 3", list()),
+            reply("Final answer.", Vec::new()),
+        ];
+        let (adapter, mut orch) = mk_orch(dir.path(), script, OrchestratorConfig::default());
+        let events = Arc::new(std::sync::Mutex::new(Vec::<LiveProgressEvent>::new()));
+        let sink_events = Arc::clone(&events);
+        orch = orch.with_progress(Arc::new(move |ev| {
+            sink_events.lock().unwrap().push(ev);
+        }));
+
+        let mut task = TaskSpec::new("t-runway", "Check files");
+        task.max_turns = 4;
+        let out = orch.run_task(&task).await.unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        assert_eq!(out.turns_executed, 4);
+
+        let reqs = adapter.recorded_requests();
+        // Turn 2 (index 1, 2 turns left) gets the advance low_runway warning while tools are still on.
+        assert!(!reqs[1].tools_disabled);
+        assert!(reqs[1].messages.iter().any(|m| m.text.contains("low_runway")));
+        // Turn 4 (index 3) disables tools and tells the user why.
+        assert!(reqs[3].tools_disabled);
+        let recorded = events.lock().unwrap();
+        assert!(
+            recorded
+                .iter()
+                .any(|e| e.kind == "thinking" && e.summary == "Wrapping up (turn 4/4, final answer)…")
+        );
     }
 }

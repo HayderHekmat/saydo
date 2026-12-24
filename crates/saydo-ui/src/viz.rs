@@ -184,13 +184,22 @@ pub fn build_visualization_snapshot(
                     .unwrap_or_default();
 
                 let model_id = model_of(&entry.payload, tier);
-                let rates = saydo_core::rates_for_model(&model_id, tier);
-                let cost = usage.cost_usd(rates);
-                let cached = usage.cached_input_tokens.min(usage.input_tokens);
+                let rates = saydo_core::api_equivalent_rates(&model_id, tier);
+                // Some CLIs (`agy`) logged uncached input separately from `cached_input_tokens`.
+                let normalized = if usage.cached_input_tokens > usage.input_tokens {
+                    TokenUsage {
+                        input_tokens: usage.input_tokens.saturating_add(usage.cached_input_tokens),
+                        ..usage
+                    }
+                } else {
+                    usage
+                };
+                let cost = normalized.cost_usd(rates);
+                let cached = normalized.cached_input_tokens.min(normalized.input_tokens);
                 let saved = (cached as f64 / 1_000_000.0)
                     * (rates.input_per_million - rates.cached_input_per_million);
 
-                total_input = total_input.saturating_add(usage.input_tokens);
+                total_input = total_input.saturating_add(normalized.input_tokens);
                 total_cached = total_cached.saturating_add(cached);
                 total_cost_usd += cost;
                 total_saved_usd += saved;
@@ -199,7 +208,7 @@ pub fn build_visualization_snapshot(
                 model_calls
                     .entry(model_id.clone())
                     .or_default()
-                    .add(&usage, cost, saved);
+                    .add(&normalized, cost, saved);
 
                 *edge_counts
                     .entry((
@@ -213,16 +222,18 @@ pub fn build_visualization_snapshot(
                     seq: entry.seq,
                     actor: entry.actor.clone(),
                     tier,
-                    input_tokens: usage.input_tokens,
+                    input_tokens: normalized.input_tokens,
                     cached_tokens: cached,
-                    output_tokens: usage.output_tokens.saturating_add(usage.thinking_tokens),
-                    cache_hit_ratio: usage.cache_hit_ratio(),
+                    output_tokens: normalized
+                        .output_tokens
+                        .saturating_add(normalized.thinking_tokens),
+                    cache_hit_ratio: normalized.cache_hit_ratio(),
                     cost_usd: cost,
                     estimated_saved_usd: saved,
                 });
                 summary = format!(
                     "{model_id} ({:.0}% cached)",
-                    usage.cache_hit_ratio() * 100.0
+                    normalized.cache_hit_ratio() * 100.0
                 );
             }
             EventKind::TierEscalated => {

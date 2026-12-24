@@ -36,7 +36,7 @@ pub use memory_tool::{DreamReport, EpisodeRecord, MemoryTool};
 pub use registry::{
     Tool, ToolFuture, ToolOutput, ToolRegistry, current_tool_actor, with_tool_actor,
 };
-pub use shell_tool::ShellTool;
+pub use shell_tool::{ShellOutputSink, ShellStreamEvent, ShellTool};
 pub use skill_tool::{SkillCapsule, SkillTool};
 pub use templates::{SKILL_TEMPLATES, skill_template};
 pub use vcs_tool::{VcsDetails, VcsSummary, VcsTool, vcs_details, vcs_summary};
