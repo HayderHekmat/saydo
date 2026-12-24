@@ -5410,6 +5410,24 @@ async function loadActivity() {
 async function loadSkillsTable() {
   const [skills, templates] = await Promise.all([api("/api/skills"), api("/api/skills/templates")]);
   const skBody = document.getElementById("skills-tbody");
+  const renderScanCell = (scan) => {
+    const verdict = scan?.verdict || "pass";
+    const score = Number.isFinite(scan?.risk_score) ? scan.risk_score : 0;
+    const findings = Array.isArray(scan?.findings) ? scan.findings : [];
+    const cls = verdict === "block" ? "danger-text" : verdict === "warn" ? "warn-text" : "ok-text";
+    const label = verdict.toUpperCase();
+    const badge = `<span class="skill-scan-badge ${cls}" title="Risk score ${score}/100">${label} · ${score}</span>`;
+    if (!findings.length) return badge;
+    const items = findings
+      .slice(0, 5)
+      .map(
+        (f) =>
+          `<li><code>${escapeHtml(f.rule_id)}</code> (L${escapeHtml(String(f.line))}): ${escapeHtml(f.message)}</li>`
+      )
+      .join("");
+    return `${badge}<details class="skill-scan-details"><summary>${findings.length} finding${findings.length === 1 ? "" : "s"}</summary><ul>${items}</ul></details>`;
+  };
+  const skillByName = new Map((skills || []).map((s) => [s.name, s]));
   skBody.innerHTML = (skills || []).length
     ? skills
         .map(
@@ -5417,29 +5435,47 @@ async function loadSkillsTable() {
       <tr>
         <td><code translate="no">${escapeHtml(s.name)}</code></td>
         <td class="${s.quarantined ? "warn-text" : "ok-text"}">${s.quarantined ? "Draft" : "In use"}</td>
+        <td>${renderScanCell(s.scan)}</td>
         <td>${escapeHtml(s.description)}</td>
         <td>${
           s.quarantined
-            ? `<button type="button" class="btn btn-secondary" data-promote="${escapeHtml(s.name)}">Start using</button>`
+            ? `<button type="button" class="btn ${s.scan?.verdict === "block" ? "btn-danger" : "btn-secondary"}" data-promote="${escapeHtml(s.name)}">${s.scan?.verdict === "block" ? "Review & override" : "Start using"}</button>`
             : ""
         }</td>
       </tr>`
         )
         .join("")
-    : `<tr><td colspan="4" class="muted-line">No skills yet. Add a ready-made one below.</td></tr>`;
+    : `<tr><td colspan="5" class="muted-line">No skills yet. Add a ready-made one below.</td></tr>`;
 
   skBody.querySelectorAll("[data-promote]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      try {
-        await withBusyButton(btn, "Adding…", async () => {
-          await post("/api/skills/promote", { name: btn.dataset.promote });
-          await refreshState();
-          await loadSkillsTable();
-          showToast("Skill is now in use");
-        });
-      } catch (e) {
-        showToast(e.message, true);
+      const skill = skillByName.get(btn.dataset.promote);
+      const doPromote = async (force) => {
+        try {
+          await withBusyButton(btn, "Adding…", async () => {
+            await post("/api/skills/promote", { name: btn.dataset.promote, force });
+            await refreshState();
+            await loadSkillsTable();
+            showToast(force ? "Skill activated (security override)" : "Skill is now in use");
+          });
+        } catch (e) {
+          showToast(e.message, true);
+        }
+      };
+      if (skill?.scan?.verdict === "block") {
+        const lines = (skill.scan.findings || [])
+          .slice(0, 4)
+          .map((f) => `• [${f.severity}] L${f.line} ${f.rule_id}: ${f.message}`)
+          .join("\n");
+        openConfirmDialog(
+          `Blocked skill: ${skill.name} (risk ${skill.scan.risk_score}/100)`,
+          `The built-in security scanner blocked this draft skill:\n\n${lines}\n\nActivate it anyway?`,
+          "Override and activate",
+          () => doPromote(true)
+        );
+        return;
       }
+      await doPromote(false);
     });
   });
 

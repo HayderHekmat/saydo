@@ -1,11 +1,11 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::{Sentinel, SkillScanReport, scan_skill_markdown, scan_skill_parts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
 /// Parsed open-standard `SKILL.md` capsule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +20,8 @@ pub struct SkillCapsule {
     pub body: String,
     /// Source file path.
     pub path: PathBuf,
+    /// Deterministic static security scan report for this `SKILL.md`.
+    pub scan: SkillScanReport,
 }
 
 /// Unified `SKILL.md` loader and quarantined draft creator (`list`, `load`, `propose_draft`).
@@ -171,9 +173,11 @@ impl Tool for SkillTool {
                             reason: "missing string `instructions`".to_owned(),
                         })?;
                     let path = self.propose_draft(name, description, instructions)?;
+                    let report = scan_skill_parts(name, description, instructions);
                     Ok(ToolOutput::ok(format!(
-                        "drafted quarantined skill at {}",
-                        path.display()
+                        "drafted quarantined skill at {} — security scan: {}",
+                        path.display(),
+                        report.summary()
                     )))
                 }
                 other => Err(ToolError::InvalidArgs {
@@ -230,12 +234,14 @@ fn parse_skill_md(path: &Path, quarantined: bool) -> Option<SkillCapsule> {
         }
     }
 
+    let scan = scan_skill_markdown(&normalized);
     Some(SkillCapsule {
         name: name?,
         description,
         quarantined,
         body: body.trim().to_owned(),
         path: path.to_path_buf(),
+        scan,
     })
 }
 
