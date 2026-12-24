@@ -4,8 +4,8 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Getting started — Saydo</title>
-	<meta name="description" content="Download saydo.exe for Windows, pick a sandboxed workspace folder, connect any of 23 model providers or local CLIs, run the embedded DLP and tool-call safety proxy, wire Zapier, n8n, Apify, and webhooks, and use Coder, SaydoClaw, Library, Roam, and Plugins." />
-	<meta name="keywords" content="Saydo getting started, saydo.exe Windows, secure AI coding agent, AI agent security, local-first AI security, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, sandboxed AI workspace, embedded Coder agent, SaydoClaw, Library templates, Roam shared whiteboard, live UI plugins, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Hermes Agent, OpenClaw, fs.edit, RULES.md, git coding agent, Antigravity CLI, Claude Code, Codex CLI, Gemini API, Ollama" />
+	<meta name="description" content="Download Saydo for Windows, Linux, or macOS, pick a sandboxed workspace folder, connect any of 23 model providers or local CLIs, scan skills with the built-in SKILL.md security gate, run the embedded DLP and tool-call safety proxy, and use Coder, SaydoClaw, Library, Roam, and Plugins." />
+	<meta name="keywords" content="Saydo getting started, safe local AI agent harness, Windows Linux macOS AI agent, secure AI coding agent, AI agent security, skill security scanner, SKILL.md scanner, per-agent skills, local-first AI security, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, sandboxed AI workspace, OS sandbox, Denial Canary, embedded Coder agent, SaydoClaw, Library templates, Roam shared whiteboard, live UI plugins, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Hermes Agent, OpenClaw, fs.edit, RULES.md, git coding agent, Antigravity CLI, Claude Code, Codex CLI, Gemini API, Ollama" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -38,7 +38,7 @@
 					<a href="receipts.html">Plans &amp; receipts</a>
 					<a href="voice.html">Voice &amp; desktop</a>
 					<a href="imprint.html">Imprint</a>
-					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
 				</div>
 			</details>
 		</div>
@@ -50,7 +50,7 @@
 				<div>
 					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Guide · Quick start</p>
 					<h1>Getting started</h1>
-					<p>Saydo is one <code>saydo.exe</code> binary for Windows with no installer, no Node.js, and no Docker. You can be running inside a project folder in three steps.</p>
+					<p>Saydo is one single Rust binary for Windows, Linux, and macOS with no installer, no Node.js, and no Docker. You can be running inside a sandboxed project folder in three steps.</p>
 				</div>
 				<div class="page-mascot mood-builder">
 					<img
@@ -75,8 +75,8 @@
 					<li class="step-item is-highlight">
 						<div class="step-num" aria-hidden="true">01</div>
 						<div class="step-body">
-							<h3>Download <code>saydo.exe</code></h3>
-							<p>Open the <a href="https://github.com/HayderHekmat/saydo/releases/latest">latest release on GitHub</a> and download <code>saydo.exe</code>. The zip next to it holds the same binary with <code>LICENSE</code> and <code>NOTICE.md</code>.</p>
+							<h3>Download Saydo (Windows, Linux, or macOS)</h3>
+							<p>Open the <a href="https://github.com/HayderHekmat/saydo/releases/latest">latest release on GitHub</a> and download the archive for your OS: <code>saydo.exe</code> / <code>windows-x64.zip</code> / <code>windows-arm64.zip</code>, <code>linux-x64.tar.gz</code>, or <code>macos-arm64.tar.gz</code>. Each archive includes <code>LICENSE</code> and <code>NOTICE.md</code>.</p>
 							<p>Optional: verify the SHA-256 hash against <code>SHA256SUMS.txt</code> from the same release:</p>
 							<div class="code-block">
 								<pre><code>(Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()</code></pre>
@@ -238,7 +238,11 @@
 					</div>
 					<div class="card">
 						<h3>Plugins &amp; live extensions</h3>
-						<p>Ask agents to build plugins inside <code>.saydo/plugins/&lt;id&gt;/</code> with <code>panel</code>, <code>widget</code>, or <code>overlay</code> mounts. Nothing runs until you press <strong>Approve</strong>. Starter examples <strong>CodeBurn</strong> and <strong>Snow Overlay</strong> ship built in.</p>
+						<p>Ask agents to build plugins inside <code>.saydo/plugins/&lt;id&gt;/</code> with <code>panel</code>, <code>sidebar</code>, <code>widget</code>, or <code>overlay</code> mounts. Nothing runs until you press <strong>Approve</strong>. Starter examples <strong>CodeBurn</strong>, <strong>ProxyWatch</strong>, and <strong>Snow Overlay</strong> ship built in.</p>
+					</div>
+					<div class="card" style="grid-column: 1 / -1;">
+						<h3>Skill security scanner &amp; per-agent skills</h3>
+						<p>Every <code>SKILL.md</code> draft is scanned offline in <strong>Settings → Skills</strong> (configurable <strong>Block threshold</strong> <code>1–100</code>, default <code>60</code>) with line-level findings, hard-blocked critical drafts, warning confirmation, one-click <strong>Remove</strong> for active skills, and per-agent skill selection (<strong>All active</strong>, <strong>Selected only</strong>, or <strong>None</strong>) in the Agent dialog.</p>
 					</div>
 				</div>
 

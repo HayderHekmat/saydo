@@ -5,7 +5,7 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Plans &amp; receipts — Saydo</title>
 	<meta name="description" content="Secure AI agent workflows with read-only planning, human-in-the-loop approval, sandboxed execution, embedded loopback DLP and tool-call firewall proxy, and SHA-256 hash-chained receipts with one-click revert." />
-	<meta name="keywords" content="Saydo safety, AI agent security, secure coding agent, plan first approval, human-in-the-loop AI, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, SHA-256 receipts, one-click revert, tamper-evident audit log, hash-chained ledger, ATIF trajectory guard, zero-trust AI proxy" />
+	<meta name="keywords" content="Saydo safety, AI agent security, secure coding agent, plan first approval, human-in-the-loop AI, OS sandbox, AppContainer, Landlock, Seatbelt, Denial Canary, Kani Rust verifier, skill security scanner, SKILL.md scanner, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, SHA-256 receipts, one-click revert, tamper-evident audit log, hash-chained ledger, ATIF trajectory guard, zero-trust AI proxy" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -38,7 +38,7 @@
 					<a href="receipts.html" aria-current="page">Plans &amp; receipts</a>
 					<a href="voice.html">Voice &amp; desktop</a>
 					<a href="imprint.html">Imprint</a>
-					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
 				</div>
 			</details>
 		</div>
@@ -86,8 +86,8 @@
 
 					<div class="pipeline-stage">
 						<span class="stage-tag">03 · Sandboxed</span>
-						<h3>Execution</h3>
-						<p>Writes stay inside the chosen folder; symlinks that escape are refused. Shell commands require an allowed prefix, and destructive forms pause for <strong>Allow once</strong>.</p>
+						<h3>OS-sandboxed execution</h3>
+						<p>Writes stay inside the chosen folder; symlinks that escape are refused. Shell commands run inside a default-on OS sandbox (AppContainer, Landlock/seccomp, Seatbelt — verifiable with <code>saydo canary</code>), require an allowed prefix, and pause destructive forms for <strong>Allow once</strong>. The policy core is formally verified with 5/5 Kani proofs.</p>
 					</div>
 
 					<div class="pipeline-stage is-verified">
@@ -244,7 +244,15 @@
 saydo proxy --upstream https://api.anthropic.com --port 8788 --dir ./saydo-cell
 
 # Point your coding CLI at the local loopback proxy
-$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"</code></pre>
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
+
+# Scan SKILL.md capsules offline before activating (configurable block threshold)
+saydo skill scan ./saydo-cell --threshold 60</code></pre>
+
+				<div class="callout" style="margin-top: 24px;">
+					<p class="callout-title">Built-in <code>SKILL.md</code> security scanner</p>
+					<p>Every skill draft is statically scanned offline (zero Python/external dependencies, inspired by NVIDIA SkillSpector) for prompt injection, hidden Unicode smuggling, forged harness tags, pipe-to-shell RCE, credential harvesting, exfiltration sinks, sandbox tampering, and covert MCP tool poisoning. Drafts at or above your configured <strong>Block threshold</strong> (or with any Critical finding) are hard-blocked from activation, warnings require explicit confirmation, and every verdict is chained into <code>.saydo/ledger.jsonl</code>.</p>
+				</div>
 
 				<div class="link-strip">
 					<a href="voice.html">Next: Voice &amp; desktop &rarr;</a>

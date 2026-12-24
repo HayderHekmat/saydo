@@ -5,9 +5,9 @@
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Saydo: local AI agent harness for Windows</title>
-	<meta name="description" content="Say it, approve it, done. Saydo is a secure local Rust AI agent harness for Windows with plan-first human approval, SHA-256 receipts, embedded loopback safety/DLP/tool-call proxy, Roam shared whiteboard, live UI plugins, SaydoClaw, embedded Coder, voice control, desktop computer use, and 23 model backends." />
-	<meta name="keywords" content="Saydo, local AI agent harness, safe AI coding agent, AI agent security, secure coding agent, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, Rust coding agent, Windows AI agent, embedded coding agent, SaydoClaw, OpenClaw, Hermes Agent, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Roam shared whiteboard, live UI plugins, CodeBurn, reusable agent templates, plan first, SHA-256 receipts, one-click revert, hash-chained audit log, git agent, voice agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
+	<title>Saydo: Safe Local AI Agent Harness for Windows, Linux &amp; macOS</title>
+	<meta name="description" content="Say it, approve it, done. Saydo is a safe, local-first Rust AI agent harness for Windows, Linux, and macOS with default-on OS sandboxing, Kani-verified policy core, built-in SKILL.md security scanner, plan-first human approval, SHA-256 receipts with one-click revert, embedded loopback safety/DLP/tool-call proxy, Roam shared whiteboard, live UI plugins, SaydoClaw, embedded Coder, Windows-only Saydo voice, and 23 model backends." />
+	<meta name="keywords" content="Saydo, safe local AI agent harness, local AI agent harness, cross-platform AI agent, Windows Linux macOS AI agent, safe AI coding agent, AI agent security, secure coding agent, skill security scanner, SKILL.md scanner, MCP tool poisoning defense, OS sandbox AI agent, AppContainer, Landlock, Seatbelt, Denial Canary, Kani Rust verifier, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, GDPR local AI, Rust coding agent, Windows voice AI agent, embedded coding agent, SaydoClaw, OpenClaw, Hermes Agent, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Roam shared whiteboard, live UI plugins, CodeBurn, ProxyWatch, reusable agent templates, plan first, SHA-256 receipts, one-click revert, hash-chained audit log, git agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -40,7 +40,7 @@
 					<a href="receipts.html">Plans &amp; receipts</a>
 					<a href="voice.html">Voice &amp; desktop</a>
 					<a href="imprint.html">Imprint</a>
-					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
 				</div>
 			</details>
 		</div>
@@ -50,19 +50,19 @@
 		<section class="hero">
 			<div class="wrap hero-grid">
 				<div>
-					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Local AI agent harness · Windows · Apache-2.0</p>
+					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Safe local AI agent harness · Windows, Linux &amp; macOS · Apache-2.0</p>
 					<h1>Say it, approve it, done.</h1>
-					<p class="hero-lead">A team of AI agents works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did. One <code>saydo.exe</code> for Windows, no installer. Bring your own model.</p>
+					<p class="hero-lead">A safe, sandboxed team of AI coding agents works inside one folder on your computer, asks before it changes anything, and gives you a verifiable receipt for everything it did. One single Rust binary for Windows, Linux, and macOS (with hands-free Saydo voice on Windows), no installer. Bring your own model.</p>
 
 					<div class="actions">
-						<a class="button primary button-primary" href="https://github.com/HayderHekmat/saydo/releases/latest">Download for Windows</a>
+						<a class="button primary button-primary" href="https://github.com/HayderHekmat/saydo/releases/latest">Download Saydo</a>
 						<a class="button secondary button-secondary" href="https://github.com/HayderHekmat/saydo">Source on GitHub</a>
 					</div>
 
 					<div class="hero-meta" aria-label="Key facts">
-						<span>One Rust binary</span>
-						<span>No account or telemetry</span>
-						<span>Hash-chained receipts</span>
+						<span>One zero-unsafe Rust binary</span>
+						<span>OS sandbox + Kani verified</span>
+						<span>Skill scanner &amp; DLP proxy</span>
 					</div>
 				</div>
 

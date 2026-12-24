@@ -385,7 +385,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Talk to an agent | Press **Voice** under the message box. The microphone stays on, requests are sent after a short pause and replies are read aloud. See [Voice mode](#voice-mode-windows-only) |
 | Send the next request while one runs | Type it and press **Queue**, or say it in voice mode. It waits under **Queued next** and runs when the current reply ends |
 | Let agents look up code structure | Settings, Behaviour, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
-| Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
+| Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research`. Drafts are scanned automatically (configurable **Block threshold** `1–100`), **Remove** cleans up active skills, and each agent's dialog lets you choose **All active**, **Selected only**, or **None** under **Skills** |
 | Reuse agents, teams, goals, workflows and plugins | Open **Library** in the left rail (or Tools → **Library**). Add ready-made agent, team, goal (including Apify &amp; Scraping), workflow, or plugin (`CodeBurn`, `Snow Overlay`) templates, create or customize your own, click **Save to library** on any agent, team, routine, plugin or message, and import or export JSON. Team templates bring their member agents into new folders; bundled schedules start paused, custom skills start as drafts, and custom plugins wait for human approval in Roam |
 | Sketch together or talk live in Roam | Click **Roam** in the left rail. Draw with pen, circle, arrow, text, or eraser, pick colors and brush thicknesses, undo/redo, zoom, or export PNG. Press **Ask Team to Draw** (or target one agent in the top roster) to sketch together live, and **Call Roam** to talk with the team by voice |
 | Build and run live UI plugins | Open **Plugins** from the left rail or Roam's **Plugins** button. Ask an agent to build a plugin (`panel`, `widget`, or `overlay` mount) backed by live Saydo APIs, review and **Approve** it, then open it in the drawer, a new tab, or a separate window—or **Enable** widgets and overlays right over the live UI. Click **Examples** to restore `CodeBurn` and `Snow Overlay` |
@@ -596,7 +596,7 @@ cargo run -p saydo-cli -- template tdd --dir ./demo-cell
 
 # Scan a SKILL.md file or skills/Cell folder for prompt injection, RCE, exfiltration, and tampering
 cargo run -p saydo-cli -- skill scan ./demo-cell
-cargo run -p saydo-cli -- skill scan ./demo-cell/skills/drafts/my-skill/SKILL.md --json
+cargo run -p saydo-cli -- skill scan ./demo-cell/skills/drafts/my-skill/SKILL.md --threshold 30 --json
 
 # Browse, apply, export, or import Library templates (agents, teams, goals, workflows)
 cargo run -p saydo-cli -- library list
