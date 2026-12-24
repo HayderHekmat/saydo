@@ -6,21 +6,22 @@
   </picture>
 </p>
 
-<h1 align="center">Local AI agent harness for Windows</h1>
+<h1 align="center">Safe Local AI Agent Harness for Windows, Linux &amp; macOS</h1>
 
 <p align="center">
-<a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit, gitleaks, and proxy safety benchmark" /></a>
+<a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security checks: cargo audit, gitleaks, Kani formal proofs, and proxy safety benchmark" /></a>
 <img src="https://img.shields.io/badge/proxy%20safety-32%2F32%20TPR%20%C2%B7%200%25%20FPR-4ADE80?style=flat&amp;labelColor=09090B" alt="Proxy safety benchmark: 32/32 adversarial caught, 0% false positives" />
+<img src="https://img.shields.io/badge/Kani%20proofs-5%2F5%20verified-4ADE80?style=flat&amp;labelColor=09090B" alt="Formally verified saydo-sentinel policy core with Kani" />
 <img src="https://img.shields.io/badge/Rust-2024%20edition-09090B?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust, 2024 edition" />
 <img src="https://img.shields.io/badge/unsafe-forbidden-FF2D38?style=flat" alt="No unsafe code: forbid(unsafe_code)" />
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-09090B?style=flat" alt="License: Apache-2.0" /></a>
-<img src="https://img.shields.io/badge/tested%20on-Windows%2011-FF2D38?style=flat" alt="Tested on Windows 11" />
+<img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-09090B?style=flat" alt="Prebuilt binaries for Windows, Linux, and macOS" />
 </p>
 
-<h2 align="center">Say it, approve it, done. A team of AI agents works inside one folder on your computer, asks before it changes anything, and shows you a receipt for everything it did.</h2>
+<h2 align="center">Say it, approve it, done. A safe, sandboxed team of AI coding agents works inside one folder on your computer, asks before it changes anything, and gives you a verifiable receipt for everything it did.</h2>
 
 <p align="center">
-Saydo is a local <b>AI agent harness written in Rust</b>, and a <b>Windows-native voice and desktop agent</b> in the same program: one <code>saydo.exe</code>, no Node.js, no Docker, no installer. A small team of coding agents works in a folder you choose, proposes a plan you approve before any file changes, and records every step in a receipt and a hash-chained audit log. Talk to it hands-free to create agents and teams, set goals, change an agent's model or effort, and control windows on your desktop. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, Ollama</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex, Gemini CLI, Hermes Agent, OpenClaw or Antigravity</b>. MCP servers, skills and routines are built in.
+Saydo is a <b>safe, local-first AI agent harness written in Rust</b> for <b>Windows, Linux, and macOS</b>: one single binary (<code>saydo.exe</code> on Windows, <code>saydo</code> on Linux and macOS), zero unsafe code (<code>#![forbid(unsafe_code)]</code>), no Node.js, no Docker, and no installer. A team of autonomous coding agents works inside a jailed folder with <b>default-on OS-level sandboxing</b> (Windows AppContainer, Linux Landlock/seccomp, macOS Seatbelt), a <b>formally verified policy core</b> (Kani), <b>Plan-first human-in-the-loop approval</b>, <b>SHA-256 receipts with one-click revert</b>, a <b>hash-chained audit log</b>, and an embedded <b>LLM safety &amp; DLP firewall proxy</b> (<code>saydo proxy</code>) for external coding agents. On <b>Windows</b>, Saydo also includes <b>Saydo voice</b>—a hands-free voice agent with a floating desktop cursor orb—to create agents and teams, set goals, switch models or effort, and control desktop windows. Bring your own model: <b>Gemini 4, Claude, OpenAI, OpenRouter, DeepSeek, Mistral, xAI, Ollama, LM Studio, llama.cpp</b>, any OpenAI-compatible server, or a local CLI such as <b>Claude Code, Codex CLI, Gemini CLI, Hermes Agent, OpenClaw or Antigravity</b>. MCP servers, webhooks, skills, and routines are built in.
 </p>
 
 <h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#saydo-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
@@ -131,7 +132,7 @@ Open **Library** from the left rail (or **From library** on an empty chat) to br
 
 ### Roam: shared whiteboard &amp; live call
 
-Click **Roam** in the left icon rail to sketch diagrams live with your agents on a shared canvas (`.saydo/board.json`). Draw freehand strokes, circles, rectangles, arrows, and text with color swatches, four brush thicknesses, undo/redo, zoom, and PNG export. Click **Ask Team to Draw** so multiple agents sketch together in real time with author labels, or press **Call Roam** to talk live with the team instead of typing.
+Click **Roam** in the left icon rail to sketch diagrams live with your agents on a shared canvas (`.saydo/board.json`). Draw freehand strokes, circles, rectangles, arrows, and text with color swatches, four brush thicknesses, a **Select** pointer tool (`V`, drag-move, `Shift` multi-select, resize, live recolor), undo/redo, zoom, and PNG export. Click **Ask Team to Draw** so multiple agents sketch together in real time with a `Drawn by:` legend, or press **Call Roam** to talk live with the team instead of typing (Windows voice).
 
 [How Roam works →](#what-you-can-do)
 
@@ -145,7 +146,7 @@ Click **Roam** in the left icon rail to sketch diagrams live with your agents on
 
 ### Saydo Plugins &amp; live UI extensions
 
-Open **Plugins** from the left rail or inside Roam to let agents create and collaborate on real plugins (`.saydo/plugins/<id>/`) backed by Saydo's live HTTP APIs (`/api/ledger`, `/api/state`, `/api/agents`, `/api/models`, `/api/board`). Every agent-authored plugin waits for human approval before running or enabling; revoking disables it immediately. Three mount targets are built in: **panel** (drawer, tab, or window), **widget** (floating live card), and **overlay** (transparent pass-through layer). Starter examples **CodeBurn** (itemized AI bill &amp; token tracker with CSV export) and **Snow Overlay** ship ready to inspect or restore via **Examples**.
+Open **Plugins** from the left rail or inside Roam to let agents create and collaborate on real plugins (`.saydo/plugins/<id>/`) backed by Saydo's live HTTP APIs (`/api/ledger`, `/api/state`, `/api/agents`, `/api/models`, `/api/board`). Every agent-authored plugin waits for human approval before running or enabling; revoking disables it immediately. Four mount targets are built in: **panel** (drawer, tab, or window), **sidebar** (docked right-hand panel with tabs), **widget** (floating live card), and **overlay** (transparent pass-through layer). Starter examples **CodeBurn** (`sidebar` itemized AI bill &amp; token tracker with CSV export), **ProxyWatch** (`sidebar` live safety-proxy verdict histogram &amp; call feed), and **Snow Overlay** (`overlay`) ship ready to inspect or restore via **Examples**.
 
 *CodeBurn figures in this picture use sample hash-chained ledger entries.*
 
@@ -159,11 +160,11 @@ Open **Plugins** from the left rail or inside Roam to let agents create and coll
 <tr>
 <td width="50%" valign="top">
 
-### Voice agent: talk instead of type
+### Saydo voice: talk instead of type (Windows only)
 
-Press **Voice** and the microphone stays on. Speak a request, it is sent after a short pause, and the reply is read aloud in the language you chose. Talk over the reply to change course, say "stop" to end the work, or set a wake word such as "Hey Saydo".
+Press **Voice** on Windows and the microphone stays on. Speak a request, it is sent after a short pause, and the reply is read aloud in the language you chose. Talk over the reply to change course, say "stop" to end the work, or set a wake word such as "Hey Saydo".
 
-[Voice mode →](#voice-mode)
+[Voice mode →](#voice-mode-windows-only)
 
 </td>
 <td width="50%" valign="top">
@@ -214,11 +215,11 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 
 ## Saydo, Skydive and Freefall
 
-[Skydive](https://www.theneuron.ai/news/openai-skydive-real-time-computer-control/) (OpenAI, in the ChatGPT desktop app) and [Freefall](https://github.com/walidboulanouar/freefall) (open source) are voice agents that see the screen and operate the computer. Saydo does the same, runs on Windows today, and adds a team of coding agents with plans, receipts and a sandbox around it.
+[Skydive](https://www.theneuron.ai/news/openai-skydive-real-time-computer-control/) (OpenAI, in the ChatGPT desktop app) and [Freefall](https://github.com/walidboulanouar/freefall) (open source) are voice agents that see the screen and operate the computer. Saydo is a cross-platform safe AI agent harness (Windows, Linux, macOS) whose **Saydo voice** and desktop control run on Windows today—adding a team of sandboxed coding agents with plans, receipts, Kani-verified policy enforcement, and an embedded safety proxy around it.
 
 | | Skydive | Freefall | Saydo |
 | :--- | :--- | :--- | :--- |
-| **Platform** | macOS (ChatGPT desktop app); Windows announced | macOS 14 or later; community forks for Windows and Linux | Windows 11, developed and tested there |
+| **Platform** | macOS (ChatGPT desktop app); Windows announced | macOS 14 or later; community forks for Windows and Linux | Windows, Linux &amp; macOS for the core harness &amp; proxy; **Saydo voice** &amp; desktop control on Windows 11 |
 | **Source and price** | Closed; ChatGPT Pro and Business plans | MIT | Apache-2.0, free; you pay only your model provider, or nothing with a local model |
 | **Models** | OpenAI | Several cloud providers and local models | Twenty-three backends, mixed per agent: API keys, local servers, or the CLI you already pay for |
 | **Screen input** | A live video feed of the desktop | Screen capture while you hold the talk shortcut | A screenshot when an agent asks for one, nothing streamed |
@@ -281,18 +282,20 @@ The limits are listed in full under [Known limits](#known-limits).
 
 ## Install
 
-Saydo is developed and tested on Windows 11 (x64). Starting with the next tagged release, the [Release workflow](.github/workflows/release.yml) builds prebuilt binaries for **Windows x64**, **Windows ARM64**, **Linux x64**, and **macOS ARM64 (Apple Silicon)**:
+Saydo is developed and primarily tested on Windows 11 (x64), with prebuilt binaries published on every tagged release by the [Release workflow](.github/workflows/release.yml) for **Windows x64**, **Windows ARM64**, **Linux x64**, and **macOS ARM64 (Apple Silicon)**—plus an optional [Docker Sandboxes kit (`sbx-kit/saydo/`)](sbx-kit/README.md) for isolated container runs:
 
 | Platform | Release archive | Status |
 | :--- | :--- | :--- |
-| **Windows x64** | `saydo.exe` and `saydo-<tag>-windows-x64.zip` | Developed and tested on Windows 11 |
+| **Windows x64** | `saydo.exe` and `saydo-<tag>-windows-x64.zip` | Developed and tested on Windows 11 (includes Saydo voice &amp; desktop cursor orb) |
 | **Windows ARM64** | `saydo-<tag>-windows-arm64.zip` | Built natively on `windows-11-arm`; untested on hardware |
-| **Linux x64** | `saydo-<tag>-linux-x64.tar.gz` | Tested headless on Ubuntu 24.04 (see [On Linux](#on-linux)) |
-| **macOS ARM64** | `saydo-<tag>-macos-arm64.tar.gz` | Built natively on Apple Silicon; untested on hardware |
+| **Linux x64** | `saydo-<tag>-linux-x64.tar.gz` | Tested headless on Ubuntu 24.04 (see [On Linux](#on-linux)); core harness &amp; proxy |
+| **macOS ARM64** | `saydo-<tag>-macos-arm64.tar.gz` | Cross-compiled for Apple Silicon (`aarch64-apple-darwin`); untested on hardware |
 
 For live answers you need one of: an API key for Gemini, Anthropic, OpenAI or OpenRouter; a running Ollama or OpenAI-compatible server; or a local CLI (`agy` for Google AI Pro, `gemini`, `claude`, `codex`, `hermes`, `openclaw`). Demo mode works without any of them. Optional: `codebase-memory-mcp` installed on the machine if you want the **Code graph** switch.
 
-### Download the Windows program
+### Download a prebuilt binary
+
+**Windows (x64 &amp; ARM64):**
 
 1. Open the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) and download `saydo.exe` (x64), `saydo-<tag>-windows-x64.zip`, or `saydo-<tag>-windows-arm64.zip` (for Windows on ARM). Each zip holds `saydo.exe` with `LICENSE` and `NOTICE.md`.
 2. Optional: check the file against `SHA256SUMS.txt` from the same release.
@@ -379,7 +382,7 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and avatar |
 | Give an agent its own provider, model or effort | Open the agent's chat and click the model chip: the model you pick and the **Effort** level below the list apply to that agent only. **Folder's main model** at the top clears its choice. Ctrl+Shift+E steps through the effort levels. The agent dialog has the same three fields (**Provider**, **Model**, **Effort**). See [Provider, model and effort per agent](#provider-model-and-effort-per-agent) |
 | Let agents work on your desktop | Settings, Desktop, **Computer use**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
-| Talk to an agent | Press **Voice** under the message box. The microphone stays on, requests are sent after a short pause and replies are read aloud. See [Voice mode](#voice-mode) |
+| Talk to an agent | Press **Voice** under the message box. The microphone stays on, requests are sent after a short pause and replies are read aloud. See [Voice mode](#voice-mode-windows-only) |
 | Send the next request while one runs | Type it and press **Queue**, or say it in voice mode. It waits under **Queued next** and runs when the current reply ends |
 | Let agents look up code structure | Settings, Behaviour, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
 | Give agents a working method | Settings, Skills, **Ready-made skills**: `tdd`, `diagnosing-bugs`, `grilling`, `code-review`, `domain-modeling`, `research` |
@@ -417,7 +420,9 @@ Every agent can pin three things. Whatever is left on automatic behaves as befor
 - Agents can set `model` and `effort` on other agents through the `agents` tool. Only you can set a provider: it decides which program runs on your machine.
 - A model id may hold letters, digits and `. _ : / @ - [ ]`. Anything else is refused, since the id becomes a command-line argument.
 
-## Voice mode
+## Voice mode (Windows only)
+
+> **Windows only:** Saydo voice—including hands-free speech control, **Call Roam**, and the floating desktop Cursor Companion orb—is currently supported on **Windows** only.
 
 Press **Voice** under the message box to talk to the agent in the open chat. The microphone stays on until you press **Stop** in the voice bar.
 
@@ -426,7 +431,7 @@ Press **Voice** under the message box to talk to the agent in the open chat. The
 - **Any language.** Choose the listening language, or leave it on automatic to follow the browser. The agent is told to answer in that language.
 - **Talk over it.** The microphone stays open while the agent speaks or works, and its own voice from the speakers is ignored. Say "stop", "cancel", "wait" or "never mind" to end the speech and the work. Anything else either cuts the speech short and becomes the next request, or, while a reply is still running, waits in the queue (**Queued next**).
 - **Wake word.** Turn on **Wake word** to send only what follows the word you set (`saydo` by default, as in "Hey Saydo"). The browser's speech recognizer writes the name as words it knows ("say do", "say to", "Saito", "Seido"), and those count as the wake word too; so does anything one letter away from the word you set.
-- **Cursor orb.** A marker next to the mouse pointer on your desktop shows that Saydo is listening and what it heard, so you can follow along while another window is in front.
+- **Cursor orb (Windows).** A floating, click-through marker next to the mouse pointer on your desktop shows that Saydo is listening and what it heard, so you can follow along while another window is in front. Toggle it or pick `Small`, `Medium`, or `Large` under **Settings → Behaviour**.
 - **Fast first reply.** With the `agy` CLI as the main model, starting voice mode warms up a worker so the first answer does not wait for the CLI to start.
 - **Voice and desktop together.** With computer use on, a spoken "pause the video" or "scroll down" runs as a quick command (see below).
 - **Run the team by voice.** Ask for a new agent or team, a different model or effort for an agent, or a goal with **Plan first** on. See [what you can do by voice](#saydo-skydive-and-freefall).
@@ -456,7 +461,7 @@ Several agents can work on the desktop at the same time. Their mouse and keyboar
 - **Less tool output in the prompt.** Long tool results are clipped to head and tail, and old tool output is dropped from the conversation once it grows large. The side panel shows roughly how many tokens that kept out.
 - **Skills load on demand.** Only a one-line summary per skill is always in the prompt.
 - **A final answer is reserved.** Part of each budget, in dollars and in tokens, is held back, so an agent that runs low stops using tools and answers with what it has instead of failing. The reserve grows when single turns are expensive.
-- **Hard limits.** Every agent and every task has a spending limit that is checked before each model call.
+- **Hard limits &amp; API-equivalent tracking.** Every agent and every task has a spending limit that is checked before each model call. Subscription CLIs (`agy`, `claude-code`, `codex-cli`, `chatgpt`) stay at `$0.00` for budget enforcement while showing real API-equivalent cost and cache savings in **By model**; local servers (`ollama`, `lmstudio`, `llama-cpp`) remain `$0.00`.
 
 ## Safety
 
@@ -541,6 +546,7 @@ The [Security workflow](.github/workflows/security.yml) runs on every push and p
 - **Dependency advisories:** `cargo audit` checks `Cargo.lock` against the RustSec advisory database and fails on a known vulnerability. Unmaintained and yanked crates are listed as warnings.
 - **Committed secrets:** `gitleaks` scans the full git history, so a secret removed in a later commit is still found.
 - **Proxy safety &amp; DLP benchmark:** runs `cargo test -p saydo-ui --lib proxy` and `crates/saydo-ui/tests/proxy_benchmark.rs` on `windows-latest` to verify 100% adversarial catch rate (32/32 TPR), 0% false positives (17/17 benign), and sub-millisecond scan latency.
+- **Formal verification (`cargo kani -p saydo-sentinel`):** proves 5 security invariants in `crates/saydo-sentinel/src/proofs.rs` (`read_only()` non-escalation, command-prefix token boundaries, domain-suffix anti-spoofing, fail-closed `SecretVault` resolution, and overflow-safe `EgressQuota` bounds).
 
 After each run on the default branch the workflow writes the results into the table below and commits the change. The badge at the top shows the state of the latest run.
 
@@ -600,7 +606,13 @@ cargo run -p saydo-cli -- ledger verify --dir ./demo-cell
 cargo run -p saydo-cli -- ledger export-sharegpt --dir ./demo-cell --out trajectory.jsonl
 
 # Run the embedded loopback safety/DLP/tool-call proxy for external coding agents
-cargo run -p saydo-cli -- proxy --upstream https://api.anthropic.com --port 8788 --dir ./demo-cell
+cargo run -p saydo-cli -- proxy --upstream https://api.anthropic.com --port 8788 --dir ./demo-cell --pin-host api.anthropic.com
+
+# Run the boot-time Denial Canary self-test inside the OS sandbox (outside read/write & network egress)
+cargo run -p saydo-cli -- canary --dir ./demo-cell
+
+# Show Cell health, ledger status, skills count, and memory summary
+cargo run -p saydo-cli -- status --dir ./demo-cell
 
 # Fold repeated notes into long-term memory and draft skills from them (no model call)
 cargo run -p saydo-cli -- dream --dir ./demo-cell
@@ -743,7 +755,7 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - The model and effort flags for `claude` were read from its `--help`. Those for `codex` and `gemini` are the documented ones and were not run here, and no pinned call was sent to any real provider by the tests.
 - The eight added OpenAI-compatible providers (`opencode`, `kilo-code`, `deepseek`, `mistral`, `xai`, `vercel-ai-gateway`, `lmstudio`, `llama-cpp`) and Kilo Code's `/profile` scope check have not been tested against live hosted APIs or real local servers.
 - `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
-- A command run by the shell tool streams live stdout/stderr to the chat **Terminal** pane while running, but its full output is still read to the end before being trimmed for the model. When `os_sandbox` is off (the default), a timeout stops the command itself but not child programs it started; enabling **OS sandbox** (`"os_sandbox": true`) runs commands inside a kill-on-close Job Object / OS sandbox that terminates the whole process tree on timeout. Keep long-running or very chatty commands off the allow-list.
+- A command run by the shell tool streams live stdout/stderr to the chat **Terminal** pane while running, but its full output is still read to the end before being trimmed for the model. By default (`"os_sandbox": true`), commands run inside a kill-on-close Job Object / OS sandbox that terminates the entire process tree on timeout; if you opt out via `"os_sandbox": false`, a timeout stops the command itself but not child programs it started. Keep long-running or very chatty commands off the allow-list.
 - The chat **Terminal** (`POST /api/terminal/run`) runs one-shot piped commands via the native shell (`powershell -NoProfile -Command` on Windows, `sh -c` on Unix) with a selectable timeout (1–60 min) and a 256 KB buffered response cap. It is not an interactive PTY (no `vim`, `htop`, or interactive prompts), and commands you run there execute with your local user's permissions rather than the agent allow-list or OS sandbox (protected by `guard_access` against CSRF/DNS rebinding and by `--token` when exposed remotely).
 - The shell tool tells git to ignore a repository laid out in the working folder itself (`safe.bareRepository=explicit`). Git older than 2.38 does not know that setting; do not allow git commands with such a git.
 - A team's **Works in** folder is stored with the team, in the open folder. Opening another folder shows that folder's teams instead. A team working in it is listed under **From other folders**, and a click opens the folder that holds the team. Only folders opened since Saydo started are searched for such teams. The **Ledger** view shows the open folder's log only, so a team working elsewhere logs into its own folder's `.saydo/ledger.jsonl`. Removing a team leaves its worktree and branch in place, and a new worktree starts at the repository's last commit, without uncommitted changes.
@@ -812,4 +824,4 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 Saydo is licensed under the [Apache License 2.0](LICENSE). The ready-made skill templates come from mattpocock/skills under the MIT license; see [`NOTICE.md`](NOTICE.md).
 
-<!-- Topics: local AI agent harness, safe AI coding agent, AI agent security, secure coding agent, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, ATIF trajectory guard, Rust coding agent, Windows AI agent, embedded coding agent, OpenClaw-style assistant, reusable agent templates, shared whiteboard, live UI plugins, AI cost tracker, Apify MCP, plan and approve, SHA-256 receipts, hash-chained audit log, one-click revert, voice agent, desktop computer use, MCP client, git agent, Ollama, Gemini, Claude, OpenAI, OpenRouter, Claude Code, Codex CLI, Hermes Agent, OpenClaw, Antigravity CLI -->
+<!-- Topics: safe local AI agent harness, local AI agent harness, cross-platform AI agent, Windows Linux macOS AI agent, safe AI coding agent, AI agent security, secure coding agent, OS sandbox AI agent, Windows AppContainer sandbox, Linux Landlock seccomp sandbox, macOS Seatbelt sandbox, Denial Canary sandbox test, formally verified AI agent, Kani Rust verifier, zero unsafe Rust, privilege-separated tools, cryptographic OrderedCommands, HMAC-SHA256 tool capability, memory zeroization SecretVault, LLM safety proxy, AI agent firewall, tool-call firewall, outbound DLP secret scanner, egress quota, single-endpoint host pinning, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, GDPR ready local AI, ATIF trajectory guard, Rust coding agent, Windows voice AI agent, desktop computer use, embedded coding agent, OpenClaw-style assistant, reusable agent templates, shared whiteboard, live UI plugins, ProxyWatch, CodeBurn AI cost tracker, Docker Sandboxes sbx-kit, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, plan and approve, SHA-256 receipts, hash-chained audit log, one-click revert, MCP client, git agent, Ollama, LM Studio, llama.cpp, Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Mistral, xAI, Claude Code, Codex CLI, Gemini CLI, Hermes Agent, OpenClaw, Antigravity CLI -->
