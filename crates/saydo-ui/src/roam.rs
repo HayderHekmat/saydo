@@ -1320,6 +1320,118 @@ tick();
 </html>
 "##;
 
+pub(crate) const SANTA_MODE_PLUGIN_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light">
+<title>Santa mode</title>
+<style>
+html,body{margin:0;width:100%;height:100%;background:transparent!important;overflow:hidden;pointer-events:none}
+canvas{display:block;width:100%;height:100%;background:transparent}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Santa mode for Saydo: a string of lights, falling snow, and a sleigh that crosses now and then.
+// Overlay only: it reads no data, makes no requests and never takes a click.
+// Options: ?theme=light  ?snow=80  ?every=30 (seconds between sleighs)
+const q = new URLSearchParams(location.search);
+const light = q.get("theme") === "light";
+const num = (k, d, lo, hi) => Math.min(hi, Math.max(lo, Number(q.get(k)) || d));
+const SNOW = num("snow", 80, 10, 200), EVERY = num("every", 30, 12, 600), FLY = 11, FIRST = 6;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+const BULBS = ["#ff2d38", "#34d399", "#fbbf24", light ? "#60a5fa" : "#f4f4f5"];
+const FUR = light ? "#cfd6e0" : "#ffffff";
+const INK = light ? "#3f3f46" : "#d4d4d8", RED = "#ff2d38", GOLD = "#fbbf24";
+let w = 0, h = 0;
+const size = () => {
+  const d = Math.min(2, devicePixelRatio || 1);
+  w = innerWidth; h = innerHeight; cv.width = w * d; cv.height = h * d; g.setTransform(d, 0, 0, d, 0, 0);
+};
+addEventListener("resize", () => { size(); if (calm) draw(2); }); size();
+
+const flakes = Array.from({ length: SNOW }, () => ({
+  x: Math.random(), y: Math.random(), r: 1 + Math.random() * 2.4,
+  v: 18 + Math.random() * 38, p: Math.random() * 6.3, a: .35 + Math.random() * .5
+}));
+function snow(t) {
+  for (const f of flakes) {
+    const y = (f.y * (h + 20) + f.v * t) % (h + 20) - 10;
+    const x = ((f.x * w + t * 9 + Math.sin(t * .7 + f.p) * 16) % (w + 20)) - 10;
+    g.globalAlpha = light ? f.a * .6 : f.a;
+    g.fillStyle = light ? "#7a9cc6" : "#eef5ff";
+    g.beginPath(); g.arc(x, y, f.r, 0, 7); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+function lights(t) {
+  const n = Math.max(3, Math.round(w / 210)), span = w / n, sag = 13;
+  g.strokeStyle = light ? "#a1a1aa" : "#52525b"; g.lineWidth = 1.5; g.beginPath();
+  for (let i = 0; i < n; i++) { g.moveTo(i * span, 0); g.quadraticCurveTo((i + .5) * span, sag * 2, (i + 1) * span, 0); }
+  g.stroke();
+  for (let i = 0; i < n; i++) for (let k = 1; k < 6; k++) {
+    const u = k / 6, x = (i + u) * span, y = 4 * sag * u * (1 - u), j = i * 5 + k;
+    const on = calm ? 1 : .45 + .55 * (.5 + .5 * Math.sin(t * 1.6 + j * 1.9));
+    g.fillStyle = BULBS[j % 4]; g.globalAlpha = on * .22;
+    g.beginPath(); g.arc(x, y + 6, 8, 0, 7); g.fill();
+    g.globalAlpha = on; g.beginPath(); g.ellipse(x, y + 6, 3, 4.6, 0, 0, 7); g.fill();
+    g.globalAlpha = 1; g.fillStyle = "#71717a"; g.fillRect(x - 1.5, y, 3, 2.5);
+  }
+}
+const path = (pts, close) => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); if (close) g.closePath(); };
+function deer(x, y, ph, lead) {
+  g.save(); g.translate(x, y); g.fillStyle = g.strokeStyle = INK; g.lineCap = "round";
+  g.beginPath(); g.ellipse(0, 0, 13, 6, -.08, 0, 7); g.fill();
+  g.lineWidth = 5; path([[9, -2], [16, -12]]); g.stroke();
+  g.beginPath(); g.ellipse(19, -14, 6, 3.4, .25, 0, 7); g.fill();
+  g.lineWidth = 1.5; path([[16, -16], [13, -25], [8, -27]]); g.stroke(); path([[14, -22], [18, -27]]); g.stroke();
+  path([[-13, -2], [-17, -5]]); g.stroke();
+  g.lineWidth = 2.2; const s = Math.sin(ph) * 6;
+  path([[8, 4], [12 + s, 10], [9 + s * 1.5, 16]]); g.stroke(); path([[6, 4], [7 - s, 10], [4 - s * 1.5, 16]]); g.stroke();
+  path([[-8, 4], [-9 + s, 10], [-13 + s * 1.5, 15]]); g.stroke(); path([[-10, 3], [-12 - s, 10], [-15 - s * 1.5, 15]]); g.stroke();
+  if (lead) { g.fillStyle = RED; g.beginPath(); g.arc(25, -13, 2.4, 0, 7); g.fill(); }
+  g.restore();
+}
+function sleigh(u, t) {
+  const L = 300, x = -L + u * (w + 2 * L), at = X => h * .2 - Math.sin(Math.max(0, Math.min(1, (X + L) / (w + 2 * L))) * Math.PI) * h * .07 + Math.sin(t * 2 + X * .012) * 3;
+  const y = at(x), dx = [82, 128, 174];
+  g.strokeStyle = GOLD; g.lineWidth = 1.2; g.globalAlpha = .8;
+  g.beginPath(); g.moveTo(x + 30, y - 4); for (const d of dx) g.lineTo(x + d + 8, at(x + d) - 5); g.stroke(); g.globalAlpha = 1;
+  dx.forEach((d, i) => deer(x + d, at(x + d), t * 9 + i * 1.4, i === 2));
+  g.save(); g.translate(x, y);
+  // sack
+  g.fillStyle = "#a16207"; g.beginPath(); g.ellipse(-20, -17, 14, 16, -.2, 0, 7); g.fill();
+  g.beginPath(); g.ellipse(-17, -33, 5, 4, 0, 0, 7); g.fill();
+  // Santa: coat, beard, face, hat, arm
+  g.fillStyle = "#e11d2a"; g.beginPath(); g.ellipse(8, -13, 11, 14, 0, 0, 7); g.fill();
+  g.fillStyle = "#f2c9a5"; g.beginPath(); g.arc(11, -30, 6.5, 0, 7); g.fill();
+  g.fillStyle = FUR; g.beginPath(); g.ellipse(13, -25, 6.5, 6, .2, 0, 7); g.fill();
+  g.fillStyle = "#e11d2a"; path([[4, -34], [17, -35], [6, -47], [-5, -42]], true); g.fill();
+  g.strokeStyle = FUR; g.lineWidth = 3.4; g.lineCap = "round"; path([[4, -34], [17, -35.5]]); g.stroke();
+  g.fillStyle = FUR; g.beginPath(); g.arc(-5, -41, 3, 0, 7); g.fill();
+  g.strokeStyle = "#e11d2a"; g.lineWidth = 5; path([[10, -18], [25, -9]]); g.stroke();
+  // sleigh body and runner
+  g.fillStyle = RED; g.beginPath(); g.moveTo(-36, -20); g.quadraticCurveTo(-34, -5, -14, -7); g.lineTo(16, -7);
+  g.quadraticCurveTo(28, -8, 32, -17); g.quadraticCurveTo(36, 8, 14, 9); g.lineTo(-20, 9); g.quadraticCurveTo(-40, 6, -36, -20); g.fill();
+  g.strokeStyle = GOLD; g.lineWidth = 2.4; g.beginPath(); g.moveTo(-34, 16); g.lineTo(26, 16); g.quadraticCurveTo(40, 15, 36, 5); g.stroke();
+  path([[-20, 9], [-20, 16]]); g.stroke(); path([[14, 9], [14, 16]]); g.stroke();
+  g.restore();
+}
+function draw(t) {
+  g.clearRect(0, 0, w, h);
+  if (!calm) { snow(t); const s = (t - FIRST) % EVERY; if (t > FIRST && s < FLY) sleigh(s / FLY, t); }
+  lights(t);
+}
+if (calm) draw(2);
+else requestAnimationFrame(function f(ms) { draw(ms / 1000); requestAnimationFrame(f); });
+</script>
+</body>
+</html>
+"##;
+
 pub(crate) const PROXYWATCH_PLUGIN_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>

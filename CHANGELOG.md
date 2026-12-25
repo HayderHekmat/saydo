@@ -19,6 +19,25 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.14.2] - 2026-12-25
+
+### Added
+
+- **External ledger tip checkpoint & tamper-limit docs** (`crates/saydo-core/src/ledger.rs`, `README.md`): `EventLedger` now persists an external `{ seq, hash }` checkpoint outside the project folder (`%APPDATA%\saydo\ledger-checkpoints\` on Windows, `~/.config/saydo/ledger-checkpoints/` on Linux/macOS) keyed by the canonical ledger path so `verify_chain()` catches end-truncation and full-chain rewrites inside the project folder; documented the remaining unkeyed/same-profile limit in `README.md`.
+- **Santa mode overlay template** (`crates/saydo-ui/src/library.rs`, `roam.rs`): added the `santa-mode` built-in overlay plugin (33rd template) showing string lights, falling snow, and a passing sleigh over the Saydo UI.
+
+### Fixed
+
+- **Recursive/forced `rm` and `Remove-Item` still require Allow once** (`crates/saydo-sentinel/src/policy.rs`): placed `rm -r -f`, `rm -r`, `rm --recursive`, `rm -f`, `rm --force`, and `remove-item`/`ri` `-recurse`/`-force` ahead of bare commands in `DESTRUCTIVE_FORMS`, so allowing `rm` only covers single-file deletion unless the allowlist prefix explicitly names those flags.
+- **Accurate plan-mode refusal reasons** (`crates/saydo-sentinel/src/policy.rs`): `authorize_write`, `authorize_exec`, and `authorize_mcp` now return clear read-only/plan-mode `CapabilityDenied` messages when `self.read_only` is set instead of misleading `PathEscape` or empty-allowlist errors.
+- **Receipt labels for refused and declined calls** (`crates/saydo-orchestrator/src/engine.rs`): `outcome.tool_events` now formats failures via `summarize_failure()` (`— blocked · not in allowlist`, `— declined by you`, `— blocked · read-only`, `— exit <code>`, etc.) instead of generic `failed`.
+- **Held commands no longer show as "Running"** (`crates/saydo-ui/assets/app.js`, `crates/saydo-orchestrator/src/engine.rs`): `foldSteps` removes the provisional `Running …` line when a `consent` step arrives, and `ask_consent` emits `action` only after approval.
+- **Chat header single-row layout at 1280 px** (`crates/saydo-ui/assets/app.css`): kept `.stage-title-row` and `.summary-strip` on one line on desktop with role truncation and `flex-shrink: 0` on action buttons, wrapping only below `900px`.
+- **Plan Decline button wording** (`crates/saydo-ui/assets/app.js`): renamed the plan action button from `Reject` to `Decline` to match the README and consent cards.
+- **Consent card actor name & copy** (`crates/saydo-ui/assets/app.js`): resolved `card.actor` via `agentById()` (showing e.g. `Coder` instead of `coder`) and replaced the repeated command phrase with `"This can delete, replace, or stop something."`
+- **Model-facing `vcs` tool descriptions** (`crates/saydo-tools/src/vcs_tool.rs`): removed `jj` from the `vcs` tool descriptor, schema description, and non-repo error message.
+- **Git status pill excludes Saydo's own untracked files** (`crates/saydo-tools/src/vcs_tool.rs`): `parse_git_summary` ignores untracked `.saydo/`, `saydo.json`, and `skills/` entries.
+
 ## [0.14.1] - 2026-12-24
 
 ### Added

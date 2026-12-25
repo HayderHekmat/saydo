@@ -194,6 +194,13 @@ impl SentinelPolicy {
             .any(|g| matches!(g, CapabilityGrant::McpServer { name } if name == server));
         if allowed {
             Ok(())
+        } else if self.read_only {
+            Err(SentinelError::CapabilityDenied {
+                action: "mcp.call".to_owned(),
+                reason: format!(
+                    "this session is read-only (plan mode or read-only agent): write tools on MCP server `{server}` are not allowed until the plan is approved"
+                ),
+            })
         } else {
             Err(SentinelError::CapabilityDenied {
                 action: "mcp.call".to_owned(),
@@ -261,6 +268,12 @@ impl SentinelPolicy {
         });
 
         if !permitted {
+            if self.read_only {
+                return Err(SentinelError::CapabilityDenied {
+                    action: "fs.write".to_owned(),
+                    reason: "this session is read-only (plan mode or read-only agent): file writes are not allowed until the plan is approved".to_owned(),
+                });
+            }
             return Err(SentinelError::PathEscape {
                 path: candidate.as_ref().display().to_string(),
                 reason: "path is outside all granted WritePath roots".to_owned(),
@@ -285,6 +298,12 @@ impl SentinelPolicy {
             return Err(SentinelError::CapabilityDenied {
                 action: "shell.exec".to_owned(),
                 reason: "empty command rejected".to_owned(),
+            });
+        }
+        if self.read_only {
+            return Err(SentinelError::CapabilityDenied {
+                action: "shell.exec".to_owned(),
+                reason: "this session is read-only (plan mode or read-only agent): shell commands are not allowed until the plan is approved".to_owned(),
             });
         }
         if contains_shell_metacharacters(trimmed) {
@@ -442,12 +461,28 @@ pub(crate) fn command_has_prefix(command: &str, prefix: &str) -> bool {
 /// known forms; it does not read scripts. Inside `cmd`, `powershell`, `pwsh`, `bash` and
 /// `sh` every token is tried as the start of a command, quotes removed.
 const DESTRUCTIVE_FORMS: &[&str] = &[
+    // More specific recursive/forced forms come before the bare command so allowing `rm` to
+    // delete a single file still holds `rm -rf`, `rm -r`, and `rm -f` for Allow once.
+    "rm -r -f",
+    "rm -r --force",
+    "rm --recursive -f",
+    "rm --recursive --force",
+    "rm -r",
+    "rm --recursive",
+    "rm -f",
+    "rm --force",
     "rm",
     "rmdir",
     "rd",
     "del",
     "erase",
+    "remove-item -recurse -force",
+    "remove-item -recurse",
+    "remove-item -force",
     "remove-item",
+    "ri -recurse -force",
+    "ri -recurse",
+    "ri -force",
     "ri",
     "git push --force",
     "git push --force-with-lease",
@@ -907,9 +942,25 @@ mod tests {
         let ro = policy.read_only();
 
         assert!(ro.authorize_read("notes.md").is_ok());
-        assert!(ro.authorize_write("notes.md").is_err());
-        assert!(ro.authorize_exec("cargo test").is_err());
-        assert!(ro.authorize_mcp("codegraph").is_err());
+        let write_err = ro.authorize_write("notes.md").unwrap_err();
+        assert!(
+            matches!(write_err, SentinelError::CapabilityDenied { ref reason, .. } if reason.contains("read-only")),
+            "expected read-only denial for write, got: {write_err:?}"
+        );
+        assert!(matches!(
+            ro.authorize_write("../../etc/passwd"),
+            Err(SentinelError::PathEscape { .. })
+        ));
+        let exec_err = ro.authorize_exec("cargo test").unwrap_err();
+        assert!(
+            matches!(exec_err, SentinelError::CapabilityDenied { ref reason, .. } if reason.contains("read-only")),
+            "expected read-only denial for exec, got: {exec_err:?}"
+        );
+        let mcp_err = ro.authorize_mcp("codegraph").unwrap_err();
+        assert!(
+            matches!(mcp_err, SentinelError::CapabilityDenied { ref reason, .. } if reason.contains("read-only")),
+            "expected read-only denial for mcp, got: {mcp_err:?}"
+        );
         assert!(ro.authorize_mcp_queries("codegraph").is_ok());
         assert!(ro.authorize_mcp_queries("other").is_err());
         assert!(policy.authorize_mcp_queries("codegraph").is_ok());
@@ -984,19 +1035,37 @@ mod tests {
         );
         assert!(policy.authorize_exec("git reset --hard").is_err());
 
-        // A grant that is the destructive program itself was written with the risk in view.
+        // Allowing bare `rm` permits single-file removal, but recursive or forced forms are
+        // still held for Allow once unless the prefix names those flags.
         policy.add_grant(CapabilityGrant::ExecPrefix {
             prefix: "rm".to_owned(),
         });
         policy.add_grant(CapabilityGrant::ExecPrefix {
             prefix: r"C:\Windows\System32\taskkill.exe".to_owned(),
         });
-        assert!(policy.authorize_exec("rm -rf target").is_ok());
+        assert!(policy.authorize_exec("rm temp.txt").is_ok());
+        assert!(matches!(
+            policy.authorize_exec("rm -rf target"),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "rm -r -f"
+        ));
+        assert!(matches!(
+            policy.authorize_exec("rm -r target"),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "rm -r"
+        ));
+        assert!(matches!(
+            policy.authorize_exec("rm -f temp.txt"),
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "rm -f"
+        ));
         assert!(
             policy
                 .authorize_exec(r"C:\Windows\System32\taskkill.exe /F /IM notepad.exe")
                 .is_ok()
         );
+        // Once the recursive-forced prefix itself is granted, it runs without asking.
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "rm -rf".to_owned(),
+        });
+        assert!(policy.authorize_exec("rm -rf target").is_ok());
         // No prefix allows the program at all: refused, not asked.
         assert!(matches!(
             policy.authorize_exec("Remove-Item -Recurse x"),
@@ -1053,7 +1122,7 @@ mod tests {
         );
         assert!(matches!(
             policy.authorize_exec(r#"powershell -Command "Remove-Item -Recurse out""#),
-            Err(SentinelError::NeedsConsent { what, .. }) if what == "remove-item"
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "remove-item -recurse"
         ));
         assert!(matches!(
             policy.authorize_exec("cmd /c del out.txt"),
@@ -1061,7 +1130,7 @@ mod tests {
         ));
         assert!(matches!(
             policy.authorize_exec(r#"bash -c "rm -rf x""#),
-            Err(SentinelError::NeedsConsent { what, .. }) if what == "rm"
+            Err(SentinelError::NeedsConsent { what, .. }) if what == "rm -r -f"
         ));
         // Git's option handling and a wrapper inside a wrapper hold too.
         assert!(matches!(
@@ -1108,7 +1177,11 @@ mod tests {
 
         // Plain read-only find commands pass under the broad prefix.
         assert!(policy.authorize_exec("find . -name '*.rs'").is_ok());
-        assert!(policy.authorize_exec("find src -type f -maxdepth 2").is_ok());
+        assert!(
+            policy
+                .authorize_exec("find src -type f -maxdepth 2")
+                .is_ok()
+        );
 
         // Execution and delete flags (including quoted forms) trigger NeedsConsent.
         for (cmd, expected) in [
@@ -1138,7 +1211,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
         let err = policy.authorize_exec("cargo test").unwrap_err();
-        assert!(err.to_string().contains("no shell commands are currently allowlisted"));
+        assert!(
+            err.to_string()
+                .contains("no shell commands are currently allowlisted")
+        );
 
         policy.add_grant(CapabilityGrant::ExecPrefix {
             prefix: "cargo --version".to_owned(),
@@ -1146,7 +1222,10 @@ mod tests {
         policy.add_grant(CapabilityGrant::ExecPrefix {
             prefix: "git status".to_owned(),
         });
-        assert_eq!(policy.exec_allowlist(), vec!["cargo --version", "git status"]);
+        assert_eq!(
+            policy.exec_allowlist(),
+            vec!["cargo --version", "git status"]
+        );
         let err = policy.authorize_exec("cargo test --no-run").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("does not match any granted ExecPrefix"));

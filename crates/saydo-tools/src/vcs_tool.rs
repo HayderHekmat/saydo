@@ -2,6 +2,8 @@ use crate::error::ToolError;
 use crate::fs_tool::{change_diff, sha256_hex};
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use crate::shell_tool::remove_model_keys;
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::Sentinel;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -10,8 +12,6 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
 const VCS_TIMEOUT_SECS: u64 = 10;
 const MAX_UI_DIFF_CHARS: usize = 12_000;
@@ -74,7 +74,7 @@ impl Tool for VcsTool {
     fn descriptor(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "vcs".to_owned(),
-            summary: "Lightweight version control via installed jj or git (`status`, `diff`, `log`, `restore`).".to_owned(),
+            summary: "Lightweight version control via installed git (`status`, `diff`, `log`, `restore`).".to_owned(),
             actions: vec![
                 "status".to_owned(),
                 "diff".to_owned(),
@@ -87,7 +87,7 @@ impl Tool for VcsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "vcs".to_owned(),
-            description: "Inspect repository status, diffs, and history, or restore a single modified file using installed `jj` or `git`. Read actions work in read-only modes.".to_owned(),
+            description: "Inspect repository status, diffs, and history, or restore a single modified file using installed `git`. Read actions work in read-only modes.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "required": ["action"],
@@ -112,7 +112,7 @@ impl Tool for VcsTool {
             let root = sentinel.workspace_root();
             let Some(kind) = detect_vcs(root) else {
                 return Ok(ToolOutput::err(
-                    "this folder is not inside a git or jj repository",
+                    "this folder is not inside a git repository",
                 ));
             };
 
@@ -132,7 +132,11 @@ impl Tool for VcsTool {
                 "diff" => {
                     let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
                     let mut cmd_args: Vec<String> = match kind {
-                        VcsKind::Jj => vec!["--ignore-working-copy".to_owned(), "diff".to_owned(), "--git".to_owned()],
+                        VcsKind::Jj => vec![
+                            "--ignore-working-copy".to_owned(),
+                            "diff".to_owned(),
+                            "--git".to_owned(),
+                        ],
                         VcsKind::Git => {
                             let mut a = vec![
                                 "diff".to_owned(),
@@ -167,7 +171,9 @@ impl Tool for VcsTool {
                         .clamp(1, 50)
                         .to_string();
                     let cmd_args: Vec<&str> = match kind {
-                        VcsKind::Jj => vec!["--ignore-working-copy", "log", "--no-graph", "-n", &limit],
+                        VcsKind::Jj => {
+                            vec!["--ignore-working-copy", "log", "--no-graph", "-n", &limit]
+                        }
                         VcsKind::Git => vec!["log", "--oneline", "-n", &limit],
                     };
                     let (ok, out) = run_vcs(kind, root, &cmd_args).await?;
@@ -181,7 +187,8 @@ impl Tool for VcsTool {
                     let raw_path = args.get("path").and_then(Value::as_str).ok_or_else(|| {
                         ToolError::InvalidArgs {
                             tool: "vcs".to_owned(),
-                            reason: "`restore` requires string `path` (one file at a time)".to_owned(),
+                            reason: "`restore` requires string `path` (one file at a time)"
+                                .to_owned(),
                         }
                     })?;
                     let clean = check_rel_path(raw_path)?;
@@ -207,15 +214,17 @@ impl Tool for VcsTool {
                         _ => None,
                     };
                     let bytes = new.as_deref().map_or(0, <[u8]>::len);
-                    Ok(ToolOutput::ok(format!("restored {clean} via {}", kind.as_str()))
-                        .with_receipt(json!({
-                            "kind": "file",
-                            "path": clean,
-                            "before_sha256": before_sha,
-                            "after_sha256": after_sha,
-                            "bytes": bytes,
-                            "diff": diff,
-                        })))
+                    Ok(
+                        ToolOutput::ok(format!("restored {clean} via {}", kind.as_str()))
+                            .with_receipt(json!({
+                                "kind": "file",
+                                "path": clean,
+                                "before_sha256": before_sha,
+                                "after_sha256": after_sha,
+                                "bytes": bytes,
+                                "diff": diff,
+                            })),
+                    )
                 }
                 other => Err(ToolError::InvalidArgs {
                     tool: "vcs".to_owned(),
@@ -253,6 +262,15 @@ pub async fn vcs_summary(dir: &Path) -> Option<VcsSummary> {
     }
 }
 
+fn is_saydo_internal_untracked(porcelain_line: &str) -> bool {
+    let Some(raw) = porcelain_line.strip_prefix("?? ") else {
+        return false;
+    };
+    let path = raw.trim().trim_matches('"').replace('\\', "/");
+    let first = path.split('/').next().unwrap_or_default();
+    matches!(first, ".saydo" | "saydo.json" | "skills")
+}
+
 fn parse_git_summary(out: &str) -> VcsSummary {
     let mut head = "HEAD".to_owned();
     let mut changed = 0_usize;
@@ -265,7 +283,7 @@ fn parse_git_summary(out: &str) -> VcsSummary {
                 .trim_start_matches("No commits yet on ")
                 .trim()
                 .to_owned();
-        } else if !line.trim().is_empty() {
+        } else if !line.trim().is_empty() && !is_saydo_internal_untracked(line) {
             changed += 1;
         }
     }
@@ -328,7 +346,10 @@ fn detect_vcs(dir: &Path) -> Option<VcsKind> {
     if has_jj && binary_on_path("jj") {
         return Some(VcsKind::Jj);
     }
-    if (has_git || has_jj) && dir.ancestors().any(|p| p.join(".git").exists()) && binary_on_path("git") {
+    if (has_git || has_jj)
+        && dir.ancestors().any(|p| p.join(".git").exists())
+        && binary_on_path("git")
+    {
         return Some(VcsKind::Git);
     }
     None
@@ -426,7 +447,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.ok);
-        assert!(out.content.contains("not inside a git or jj"));
+        assert!(out.content.contains("not inside a git"));
 
         if !binary_on_path("git") {
             return;
@@ -475,7 +496,10 @@ mod tests {
             .unwrap_err();
         assert!(matches!(bad, ToolError::InvalidArgs { .. }));
         let ro = tool
-            .execute(json!({"action": "restore", "path": "a.txt"}), &s.read_only())
+            .execute(
+                json!({"action": "restore", "path": "a.txt"}),
+                &s.read_only(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(ro, ToolError::Sentinel(_)));
@@ -485,9 +509,36 @@ mod tests {
             .await
             .unwrap();
         assert!(restored.ok);
-        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "one\n"
+        );
         let receipt = restored.receipt.unwrap();
         assert_eq!(receipt["kind"], "file");
         assert!(receipt["diff"].as_str().unwrap().contains("+one"));
+    }
+
+    #[test]
+    fn parse_git_summary_ignores_untracked_saydo_files() {
+        let status = "\
+## main...origin/main
+?? .saydo/
+?? saydo.json
+?? skills/
+";
+        let summary = parse_git_summary(status);
+        assert_eq!(summary.head, "main");
+        assert_eq!(summary.changed, 0);
+
+        let mixed = "\
+## main
+?? .saydo/
+?? saydo.json
+?? skills/
+?? src/new.rs
+ M src/lib.rs
+";
+        let summary = parse_git_summary(mixed);
+        assert_eq!(summary.changed, 2);
     }
 }

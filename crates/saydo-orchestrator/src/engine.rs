@@ -1,11 +1,6 @@
 use crate::error::OrchestratorError;
 use crate::router::TriElementRouter;
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use tokio::task::JoinSet;
 use saydo_core::{
     BudgetBreaker, BudgetLimit, ElementTier, EventKind, EventLedger, ModelChoice, TaskSpec,
     TokenUsage, rates_for_model,
@@ -16,6 +11,11 @@ use saydo_gemini::{
 };
 use saydo_sentinel::{CapabilityGrant, Sentinel, SentinelError};
 use saydo_tools::{ToolError, ToolRegistry};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tokio::task::JoinSet;
 
 /// Name of the engine-intercepted Advisor pseudo-tool.
 pub const ADVISOR_TOOL: &str = "advisor";
@@ -740,8 +740,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         directive: "Your previous reply contained a malformed or truncated `saydo_tool` JSON block that could not be parsed, so NO tool ran. Re-emit the tool call as valid JSON with top-level `\"name\"` and `\"arguments\"` (for files use `\"name\": \"fs\"` with `\"action\": \"write\"` or `\"edit\"`, and properly escape quotes/newlines inside string values)."
                             .to_owned(),
                     };
-                    self.ledger
-                        .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+                    self.ledger.append(
+                        &actor,
+                        parent,
+                        EventKind::SteeringInjected,
+                        json!(steer),
+                    )?;
                     steering.push(steer);
                     continue 'turns;
                 }
@@ -771,8 +775,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                              if none applies, state that explicitly and report what changed."
                         ),
                     };
-                    self.ledger
-                        .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+                    self.ledger.append(
+                        &actor,
+                        parent,
+                        EventKind::SteeringInjected,
+                        json!(steer),
+                    )?;
                     steering.push(steer);
                     continue 'turns;
                 }
@@ -888,13 +896,19 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     &actor,
                     describe_call(call, result.ok),
                     Some(result.ok),
-                    failure_detail,
+                    failure_detail.clone(),
                 );
                 if outcome.tool_events.len() < MAX_TOOL_EVENTS {
-                    outcome.tool_events.push(
-                        self.sentinel
-                            .scrub_observation(&describe_call(call, result.ok)),
-                    );
+                    let event_summary = match &failure_detail {
+                        Some(detail) => format!(
+                            "{} — {detail}",
+                            describe_call(call, false).trim_end_matches(" failed")
+                        ),
+                        None => describe_call(call, true),
+                    };
+                    outcome
+                        .tool_events
+                        .push(self.sentinel.scrub_observation(&event_summary));
                 }
                 results.push(result);
             }
@@ -967,8 +981,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         directive: "You repeated the same tool call and got the same output 3 times. Change your approach instead of repeating it."
                             .to_owned(),
                     };
-                    self.ledger
-                        .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+                    self.ledger.append(
+                        &actor,
+                        parent,
+                        EventKind::SteeringInjected,
+                        json!(steer),
+                    )?;
                     steering.push(steer);
                 }
                 continue;
@@ -1104,6 +1122,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         if !allowed {
             return refused(format!("you did not allow `{command}` ({what})"));
         }
+        self.emit_progress("action", actor, describe_call_live(call), None);
         let mut once = self.sentinel.clone();
         once.grant(CapabilityGrant::ExecPrefix { prefix: command });
         let args_canonical =
@@ -1470,11 +1489,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 if let Some(handle) = consent {
                     worker = worker.with_consent(handle.0);
                 }
-                let result = saydo_tools::with_tool_actor(
-                    worker_actor.clone(),
-                    worker.run_task(&subtask),
-                )
-                .await;
+                let result =
+                    saydo_tools::with_tool_actor(worker_actor.clone(), worker.run_task(&subtask))
+                        .await;
                 let spent = worker.budget().snapshot();
                 (
                     idx,
@@ -1649,6 +1666,9 @@ fn describe_call(call: &ToolCall, ok: bool) -> String {
 fn summarize_failure(output: &str) -> String {
     let trimmed = output.trim();
     if let Some(rest) = trimmed.strip_prefix("SENTINEL_DENIED:") {
+        if rest.contains("read-only") {
+            return "blocked · read-only".to_owned();
+        }
         if rest.contains("does not match any granted ExecPrefix") {
             return "blocked · not in allowlist".to_owned();
         }
@@ -1656,7 +1676,7 @@ fn summarize_failure(output: &str) -> String {
             return "blocked · shell chaining".to_owned();
         }
         if rest.contains("did not allow") {
-            return "declined".to_owned();
+            return "declined by you".to_owned();
         }
         if rest.contains("stopped before") {
             return "stopped".to_owned();
@@ -1922,10 +1942,10 @@ fn render_recent(turns: &[Message], count: usize, per_message: usize) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use saydo_core::GoalLineage;
     use saydo_gemini::{MockScriptedAdapter, ModelResponse, ToolCall};
     use saydo_sentinel::CapabilityGrant;
+    use tempfile::tempdir;
 
     fn mk_frame(tools: &ToolRegistry) -> PrefixFrame {
         PrefixFrame::new("You are Saydo.", Vec::new(), tools.compact_catalog())
@@ -3389,9 +3409,11 @@ mod tests {
         assert_eq!(out.status, TaskStatus::Completed);
 
         let recorded = events.lock().unwrap();
-        assert!(recorded
-            .iter()
-            .any(|e| e.kind == "thinking" && e.summary == "Thinking (turn 1)…"));
+        assert!(
+            recorded
+                .iter()
+                .any(|e| e.kind == "thinking" && e.summary == "Thinking (turn 1)…")
+        );
         let done = recorded
             .iter()
             .find(|e| e.kind == "action_done")
@@ -3399,7 +3421,10 @@ mod tests {
         assert_eq!(done.ok, Some(false));
         assert_eq!(done.detail.as_deref(), Some("blocked · not in allowlist"));
 
-        assert_eq!(summarize_failure("exit code 101:\nerror[E0425]"), "exit 101");
+        assert_eq!(
+            summarize_failure("exit code 101:\nerror[E0425]"),
+            "exit 101"
+        );
         assert_eq!(
             summarize_failure("TOOL_ERROR: command timed out after 30s"),
             "timed out"
@@ -3464,14 +3489,20 @@ mod tests {
         let reqs = adapter.recorded_requests();
         // Turn 2 (index 1, 2 turns left) gets the advance low_runway warning while tools are still on.
         assert!(!reqs[1].tools_disabled);
-        assert!(reqs[1].messages.iter().any(|m| m.text.contains("low_runway")));
+        assert!(
+            reqs[1]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("low_runway"))
+        );
         // Turn 4 (index 3) disables tools and tells the user why.
         assert!(reqs[3].tools_disabled);
         let recorded = events.lock().unwrap();
         assert!(
             recorded
                 .iter()
-                .any(|e| e.kind == "thinking" && e.summary == "Wrapping up (turn 4/4, final answer)…")
+                .any(|e| e.kind == "thinking"
+                    && e.summary == "Wrapping up (turn 4/4, final answer)…")
         );
     }
 }

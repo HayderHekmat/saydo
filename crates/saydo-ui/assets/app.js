@@ -2765,15 +2765,16 @@ function applyLiveUpdate(update) {
     cards.push(update);
     renderPending(channel);
     // A card waits as long as the turn: say so where the person is, not only in the chat.
+    const actorName = agentById(update.actor)?.name || update.actor;
     if (channel !== state.activeChannel) {
       showToast(`${chatName(channel)} is waiting for your OK to run ${update.command}`);
     } else if (!state.remote.has(channel)) {
-      state.voiceSpeakFn?.(`${update.actor} asks to run ${update.command}. Allow once, or decline.`, { isThought: true });
+      state.voiceSpeakFn?.(`${actorName} asks to run ${update.command}. Allow once, or decline.`, { isThought: true });
     }
     notifyAgentEvent(
       "consent",
       `${chatName(channel)} needs approval`,
-      `${update.actor} asks to run ${update.command}`,
+      `${actorName} asks to run ${update.command}`,
       channel,
     );
     return;
@@ -3749,7 +3750,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
         <div class="msg-actions">
           <button type="button" class="btn btn-primary" data-approve-plan>Approve &amp; run</button>
           <button type="button" class="btn btn-secondary" data-edit-plan>Edit plan</button>
-          <button type="button" class="btn btn-danger" data-decline-plan>Reject</button>
+          <button type="button" class="btn btn-danger" data-decline-plan>Decline</button>
         </div>`;
     }
   } else if (m.mode === "review") {
@@ -4749,6 +4750,11 @@ function foldSteps(steps = []) {
       lane.answered = true;
       lane.now = "";
     } else if (step.kind === "thinking" || step.kind === "consent") {
+      if (step.kind === "consent") {
+        // The held command has not started running yet; remove its provisional "Running …" line.
+        const openIdx = lane.lines.findLastIndex((line) => line.state === "run");
+        if (openIdx >= 0) lane.lines.splice(openIdx, 1);
+      }
       lane.now = step.summary;
       lane.answered = false;
     } else if (step.kind === "thought") {
@@ -4757,6 +4763,7 @@ function foldSteps(steps = []) {
       lane.now = "";
       lane.lines.push({ state: "run", text: step.summary, at: step.timestamp_ms });
     } else if (step.kind === "action_done") {
+      lane.now = "";
       const open = lane.lines.findLast((line) => line.state === "run");
       const failed = step.ok === false;
       const done = {
@@ -4896,14 +4903,15 @@ function pendingRowHtml(channelId, isNew = false) {
 // buttons answer; nothing an agent says or writes does.
 function consentsHtml(channelId) {
   return (state.liveConsents.get(channelId) ?? [])
-    .map(
-      (card) => `<div class="consent-card" data-consent="${card.id}">
-      <div class="muted-line"><b>${escapeHtml(card.actor)}</b> wants to run <code>${escapeHtml(card.command)}</code>. <b>${escapeHtml(card.what)}</b> deletes, replaces or ends something.</div>
+    .map((card) => {
+      const actorName = agentById(card.actor)?.name || card.actor;
+      return `<div class="consent-card" data-consent="${card.id}">
+      <div class="muted-line"><b>${escapeHtml(actorName)}</b> wants to run <code>${escapeHtml(card.command)}</code>. This can delete, replace, or stop something.</div>
       <div class="inline-actions">
         <button type="button" class="btn btn-danger btn-sm" data-consent-answer="allow">Allow once</button>
         <button type="button" class="btn-ghost btn-sm" data-consent-answer="decline">Decline</button>
-      </div></div>`
-    )
+      </div></div>`;
+    })
     .join("");
 }
 
