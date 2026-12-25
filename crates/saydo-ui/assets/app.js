@@ -234,12 +234,6 @@ function teamMembers(team) {
 }
 
 const localeList = navigator.languages && navigator.languages.length ? navigator.languages : ["en-US"];
-const fmtUsd = new Intl.NumberFormat(localeList, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 4,
-  maximumFractionDigits: 6,
-});
 const fmtInt = new Intl.NumberFormat(localeList);
 const fmtSecs = new Intl.NumberFormat(localeList, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtPct = new Intl.NumberFormat(localeList, {
@@ -256,14 +250,9 @@ function dayLabel(timestamp) {
   return days === 0 ? "Today" : days === 1 ? "Yesterday" : fmtDay.format(new Date(timestamp));
 }
 
-function formatUsd(val) {
+function formatUsd(val, decimals = 4, prefix = "$") {
   const n = Number.isFinite(val) ? val : 0;
-  return `$${n.toFixed(4)}`;
-}
-
-function formatUsdExact(val) {
-  const n = Number.isFinite(val) ? val : 0;
-  return `US$${n.toFixed(6)}`;
+  return `${prefix}${n.toFixed(decimals)}`;
 }
 
 function getThemePalette() {
@@ -3790,40 +3779,25 @@ function guardCustomAgentColor(hex) {
   return hex;
 }
 
+const ROLE_TONE = {
+  star: "var(--agent-coordinator)",
+  explorer: "var(--agent-researcher)",
+  shield: "var(--agent-verifier)",
+  planner: "var(--agent-architect)",
+  helper: "var(--agent-advisor)",
+  coder: "var(--agent-coder)",
+  saydoclaw: "var(--agent-saydoclaw)",
+  claw: "var(--agent-saydoclaw)",
+};
+
 function agentTone(agent) {
   if (!agent) return "var(--agent-default)";
   const custom = agent.color || agent.hex_color;
   if (typeof custom === "string" && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(custom.trim())) {
     return guardCustomAgentColor(custom.trim());
   }
-  const key = `${agent.id || ""} ${agent.name || ""}`.toLowerCase();
-  if (key.includes("coordinator")) return "var(--agent-coordinator)";
-  if (key.includes("researcher")) return "var(--agent-researcher)";
-  if (key.includes("verifier")) return "var(--agent-verifier)";
-  if (key.includes("architect")) return "var(--agent-architect)";
-  if (key.includes("advisor") || agent.kind === "advisor") return "var(--agent-advisor)";
-  if (key.includes("coder")) return "var(--agent-coder)";
-  if (key.includes("saydoclaw")) return "var(--agent-saydoclaw)";
-  const role = resolveAvatarRole(agent);
-  switch (role) {
-    case "star":
-      return "var(--agent-coordinator)";
-    case "explorer":
-      return "var(--agent-researcher)";
-    case "shield":
-      return "var(--agent-verifier)";
-    case "planner":
-      return "var(--agent-architect)";
-    case "helper":
-      return "var(--agent-advisor)";
-    case "coder":
-      return "var(--agent-coder)";
-    case "saydoclaw":
-    case "claw":
-      return "var(--agent-saydoclaw)";
-    default:
-      return "var(--agent-default)";
-  }
+  if (agent.kind === "advisor") return "var(--agent-advisor)";
+  return ROLE_TONE[resolveAvatarRole(agent)] || "var(--agent-default)";
 }
 
 function agentRoleLabel(agent) {
@@ -5338,9 +5312,9 @@ async function loadViz() {
   const costEl = document.getElementById("viz-total-cost");
   const savedEl = document.getElementById("viz-total-saved");
   costEl.textContent = formatUsd(viz.total_cost_usd);
-  costEl.title = formatUsdExact(viz.total_cost_usd);
+  costEl.title = formatUsd(viz.total_cost_usd, 6, "US$");
   savedEl.textContent = formatUsd(viz.total_saved_usd);
-  savedEl.title = formatUsdExact(viz.total_saved_usd);
+  savedEl.title = formatUsd(viz.total_saved_usd, 6, "US$");
   document.getElementById("viz-avg-cache").textContent = fmtPct.format(viz.avg_cache_hit_ratio);
 
   renderTopologySvg(viz);
@@ -5358,19 +5332,12 @@ function renderTopologySvg(viz) {
   const sentinel = viz.nodes.filter((n) => n.category === "sentinel");
   const tools = viz.nodes.filter((n) => n.category === "tool");
 
-  const colNodes = isMax
-    ? [
-        { x: 14, w: 168, list: actors },
-        { x: 222, w: 204, list: tiers },
-        { x: 466, w: 184, list: sentinel },
-        { x: 690, w: 156, list: tools },
-      ]
-    : [
-        { x: 10, w: 122, list: actors },
-        { x: 150, w: 126, list: tiers },
-        { x: 294, w: 138, list: sentinel },
-        { x: 450, w: 122, list: tools },
-      ];
+  const colNodes = [
+    { x: isMax ? 14 : 10, w: isMax ? 168 : 122, list: actors },
+    { x: isMax ? 222 : 150, w: isMax ? 204 : 126, list: tiers },
+    { x: isMax ? 466 : 294, w: isMax ? 184 : 138, list: sentinel },
+    { x: isMax ? 690 : 450, w: isMax ? 156 : 122, list: tools },
+  ];
 
   const maxRows = Math.max(actors.length, tiers.length, tools.length, 1);
   const height = Math.max(isMax ? 260 : 240, maxRows * 60 + 24);
@@ -5544,8 +5511,8 @@ function renderTierTable(rows) {
           <span class="model-name">${escapeHtml(modelName)}</span>${provider ? `<span class="model-provider">${escapeHtml(provider)}</span>` : ""}
         </td>
         <td class="num">${fmtInt.format(r.calls)}</td>
-        <td class="num" title="${escapeHtml(formatUsdExact(r.cost_usd))}">${formatUsd(r.cost_usd)}</td>
-        <td class="num ok-text" title="${escapeHtml(formatUsdExact(r.saved_usd))}">${formatUsd(r.saved_usd)}</td>
+        <td class="num" title="${escapeHtml(formatUsd(r.cost_usd, 6, "US$"))}">${formatUsd(r.cost_usd)}</td>
+        <td class="num ok-text" title="${escapeHtml(formatUsd(r.saved_usd, 6, "US$"))}">${formatUsd(r.saved_usd)}</td>
       </tr>`;
     })
     .join("");
