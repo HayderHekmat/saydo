@@ -49,10 +49,45 @@ pub struct McpClientSnippet {
     pub snippet: String,
 }
 
+fn escape_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending_backslashes = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '\\' => pending_backslashes += 1,
+            '\r' | '\n' => {}
+            '"' | '$' | '`' => {
+                for _ in 0..pending_backslashes * 2 {
+                    out.push('\\');
+                }
+                pending_backslashes = 0;
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => {
+                for _ in 0..pending_backslashes {
+                    out.push('\\');
+                }
+                pending_backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..pending_backslashes * 2 {
+        out.push('\\');
+    }
+    out
+}
+
 /// Builds MCP client setup snippets pointing at `exe_path` serving workspace `cell_dir`.
+///
+/// CLI snippets use POSIX-style double-quote escaping (`\`); PowerShell users with literal
+/// `"` in a path should escape them with `` ` `` instead.
 #[must_use]
 pub fn client_setup_snippets(exe_path: &str, cell_dir: &str) -> Vec<McpClientSnippet> {
     let args = json!(["mcp", "serve", "--dir", cell_dir]);
+    let exe_q = escape_double_quoted(exe_path);
+    let cell_q = escape_double_quoted(cell_dir);
     let stdio_entry = json!({
         "command": exe_path,
         "args": args,
@@ -80,16 +115,14 @@ pub fn client_setup_snippets(exe_path: &str, cell_dir: &str) -> Vec<McpClientSni
             name: "Claude Code",
             instructions: "Run in your terminal to register Saydo for Claude Code:".to_owned(),
             snippet: format!(
-                "claude mcp add --scope user saydo -- \"{exe_path}\" mcp serve --dir \"{cell_dir}\""
+                "claude mcp add --scope user saydo -- \"{exe_q}\" mcp serve --dir \"{cell_q}\""
             ),
         },
         McpClientSnippet {
             id: "codex",
             name: "Codex",
             instructions: "Run in your terminal to register Saydo for Codex:".to_owned(),
-            snippet: format!(
-                "codex mcp add saydo -- \"{exe_path}\" mcp serve --dir \"{cell_dir}\""
-            ),
+            snippet: format!("codex mcp add saydo -- \"{exe_q}\" mcp serve --dir \"{cell_q}\""),
         },
         McpClientSnippet {
             id: "cursor",
@@ -509,5 +542,18 @@ mod tests {
         let vscode: Value = serde_json::from_str(&snippets[4].snippet).unwrap();
         assert_eq!(vscode["servers"]["saydo"]["command"], exe);
         assert_eq!(vscode["servers"]["saydo"]["args"][3], cell);
+
+        // Shell metacharacters are escaped in CLI snippets without altering normal Windows backslashes.
+        let tricky = client_setup_snippets(r"/opt/saydo$1/bin/saydo", r#"/tmp/`dir` "test""#);
+        assert!(tricky[0].snippet.contains(r#""/opt/saydo\$1/bin/saydo""#));
+        assert!(tricky[0].snippet.contains(r#""/tmp/\`dir\` \"test\"""#));
+        assert!(tricky[1].snippet.contains(r#""/opt/saydo\$1/bin/saydo""#));
+
+        // Trailing backslashes, backslashes before metacharacters, and newlines cannot break quotes.
+        let edge = client_setup_snippets("C:\\Users\\me\\cell\\", "foo\\\"$(id)\nbar\rbaz");
+        assert!(edge[0].snippet.contains(r#""C:\Users\me\cell\\""#));
+        assert!(edge[0].snippet.contains(r#""foo\\\"\$(id)barbaz""#));
+        assert!(!edge[0].snippet.contains('\n'));
+        assert!(!edge[0].snippet.contains('\r'));
     }
 }
