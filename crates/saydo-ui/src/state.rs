@@ -1653,8 +1653,8 @@ fn load_saved_workspaces(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Replaces `path` in one step, so a reader never sees a half-written file. Callers hold
-/// `roster_writes()`, which is why one temporary name is enough.
+/// Replaces `path` in one step, so a reader never sees a half-written file. Callers serialize
+/// writes via `roster_writes()` or `self.inner.write().await`, which is why one temporary name is enough.
 fn write_atomic(path: &Path, text: &str) -> Result<(), UiError> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;

@@ -234,12 +234,6 @@ function teamMembers(team) {
 }
 
 const localeList = navigator.languages && navigator.languages.length ? navigator.languages : ["en-US"];
-const fmtUsd = new Intl.NumberFormat(localeList, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 4,
-  maximumFractionDigits: 6,
-});
 const fmtInt = new Intl.NumberFormat(localeList);
 const fmtSecs = new Intl.NumberFormat(localeList, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtPct = new Intl.NumberFormat(localeList, {
@@ -3802,6 +3796,7 @@ function agentTone(agent) {
   if (typeof custom === "string" && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(custom.trim())) {
     return guardCustomAgentColor(custom.trim());
   }
+  if (agent.kind === "advisor") return "var(--agent-advisor)";
   return ROLE_TONE[resolveAvatarRole(agent)] || "var(--agent-default)";
 }
 
