@@ -125,6 +125,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
         .route("/api/canary", post(post_run_canary))
+        .route("/api/doctor", post(post_run_doctor))
         .route("/api/quit", post(post_quit))
         .route("/api/restart", post(post_restart))
         .route("/api/events", get(get_events))
@@ -1139,6 +1140,8 @@ struct UpdateConfigReq {
     code_graph: Option<bool>,
     /// Embedded desktop computer-use mode (`off`, `observe`, `dry_run`, `control`).
     computer_use: Option<ComputerUseMode>,
+    /// Optional list of app names confining desktop control (empty = unrestricted).
+    desktop_only_apps: Option<Vec<String>>,
     /// Toggle for zero-token + Decision 2 fast desktop command routing.
     fast_decision: Option<bool>,
     /// When to play an audio chime for finished turns, consents, or routines.
@@ -1209,6 +1212,16 @@ async fn post_config(
     }
     if let Some(mode) = req.computer_use {
         config.computer_use = mode;
+        if mode != ComputerUseMode::Off {
+            saydo_tools::warm_ui_controls_helper();
+        }
+    }
+    if let Some(apps) = req.desktop_only_apps {
+        config.desktop_only_apps = apps
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
     if let Some(fast) = req.fast_decision {
         config.fast_decision = fast;
@@ -1230,6 +1243,14 @@ async fn post_config(
     }
     state.set_api_key(req.api_key).await;
     Ok(Json(build_state_response(&state).await?))
+}
+
+async fn post_run_doctor(
+    State(state): State<AppState>,
+) -> Result<Json<crate::doctor::DoctorReport>, UiError> {
+    let cell = state.active_cell().await;
+    let report = crate::doctor::run_doctor(&cell, true).await;
+    Ok(Json(report))
 }
 
 /// UI-only presentation copy for one provider, owned by `saydo-ui` so `saydo-core` stays free of
@@ -4068,18 +4089,36 @@ async fn try_fast_desktop_route(
         || dec_opt
             .as_ref()
             .is_some_and(|d| d.needs_screenshot_prob >= 0.65);
-    if want_shot && shot_opt.is_none() {
-        let tool = ComputerTool::new(cell, dry_run);
-        shot_opt = tokio::task::spawn_blocking(move || tool.capture_speculative_screenshot().ok())
+
+    // Tree-first fast path: try the warm UI Automation spatial control map (~15-30ms, zero pixels)
+    // before falling back to a JPEG screenshot.
+    let controls_map = if want_shot {
+        tokio::task::spawn_blocking(|| ComputerTool::quick_desktop_controls_map(5))
             .await
             .ok()
-            .flatten();
-    }
-    if let Some((_file, abs_path, _w, _h, _lbl)) = shot_opt {
+            .flatten()
+    } else {
+        None
+    };
+
+    if let Some(map) = controls_map {
         extra_context.push_str(&format!(
-            "\n\n[VISUAL_ATTACHMENT]\nCaptured desktop screenshot PNG file(s):\n- {}\nIMPORTANT: Right now, use `read_file` on the PNG path above BEFORE answering or choosing click coordinates.",
-            abs_path.display()
+            "\n\n[DESKTOP_CONTROLS_MAP]\n{map}\nPrefer `click_element` / `type_element` with the `eN` IDs above (no screenshot needed unless a target is missing)."
         ));
+    } else {
+        if want_shot && shot_opt.is_none() {
+            let tool = ComputerTool::new(cell, dry_run);
+            shot_opt = tokio::task::spawn_blocking(move || tool.capture_speculative_screenshot().ok())
+                .await
+                .ok()
+                .flatten();
+        }
+        if let Some(cap) = shot_opt {
+            extra_context.push_str(&format!(
+                "\n\n[VISUAL_ATTACHMENT]\nCaptured desktop screenshot file(s):\n- {}\nIMPORTANT: Right now, use `read_file` on the image path above BEFORE answering or choosing click coordinates.",
+                cap.abs_path.display()
+            ));
+        }
     }
 
     Ok(FastRouteOutcome::Fallthrough(extra_context))
@@ -5648,9 +5687,15 @@ async fn get_screenshot(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Response, UiError> {
-    let Some(stem) = name.strip_suffix(".png") else {
+    let (stem, ext, content_type) = if let Some(s) = name.strip_suffix(".png") {
+        (s, "png", "image/png")
+    } else if let Some(s) = name.strip_suffix(".jpg") {
+        (s, "jpg", "image/jpeg")
+    } else if let Some(s) = name.strip_suffix(".jpeg") {
+        (s, "jpeg", "image/jpeg")
+    } else {
         return Err(UiError::BadRequest(
-            "screenshot filename must end with .png".to_owned(),
+            "screenshot filename must end with .png, .jpg, or .jpeg".to_owned(),
         ));
     };
     let clean_stem = sanitize_identifier(stem)?;
@@ -5658,14 +5703,14 @@ async fn get_screenshot(
     let path = cell
         .join(".saydo")
         .join("screenshots")
-        .join(format!("{clean_stem}.png"));
+        .join(format!("{clean_stem}.{ext}"));
     if !path.is_file() {
         return Err(UiError::NotFound("screenshot not found".to_owned()));
     }
     let bytes = fs::read(&path)?;
     Ok((
         [
-            (header::CONTENT_TYPE, "image/png"),
+            (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "private, max-age=300"),
         ],
         bytes,

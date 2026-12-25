@@ -2468,6 +2468,11 @@ ${location.host}`;
   setField("cfg-byoa-bin", "value", data.config.byoa_binary || "");
   setField("cfg-codegraph", "checked", Boolean(data.code_graph_enabled));
   setField("cfg-computer-use", "value", data.config.computer_use || "off");
+  setField(
+    "cfg-desktop-only-apps",
+    "value",
+    Array.isArray(data.config.desktop_only_apps) ? data.config.desktop_only_apps.join(", ") : ""
+  );
   setField("cfg-fast-decision", "checked", data.config.fast_decision !== false);
   setField("cfg-notify-sound", "value", data.config.notify_sound || "when_hidden");
   setField("cfg-notify-desktop", "value", data.config.notify_desktop || "when_hidden");
@@ -8461,6 +8466,13 @@ function wireEvents() {
   on("cfg-advisor", "change", (e) => saveConfig({ advisor: e.currentTarget.value }));
   on("cfg-codegraph", "change", (e) => saveConfig({ code_graph: e.currentTarget.checked }));
   on("cfg-computer-use", "change", (e) => saveConfig({ computer_use: e.currentTarget.value }));
+  on("cfg-desktop-only-apps", "change", (e) => {
+    const apps = String(e.currentTarget.value || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    saveConfig({ desktop_only_apps: apps }, apps.length ? `Confined desktop to ${apps.join(", ")}` : "Desktop app confinement cleared");
+  });
   on("cfg-fast-decision", "change", (e) => saveConfig({ fast_decision: e.currentTarget.checked }));
   on("cfg-notify-sound", "change", (e) => {
     const mode = e.currentTarget.value;
@@ -8620,6 +8632,39 @@ function wireEvents() {
       });
     } catch (err) {
       if (badge) badge.textContent = `Error: ${err.message}`;
+      showToast(err.message, true);
+    }
+  });
+
+  on("doctor-run-btn", "click", async () => {
+    const btn = document.getElementById("doctor-run-btn");
+    const box = document.getElementById("doctor-report-box");
+    try {
+      await withBusyButton(btn, "Checking…", async () => {
+        const report = await post("/api/doctor", {});
+        const lines = (report.checks || []).map(
+          (c) => `[${String(c.status || "").toUpperCase()}] ${c.name}: ${c.detail}`
+        );
+        if (report.privacy) {
+          lines.push("");
+          lines.push(`Telemetry: ${report.privacy.telemetry}`);
+          lines.push(
+            `Local storage: ${(report.privacy.local_files || []).length} file(s), ${report.privacy.total_bytes || 0} bytes`
+          );
+          const eps = report.privacy.endpoints || [];
+          lines.push(`Configured endpoints (${eps.length}): ${eps.length ? eps.join(", ") : "none"}`);
+        }
+        if (box) {
+          box.textContent = lines.join("\n");
+          box.hidden = false;
+        }
+        const fails = (report.checks || []).filter((c) => c.status === "fail").length;
+        showToast(
+          fails === 0 ? "Setup and privacy check complete" : `Setup check found ${fails} issue(s)`,
+          fails > 0
+        );
+      });
+    } catch (err) {
       showToast(err.message, true);
     }
   });

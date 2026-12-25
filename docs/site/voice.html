@@ -119,7 +119,7 @@
 							<tr>
 								<td><strong>Observe only</strong></td>
 								<td><span class="badge-ok">Read-only</span></td>
-								<td>Capture screenshots and inspect monitors, windows, and cursor coordinates. No clicks or typing.</td>
+								<td>Inspect monitors, windows, and live UI controls via a fast spatial map (with automatic privacy redaction on screenshots). No clicks or typing.</td>
 							</tr>
 							<tr>
 								<td><strong>Dry run</strong></td>
@@ -129,13 +129,21 @@
 							<tr>
 								<td><strong>Live control</strong></td>
 								<td><span class="pill">Explicit opt-in</span></td>
-								<td>Focus windows, move, click, drag, scroll, type text, and send hotkeys. Read-only plans and advisors stay limited to Observe.</td>
+								<td>Focus windows, target UI elements directly, click, drag, scroll, type, send hotkeys, and wait for screens to settle. High-impact actions pause for <strong>Allow once</strong>; read-only plans and advisors stay limited to Observe.</td>
 							</tr>
 						</tbody>
 					</table>
 				</div>
 
 				<div class="grid grid-2" style="margin-top: 24px;">
+					<div class="card">
+						<h3>Fast tree-first control &amp; spatial mapping</h3>
+						<p>Instead of taking a full screenshot on every step, Saydo maps active UI controls into a compact spatial layout so agents can target elements directly—falling back to compressed screenshots only when pixels are needed, and waiting adaptively for screens to settle.</p>
+					</div>
+					<div class="card">
+						<h3>Privacy redaction &amp; safety holds</h3>
+						<p>Password managers, OS security prompts, and Saydo's own windows are blocked from input and automatically masked out of screenshots. High-impact desktop actions (sending messages/mail, deleting files, payments, password fields, or terminal commands) pause for <strong>Allow once</strong>, and <strong>Confine to app(s)</strong> under <strong>Settings → Desktop</strong> restricts control to specific apps.</p>
+					</div>
 					<div class="card">
 						<h3>Quick commands</h3>
 						<p>In Dry run or Live control, simple single-agent requests like "pause the video", "mute", "open a new tab", "maximize the window", or "scroll down" execute directly without a full agent turn.</p>

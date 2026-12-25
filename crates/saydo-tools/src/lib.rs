@@ -10,6 +10,7 @@ pub mod cursor_overlay;
 pub mod error;
 pub mod fast_command;
 pub mod fs_tool;
+pub mod mcp_server;
 pub mod mcp_tool;
 pub mod memory_tool;
 pub mod registry;
@@ -20,7 +21,9 @@ pub mod vcs_tool;
 pub mod webhook_tool;
 
 pub use canary::{CanaryProbeResult, DenialCanaryReport, run_denial_canary};
-pub use computer_tool::{ComputerTool, DesktopSnapshotMeta, with_input_stop};
+pub use computer_tool::{
+    CapturedImage, ComputerTool, DesktopSnapshotMeta, warm_ui_controls_helper, with_input_stop,
+};
 pub use cursor_overlay::{
     CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,
 };
@@ -30,6 +33,10 @@ pub use fast_command::{
     needs_window_context,
 };
 pub use fs_tool::{FsTool, sha256_hex};
+pub use mcp_server::{
+    McpAuditPhase, McpClientSnippet, McpToolAudit, client_setup_snippets, handle_jsonrpc_line,
+    serve_stdio,
+};
 pub use mcp_tool::{
     CODE_GRAPH_SERVER, McpServerConfig, McpTool, McpToolInfo, close_mcp_sessions,
     codebase_memory_preset, index_code_graph, probe_mcp_tools,

@@ -5,6 +5,7 @@
 //! surrogate secret substitution, and bidirectional observation scrubbing.
 
 pub mod command_pipe;
+pub mod desktop_guard;
 pub mod error;
 pub mod guard;
 pub mod policy;
@@ -17,6 +18,10 @@ pub use command_pipe::{
     CommandAuthority, CommandVerifier, CoreToToolsFrame, DEFAULT_EGRESS_BYTES,
     DEFAULT_EGRESS_REQUESTS, EgressQuota, MAX_SESSION_CALLS, SessionKey, SignedToolCall,
     ToolsToCoreFrame, hmac_sha256_hex,
+};
+pub use desktop_guard::{
+    DENIED_DESKTOP_APPS, DENIED_WINDOW_TOKENS, DesktopActionContext, DesktopRiskClass,
+    DesktopVerdict, evaluate_desktop_action, is_denied_desktop_window,
 };
 pub use error::SentinelError;
 pub use guard::Sentinel;

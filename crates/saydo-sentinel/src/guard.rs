@@ -100,6 +100,15 @@ impl Sentinel {
         self.policy.authorize_computer_control()
     }
 
+    /// Evaluates a concrete desktop control action against sensitive-app deny lists, optional
+    /// single-app confinement, and deterministic risk holds (`NeedsConsent`).
+    pub fn authorize_desktop_action(
+        &self,
+        ctx: &crate::desktop_guard::DesktopActionContext,
+    ) -> Result<(), SentinelError> {
+        self.policy.authorize_desktop_action(ctx)
+    }
+
     /// Authorizes shell command execution and resolves any authorized `{{SECRET:...}}` surrogates.
     pub fn authorize_and_resolve_exec(&self, command: &str) -> Result<String, SentinelError> {
         self.policy.authorize_exec(command)?;

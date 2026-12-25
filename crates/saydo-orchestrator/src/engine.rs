@@ -535,7 +535,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         };
         let mut distinct_tools: BTreeSet<String> = BTreeSet::new();
         let mut last_io_fingerprint: Option<u64> = None;
+        let mut prev_io_fingerprint: Option<u64> = None;
         let mut identical_io_streak = 0_usize;
+        let mut oscillation_streak = 0_usize;
+        let mut observe_only_streak = 0_usize;
+        let mut typed_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         let mut edited_since_verify = false;
         let mut nudged_verify = false;
         let mut warned_runway = false;
@@ -952,20 +957,74 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 continue;
             }
 
-            // gitagent-style loop detector: repeated identical calls with identical outputs.
+            // Loop detector: repeated identical calls, A<->B oscillation, observe-only streaks,
+            // and repeated identical desktop text typing.
             let io_fp = {
                 use std::hash::Hasher;
                 io_hasher.finish()
             };
             if last_io_fingerprint == Some(io_fp) {
                 identical_io_streak = identical_io_streak.saturating_add(1);
-            } else {
+                oscillation_streak = 0;
+            } else if prev_io_fingerprint == Some(io_fp) && last_io_fingerprint.is_some() {
+                oscillation_streak = oscillation_streak.saturating_add(1);
+                prev_io_fingerprint = last_io_fingerprint;
                 last_io_fingerprint = Some(io_fp);
                 identical_io_streak = 1;
+            } else {
+                prev_io_fingerprint = last_io_fingerprint;
+                last_io_fingerprint = Some(io_fp);
+                identical_io_streak = 1;
+                oscillation_streak = 0;
             }
             let repeated_io = identical_io_streak >= 3;
             if repeated_io {
                 identical_io_streak = 0;
+            }
+            let oscillating = oscillation_streak >= 2;
+            if oscillating {
+                oscillation_streak = 0;
+            }
+
+            let all_desktop_observe = !response.tool_calls.is_empty()
+                && response.tool_calls.iter().all(|c| {
+                    c.name == "computer"
+                        && matches!(
+                            c.arguments.get("action").and_then(Value::as_str),
+                            Some(
+                                "screenshot" | "snapshot" | "windows" | "controls" | "screen_info"
+                            )
+                        )
+                });
+            if all_desktop_observe {
+                observe_only_streak = observe_only_streak.saturating_add(1);
+            } else {
+                observe_only_streak = 0;
+            }
+            let observe_stuck = observe_only_streak >= 3;
+            if observe_stuck {
+                observe_only_streak = 0;
+            }
+
+            let mut retype_stuck = false;
+            for call in &response.tool_calls {
+                if call.name == "computer"
+                    && matches!(
+                        call.arguments.get("action").and_then(Value::as_str),
+                        Some("type_text" | "type_element")
+                    )
+                    && let Some(text) = call.arguments.get("text").and_then(Value::as_str)
+                {
+                    let key = text.trim().to_ascii_lowercase();
+                    if key.chars().count() >= 8 {
+                        let count = typed_counts.entry(key).or_insert(0);
+                        *count = count.saturating_add(1);
+                        if *count >= 3 {
+                            retype_stuck = true;
+                            *count = 0;
+                        }
+                    }
+                }
             }
 
             // Signal complexity once, on the turn the threshold is crossed, so a task that
@@ -975,11 +1034,33 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let Some(transition) =
                 router.observe_turn(had_errors, Some(signature_parts.join("|")), crossed)
             else {
-                if repeated_io {
+                let loop_directive = if repeated_io {
+                    Some((
+                        "loop_detected",
+                        "You repeated the same tool call and got the same output 3 times. Change your approach instead of repeating it.",
+                    ))
+                } else if oscillating {
+                    Some((
+                        "oscillation_detected",
+                        "You are alternating between the same two tool steps without making progress. Break the cycle by trying a different control, shortcut, or reporting what is blocking you.",
+                    ))
+                } else if observe_stuck {
+                    Some((
+                        "observe_loop_detected",
+                        "You observed the screen 3 turns in a row without acting. Click a visible target, use `controls` / keyboard navigation, or report what is missing.",
+                    ))
+                } else if retype_stuck {
+                    Some((
+                        "retype_loop_detected",
+                        "You typed the same text 3 times. The field may auto-format, truncate, or lack focus — inspect the field's actual state instead of retyping it.",
+                    ))
+                } else {
+                    None
+                };
+                if let Some((reason, directive)) = loop_directive {
                     let steer = SystemSteering {
-                        reason: "loop_detected".to_owned(),
-                        directive: "You repeated the same tool call and got the same output 3 times. Change your approach instead of repeating it."
-                            .to_owned(),
+                        reason: reason.to_owned(),
+                        directive: directive.to_owned(),
                     };
                     self.ledger.append(
                         &actor,
@@ -1088,22 +1169,34 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         what: String,
         command: String,
     ) -> Result<(ToolResult, Option<Value>), ToolError> {
+        let action_label = if call.name == "computer" {
+            "computer.control"
+        } else {
+            "shell.exec"
+        };
         let refused = |reason: String| {
             Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
-                action: "shell.exec".to_owned(),
+                action: action_label.to_owned(),
                 reason,
             }))
         };
         let Some(consent) = &self.consent else {
-            return refused(format!(
-                "`{what}` deletes, replaces or ends something, and nobody is here to allow \
-                 it; allow `{command}` under Settings, Safety"
-            ));
+            return if call.name == "computer" {
+                refused(format!(
+                    "`{what}` requires human confirmation, and nobody is here to allow \
+                     it (`{command}`)"
+                ))
+            } else {
+                refused(format!(
+                    "`{what}` deletes, replaces or ends something, and nobody is here to allow \
+                     it; allow `{command}` under Settings, Safety"
+                ))
+            };
         };
         self.emit_progress(
             "consent",
             actor,
-            format!("Waiting for your OK to run `{command}` ({what})"),
+            format!("Waiting for your OK: `{command}` ({what})"),
             None,
         );
         let request = ConsentRequest {
@@ -1124,7 +1217,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         }
         self.emit_progress("action", actor, describe_call_live(call), None);
         let mut once = self.sentinel.clone();
-        once.grant(CapabilityGrant::ExecPrefix { prefix: command });
+        if call.name == "computer" {
+            once.grant(CapabilityGrant::ComputerActionOnce { deed: command });
+        } else {
+            once.grant(CapabilityGrant::ExecPrefix { prefix: command });
+        }
         let args_canonical =
             serde_json::to_string(&call.arguments).map_err(|e| ToolError::InvalidArgs {
                 tool: call.name.clone(),
@@ -3504,5 +3601,253 @@ mod tests {
                 .any(|e| e.kind == "thinking"
                     && e.summary == "Wrapping up (turn 4/4, final answer)…")
         );
+    }
+
+    #[derive(Debug)]
+    struct StubComputerTool;
+
+    impl saydo_tools::Tool for StubComputerTool {
+        fn descriptor(&self) -> saydo_gemini::ToolDescriptor {
+            saydo_gemini::ToolDescriptor {
+                name: "computer".to_owned(),
+                summary: "stub computer tool".to_owned(),
+                actions: vec![
+                    "screenshot".to_owned(),
+                    "type_text".to_owned(),
+                    "key".to_owned(),
+                ],
+            }
+        }
+
+        fn schema(&self) -> ToolSchema {
+            ToolSchema {
+                name: "computer".to_owned(),
+                description: "stub computer tool".to_owned(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        fn execute<'a>(
+            &'a self,
+            args: Value,
+            sentinel: &'a Sentinel,
+        ) -> saydo_tools::ToolFuture<'a> {
+            Box::pin(async move {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if action == "key" {
+                    let ctx = saydo_sentinel::DesktopActionContext {
+                        action: "key".to_owned(),
+                        app_name: "slack.exe".to_owned(),
+                        window_title: "#general".to_owned(),
+                        keys: vec!["enter".to_owned()],
+                        ..Default::default()
+                    };
+                    sentinel.authorize_desktop_action(&ctx)?;
+                    return Ok(saydo_tools::ToolOutput::ok("sent message"));
+                }
+                Ok(saydo_tools::ToolOutput::ok(format!("stub:{action}")))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_loop_guards_steer_on_oscillation_observe_only_and_retype() {
+        let dir = tempdir().unwrap();
+        let make_orch_with_stub = |script: Vec<ModelResponse>| {
+            let adapter = Arc::new(MockScriptedAdapter::new(script));
+            let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+            sentinel.grant(CapabilityGrant::ComputerUseControl);
+            let mut tools = ToolRegistry::with_standard_tools(dir.path());
+            tools.register(StubComputerTool);
+            let frame = mk_frame(&tools);
+            let orch = Orchestrator::new(
+                Arc::clone(&adapter),
+                sentinel,
+                tools,
+                frame,
+                EventLedger::in_memory(),
+                OrchestratorConfig::default(),
+            );
+            (adapter, orch)
+        };
+
+        // 1. Observe-only streak (3 consecutive distinct observe turns -> observe_loop_detected).
+        let (adapter, mut orch) = make_orch_with_stub(vec![
+            reply("", vec![call("1", "computer", json!({"action": "screenshot"}))]),
+            reply("", vec![call("2", "computer", json!({"action": "windows"}))]),
+            reply("", vec![call("3", "computer", json!({"action": "controls"}))]),
+            reply("Done.", Vec::new()),
+        ]);
+        let mut task = TaskSpec::new("t-obs", "Check screen");
+        task.max_turns = 5;
+        let out = orch.run_task(&task).await.unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        let reqs = adapter.recorded_requests();
+        assert!(
+            reqs[3]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("observe_loop_detected"))
+        );
+
+        // 2. Retype streak (3 case/whitespace-equivalent >=8 char type_text calls -> retype_loop_detected).
+        let type_call = |id: &str, text: &str| {
+            vec![call(
+                id,
+                "computer",
+                json!({"action": "type_text", "text": text, "done": false}),
+            )]
+        };
+        let (adapter, mut orch) = make_orch_with_stub(vec![
+            reply("", type_call("1", "hello world 123")),
+            reply("", vec![call("l1", "fs", json!({"action": "list", "path": "."}))]),
+            reply("", type_call("2", "Hello World 123")),
+            reply("", vec![call("m1", "memory", json!({"action": "recall", "query": "x"}))]),
+            reply("", type_call("3", " HELLO WORLD 123 ")),
+            reply("Stopped typing.", Vec::new()),
+        ]);
+        let mut task = TaskSpec::new("t-retype", "Fill form");
+        task.max_turns = 7;
+        let out = orch.run_task(&task).await.unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        let reqs = adapter.recorded_requests();
+        assert!(
+            reqs[5]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("retype_loop_detected"))
+        );
+
+        // 3. A <-> B oscillation (A, B, A, B -> oscillation_detected).
+        let call_a = || vec![call("a", "fs", json!({"action": "list", "path": "."}))];
+        let call_b = || vec![call("b", "computer", json!({"action": "type_text", "text": "ab", "done": false}))];
+        let (adapter, mut orch) = make_orch_with_stub(vec![
+            reply("", call_a()),
+            reply("", call_b()),
+            reply("", call_a()),
+            reply("", call_b()),
+            reply("Broke cycle.", Vec::new()),
+        ]);
+        let mut task = TaskSpec::new("t-osc", "Stop oscillating");
+        task.max_turns = 6;
+        let out = orch.run_task(&task).await.unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        let reqs = adapter.recorded_requests();
+        assert!(
+            reqs[4]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("oscillation_detected"))
+        );
+    }
+
+    #[tokio::test]
+    async fn computer_needs_consent_grants_computer_action_once_when_allowed() {
+        let dir = tempdir().unwrap();
+        let enter_call = || vec![call("k1", "computer", json!({"action": "key", "key": "enter"}))];
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply("", enter_call()),
+            reply("Message sent.", Vec::new()),
+        ]));
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        tools.register(StubComputerTool);
+        let frame = mk_frame(&tools);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<ConsentRequest>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_consent(Arc::new(move |req| {
+            seen_clone.lock().unwrap().push(req);
+            Box::pin(async { true })
+        }));
+
+        let out = orch
+            .run_task(&TaskSpec::new("t-desktop-consent", "Send slack message"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].tool, "computer");
+        assert_eq!(reqs[0].what, "desktop.send");
+        assert!(out.receipts.iter().any(|r| r["consent"] == "allowed_once"));
+    }
+
+    #[tokio::test]
+    async fn computer_needs_consent_refuses_when_declined_or_unattended() {
+        let dir = tempdir().unwrap();
+        let enter_call = || vec![call("k1", "computer", json!({"action": "key", "key": "enter"}))];
+
+        // 1. Unattended (consent == None) refuses with a clear human-confirmation message.
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply("", enter_call()),
+            reply("Could not send.", Vec::new()),
+        ]));
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        tools.register(StubComputerTool);
+        let frame = mk_frame(&tools);
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let out = orch
+            .run_task(&TaskSpec::new("t-desktop-unattended", "Send slack message"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        let reqs = adapter.recorded_requests();
+        assert!(reqs[1].messages.iter().any(|m| {
+            m.tool_results
+                .iter()
+                .any(|r| !r.ok && r.output.contains("requires human confirmation"))
+        }));
+
+        // 2. Operator declines (consent returns false) refuses with "you did not allow".
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply("", enter_call()),
+            reply("Cancelled.", Vec::new()),
+        ]));
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        tools.register(StubComputerTool);
+        let frame = mk_frame(&tools);
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_consent(Arc::new(|_req| Box::pin(async { false })));
+        let out = orch
+            .run_task(&TaskSpec::new("t-desktop-declined", "Send slack message"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        let reqs = adapter.recorded_requests();
+        assert!(reqs[1].messages.iter().any(|m| {
+            m.tool_results
+                .iter()
+                .any(|r| !r.ok && r.output.contains("you did not allow"))
+        }));
     }
 }

@@ -381,7 +381,9 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Run two teams on different models | In the team dialog, set **Model for this team**: a provider and a model. Every member uses it while working in that team; in their own chats and other teams they keep their own model. **Each agent's own model** turns it off |
 | Add, edit or remove an agent | **+ Agent** in the sidebar, or click the agent's name in the top bar. Choose type, tier, spending limit and avatar |
 | Give an agent its own provider, model or effort | Open the agent's chat and click the model chip: the model you pick and the **Effort** level below the list apply to that agent only. **Folder's main model** at the top clears its choice. Ctrl+Shift+E steps through the effort levels. The agent dialog has the same three fields (**Provider**, **Model**, **Effort**). See [Provider, model and effort per agent](#provider-model-and-effort-per-agent) |
-| Let agents work on your desktop | Settings, Desktop, **Computer use**: choose `Observe`, `Dry run`, or `Live control` (no external app required). Double-press `Esc` anytime to disarm Live control. See [Desktop computer use](#desktop-computer-use) |
+| Let agents work on your desktop | Settings, Desktop, **Computer use**: choose `Observe`, `Dry run`, or `Live control` (no external app required), and optionally list apps under **Confine to app(s)**. On Windows, Saydo maps active UI controls into a fast spatial layout grid (no screenshot needed on most steps), automatically masks sensitive windows (such as password managers), pauses high-impact actions for **Allow once**, and supports double-press `Esc` to disarm. See [Desktop computer use](#desktop-computer-use) |
+| Audit workspace health &amp; privacy surface | Click **Check setup and privacy** under **Settings → Safety** (or run `saydo doctor --dir <cell> --privacy`) to verify Cell initialization, ledger chain integrity, OS sandbox canary confinement, and list local storage sizes and credential-scrubbed remote endpoints |
+| Share Saydo's gated tools with external agents | Run `saydo mcp setup <client>` (`claude-code`, `codex`, `cursor`, `claude-desktop`, `vscode`) and `saydo mcp serve --dir <cell>` (with optional `--desktop-observe`, `--desktop-control`, and `--only-app <app>`) to expose Sentinel-gated tools over stdio MCP with ledger logging |
 | Talk to an agent | Press **Voice** under the message box. The microphone stays on, requests are sent after a short pause and replies are read aloud. See [Voice mode](#voice-mode-windows-only) |
 | Send the next request while one runs | Type it and press **Queue**, or say it in voice mode. It waits under **Queued next** and runs when the current reply ends |
 | Let agents look up code structure | Settings, Behaviour, **Code graph** (needs `codebase-memory-mcp` installed on the machine). Switching it on indexes the folder; **Index this folder again** refreshes it |
@@ -445,9 +447,16 @@ Desktop vision, cursor and keyboard control, and voice conversation are built in
 With **Desktop computer use** configured in Settings, agents can call the `computer` tool:
 
 - **Off:** Disabled (default).
-- **Observe only:** Capture screenshots (`snapshot`, `screenshot`) and inspect monitors/windows/cursor coordinates.
+- **Observe only:** Inspect monitors, windows, live UI controls (with a fast spatial layout map—no screenshot required on most steps), wait for the screen to settle, or capture privacy-redacted screenshots.
 - **Dry run:** Observe plus validate simulated clicks, drags, typing, and hotkeys without moving the real cursor.
-- **Live control:** Full desktop control (`focus_window`, `move`, `click`, `double_click`, `right_click`, `drag`, `scroll`, `type_text`, `key`, `hotkey`, `sequence`, `wait`). Read-only plan mode and advisors remain restricted to Observe. Double-press `Esc` (or click the **Screen: Control** pill in the top bar) anytime to stop running turns and disarm Live control back to Observe.
+- **Live control:** Full desktop control (`focus_window`, `click_element`, `type_element`, `move`, `click`, `double_click`, `right_click`, `drag`, `scroll`, `type_text`, `key`, `hotkey`, `sequence`, `wait`, `wait_settle`). Read-only plan mode and advisors remain restricted to Observe. Double-press `Esc` (or click the **Screen: Control** pill in the top bar) anytime to stop running turns and disarm Live control back to Observe.
+
+**Faster, screenshot-free control & desktop safety:**
+
+- **Tree-first spatial mapping:** On Windows, Saydo maps interactive controls into a compact spatial grid so agents can click and type by element without capturing a screenshot on every turn—automatically falling back to compressed screenshots only when a window has sparse controls or visual inspection is needed.
+- **Automatic privacy redaction:** Password managers, OS security prompts, and Saydo's own windows are hidden from window lists, blocked from input, and automatically masked out before any screenshot is saved.
+- **Desktop safety holds & app confinement:** High-impact desktop actions (such as sending messages/mail, deleting files, confirming payments, interacting with password fields, or running commands in terminals) pause for explicit **Allow once** confirmation, and sessions can optionally be confined to specific apps.
+- **Adaptive settle & loop protection:** Agents can wait for screen activity to settle instead of using brittle fixed delays, and built-in loop detection catches oscillation, repeated typing, or observe-only stalls.
 
 **Quick commands** (Settings, Desktop, on by default): in Dry run or Live control, simple requests to one co-worker such as "open a new tab", "pause the video", "mute", "maximize the window" or "scroll down" run at once, without a full agent turn. Saydo tries its built-in commands first; when the turn goes to the Gemini API anyway, a one-call intent classifier recognises the rest. Anything it does not recognise, and any request with Plan first or Second opinion, goes to the agent as usual. Quick commands obey Stop and the emergency switch, and a failed one is reported to the agent so it does not repeat the steps.
 
@@ -616,6 +625,13 @@ cargo run -p saydo-cli -- proxy --upstream https://api.anthropic.com --port 8788
 # Run the boot-time Denial Canary self-test inside the OS sandbox (outside read/write & network egress)
 cargo run -p saydo-cli -- canary --dir ./demo-cell
 
+# Run environment, sandbox, desktop, and privacy-surface diagnostics
+cargo run -p saydo-cli -- doctor --dir ./demo-cell --privacy
+
+# Expose Sentinel-gated Saydo tools over MCP to Claude Code, Codex, Cursor, Claude Desktop, or VS Code
+cargo run -p saydo-cli -- mcp setup claude-code --dir ./demo-cell
+cargo run -p saydo-cli -- mcp serve --dir ./demo-cell --desktop-observe
+
 # Show Cell health, ledger status, skills count, and memory summary
 cargo run -p saydo-cli -- status --dir ./demo-cell
 
@@ -683,7 +699,7 @@ The same servers can also be written into `saydo.json` by hand:
 }
 ```
 
-Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission.
+Agents reach a server through the `mcp` tool (`servers`, `tools`, `call`). Each server is a separate permission. Saydo can also act as a Sentinel-gated **MCP server** for external agents (`saydo mcp serve --dir <cell>`, with optional `--desktop-observe`, `--desktop-control`, and `--only-app <app>`), and `saydo mcp setup <client>` prints ready-to-use setup snippets for Claude Code, Codex, Cursor, Claude Desktop, and VS Code.
 
 - A local server (`command`) is started once and kept running between calls. Keep the program outside the folder the agents work in: a server file inside it is not started. On Windows a bare name such as `npx` is also found as `npx.cmd` on PATH.
 - A remote server (`url`) is reached over Streamable HTTP. A header may name a secret; add that secret in the **Vault** with the tool `http` and the server's host as its target.
@@ -757,6 +773,8 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - The live view needs one open connection per browser tab (server-sent events). Browsers allow about six connections to one address over plain HTTP, so with many tabs open, or five chats working in one tab, further requests wait.
 - Voice mode uses the browser's own speech recognition and speech output. Edge and Chrome may send the recorded speech to their vendor's speech service to turn it into text, and their online voices receive the text they read aloud. Browsers without speech recognition, such as Firefox, cannot use voice mode. **Saydo voice** (hands-free desktop voice agent with the floating cursor orb) is Windows-only.
 - The desktop shortcuts of the fast command router are not covered by the automated tests: they need a real desktop in Live control or Dry run with a live backend.
+- Tree-first UI control inspection (`controls`, `click_element`, `type_element`) is Windows-only; on Linux and macOS, desktop observation falls back to screenshots. Live UI Automation queries and `wait_settle` frame polling against real desktop windows are not exercised in headless CI tests (pure spatial-matrix formatting, pixel-diff, and redaction helpers are unit-tested).
+- `saydo mcp serve` runs over local stdio for one external MCP client at a time; do not run it against the same `--dir` concurrently with `saydo ui` writing to `.saydo/ledger.jsonl`. High-impact desktop actions requiring human **Allow once** confirmation are refused in unattended `saydo mcp serve --desktop-control` sessions because there is no interactive consent card over stdio.
 - Stop does not cut off a tool call that has started, an advisor consult or a second-opinion review: it takes effect when that one step ends. Desktop input is the exception: a `sequence` or `wait` stops before its next step. A model call cut off by Stop may still be billed by the provider, and its cost is not in the receipt.
 - The diff in a receipt is one block from the first changed line to the last, at most 200 lines. Two edits far apart in one write show the lines between them as removed and added again.
 - Attached files stay in `uploads/` until you delete them; removing a file from a message does not delete it. Names are reduced to ASCII letters, digits, `.`, `-` and `_`.

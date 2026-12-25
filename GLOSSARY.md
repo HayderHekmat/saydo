@@ -106,7 +106,19 @@ The module that validates model provider credentials and endpoints, enforces end
 A share of a task's budget held back, in USD and in tokens, for its last turn, where tool calling is switched off. When only the reserve is left the agent answers with what it has instead of being halted with nothing.
 
 ### `Desktop Computer Use`
-Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Saydo with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns and an instant double-Esc disarm switch.
+Native embedded desktop vision (`xcap`) and Sentinel-gated GUI automation (`enigo`) built into Saydo with no external app required. Supports `Off`, `Observe`, `DryRun`, and `Control` modes, with automatic downgrade to `Observe` in read-only plan/advisor turns, automatic privacy redaction of sensitive windows, and an instant double-Esc disarm switch.
+
+### `Desktop Safety Hold`
+A deterministic Sentinel pause (`DesktopRiskClass`: `send`, `delete`, `pay`, `run`, `secret`) triggered before high-impact desktop actions such as sending mail or chat messages, deleting files, clicking payment buttons, interacting with password fields, or running commands in terminals. Requires explicit human **Allow once** confirmation via a one-shot `ComputerActionOnce` grant.
+
+### `Tree-First UI Mapping`
+Inspecting the foreground window's live interactive controls as a compact 2D spatial layout matrix and numbered element index (`e1..eN`) so agents can act via `click_element` and `type_element` without capturing a screenshot on every step, falling back to compressed screenshots only when controls are sparse.
+
+### `MCP Server`
+Saydo's standalone JSON-RPC 2.0 stdio server (`saydo mcp serve --dir <cell>`) exposing Sentinel-gated workspace and optional desktop tools to external coding agents (Claude Code, Codex, Cursor, Claude Desktop, VS Code), recording every call, output, and refusal in `.saydo/ledger.jsonl`.
+
+### `Doctor & Privacy Audit`
+The `saydo doctor [--privacy]` diagnostic command verifying Cell initialization, ledger hash-chain integrity, OS sandbox canary confinement, desktop readiness, and (with `--privacy`) listing local `.saydo/` file sizes alongside credential-scrubbed remote endpoints.
 
 ### `Input Lease`
 The one right to send mouse and keyboard input to the desktop. A control command, or a whole `sequence`, holds it while it runs; agents working at the same time queue for it, and the receipt shows how long they waited (`input_wait_ms`). Stop or a 25 s hold limit cuts a command before its next step. Screenshots and non-desktop tools never wait for it. See ADR 0010.

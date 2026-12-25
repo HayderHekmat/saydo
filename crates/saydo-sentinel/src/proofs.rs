@@ -19,7 +19,7 @@ use std::path::PathBuf;
 #[kani::unwind(4)]
 fn prove_read_only_drops_all_writes_and_exec() {
     let variant: u8 = kani::any();
-    kani::assume(variant < 4);
+    kani::assume(variant < 5);
 
     let grant = match variant {
         0 => CapabilityGrant::WritePath {
@@ -31,7 +31,10 @@ fn prove_read_only_drops_all_writes_and_exec() {
         2 => CapabilityGrant::McpServer {
             name: String::new(),
         },
-        _ => CapabilityGrant::ComputerUseControl,
+        3 => CapabilityGrant::ComputerUseControl,
+        _ => CapabilityGrant::ComputerActionOnce {
+            deed: String::new(),
+        },
     };
 
     if let Some(narrowed) = narrow_grant_read_only(grant) {
@@ -41,6 +44,7 @@ fn prove_read_only_drops_all_writes_and_exec() {
                 | CapabilityGrant::ExecPrefix { .. }
                 | CapabilityGrant::McpServer { .. }
                 | CapabilityGrant::ComputerUseControl
+                | CapabilityGrant::ComputerActionOnce { .. }
         ));
     }
 }

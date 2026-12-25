@@ -143,6 +143,9 @@ pub struct CellConfig {
     pub byoa_binary: Option<String>,
     /// Embedded desktop computer-use mode (no external app install).
     pub computer_use: ComputerUseMode,
+    /// Optional app name(s) confining desktop control when non-empty (e.g. `["Notepad", "Excel"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desktop_only_apps: Vec<String>,
     /// Zero-token + Decision 2 fast desktop command router (defaults to `true`).
     #[serde(default = "default_true")]
     pub fast_decision: bool,
@@ -194,6 +197,7 @@ impl Default for CellConfig {
             byoa_preset: ByoaPreset::Agy,
             byoa_binary: None,
             computer_use: ComputerUseMode::Off,
+            desktop_only_apps: Vec::new(),
             fast_decision: true,
             mcp_servers: Vec::new(),
             code_graph_project: None,
@@ -1188,6 +1192,13 @@ impl AppState {
             ComputerUseMode::Observe => sentinel.grant(CapabilityGrant::ComputerUseObserve),
             ComputerUseMode::DryRun | ComputerUseMode::Control => {
                 sentinel.grant(CapabilityGrant::ComputerUseControl);
+                for app in &cell_cfg.desktop_only_apps {
+                    if !app.trim().is_empty() {
+                        sentinel.grant(CapabilityGrant::ComputerAppScope {
+                            app: app.trim().to_owned(),
+                        });
+                    }
+                }
             }
         }
         if read_only {
