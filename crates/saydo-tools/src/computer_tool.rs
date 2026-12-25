@@ -450,10 +450,10 @@ impl ComputerTool {
         Self::quick_desktop_snapshot_info().map(|meta| meta.summary)
     }
 
-    /// Captures a fast downscaled JPEG (max 1280px) of the primary display speculatively for
-    /// Turn 1 vision fallback (still redacting built-in sensitive windows).
+    /// Captures a fast native-resolution JPEG of the primary display speculatively for Turn 1
+    /// vision fallback (1:1 with physical click coordinates, redacting built-in sensitive windows).
     pub fn capture_speculative_screenshot(&self) -> Result<CapturedImage, ToolError> {
-        self.capture_image_file(None, None, None, Some("jpeg"), Some(1280))
+        self.capture_image_file(None, None, None, Some("jpeg"), None)
     }
 
     /// Tree-first fast desktop snapshot: queries the warm UI Automation helper (~15-30ms) and
@@ -549,6 +549,8 @@ impl ComputerTool {
 
         // Redact any visible denied-app windows (even behind the foreground window).
         let redacted_windows = mask_denied_windows_on_rgba(&mut img, origin_x, origin_y);
+        let phys_width = img.width();
+        let phys_height = img.height();
 
         // Optional downscale for lower vision latency and token cost.
         if let Some(limit) = max_edge.filter(|&e| e >= 128) {
@@ -602,6 +604,8 @@ impl ComputerTool {
             abs_path,
             width,
             height,
+            phys_width,
+            phys_height,
             label,
             mime_type,
             redacted_windows,
@@ -2080,7 +2084,7 @@ impl Tool for ComputerTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "computer".to_owned(),
-            description: "Native embedded desktop control and tree-first UI mapping (zero external installation). Prefer `controls` (fast ~20ms spatial layout matrix + numbered element IDs, no screenshot needed) paired with `click_element` / `type_element`; only call `screenshot` (prefer `format: \"jpeg\"`, `max_edge: 1280`) when `controls` is sparse or pixels are needed. Use `open_url`, `open_app`, `focus_window`, `sequence`, and `wait_settle` to act quickly. Set `done: false` only if another turn is required after acting.".to_owned(),
+            description: "Native embedded desktop control and tree-first UI mapping (zero external installation). Prefer `controls` (fast spatial layout matrix + numbered element IDs, no screenshot needed) paired with `click_element` / `type_element`. When a screenshot is needed for clicking, call `screenshot` with `format: \"jpeg\"` (omit `max_edge` so image pixels match physical click coordinates 1:1). If an app is already open in `windows`, use `focus_window` instead of `open_app` so you do not open a duplicate window. Use `open_url`, `open_app`, `focus_window`, `sequence`, and `wait_settle` to act quickly. Set `done: false` only if another turn is required after acting.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -2176,6 +2180,10 @@ pub struct CapturedImage {
     pub width: u32,
     /// Saved image height in pixels.
     pub height: u32,
+    /// Original physical screen/window width before any `max_edge` downscale.
+    pub phys_width: u32,
+    /// Original physical screen/window height before any `max_edge` downscale.
+    pub phys_height: u32,
     /// Human-readable display or window label.
     pub label: String,
     /// MIME type (`"image/png"` or `"image/jpeg"`).
@@ -2194,6 +2202,14 @@ impl CapturedImage {
             self.file_name,
             self.abs_path.display()
         );
+        if self.width != self.phys_width || self.height != self.phys_height {
+            let sx = f64::from(self.phys_width) / f64::from(self.width.max(1));
+            let sy = f64::from(self.phys_height) / f64::from(self.height.max(1));
+            s.push_str(&format!(
+                "\nCoordinate scale: physical screen is {}x{} (multiply image x by {sx:.3}, y by {sy:.3} for click/drag).",
+                self.phys_width, self.phys_height
+            ));
+        }
         if self.redacted_windows > 0 {
             s.push_str(&format!(
                 "\nRedacted {} sensitive window(s) before saving.",
@@ -2806,11 +2822,11 @@ public static class SaydoUiaScanner {
                         queue.Enqueue(root);
                         int visited = 0;
                         int count = 0;
-                        while (queue.Count > 0 && count < 150 && visited < 1200) {
+                        while (queue.Count > 0 && count < 150 && visited < 2500) {
                             var cur = queue.Dequeue();
                             AutomationElement child = null;
                             try { child = walker.GetFirstChild(cur); } catch {}
-                            while (child != null && count < 150 && visited < 1200) {
+                            while (child != null && count < 150 && visited < 2500) {
                                 visited++;
                                 try {
                                     queue.Enqueue(child);
