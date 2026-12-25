@@ -738,13 +738,21 @@ impl AppState {
             .collect();
 
         let library_path = Arc::new(crate::library::default_library_path(&canonical));
+        let mut known_cells = vec![canonical.clone()];
+        if let Some(dir) = library_path.parent() {
+            for saved in load_saved_workspaces(&dir.join("workspaces.json")) {
+                if saved.is_dir() && !known_cells.contains(&saved) {
+                    known_cells.push(saved);
+                }
+            }
+        }
         let mut raw_token = [0_u8; 32];
         raw_token[..16].copy_from_slice(Uuid::new_v4().as_bytes());
         raw_token[16..].copy_from_slice(Uuid::new_v4().as_bytes());
         let consent_token = Arc::new(saydo_sentinel::SessionKey::from_bytes(raw_token));
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
-                known_cells: vec![canonical.clone()],
+                known_cells,
                 active_cell: canonical,
                 provider_keys,
                 vault_secrets: Vec::new(),
@@ -950,7 +958,43 @@ impl AppState {
             guard.known_cells.push(canonical.clone());
         }
         guard.active_cell = canonical.clone();
+        self.persist_workspaces(&guard.known_cells);
         Ok(canonical)
+    }
+
+    /// Removes a workspace from the saved list without deleting files on disk.
+    /// If the removed workspace was active, switches to the first remaining one.
+    pub async fn remove_cell(&self, path: &Path) -> Result<PathBuf, UiError> {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut guard = self.inner.write().await;
+        let idx = guard
+            .known_cells
+            .iter()
+            .position(|c| c == &canonical || c == path)
+            .ok_or_else(|| UiError::BadRequest("workspace is not in the saved list".to_owned()))?;
+        if guard.known_cells.len() <= 1 {
+            return Err(UiError::BadRequest(
+                "cannot remove the only saved workspace".to_owned(),
+            ));
+        }
+        let removed = guard.known_cells.remove(idx);
+        if guard.active_cell == removed {
+            guard.active_cell = guard.known_cells[0].clone();
+        }
+        let active = guard.active_cell.clone();
+        self.persist_workspaces(&guard.known_cells);
+        Ok(active)
+    }
+
+    fn persist_workspaces(&self, cells: &[PathBuf]) {
+        if let Some(dir) = self.library_path.parent() {
+            let _ = fs::create_dir_all(dir);
+            let file = dir.join("workspaces.json");
+            let list: Vec<String> = cells.iter().map(|p| p.display().to_string()).collect();
+            if let Ok(json) = serde_json::to_string_pretty(&list) {
+                let _ = write_atomic(&file, &json);
+            }
+        }
     }
 
     /// Snapshots known cells, whether an API key is configured, public secret metadata, and recent runs.
@@ -1587,6 +1631,20 @@ pub(crate) fn roster_writes() -> std::sync::MutexGuard<'static, ()> {
     WRITES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn load_saved_workspaces(path: &Path) -> Vec<PathBuf> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Replaces `path` in one step, so a reader never sees a half-written file. Callers hold

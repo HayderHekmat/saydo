@@ -13,6 +13,31 @@
   <div class="drawer-backdrop" id="drawer-backdrop" aria-hidden="true"></div>
 
   <div class="app-shell" id="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="btn-ghost sidebar-open-btn" id="mobile-menu-btn" title="Show menu" aria-label="Open team menu" aria-expanded="false" aria-controls="sidebar">
+          <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m13 9 3 3-3 3"/></svg>
+          <span class="wordmark topbar-wordmark" translate="no">
+            <img class="brand-mark" src="/assets/saydo-mark.svg" alt="" width="24" height="24" />
+            <span class="topbar-wordmark-text">Saydo</span>
+          </span>
+        </button>
+      </div>
+
+      <button type="button" class="cmdk-trigger" id="cmdk-open-btn" aria-label="Open quick commands">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="cmdk-trigger-text">Search or run a command…</span>
+        <kbd translate="no">Ctrl&nbsp;K</kbd>
+      </button>
+
+      <div class="topbar-right">
+        <button type="button" class="btn-ghost computer-pill" id="computer-status-btn" hidden title="Desktop computer-use mode (double-press Esc to stop and disarm)">Screen: Off</button>
+        <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel" title="Side panel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg></button>
+        <button type="button" class="btn-ghost" id="theme-toggle-btn" aria-label="Switch to dark mode" title="Dark mode"></button>
+      </div>
+    </header>
+
+    <div class="workspace" id="workspace">
     <!-- Left sidebar: the team -->
     <aside class="sidebar" id="sidebar" aria-label="Team">
 				<nav class="primary-nav side-rail" aria-label="Views">
@@ -171,30 +196,6 @@
 
     <!-- Center: the conversation -->
     <div class="center-stage">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button type="button" class="btn-ghost sidebar-open-btn" id="mobile-menu-btn" title="Show menu" aria-label="Open team menu" aria-expanded="false" aria-controls="sidebar">
-            <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m13 9 3 3-3 3"/></svg>
-            <span class="wordmark topbar-wordmark" translate="no">
-              <img class="brand-mark" src="/assets/saydo-mark.svg" alt="" width="28" height="28" />
-              <span class="topbar-wordmark-text">Saydo</span>
-            </span>
-          </button>
-        </div>
-
-        <button type="button" class="cmdk-trigger" id="cmdk-open-btn" aria-label="Open quick commands">
-          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <span class="cmdk-trigger-text">Search or run a command…</span>
-          <kbd translate="no">Ctrl&nbsp;K</kbd>
-        </button>
-
-        <div class="topbar-right">
-          <button type="button" class="btn-ghost computer-pill" id="computer-status-btn" hidden title="Desktop computer-use mode (double-press Esc to stop and disarm)">Screen: Off</button>
-          <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel" title="Side panel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg></button>
-          <button type="button" class="btn-ghost" id="theme-toggle-btn" aria-label="Switch to dark mode" title="Dark mode"></button>
-        </div>
-      </header>
-
       <div class="stage-card">
       <div class="stage-head">
         <div class="stage-title-row">
@@ -229,9 +230,15 @@
         <ul class="activity-list" id="activity-list"></ul>
       </details>
 
-      <main class="chat-scroll" id="main-content" tabindex="-1">
-        <div class="chat-column" id="chat-messages"></div>
-      </main>
+      <div class="chat-scroll-wrap">
+        <main class="chat-scroll" id="main-content" tabindex="-1">
+          <div class="chat-column" id="chat-messages"></div>
+        </main>
+        <button type="button" class="jump-latest" id="jump-latest-btn" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+          Jump to latest
+        </button>
+      </div>
       <p class="sr-only" id="chat-live" role="status" aria-live="polite"></p>
 
       <section class="chat-terminal" id="chat-terminal" aria-label="Terminal" hidden>
@@ -260,10 +267,7 @@
       </section>
 
       <footer class="composer-dock">
-        <button type="button" class="jump-latest" id="jump-latest-btn" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
-          Jump to latest
-        </button>
+        <div class="composer-inner">
         <div class="mention-strip is-hidden" id="crew-mentions" aria-label="Mention an agent"></div>
         <form class="composer-box" id="chat-form" novalidate>
           <div class="coder-bar" id="coder-bar" hidden>
@@ -389,6 +393,7 @@
             </div>
           </div>
         </form>
+        </div>
       </footer>
       </div>
     </div>
@@ -406,7 +411,18 @@
           <button type="button" class="seg-btn" role="tab" id="tab-map" aria-selected="false" aria-controls="panel-map" data-panel="map">Map</button>
           <button type="button" class="seg-btn" role="tab" id="tab-activity" aria-selected="false" aria-controls="panel-activity" data-panel="activity">Activity</button>
         </div>
-        <button type="button" class="btn-ghost" id="workspace-close-btn" aria-label="Close side panel">Close</button>
+        <div class="drawer-window-actions">
+          <button type="button" class="drawer-win-btn" id="workspace-minimize-btn" title="Minimize panel" aria-label="Minimize panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+          <button type="button" class="drawer-win-btn" id="workspace-maximize-btn" title="Maximize panel" aria-label="Maximize panel" aria-pressed="false">
+            <svg class="icon-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+            <svg class="icon-restore" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+          </button>
+          <button type="button" class="drawer-win-btn" id="workspace-close-btn" title="Close panel" aria-label="Close side panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
       </div>
 
       <div class="drawer-body">
@@ -475,7 +491,7 @@
             <button type="button" class="btn-ghost" id="viz-refresh-btn">Refresh</button>
           </div>
 
-          <div class="kpi-row">
+          <div class="map-kpi-grid">
             <div class="kpi-item">
               <span class="kpi-label">Spent</span>
               <span class="kpi-value" id="viz-total-cost">$0.0000</span>
@@ -488,8 +504,6 @@
               <span class="kpi-label">Cache hit</span>
               <span class="kpi-value" id="viz-avg-cache">0.0%</span>
             </div>
-          </div>
-          <div class="kpi-row">
             <div class="kpi-item">
               <span class="kpi-label">Kept out of prompts</span>
               <span class="kpi-value ok-text" id="viz-saved-chars">0 chars</span>
@@ -515,14 +529,20 @@
 
           <div class="sub-block">
             <h3>By model</h3>
-            <div class="table-wrap">
+            <div class="table-wrap model-table-wrap">
               <table class="data-table model-table">
+                <colgroup>
+                  <col class="col-model" />
+                  <col class="col-calls" />
+                  <col class="col-cost" />
+                  <col class="col-saved" />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Model</th>
-                    <th>Calls</th>
-                    <th>Cost</th>
-                    <th>Saved</th>
+                    <th class="num">Calls</th>
+                    <th class="num">Cost</th>
+                    <th class="num">Saved</th>
                   </tr>
                 </thead>
                 <tbody id="viz-tier-tbody"></tbody>
@@ -568,6 +588,7 @@
       </div>
     </aside>
     <aside class="plugin-sidebar" id="plugin-sidebar" aria-label="Plugin sidebar" hidden></aside>
+    </div>
   </div>
 
   <!-- Folder -->
@@ -581,11 +602,13 @@
       <div class="sub-block">
         <label class="field-label" for="cell-select">Folder the agents work in</label>
         <select id="cell-select" name="active_cell" class="input"></select>
+        <ul class="saved-cells-list" id="saved-cells-list" aria-label="Saved folders"></ul>
+        <p class="muted-line">Removing a folder only removes it from this list; files on disk are never deleted.</p>
         <div class="cell-new-row">
           <label class="sr-only" for="cell-path-input">Open or create a folder</label>
           <input id="cell-path-input" name="cell_path" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Path to open or create…" />
           <button type="button" class="btn btn-secondary" id="cell-browse-btn">Browse…</button>
-          <button type="button" class="btn btn-secondary" id="cell-open-btn">Open folder</button>
+          <button type="button" class="btn btn-primary" id="cell-open-btn">Save &amp; open</button>
         </div>
         <p class="field-error" id="cell-error" role="alert" hidden></p>
       </div>
