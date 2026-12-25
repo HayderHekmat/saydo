@@ -17,13 +17,15 @@ pub mod registry;
 pub mod shell_tool;
 pub mod skill_tool;
 pub mod templates;
+pub(crate) mod ui_tree;
 pub mod vcs_tool;
 pub mod webhook_tool;
 
 pub use canary::{CanaryProbeResult, DenialCanaryReport, run_denial_canary};
 pub use computer_tool::{
-    CapturedImage, ComputerTool, DesktopSnapshotMeta, warm_ui_controls_helper, with_input_stop,
+    CapturedImage, ComputerTool, DesktopSnapshotMeta, with_input_stop,
 };
+pub use ui_tree::warm_ui_controls_helper;
 pub use cursor_overlay::{
     CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,
 };
