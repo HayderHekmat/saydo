@@ -112,10 +112,44 @@ fn canonicalize_json_value(mut val: serde_json::Value) -> Result<serde_json::Val
     Ok(val)
 }
 
+/// External tip checkpoint stored outside the project folder so `verify_chain` detects
+/// truncation from the end of `ledger.jsonl` and full-chain rewrites.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LedgerCheckpoint {
+    seq: u64,
+    hash: String,
+}
+
+fn default_checkpoint_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("saydo").join("ledger-checkpoints"))
+}
+
+fn checkpoint_file_for(ledger_path: &Path, checkpoint_dir: &Path) -> PathBuf {
+    let abs = std::path::absolute(ledger_path).unwrap_or_else(|_| ledger_path.to_path_buf());
+    let key_path = match (abs.parent(), abs.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)
+            .map(|p| p.join(name))
+            .unwrap_or(abs),
+        _ => abs,
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(key_path.to_string_lossy().as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    checkpoint_dir.join(format!("{digest}.json"))
+}
+
 /// Append-only SHA-256 hash-chained event ledger supporting recovery, verification, and ShareGPT export.
 #[derive(Debug, Clone)]
 pub struct EventLedger {
     path: Option<PathBuf>,
+    checkpoint_path: Option<PathBuf>,
     entries: Vec<LedgerEntry>,
     /// Bytes of the file already read into `entries`.
     synced_len: u64,
@@ -127,6 +161,7 @@ impl EventLedger {
     pub fn in_memory() -> Self {
         Self {
             path: None,
+            checkpoint_path: None,
             entries: Vec::new(),
             synced_len: 0,
         }
@@ -134,13 +169,27 @@ impl EventLedger {
 
     /// Opens or initializes a JSONL-backed ledger at `path`, verifying existing entries if present.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
-        let path_buf = path.as_ref().to_path_buf();
+        Self::open_inner(path.as_ref(), default_checkpoint_dir().as_deref())
+    }
+
+    /// Opens or initializes a JSONL-backed ledger using an explicit directory for external tip
+    /// checkpoints (used to detect truncation and full-chain rewrites).
+    pub fn open_with_checkpoint_dir(
+        path: impl AsRef<Path>,
+        checkpoint_dir: impl AsRef<Path>,
+    ) -> Result<Self, CoreError> {
+        Self::open_inner(path.as_ref(), Some(checkpoint_dir.as_ref()))
+    }
+
+    fn open_inner(path: &Path, checkpoint_dir: Option<&Path>) -> Result<Self, CoreError> {
+        let path_buf = path.to_path_buf();
         let _files = lock_file_writes();
         if let Some(parent) = path_buf.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
+        let checkpoint_path = checkpoint_dir.map(|dir| checkpoint_file_for(&path_buf, dir));
 
         let mut entries = Vec::new();
         // Byte offset of a torn final record (a crash mid-append), to be cut off below.
@@ -177,6 +226,7 @@ impl EventLedger {
 
         let mut ledger = Self {
             path: Some(path_buf),
+            checkpoint_path,
             entries,
             synced_len: 0,
         };
@@ -193,6 +243,14 @@ impl EventLedger {
                 None => {}
             }
             ledger.synced_len = fs::metadata(path).map_or(0, |meta| meta.len());
+        }
+        if let Some(last) = ledger.entries.last()
+            && ledger
+                .checkpoint_path
+                .as_ref()
+                .is_some_and(|cp| !cp.exists())
+        {
+            ledger.save_checkpoint(last.seq, &last.hash);
         }
         Ok(ledger)
     }
@@ -280,13 +338,75 @@ impl EventLedger {
             let line = serde_json::to_string(&entry)? + "\n";
             file.write_all(line.as_bytes())?;
             self.synced_len += line.len() as u64;
+            self.save_checkpoint(entry.seq, &entry.hash);
         }
 
         self.entries.push(entry.clone());
         Ok(entry)
     }
 
-    /// Verifies sequence monotonicity, `prev_hash` linkage, and SHA-256 digests from genesis.
+    fn save_checkpoint(&self, seq: u64, hash: &str) {
+        let Some(cp) = &self.checkpoint_path else {
+            return;
+        };
+        if let Some(parent) = cp.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = fs::create_dir_all(parent);
+        }
+        let checkpoint = LedgerCheckpoint {
+            seq,
+            hash: hash.to_owned(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&checkpoint) {
+            let _ = fs::write(cp, bytes);
+        }
+    }
+
+    fn verify_checkpoint(&self) -> Result<(), CoreError> {
+        let Some(cp_path) = &self.checkpoint_path else {
+            return Ok(());
+        };
+        if !cp_path.exists() {
+            return Ok(());
+        }
+        let bytes = fs::read(cp_path)?;
+        let cp: LedgerCheckpoint =
+            serde_json::from_slice(&bytes).map_err(|e| CoreError::LedgerIntegrity {
+                seq: self.entries.len() as u64,
+                reason: format!("corrupt external ledger checkpoint: {e}"),
+            })?;
+        if cp.seq == 0 {
+            return Ok(());
+        }
+        let found = self.entries.len() as u64;
+        if found < cp.seq {
+            return Err(CoreError::LedgerIntegrity {
+                seq: cp.seq,
+                reason: format!(
+                    "ledger truncated: external checkpoint expects at least {} entries, found {}",
+                    cp.seq, found
+                ),
+            });
+        }
+        let idx = usize::try_from(cp.seq - 1).map_err(|_| CoreError::LedgerIntegrity {
+            seq: cp.seq,
+            reason: "external checkpoint sequence out of range".to_owned(),
+        })?;
+        if self.entries[idx].hash != cp.hash {
+            return Err(CoreError::LedgerIntegrity {
+                seq: cp.seq,
+                reason: format!(
+                    "ledger history rewritten: hash at seq {} does not match external checkpoint",
+                    cp.seq
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Verifies sequence monotonicity, `prev_hash` linkage, and SHA-256 digests from genesis,
+    /// plus the external tip checkpoint when present.
     pub fn verify_chain(&self) -> Result<usize, CoreError> {
         let mut expected_prev = GENESIS_HASH.to_owned();
         for (idx, entry) in self.entries.iter().enumerate() {
@@ -323,6 +443,7 @@ impl EventLedger {
             }
             expected_prev.clone_from(&entry.hash);
         }
+        self.verify_checkpoint()?;
         Ok(self.entries.len())
     }
 
@@ -505,6 +626,60 @@ mod tests {
 
         let err = EventLedger::open(&ledger_path).unwrap_err();
         assert!(matches!(err, CoreError::LedgerIntegrity { seq: 1, .. }));
+    }
+
+    #[test]
+    fn ledger_checkpoint_detects_truncation_and_full_rewrite() {
+        let dir = tempdir().unwrap();
+        let cp_dir = tempdir().unwrap();
+        let ledger_path = dir.path().join("ledger.jsonl");
+
+        {
+            let mut ledger =
+                EventLedger::open_with_checkpoint_dir(&ledger_path, cp_dir.path()).unwrap();
+            for n in 1..=5 {
+                ledger
+                    .append("coder", None, EventKind::TaskStarted, json!({"turn": n}))
+                    .unwrap();
+            }
+            assert_eq!(ledger.verify_chain().unwrap(), 5);
+        }
+
+        // Remove the last two entries from the end of ledger.jsonl.
+        let lines: Vec<String> = fs::read_to_string(&ledger_path)
+            .unwrap()
+            .lines()
+            .take(3)
+            .map(ToOwned::to_owned)
+            .collect();
+        fs::write(&ledger_path, lines.join("\n") + "\n").unwrap();
+
+        let err = EventLedger::open_with_checkpoint_dir(&ledger_path, cp_dir.path()).unwrap_err();
+        assert!(
+            matches!(err, CoreError::LedgerIntegrity { seq: 5, ref reason } if reason.contains("truncated")),
+            "expected truncation error, got: {err:?}"
+        );
+
+        // Rewrite the entire chain with 5 valid, freshly-hashed entries -> still caught!
+        fs::remove_file(&ledger_path).unwrap();
+        {
+            let mut forged = EventLedger::open(&ledger_path).unwrap();
+            for n in 1..=5 {
+                forged
+                    .append(
+                        "coder",
+                        None,
+                        EventKind::TaskStarted,
+                        json!({"turn": n + 100}),
+                    )
+                    .unwrap();
+            }
+        }
+        let err = EventLedger::open_with_checkpoint_dir(&ledger_path, cp_dir.path()).unwrap_err();
+        assert!(
+            matches!(err, CoreError::LedgerIntegrity { seq: 5, ref reason } if reason.contains("rewritten")),
+            "expected rewrite error, got: {err:?}"
+        );
     }
 
     #[test]

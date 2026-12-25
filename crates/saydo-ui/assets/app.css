@@ -3230,14 +3230,21 @@ body,
 
 .stage-title-row {
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	align-items: center;
-	gap: 8px 12px;
+	gap: 8px 10px;
 	min-width: 0;
 }
 
 .stage-head .bot-pill {
 	padding: 2px 6px 2px 0;
+	min-width: 0;
+	flex: 0 1 auto;
+}
+
+.stage-head .bot-pill-text {
+	min-width: 0;
+	overflow: hidden;
 }
 
 .stage-head .bot-pill-text strong {
@@ -3245,6 +3252,13 @@ body,
 	font-weight: 700;
 	letter-spacing: -0.025em;
 	line-height: 1.2;
+	white-space: nowrap;
+}
+
+.stage-head .bot-pill-role {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .stage-date {
@@ -3253,12 +3267,31 @@ body,
 	font-size: 0.75rem;
 	color: var(--muted);
 	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.stage-title-row .term-toggle-btn,
+.stage-title-row .clear-chat {
+	flex-shrink: 0;
 }
 
 .summary-strip {
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	gap: 6px;
+	min-width: 0;
+	flex-shrink: 1;
+	overflow: hidden;
+}
+
+@media (max-width: 900px) {
+	.stage-title-row {
+		flex-wrap: wrap;
+	}
+
+	.summary-strip {
+		flex-wrap: wrap;
+	}
 }
 
 .summary-strip:empty {
@@ -3277,6 +3310,7 @@ body,
 	font-size: 0.75rem;
 	font-weight: 600;
 	line-height: 1.4;
+	white-space: nowrap;
 }
 
 :root[data-theme="dark"] .pill {

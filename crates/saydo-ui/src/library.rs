@@ -2445,6 +2445,26 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 )]),
             }),
         },
+        LibraryTemplate {
+            id: "santa-mode".to_owned(),
+            title: "Santa mode".to_owned(),
+            summary: "String lights, snow and a passing sleigh over the Saydo UI.".to_owned(),
+            category: "Extensions".to_owned(),
+            origin: TemplateOrigin::BuiltIn,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Plugin(PluginBlueprint {
+                slug: "santa-mode".to_owned(),
+                entry: "index.html".to_owned(),
+                mount: "overlay".to_owned(),
+                files: std::collections::HashMap::from([(
+                    "index.html".to_owned(),
+                    crate::roam::SANTA_MODE_PLUGIN_HTML.to_owned(),
+                )]),
+            }),
+        },
     ]
 }
 
@@ -2457,7 +2477,7 @@ mod tests {
     #[test]
     fn every_builtin_template_is_valid_and_has_unique_id() {
         let builtins = builtin_templates();
-        assert_eq!(builtins.len(), 32);
+        assert_eq!(builtins.len(), 33);
         let mut seen = HashSet::new();
         for mut tpl in builtins {
             assert!(seen.insert(tpl.id.clone()), "duplicate id {}", tpl.id);
