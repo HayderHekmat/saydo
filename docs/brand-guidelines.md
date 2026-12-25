@@ -39,8 +39,8 @@ The shell (sidebar, top bar, the page behind the cards) is obsidian in both them
 | :--- | :--- | :--- |
 | `--shell` | `#09090b` | Sidebar, top bar, page |
 | `--shell-hover` | `#18181b` | Hover and inputs on the shell, the command trigger |
-| `--shell-line` | `#27272a` | Hairlines on the shell |
-| `--shell-ink` / `--shell-muted` | `#f4f4f5` / `#9ca3af` | Text on the shell |
+| `--shell-line` | `rgba(255, 255, 255, 0.08)` | Hairlines on the shell |
+| `--shell-ink` / `--shell-muted` | `#f4f4f5` / `#a1a1aa` | Text on the shell |
 | `--signal` (Signal Red) | `#ff2d38` | Brand, active nav marker, live voice bars, count badges |
 | `--signal-hover` | `#dc2626` | Filled primary buttons with white text (Approve & run, Send), 4.8:1; `#b91c1c` on hover. White on `#ff2d38` is only 3.6:1 |
 | `--amber` (Amber Alert) | `#f97316` | Pending plans, work in progress |
@@ -53,14 +53,16 @@ Card tokens:
 
 | Token | Light | Dark | Use |
 | :--- | :--- | :--- | :--- |
-| `--surface` | `#ffffff` | `#18181b` | Cards, bubbles, dialogs |
-| `--bg`, `--rail` | `#f4f4f5` | `#1f1f23` | Code and diff blocks, quiet fills inside a card |
-| `--border` | `#e5e7eb` | `#27272a` | Hairlines |
-| `--ink` / `--muted` | `#111827` / `#6b7280` | `#f4f4f5` / `#9ca3af` | Text |
+| `--surface` | `#ffffff` | `#16161a` | Cards, bubbles, dialogs (`#141417` for flat agent cards) |
+| `--bg`, `--rail` | `#f4f4f5` | `#09090b` | Code and diff blocks, quiet fills inside a card |
+| `--border` | `#e4e4e7` | `rgba(255, 255, 255, 0.08)` | Hairlines |
+| `--ink` / `--muted` | `#09090b` / `#52525b` | `#ececef` / `#8a8a93` | Text |
 | `--accent` | `#dc2626` | `#ff5a63` | Links, focus ring, selected text: Signal Red one step darker so text keeps 4.5:1 |
 | `--ok` / `--warn` / `--danger` | `#15803d` / `#c2410c` / `#dc2626` | `#4ade80` / `#fb923c` / `#f87171` | Status text (darker than the fills, for contrast) |
 | `--ok-tint`, `--warn-tint`, `--danger-tint` | about 12 % tints | dark tints | Pills and badges, with the matching `--on-*-tint` text |
 | `--neon` / `--neon-tint` | `#15803d` / `#dcfce7` | `#4ade80` / `#0f2e1b` | Advisors and second opinions |
+
+| `--agent-coordinator` / `--agent-researcher` / `--agent-verifier` / `--agent-architect` / `--agent-advisor` / `--agent-coder` / `--agent-saydoclaw` / `--agent-default` | `#b45309` / `#c2410c` / `#18181b` / `#15803d` / `#a16207` / `#1d4ed8` / `#dc2626` / `#27272a` | `#facc15` / `#fb923c` / `#f4f4f5` / `#4ade80` / `#fbbf24` / `#93c5fd` / `#ff5a63` / `#e4e4e7` | Agent card header names and `@mention` dots (WCAG AA >= 4.5:1) |
 
 The sidebar and top bar re-scope the card tokens (`--ink`, `--border`, `--surface` and the rest) to the shell values, so any component placed there turns dark on its own.
 
@@ -111,7 +113,7 @@ Nothing is downloaded, so the UI works offline. The Latin subsets of two variabl
 | :--- | :--- | :--- |
 | Chat title | 24 px, tracking -0.025em | 700 |
 | Section title | 18 px (`--text-lg`) | 600 |
-| Body | 14 px (`--text-body`), line height 1.55 | 400 |
+| Body (chat prose) | 13.5 px, line height 1.65, word-spacing 0.05em | 400 |
 | Label, meta | 13 px (`--text-sm`) | 400 to 600 |
 | Mono (paths, hashes, costs, timestamps, shortcuts) | 12 px | 400 |
 
@@ -119,8 +121,8 @@ Mono is for things a person might copy: paths, commands, model names, block hash
 
 ## Shape and space
 
-- Cards (the chat and the side panel): 18 px corners (`--radius-card`), a 1 px hairline, no drop shadow, 12 px of shell around them.
-- Tiles and inputs 8 px (`--radius`), chat bubbles 14 px, chips, pills and badges fully round.
+- Cards (the chat and the side panel): 14 px corners, a 1 px hairline, no drop shadow, 10–12 px of shell around them.
+- Tiles and inputs 8 px (`--radius`), chat cards and bubbles 12 px, chips, pills and badges fully round.
 - Spacing steps: 4, 8, 12, 16, 24 px.
 - One hairline border instead of shadows. Shadows are reserved for things that float: dialogs, the model menu, the toast and the "Jump to latest" button.
 - Motion: state changes (colour, opacity, press) 100 ms ease-out. Surfaces entering 220 ms, leaving 150 ms. Loops only where they show a live state: typing, and the voice bars while voice mode listens, works or speaks. The bars follow the voice session state, not the microphone level. Everything respects `prefers-reduced-motion`.

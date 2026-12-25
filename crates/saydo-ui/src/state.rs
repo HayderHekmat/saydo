@@ -988,11 +988,19 @@ impl AppState {
 
     fn persist_workspaces(&self, cells: &[PathBuf]) {
         if let Some(dir) = self.library_path.parent() {
-            let _ = fs::create_dir_all(dir);
+            if let Err(err) = fs::create_dir_all(dir) {
+                eprintln!("warning: could not create workspace dir {}: {err}", dir.display());
+                return;
+            }
             let file = dir.join("workspaces.json");
             let list: Vec<String> = cells.iter().map(|p| p.display().to_string()).collect();
-            if let Ok(json) = serde_json::to_string_pretty(&list) {
-                let _ = write_atomic(&file, &json);
+            match serde_json::to_string_pretty(&list) {
+                Ok(json) => {
+                    if let Err(err) = write_atomic(&file, &json) {
+                        eprintln!("warning: could not save {}: {err}", file.display());
+                    }
+                }
+                Err(err) => eprintln!("warning: could not serialize workspaces: {err}"),
             }
         }
     }
@@ -1634,13 +1642,11 @@ pub(crate) fn roster_writes() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn load_saved_workspaces(path: &Path) -> Vec<PathBuf> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
-        return Vec::new();
-    };
-    list.into_iter()
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -2257,5 +2263,39 @@ mod tests {
             .set_provider_key(Provider::GeminiApi, Some("AIza-via-map".to_owned())) // gitleaks:allow (fake test value)
             .await;
         assert_eq!(state.api_key().await.as_deref(), Some("AIza-via-map")); // gitleaks:allow (fake test value)
+    }
+
+    #[test]
+    fn load_saved_workspaces_trims_and_ignores_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("workspaces.json");
+        assert!(load_saved_workspaces(&file).is_empty());
+
+        fs::write(&file, "not json").unwrap();
+        assert!(load_saved_workspaces(&file).is_empty());
+
+        fs::write(&file, r#"["  /tmp/a  ", "", "   ", "/tmp/b"]"#).unwrap();
+        assert_eq!(
+            load_saved_workspaces(&file),
+            vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_cell_refuses_last_and_switches_active() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir2 = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir1.path()).unwrap();
+
+        // Removing the sole workspace fails cleanly.
+        assert!(state.remove_cell(dir1.path()).await.is_err());
+
+        // Adding a second workspace allows removing the active first one.
+        let added = state.select_cell(dir2.path()).await.unwrap();
+        let switched = state.remove_cell(&added).await.unwrap();
+        assert_eq!(switched, fs::canonicalize(dir1.path()).unwrap());
+
+        // Removing a non-existent path fails.
+        assert!(state.remove_cell(dir2.path()).await.is_err());
     }
 }
