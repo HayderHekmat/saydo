@@ -129,6 +129,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/restart", post(post_restart))
         .route("/api/events", get(get_events))
         .route("/api/cell/select", post(post_select_cell))
+        .route("/api/cell/remove", post(post_remove_cell))
         .route("/api/config", post(post_config))
         .route("/api/models", get(get_models))
         .route("/api/models/main", post(post_main_model))
@@ -1106,6 +1107,18 @@ async fn post_select_cell(
         return Err(UiError::BadRequest("cell path cannot be empty".to_owned()));
     }
     state.select_cell(PathBuf::from(trimmed).as_path()).await?;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+async fn post_remove_cell(
+    State(state): State<AppState>,
+    Json(req): Json<SelectCellReq>,
+) -> Result<Json<StateResponse>, UiError> {
+    let trimmed = req.path.trim();
+    if trimmed.is_empty() {
+        return Err(UiError::BadRequest("cell path cannot be empty".to_owned()));
+    }
+    state.remove_cell(PathBuf::from(trimmed).as_path()).await?;
     Ok(Json(build_state_response(&state).await?))
 }
 

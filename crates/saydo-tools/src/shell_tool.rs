@@ -334,7 +334,17 @@ pub(crate) fn workspace_sandbox_policy(workspace_root: &Path) -> SandboxPolicy {
     let mut env = EnvPolicy::default();
     #[cfg(windows)]
     {
-        for var in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
+        for var in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+        ] {
             if !env.keep.iter().any(|k| k.eq_ignore_ascii_case(var)) {
                 env.keep.push(var.to_owned());
             }
@@ -386,6 +396,33 @@ async fn run_os_sandboxed(
                     Ok(updated) => updated,
                     Err(err) => err.profile,
                 };
+                // Cargo/rustc/rustup proxies in `CARGO_HOME\bin` read toolchain config and
+                // binaries from `RUSTUP_HOME` (default `%USERPROFILE%\.rustup`).
+                if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+                    && let Some(parent) = dir.parent()
+                {
+                    let is_cargo_home = parent
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(".cargo"))
+                        || std::env::var_os("CARGO_HOME")
+                            .map(std::path::PathBuf::from)
+                            .is_some_and(|ch| ch == parent);
+                    if is_cargo_home
+                        && let Some(rustup_home) = std::env::var_os("RUSTUP_HOME")
+                            .map(std::path::PathBuf::from)
+                            .or_else(|| {
+                                std::env::var_os("USERPROFILE")
+                                    .map(|h| std::path::PathBuf::from(h).join(".rustup"))
+                            })
+                        && rustup_home.is_dir()
+                        && !rustup_home.starts_with(&root)
+                    {
+                        profile = match profile.with_grant(&rustup_home, false) {
+                            Ok(updated) => updated,
+                            Err(err) => err.profile,
+                        };
+                    }
+                }
             }
             sandbox
                 .spawn_in_profile(&profile, cmd, &env_for_spawn)
@@ -734,5 +771,30 @@ mod tests {
         assert_eq!(recorded.last().and_then(|e| e.exit_code), Some(0));
         assert!(recorded.iter().any(|e| e.stream == "stdout" && !e.chunk.is_empty()));
         assert!(recorded.iter().all(|e| !e.chunk.contains("cargo")));
+    }
+
+    #[tokio::test]
+    async fn os_sandbox_runs_cargo_version() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: "cargo --version".to_owned(),
+        });
+
+        let tool = ShellTool::default().with_os_sandbox(true);
+        let out = tool
+            .execute(json!({"action": "exec", "command": "cargo --version"}), &sentinel)
+            .await
+            .unwrap();
+        assert!(
+            out.ok,
+            "expected cargo --version to succeed under OS sandbox, got: {}",
+            out.content
+        );
+        assert!(
+            out.content.contains("cargo "),
+            "expected cargo version output, got: {}",
+            out.content
+        );
     }
 }

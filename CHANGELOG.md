@@ -19,6 +19,25 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.14.3] - 2026-12-25
+
+### Added
+
+- **Inspector window controls** (`crates/saydo-ui/assets/index.html`, `app.js`, `app.css`): added Minimize, Maximize/Restore (with `Escape` to restore), and Close icon buttons next to the right-hand inspector tab bar.
+- **Persistent saved workspaces & removal endpoint** (`crates/saydo-ui/src/state.rs`, `server.rs`): persisted known workspace folders to `workspaces.json` and added `POST /api/cell/remove` to remove a folder from the saved list without deleting files on disk.
+- **Windows AppContainer Rust toolchain support** (`crates/saydo-tools/src/shell_tool.rs`, `README.md`): forwarded `USERPROFILE`, `CARGO_HOME`, and `RUSTUP_HOME` and granted read-only access to `RUSTUP_HOME` so `cargo`/`rustc`/`rustup` proxies work inside the Windows AppContainer sandbox.
+
+### Changed
+
+- **Full-width obsidian top bar & fluid Team Room layout** (`crates/saydo-ui/assets/index.html`, `app.css`): moved the global top bar above all columns so all panels start cleanly at `y = 48px`, removed the narrow center-pane gutter cap so messages and the composer align fluidly to `28px` rails, and added ultrawide message-level caps (`min(1160px, 94%)` agent cards, `min(760px, 70%)` user bubbles).
+- **Typography, code pills & light-mode polish** (`crates/saydo-ui/assets/app.css`, `app.js`): tuned chat prose to `13.5px` / `400` / `1.65` with airy word spacing, kept short inline commands (`cargo --version`, `Cargo.toml`) unbroken with `white-space: nowrap`, rendered long inline code spans (`> 45` chars) as clean wrapping blocks, flattened the light-mode composer box (`#FFFFFF` / `#E4E4E7`, no drop shadow) over a `#FAFAFB` dock, and separated the scroll area with a `20px` bottom fade overlay.
+- **Inspector `Map` & `Activity` polish** (`crates/saydo-ui/assets/index.html`, `app.js`, `app.css`): replaced the cramped KPI strip with responsive `2`-column (`5`-column maximized) metric tiles with `$0.0000` display and 6-decimal `US$` tooltips, switched the "By model" table to fixed-proportion columns with model name + muted provider sub-label, wrapped the topology SVG in an inset card with opaque edge-count pills and wider maximized viewBox, added dashed gridlines and legend spacing to the token bar chart, matched `Check`/`Export`/`Refresh` button styles, stacked swimlane actor headers above trace chips, and added bottom scroll padding.
+
+### Fixed
+
+- **Header clipping & `Jump to latest` overlap** (`crates/saydo-ui/assets/index.html`, `app.css`): tightened inspector tab and window-control spacing so `Activity` never clips, and centered the opaque `Jump to latest` pill directly above the composer dock instead of overlapping message text.
+- **WCAG AA agent name colors** (`crates/saydo-ui/assets/app.css`, `app.js`): replaced hardcoded dark-on-dark role colors (`Verifier`, `Coder`) with theme-scoped `--agent-*` CSS variables and added a relative-luminance guard for custom hex colors in both dark and light modes.
+
 ## [0.14.2] - 2026-12-25
 
 ### Added

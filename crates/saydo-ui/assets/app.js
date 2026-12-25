@@ -257,7 +257,13 @@ function dayLabel(timestamp) {
 }
 
 function formatUsd(val) {
-  return fmtUsd.format(Number.isFinite(val) ? val : 0);
+  const n = Number.isFinite(val) ? val : 0;
+  return `$${n.toFixed(4)}`;
+}
+
+function formatUsdExact(val) {
+  const n = Number.isFinite(val) ? val : 0;
+  return `US$${n.toFixed(6)}`;
 }
 
 function getThemePalette() {
@@ -463,13 +469,18 @@ function formatInlineMarkdown(raw) {
   // is emphasis only when it hugs a word: `rm *.tmp *.log` and `2 * 3 * 4` keep theirs.
   return escapeHtml(raw)
     .split(/(`[^`\n]+`)/)
-    .map((part, i) =>
-      i % 2
-        ? `<code>${part.slice(1, -1)}</code>`
-        : part
-            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-            .replace(/(^|[\s(])\*(?=\S)([^*\n]*\S)\*(?![\w*])/g, "$1<em>$2</em>")
-    )
+    .map((part, i) => {
+      if (!(i % 2)) {
+        return part
+          .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/(^|[\s(])\*(?=\S)([^*\n]*\S)\*(?![\w*])/g, "$1<em>$2</em>");
+      }
+      const inner = part.slice(1, -1);
+      const visualLen = inner.replace(/&[a-z#0-9]+;/gi, "_").length;
+      return visualLen > 45
+        ? `<code class="code-long">${inner}</code>`
+        : `<code>${inner}</code>`;
+    })
     .join("");
 }
 
@@ -2225,10 +2236,29 @@ function setMobileSidebar(open) {
   }
 }
 
+function setWorkspaceMaximized(maximized) {
+  state.workspaceMaximized = Boolean(maximized);
+  const shell = document.getElementById("app-shell");
+  if (shell) shell.classList.toggle("is-workspace-maximized", state.workspaceMaximized);
+  const maxBtn = document.getElementById("workspace-maximize-btn");
+  if (maxBtn) {
+    maxBtn.setAttribute("aria-pressed", String(state.workspaceMaximized));
+    maxBtn.title = state.workspaceMaximized ? "Restore size" : "Maximize panel";
+    maxBtn.setAttribute("aria-label", state.workspaceMaximized ? "Restore panel size" : "Maximize panel");
+  }
+  if (state.viz) {
+    renderTopologySvg(state.viz);
+    renderCacheChartSvg(state.viz);
+  }
+}
+
 function setWorkspaceDrawer(open, panel = state.activePanel, { pushHistory = true } = {}) {
   state.workspaceOpen = open;
   if (panel) state.activePanel = panel;
-  if (!open) moveFocusOut(document.getElementById("workspace-drawer"), "workspace-toggle-btn");
+  if (!open) {
+    setWorkspaceMaximized(false);
+    moveFocusOut(document.getElementById("workspace-drawer"), "workspace-toggle-btn");
+  }
 
   document.getElementById("app-shell").classList.toggle("has-workspace", open);
   document.getElementById("workspace-drawer").hidden = !open;
@@ -2395,6 +2425,23 @@ function renderAppState(data) {
         `<option value="${escapeHtml(c)}" title="${escapeHtml(c)}" ${c === data.active_cell ? "selected" : ""}>${escapeHtml(shortenCellPath(c))}</option>`
     )
     .join("");
+  const savedList = document.getElementById("saved-cells-list");
+  if (savedList) {
+    const canRemove = data.known_cells.length > 1;
+    savedList.innerHTML = data.known_cells
+      .map((c) => {
+        const active = c === data.active_cell;
+        return `<li class="saved-cell-row${active ? " is-active" : ""}">
+          <button type="button" class="saved-cell-open" data-switch-cell="${escapeHtml(c)}" title="${escapeHtml(c)}">
+            <span class="saved-cell-name">${escapeHtml(shortenFolderName(c))}</span>
+            <span class="saved-cell-path">${escapeHtml(shortenCellPath(c))}</span>
+          </button>
+          ${active ? `<span class="badge badge-ok">Active</span>` : ""}
+          <button type="button" class="btn-ghost btn-sm" data-remove-cell="${escapeHtml(c)}" ${canRemove ? "" : "disabled title=\"At least one folder must remain\""}>Remove</button>
+        </li>`;
+      })
+      .join("");
+  }
 
   document.getElementById("stat-folder").textContent = shortenFolderName(data.active_cell);
 	document.getElementById("stat-folder-path").textContent = shortenFolderName(data.active_cell);
@@ -3517,7 +3564,7 @@ function updateChannelHeader() {
       roster
         .map(
           (a) =>
-            `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" data-role="${resolveAvatarRole(a)}" translate="no"><span class="mention-dot" style="--tone:${AVATAR_ROLES[resolveAvatarRole(a)].color}" aria-hidden="true"></span>@${escapeHtml(a.name)}</button>`
+            `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" data-role="${resolveAvatarRole(a)}" translate="no"><span class="mention-dot" style="--tone:${agentTone(a)}" aria-hidden="true"></span>@${escapeHtml(a.name)}</button>`
         )
         .join("");
   }
@@ -3711,7 +3758,82 @@ function isSubstantiveReply(m) {
   return text.length >= 160 || text.includes("\n");
 }
 
-function messageHtml(m, isLastAgentMessage, plan, canSave) {
+function relativeLuminance(hex) {
+  const clean = String(hex || "").trim().replace(/^#/, "");
+  const full = clean.length === 3 ? clean.replace(/(.)/g, "$1$1") : clean;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return null;
+  const ch = [0, 2, 4].map((i) => {
+    const v = parseInt(full.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function blendHex(hex, targetHex, ratio) {
+  const parse = (h) => {
+    const c = String(h).replace(/^#/, "");
+    const f = c.length === 3 ? c.replace(/(.)/g, "$1$1") : c;
+    return [0, 2, 4].map((i) => parseInt(f.slice(i, i + 2), 16));
+  };
+  const a = parse(hex);
+  const b = parse(targetHex);
+  const out = a.map((v, i) => Math.round(v + (b[i] - v) * ratio));
+  return `#${out.map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function guardCustomAgentColor(hex) {
+  const lum = relativeLuminance(hex);
+  if (lum === null) return "var(--agent-default)";
+  const isDark = document.documentElement.dataset.theme === "dark";
+  if (isDark && lum < 0.25) return blendHex(hex, "#ffffff", 0.62);
+  if (!isDark && lum > 0.72) return blendHex(hex, "#09090b", 0.55);
+  return hex;
+}
+
+function agentTone(agent) {
+  if (!agent) return "var(--agent-default)";
+  const custom = agent.color || agent.hex_color;
+  if (typeof custom === "string" && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(custom.trim())) {
+    return guardCustomAgentColor(custom.trim());
+  }
+  const key = `${agent.id || ""} ${agent.name || ""}`.toLowerCase();
+  if (key.includes("coordinator")) return "var(--agent-coordinator)";
+  if (key.includes("researcher")) return "var(--agent-researcher)";
+  if (key.includes("verifier")) return "var(--agent-verifier)";
+  if (key.includes("architect")) return "var(--agent-architect)";
+  if (key.includes("advisor") || agent.kind === "advisor") return "var(--agent-advisor)";
+  if (key.includes("coder")) return "var(--agent-coder)";
+  if (key.includes("saydoclaw")) return "var(--agent-saydoclaw)";
+  const role = resolveAvatarRole(agent);
+  switch (role) {
+    case "star":
+      return "var(--agent-coordinator)";
+    case "explorer":
+      return "var(--agent-researcher)";
+    case "shield":
+      return "var(--agent-verifier)";
+    case "planner":
+      return "var(--agent-architect)";
+    case "helper":
+      return "var(--agent-advisor)";
+    case "coder":
+      return "var(--agent-coder)";
+    case "saydoclaw":
+    case "claw":
+      return "var(--agent-saydoclaw)";
+    default:
+      return "var(--agent-default)";
+  }
+}
+
+function agentRoleLabel(agent) {
+  if (!agent) return "";
+  const raw = String(agent.role || agent.title || agent.description || "").trim();
+  if (!raw) return agent.kind === "advisor" ? "Advisor" : "";
+  return raw.length > 48 ? `${raw.slice(0, 45).trimEnd()}…` : raw;
+}
+
+function messageHtml(m, isLastAgentMessage, plan, canSave, sameSender = false) {
   const time = escapeHtml(fmtTime.format(new Date(m.timestamp)));
   if (m.sender_kind === "system") {
     const note = m.text.startsWith(DECLINED_PREFIX) ? "msg-system is-note" : "msg-system";
@@ -3720,10 +3842,10 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   const copy = `<button type="button" class="link-btn" data-copy-msg="${escapeHtml(m.id)}">Copy</button>`;
   if (m.sender_kind === "user") {
     return `
-      <div class="msg-row is-user" data-msg="${escapeHtml(m.id)}">
+      <div class="msg-row is-user${sameSender ? " is-same-sender" : ""}" data-msg="${escapeHtml(m.id)}">
         <div class="msg-head">
           <span class="msg-tools">${copy}<button type="button" class="link-btn" data-edit-new="${escapeHtml(m.id)}" title="Put this message back in the box to change and send again">Edit as new</button><button type="button" class="link-btn" data-save-goal="${escapeHtml(m.id)}" title="Save this request as a reusable goal template in Library">Save as goal</button></span>
-          <span>${escapeHtml(m.sender_name || "You")}</span><span>${time}</span>
+          <span>${escapeHtml(m.sender_name || "You")} · <span class="msg-time">${time}</span></span>
         </div>
         <div class="msg-bubble">
           <div class="msg-body">${renderText(m.text)}</div>
@@ -3767,6 +3889,8 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   }
 
   const senderProfile = agentByName(m.sender_name);
+  const tone = agentTone(senderProfile);
+  const roleLabel = agentRoleLabel(senderProfile);
   const roleBadges = [];
   if (senderProfile?.parent_id) {
     roleBadges.push(`<span class="badge badge-sub">Sub-agent</span>`);
@@ -3777,20 +3901,23 @@ function messageHtml(m, isLastAgentMessage, plan, canSave) {
   if (badge) roleBadges.push(badge);
 
   return `
-    <div class="msg-row is-agent ${m.mode ? `is-${escapeHtml(m.mode)}` : ""}" data-msg="${escapeHtml(m.id)}">
-      ${avatarHtml(senderProfile)}
+    <div class="msg-row is-agent${sameSender ? " is-same-sender" : ""} ${m.mode ? `is-${escapeHtml(m.mode)}` : ""}" data-msg="${escapeHtml(m.id)}">
       <div class="msg-main">
-        <div class="msg-head">
-          <span class="msg-sender" translate="no">${escapeHtml(m.sender_name)}</span>
-          <span>${time}</span>
-          ${roleBadges.join("")}
-          <span class="msg-tools">${copy}</span>
-        </div>
-        <div class="msg-bubble">
+        <div class="msg-bubble msg-card">
+          <div class="msg-head msg-card-head">
+            ${avatarHtml(senderProfile, "msg-avatar")}
+            <span class="msg-sender" translate="no"${tone ? ` style="--tone:${tone}"` : ""}>${escapeHtml(m.sender_name)}</span>
+            ${roleLabel ? `<span class="msg-role">${escapeHtml(roleLabel)}</span>` : ""}
+            ${roleBadges.join("")}
+            <span class="msg-head-end">
+              <span class="msg-tools">${copy}</span>
+              <span class="msg-time">${time}</span>
+            </span>
+          </div>
           ${planHead}
           ${body}
+          ${receiptHtml(m, plan)}
         </div>
-        ${receiptHtml(m, plan)}
         ${actions}
       </div>
     </div>`;
@@ -3875,9 +4002,18 @@ async function loadChat(channelId) {
     .filter((m) => m.sender_kind === "agent" && !m.mode)
     .pop();
   container.innerHTML = messages
-    .map(
-      (m) => daySeparator(m) + messageHtml(m, m === last && m.sender_kind === "agent", plans.get(m.id), m === answer)
-    )
+    .map((m, idx) => {
+      const sep = daySeparator(m);
+      const prev = idx > 0 ? messages[idx - 1] : null;
+      const sameSender =
+        !sep &&
+        prev &&
+        prev.sender_kind !== "system" &&
+        m.sender_kind !== "system" &&
+        prev.sender_kind === m.sender_kind &&
+        prev.sender_name === m.sender_name;
+      return sep + messageHtml(m, m === last && m.sender_kind === "agent", plans.get(m.id), m === answer, Boolean(sameSender));
+    })
     .join("");
   // Only what is new slides in. The person's own message was on screen since they sent it.
   container.querySelectorAll(".msg-row[data-msg]").forEach((row) => {
@@ -4850,11 +4986,19 @@ function answerIsStored(answer) {
 // stored message with its receipt takes its place when it lands.
 function liveAnswerHtml(answer) {
   const agent = agentById(answer.actor);
+  const tone = agentTone(agent);
+  const roleLabel = agentRoleLabel(agent);
   return `<div class="msg-row is-agent is-new" data-answer-seq="${escapeHtml(String(answer.seq))}">
-       ${avatarHtml(agent)}
        <div class="msg-main">
-         <div class="msg-head"><span class="msg-sender" translate="no">${escapeHtml(agent ? agent.name : answer.actor)}</span><span class="badge">Receipt follows</span></div>
-         <div class="msg-bubble"><div class="msg-body">${renderText(answer.summary)}</div></div>
+         <div class="msg-bubble msg-card">
+           <div class="msg-head msg-card-head">
+             ${avatarHtml(agent, "msg-avatar")}
+             <span class="msg-sender" translate="no"${tone ? ` style="--tone:${tone}"` : ""}>${escapeHtml(agent ? agent.name : answer.actor)}</span>
+             ${roleLabel ? `<span class="msg-role">${escapeHtml(roleLabel)}</span>` : ""}
+             <span class="badge">Receipt follows</span>
+           </div>
+           <div class="msg-body">${renderText(answer.summary)}</div>
+         </div>
        </div>
      </div>`;
 }
@@ -4865,11 +5009,19 @@ function draftsHtml(lanes) {
     .filter(([, lane]) => lane.draft)
     .map(([actor, lane]) => {
       const agent = agentById(actor);
+      const tone = agentTone(agent);
+      const roleLabel = agentRoleLabel(agent);
       return `<div class="msg-row is-agent is-draft" data-draft-actor="${escapeHtml(actor)}">
-       ${avatarHtml(agent)}
        <div class="msg-main">
-         <div class="msg-head"><span class="msg-sender" translate="no">${escapeHtml(agent ? agent.name : actor)}</span><span class="badge">Writing…</span></div>
-         <div class="msg-bubble"><div class="msg-body">${renderText(lane.draft)}</div></div>
+         <div class="msg-bubble msg-card">
+           <div class="msg-head msg-card-head">
+             ${avatarHtml(agent, "msg-avatar")}
+             <span class="msg-sender" translate="no"${tone ? ` style="--tone:${tone}"` : ""}>${escapeHtml(agent ? agent.name : actor)}</span>
+             ${roleLabel ? `<span class="msg-role">${escapeHtml(roleLabel)}</span>` : ""}
+             <span class="badge">Writing…</span>
+           </div>
+           <div class="msg-body">${renderText(lane.draft)}</div>
+         </div>
        </div>
      </div>`;
     })
@@ -4880,6 +5032,7 @@ function pendingRowHtml(channelId, isNew = false) {
   const stopping = state.stopping.has(channelId);
   const { answers, lanes } = foldSteps(state.liveProgress.get(channelId));
   const trace = lanesHtml(channelId, lanes);
+  const agent = agentById(channelId);
   return `<div class="pending-stack" data-pending="${escapeHtml(channelId)}">
      <div class="pending-stack" data-live-answers>${answers
        .filter((answer) => !answerIsStored(answer))
@@ -4887,11 +5040,18 @@ function pendingRowHtml(channelId, isNew = false) {
        .join("")}</div>
      <div class="pending-stack" data-live-drafts aria-live="off">${draftsHtml(lanes)}</div>
      <div class="msg-row is-agent is-pending${isNew ? " is-new" : ""}">
-       ${avatarHtml(agentById(channelId))}
        <div class="msg-main">
-         <div class="msg-bubble"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
-         <span class="muted-line" data-pending-text>${escapeHtml(pendingText(channelId))}</span>
-         <button type="button" class="link-btn" data-stop-turn ${stopping ? "disabled" : ""}>${stopping ? "Stopping…" : "Stop"}</button></div>
+         <div class="msg-bubble msg-card">
+           <div class="msg-head msg-card-head">
+             ${avatarHtml(agent, "msg-avatar")}
+             <span class="msg-sender" translate="no">${escapeHtml(agent ? agent.name : "Working")}</span>
+             <span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
+             <span class="muted-line" data-pending-text>${escapeHtml(pendingText(channelId))}</span>
+             <span class="msg-head-end">
+               <button type="button" class="link-btn" data-stop-turn ${stopping ? "disabled" : ""}>${stopping ? "Stopping…" : "Stop"}</button>
+             </span>
+           </div>
+         </div>
          <div class="pending-stack" data-live-consents>${consentsHtml(channelId)}</div>
          <div class="live-trace" data-live-trace ${trace ? "" : "hidden"}>${trace}</div>
        </div>
@@ -5175,8 +5335,12 @@ async function loadViz() {
   const viz = await api("/api/viz");
   state.viz = viz;
 
-  document.getElementById("viz-total-cost").textContent = formatUsd(viz.total_cost_usd);
-  document.getElementById("viz-total-saved").textContent = formatUsd(viz.total_saved_usd);
+  const costEl = document.getElementById("viz-total-cost");
+  const savedEl = document.getElementById("viz-total-saved");
+  costEl.textContent = formatUsd(viz.total_cost_usd);
+  costEl.title = formatUsdExact(viz.total_cost_usd);
+  savedEl.textContent = formatUsd(viz.total_saved_usd);
+  savedEl.title = formatUsdExact(viz.total_saved_usd);
   document.getElementById("viz-avg-cache").textContent = fmtPct.format(viz.avg_cache_hit_ratio);
 
   renderTopologySvg(viz);
@@ -5187,29 +5351,42 @@ async function loadViz() {
 function renderTopologySvg(viz) {
   const container = document.getElementById("viz-topology-svg");
   const pal = getThemePalette();
+  const isDark = document.documentElement.dataset.theme === "dark";
+  const isMax = Boolean(state.workspaceMaximized);
   const actors = viz.nodes.filter((n) => n.category === "orchestrator" || n.category === "actor");
   const tiers = viz.nodes.filter((n) => n.category === "tier");
   const sentinel = viz.nodes.filter((n) => n.category === "sentinel");
   const tools = viz.nodes.filter((n) => n.category === "tool");
 
-  const colNodes = [
-    { x: 10, w: 122, list: actors },
-    { x: 150, w: 122, list: tiers },
-    { x: 290, w: 138, list: sentinel },
-    { x: 446, w: 122, list: tools },
-  ];
+  const colNodes = isMax
+    ? [
+        { x: 14, w: 168, list: actors },
+        { x: 222, w: 204, list: tiers },
+        { x: 466, w: 184, list: sentinel },
+        { x: 690, w: 156, list: tools },
+      ]
+    : [
+        { x: 10, w: 122, list: actors },
+        { x: 150, w: 126, list: tiers },
+        { x: 294, w: 138, list: sentinel },
+        { x: 450, w: 122, list: tools },
+      ];
 
   const maxRows = Math.max(actors.length, tiers.length, tools.length, 1);
-  const height = Math.max(240, maxRows * 60 + 24);
-  const width = 578;
+  const height = Math.max(isMax ? 260 : 240, maxRows * 60 + 24);
+  const width = isMax ? 860 : 582;
   const positions = new Map();
 
   colNodes.forEach(({ x, w, list }) => {
     const gap = height / (list.length + 1);
     list.forEach((node, idx) => {
-      positions.set(node.id, { x, y: Math.round(gap * (idx + 1) - 21), w, h: 42, node });
+      positions.set(node.id, { x, y: Math.round(gap * (idx + 1) - 22), w, h: 44, node });
     });
   });
+
+  const pillFill = isDark ? "#18181d" : "#ffffff";
+  const pillStroke = isDark ? "rgba(255,255,255,0.14)" : "#d4d4d8";
+  const pillText = isDark ? "#e4e4ea" : "#27272a";
 
   const edgesSvg = (viz.edges || [])
     .map((e) => {
@@ -5223,11 +5400,11 @@ function renderTopologySvg(viz) {
       const mx = Math.round((x1 + x2) / 2);
       const my = Math.round((y1 + y2) / 2);
       const count = fmtInt.format(e.count);
-      const pillW = count.length * 6.5 + 6;
+      const pillW = Math.max(18, count.length * 6.5 + 10);
       return `
         <path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${pal.edge}" stroke-width="1.5" />
-        <rect x="${mx - pillW / 2}" y="${my - 7}" width="${pillW}" height="14" rx="4" fill="${pal.surface}" />
-        <text x="${mx}" y="${my + 4}" text-anchor="middle" font-size="11" fill="${pal.muted}">${count}</text>`;
+        <rect x="${mx - pillW / 2}" y="${my - 8}" width="${pillW}" height="16" rx="8" fill="${pillFill}" stroke="${pillStroke}" stroke-width="1" />
+        <text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-size="10.5" font-weight="500" font-family="JetBrains Mono, monospace" fill="${pillText}">${count}</text>`;
     })
     .join("");
 
@@ -5237,15 +5414,16 @@ function renderTopologySvg(viz) {
       const fill = node.hits > 0 ? pal.surface : pal.bg;
       const idle = node.category === "tool" && node.hits === 0 ? ` opacity="0.6"` : "";
       const label = node.category === "tier" ? modelShortLabel(node.label) : node.label;
-      // About 6.6 px per character at 11.5 px: cut with an ellipsis before the border.
-      const maxChars = Math.floor((w - 14) / 6.6);
+      const fontSize = isMax ? 12 : 11.5;
+      const charW = isMax ? 6.8 : 6.6;
+      const maxChars = Math.floor((w - 16) / charW);
       const shown = label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
       return `
         <g class="topo-node" tabindex="0" role="button"${idle} aria-label="${escapeHtml(`${label}: ${node.detail}`)}" data-node-id="${escapeHtml(node.id)}">
           <title>${escapeHtml(`${node.label}: ${node.detail}`)}</title>
-          <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />
-          <text x="${x + 8}" y="${y + 18}" font-size="11.5" font-weight="600" fill="${pal.ink}">${escapeHtml(shown)}</text>
-          <text x="${x + 8}" y="${y + 34}" font-size="11" fill="${pal.muted}">${fmtInt.format(node.hits)} · ${formatUsd(node.cost_usd)}</text>
+          <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.25" />
+          <text x="${x + 9}" y="${y + 18}" font-size="${fontSize}" font-weight="600" fill="${pal.ink}">${escapeHtml(shown)}</text>
+          <text x="${x + 9}" y="${y + 35}" font-size="10.5" font-family="JetBrains Mono, monospace" fill="${pal.muted}">${fmtInt.format(node.hits)} · ${formatUsd(node.cost_usd)}</text>
         </g>`;
     })
     .join("");
@@ -5274,6 +5452,7 @@ function renderTopologySvg(viz) {
 function renderCacheChartSvg(viz) {
   const container = document.getElementById("viz-cache-svg");
   const pal = getThemePalette();
+  const isDark = document.documentElement.dataset.theme === "dark";
   const series = (viz.cache_series || []).slice(-12);
   if (!series.length) {
     container.innerHTML = `<p class="muted-line">Send a message to see token use here.</p>`;
@@ -5281,13 +5460,23 @@ function renderCacheChartSvg(viz) {
   }
 
   const width = 560;
-  const height = 210;
+  const height = 228;
   const padLeft = 52;
+  const plotTop = 32;
   const padBottom = 28;
   const chartW = width - padLeft - 14;
-  const chartH = height - padBottom - 20;
+  const chartH = height - padBottom - plotTop;
+  const base = height - padBottom;
   const maxTokens = Math.max(...series.map((p) => p.input_tokens + p.output_tokens), 1000);
   const barW = Math.max(14, Math.min(32, Math.floor(chartW / series.length) - 6));
+
+  const gridColor = isDark ? "rgba(255,255,255,0.06)" : "rgba(9,9,11,0.07)";
+  const gridlines = [0.25, 0.5, 0.75, 1]
+    .map((f) => {
+      const y = Math.round(base - chartH * f);
+      return `<line x1="${padLeft}" y1="${y}" x2="${width - 10}" y2="${y}" stroke="${gridColor}" stroke-dasharray="3 3" stroke-width="1" />`;
+    })
+    .join("");
 
   const bars = series
     .map((pt, idx) => {
@@ -5296,7 +5485,6 @@ function renderCacheChartSvg(viz) {
       const hCached = Math.round((pt.cached_tokens / maxTokens) * chartH);
       const hUncached = Math.round((uncached / maxTokens) * chartH);
       const hOut = Math.round((pt.output_tokens / maxTokens) * chartH);
-      const base = height - padBottom;
       const yCached = base - hCached;
       const yUncached = yCached - hUncached;
       const yOut = yUncached - hOut;
@@ -5310,12 +5498,12 @@ function renderCacheChartSvg(viz) {
           <rect x="${x}" y="${yOut}" width="${barW}" height="${hOut}" fill="${pal.output}" />
         </g>
         <g>
-          <text x="${x + barW / 2}" y="${height - 10}" text-anchor="middle" font-size="10.5" fill="${pal.muted}">#${pt.seq}</text>
+          <text x="${x + barW / 2}" y="${height - 10}" text-anchor="middle" font-size="10.5" font-family="JetBrains Mono, monospace" fill="${pal.muted}">#${pt.seq}</text>
         </g>`;
     })
     .join("");
 
-  // Legend: swatch, 4 px, label, then a 12 px gap; about 6 px per character at 11 px.
+  // Legend: swatch, 4 px, label, then a 14 px gap; sits clearly above plotTop (14px+ margin).
   let legendX = padLeft;
   const legend = [
     ["Not cached", pal.uncached],
@@ -5324,17 +5512,18 @@ function renderCacheChartSvg(viz) {
   ]
     .map(([label, color]) => {
       const x = legendX;
-      legendX += 14 + label.length * 6 + 12;
+      legendX += 14 + label.length * 6.2 + 14;
       return `<rect x="${x}" y="4" width="10" height="10" rx="2" fill="${color}" /><text x="${x + 14}" y="13" font-size="11" fill="${pal.ink}">${label}</text>`;
     })
     .join("");
 
   container.innerHTML = `
     <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Tokens per model call: not cached, cached, output">
-      <line x1="${padLeft}" y1="16" x2="${padLeft}" y2="${height - padBottom}" stroke="${pal.border}" />
-      <line x1="${padLeft}" y1="${height - padBottom}" x2="${width - 10}" y2="${height - padBottom}" stroke="${pal.border}" />
-      <text x="${padLeft - 6}" y="24" text-anchor="end" font-size="10.5" fill="${pal.muted}">${fmtInt.format(maxTokens)}</text>
-      <text x="${padLeft - 6}" y="${height - padBottom}" text-anchor="end" font-size="10.5" fill="${pal.muted}">0</text>
+      ${gridlines}
+      <line x1="${padLeft}" y1="${plotTop}" x2="${padLeft}" y2="${base}" stroke="${pal.border}" />
+      <line x1="${padLeft}" y1="${base}" x2="${width - 10}" y2="${base}" stroke="${pal.border}" />
+      <text x="${padLeft - 6}" y="${plotTop + 4}" text-anchor="end" font-size="10.5" font-family="JetBrains Mono, monospace" fill="${pal.muted}">${fmtInt.format(maxTokens)}</text>
+      <text x="${padLeft - 6}" y="${base}" text-anchor="end" font-size="10.5" font-family="JetBrains Mono, monospace" fill="${pal.muted}">0</text>
       ${bars}
       ${legend}
     </svg>`;
@@ -5343,15 +5532,22 @@ function renderCacheChartSvg(viz) {
 function renderTierTable(rows) {
   const tbody = document.getElementById("viz-tier-tbody");
   tbody.innerHTML = rows
-    .map(
-      (r) => `
+    .map((r) => {
+      const at = String(r.model_id || "").indexOf(":");
+      const owner = at > 0 ? r.model_id.slice(0, at) : "";
+      const meta = owner ? providerMeta(owner) : null;
+      const modelName = modelShortLabel(r.model_id);
+      const provider = meta ? meta.label : "";
+      return `
       <tr>
-        <td translate="no" title="${escapeHtml(r.model_id)}"><span class="cell-clip">${escapeHtml(answeredByLabel(r.model_id))}</span></td>
-        <td>${fmtInt.format(r.calls)}</td>
-        <td>${formatUsd(r.cost_usd)}</td>
-        <td class="ok-text">${formatUsd(r.saved_usd)}</td>
-      </tr>`
-    )
+        <td class="model-cell" translate="no" title="${escapeHtml(r.model_id)}">
+          <span class="model-name">${escapeHtml(modelName)}</span>${provider ? `<span class="model-provider">${escapeHtml(provider)}</span>` : ""}
+        </td>
+        <td class="num">${fmtInt.format(r.calls)}</td>
+        <td class="num" title="${escapeHtml(formatUsdExact(r.cost_usd))}">${formatUsd(r.cost_usd)}</td>
+        <td class="num ok-text" title="${escapeHtml(formatUsdExact(r.saved_usd))}">${formatUsd(r.saved_usd)}</td>
+      </tr>`;
+    })
     .join("");
 }
 
@@ -6221,6 +6417,21 @@ async function switchCell(path) {
   showToast(`Now working in ${shortenFolderName(data.active_cell)}`);
 }
 
+async function removeCell(path) {
+  const prevActive = state.app?.active_cell;
+  const data = await post("/api/cell/remove", { path });
+  renderAppState(data);
+  if (data.active_cell !== prevActive) {
+    state.dirtyForms.clear();
+    state.models = null;
+    connectLive();
+    await loadChat(state.activeChannel);
+    await refreshActiveWorkspacePanel();
+  }
+  setFieldError("cell-error", "");
+  showToast(`Removed ${shortenFolderName(path)} from saved folders`);
+}
+
 function wireEvents() {
   const on = (id, event, handler) => document.getElementById(id).addEventListener(event, handler);
 
@@ -6353,7 +6564,14 @@ function wireEvents() {
   on("voice-row", "click", () => document.getElementById("voice-btn").click());
   syncVoiceHint();
   loadRoutines().catch(() => {});
+  on("workspace-minimize-btn", "click", () => setWorkspaceDrawer(false));
+  on("workspace-maximize-btn", "click", () => setWorkspaceMaximized(!state.workspaceMaximized));
   on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.workspaceMaximized && !document.querySelector("dialog[open]")) {
+      setWorkspaceMaximized(false);
+    }
+  });
   on("open-agents-btn", "click", () => {
     setMobileSidebar(false);
     setWorkspaceDrawer(true, "agents");
@@ -8216,6 +8434,20 @@ function wireEvents() {
 
   on("cell-select", "change", (e) => {
     switchCell(e.target.value).catch((err) => setFieldError("cell-error", err.message, "cell-select"));
+  });
+  on("saved-cells-list", "click", (e) => {
+    const sw = e.target.closest("[data-switch-cell]");
+    if (sw) {
+      const target = sw.dataset.switchCell;
+      if (target && target !== state.app?.active_cell) {
+        switchCell(target).catch((err) => setFieldError("cell-error", err.message));
+      }
+      return;
+    }
+    const rm = e.target.closest("[data-remove-cell]");
+    if (rm && !rm.disabled) {
+      removeCell(rm.dataset.removeCell).catch((err) => setFieldError("cell-error", err.message));
+    }
   });
 	on("cell-browse-btn", "click", () => {
 		setFieldError("cell-error", "");
