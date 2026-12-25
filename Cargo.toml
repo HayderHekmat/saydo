@@ -47,3 +47,13 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+[profile.release.package]
+sha2 = { opt-level = 3 }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

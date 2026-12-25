@@ -235,6 +235,23 @@ enum Commands {
         #[arg(long, default_value_t = 10)]
         timeout_secs: u64,
     },
+    /// Run environment, sandbox, desktop, and optional privacy diagnostics.
+    Doctor {
+        /// Cell directory to inspect.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Print every local Cell file size and every configured remote endpoint.
+        #[arg(long)]
+        privacy: bool,
+        /// Emit machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Expose Sentinel-gated Saydo tools to external agents over stdio MCP, or print client setup snippets.
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
     /// Internal privilege-separated tools worker speaking newline-delimited `CoreToToolsFrame`
     /// -> `ToolsToCoreFrame` over stdin/stdout with zero API keys or SecretVault in memory.
     #[command(name = "__privsep-tools", hide = true)]
@@ -245,6 +262,33 @@ enum Commands {
         /// Session identifier bound to all `SignedToolCall` capabilities.
         #[arg(long)]
         session_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpAction {
+    /// Serve Sentinel-gated Saydo tools over newline-delimited JSON-RPC 2.0 on stdin/stdout.
+    Serve {
+        /// Jailed Cell workspace directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Enable read-only desktop observation (`computer` tool in observe mode).
+        #[arg(long)]
+        desktop_observe: bool,
+        /// Enable live desktop control (`computer` tool; still subject to Sentinel deny/hold rules).
+        #[arg(long)]
+        desktop_control: bool,
+        /// Optional app name to confine desktop control to (repeatable).
+        #[arg(long = "only-app")]
+        only_apps: Vec<String>,
+    },
+    /// Print ready-to-run or paste MCP client setup snippets (`claude-code`, `codex`, `cursor`, `claude-desktop`, `vscode`, or omit for all).
+    Setup {
+        /// Optional client id (`claude-code`, `codex`, `cursor`, `claude-desktop`, `vscode`).
+        client: Option<String>,
+        /// Cell directory to embed in generated snippets.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
     },
 }
 
@@ -539,10 +583,159 @@ async fn main() -> Result<()> {
             .await
         }
         Some(Commands::Canary { dir, timeout_secs }) => cmd_canary(&dir, timeout_secs).await,
+        Some(Commands::Doctor { dir, privacy, json }) => cmd_doctor(&dir, privacy, json).await,
+        Some(Commands::Mcp { action }) => match action {
+            McpAction::Serve {
+                dir,
+                desktop_observe,
+                desktop_control,
+                only_apps,
+            } => cmd_mcp_serve(&dir, desktop_observe, desktop_control, &only_apps).await,
+            McpAction::Setup { client, dir } => cmd_mcp_setup(client.as_deref(), &dir),
+        },
         Some(Commands::PrivsepTools { dir, session_id }) => {
             cmd_privsep_tools(&dir, &session_id).await
         }
     }
+}
+
+async fn cmd_doctor(dir: &Path, privacy: bool, as_json: bool) -> Result<()> {
+    let report = saydo_ui::run_doctor(dir, privacy).await;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", saydo_ui::format_doctor_report(&report));
+    }
+    if report
+        .checks
+        .iter()
+        .any(|c| c.status == saydo_ui::CheckStatus::Fail)
+    {
+        bail!("doctor reported one or more failing checks");
+    }
+    Ok(())
+}
+
+async fn cmd_mcp_serve(
+    dir: &Path,
+    desktop_observe: bool,
+    desktop_control: bool,
+    only_apps: &[String],
+) -> Result<()> {
+    let workspace = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut sentinel = Sentinel::for_workspace(&workspace)
+        .context("failed to initialize workspace-jailed Sentinel")?;
+    let mut registry = saydo_tools::ToolRegistry::with_standard_tools(&workspace);
+    if desktop_control {
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+        registry.register(saydo_tools::ComputerTool::new(&workspace, false));
+    } else if desktop_observe {
+        sentinel.grant(CapabilityGrant::ComputerUseObserve);
+        registry.register(saydo_tools::ComputerTool::new(&workspace, true));
+    }
+    for app in only_apps {
+        if !app.trim().is_empty() {
+            sentinel.grant(CapabilityGrant::ComputerAppScope {
+                app: app.trim().to_owned(),
+            });
+        }
+    }
+    let ledger_path = workspace.join(".saydo").join("ledger.jsonl");
+    if let Some(parent) = ledger_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let mut ledger = EventLedger::open(&ledger_path)
+        .with_context(|| format!("failed to open MCP audit ledger at {}", ledger_path.display()))?;
+    let mut audit = |ev: saydo_tools::McpToolAudit| -> std::result::Result<(), String> {
+        match ev.phase {
+            saydo_tools::McpAuditPhase::PreCall => {
+                // Neutral pre-call entry verifies ledger writability before tool dispatch
+                // without marking a call authorized before Sentinel evaluates it.
+                ledger
+                    .append(
+                        "mcp-client",
+                        None,
+                        EventKind::TaskStarted,
+                        json!({ "call_id": ev.call_id, "tool": ev.tool, "source": "mcp_serve" }),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            saydo_tools::McpAuditPhase::PostCall => {
+                if ev.denied {
+                    ledger
+                        .append(
+                            "mcp-client",
+                            None,
+                            EventKind::ToolDenied,
+                            json!({
+                                "call_id": ev.call_id,
+                                "tool": ev.tool,
+                                "reason": ev.output,
+                            }),
+                        )
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    ledger
+                        .append(
+                            "mcp-client",
+                            None,
+                            EventKind::ToolAuthorized,
+                            json!({ "call_id": ev.call_id, "tool": ev.tool }),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    ledger
+                        .append(
+                            "mcp-client",
+                            None,
+                            EventKind::ToolExecuted,
+                            json!({
+                                "call_id": ev.call_id,
+                                "tool": ev.tool,
+                                "ok": ev.ok,
+                                "output": ev.output,
+                            }),
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    };
+    saydo_tools::serve_stdio(&registry, &sentinel, Some(&mut audit))
+        .await
+        .context("MCP stdio server error")
+}
+
+fn cmd_mcp_setup(client: Option<&str>, dir: &Path) -> Result<()> {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "saydo".to_owned());
+    let cell = fs::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .display()
+        .to_string();
+    let snippets = saydo_tools::client_setup_snippets(&exe, &cell);
+    let selected: Vec<&saydo_tools::McpClientSnippet> = if let Some(target) = client {
+        let needle = target.trim().to_ascii_lowercase();
+        let Some(found) = snippets.iter().find(|s| s.id == needle) else {
+            let valid: Vec<&str> = snippets.iter().map(|s| s.id).collect();
+            bail!(
+                "unknown MCP client `{target}`; expected one of: {}",
+                valid.join(", ")
+            );
+        };
+        vec![found]
+    } else {
+        snippets.iter().collect()
+    };
+    for s in selected {
+        println!(
+            "=== {} ({}) ===\n{}\n{}\n",
+            s.name, s.id, s.instructions, s.snippet
+        );
+    }
+    Ok(())
 }
 
 async fn cmd_privsep_tools(dir: &Path, session_id: &str) -> Result<()> {

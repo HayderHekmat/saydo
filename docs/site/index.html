@@ -220,12 +220,12 @@
 						<p>Includes <strong>Hermes Agent</strong> (<code>hermes</code>), <strong>OpenClaw</strong> (<code>openclaw</code>), <strong>ChatGPT plan</strong>, <strong>OpenCode</strong>, <strong>Kilo Code</strong>, <strong>DeepSeek</strong>, <strong>Mistral</strong>, <strong>xAI</strong>, <strong>Vercel AI Gateway</strong>, <strong>NVIDIA NIM</strong>, <strong>LM Studio</strong>, and <strong>llama.cpp</strong>.</p>
 					</div>
 					<div class="card">
-						<h3>Apify, Zapier, n8n &amp; webhooks</h3>
-						<p>Built-in <strong>Apify</strong>, <strong>Zapier</strong>, and <strong>n8n</strong> MCP presets in <strong>Settings → Integrations</strong>, plus Sentinel-gated outbound webhooks (for <strong>Make</strong>, Zapier, n8n, or custom endpoints with HMAC-SHA256) and authenticated inbound triggers (<code>POST /api/webhooks/{id}</code>).</p>
+						<h3>MCP client &amp; server + webhooks</h3>
+						<p>Built-in <strong>Apify</strong>, <strong>Zapier</strong>, and <strong>n8n</strong> MCP presets plus Sentinel-gated webhooks. Saydo also serves its own gated tools over MCP (<code>saydo mcp serve</code> &amp; <code>saydo mcp setup</code>) for Claude Code, Codex, Cursor, Claude Desktop, and VS Code.</p>
 					</div>
 					<div class="card">
-						<h3>Embedded safety &amp; DLP proxy</h3>
-						<p>Run <code>saydo proxy</code> on <code>127.0.0.1</code> for any coding CLI: outbound secret DLP, inbound tool-call blocking (JSON &amp; SSE), circuit breaker, budget cap, and hash-chained audit logging—no root CA needed.</p>
+						<h3>Safety proxy, doctor &amp; desktop guard</h3>
+						<p>Run <code>saydo proxy</code> for outbound DLP &amp; tool-call blocking, <code>saydo doctor --privacy</code> to audit local files and remote endpoints, and faster tree-first desktop control with automatic sensitive-window redaction and <strong>Allow once</strong> holds.</p>
 					</div>
 				</div>
 

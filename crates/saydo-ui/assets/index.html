@@ -977,6 +977,13 @@
           </div>
           <div class="setting-row">
             <div class="setting-text">
+              <label class="setting-label" for="cfg-desktop-only-apps">Confine to app(s)</label>
+              <p class="setting-hint">Optional comma-separated app names (e.g. <code>Notepad, Excel</code>). Leave blank to allow any non-sensitive app.</p>
+            </div>
+            <input type="text" class="input" id="cfg-desktop-only-apps" name="desktop_only_apps" autocomplete="off" spellcheck="false" placeholder="Any non-sensitive app" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
               <label class="setting-label" for="cfg-fast-decision">Quick commands</label>
               <p class="setting-hint">Simple commands such as “open the browser” run at once, without a model call.</p>
             </div>
@@ -1005,8 +1012,10 @@
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
             <button type="submit" class="btn btn-secondary" id="allowlist-save-btn">Save commands</button>
             <button type="button" class="btn-ghost btn-sm" id="canary-run-btn">Verify Sandbox (Denial Canary)</button>
+            <button type="button" class="btn-ghost btn-sm" id="doctor-run-btn">Check setup and privacy</button>
             <span id="canary-status-badge" class="muted-line" aria-live="polite"></span>
           </div>
+          <pre id="doctor-report-box" class="input mono-input" hidden style="margin-top:8px;white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto;"></pre>
         </form>
       </section>
 

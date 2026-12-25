@@ -30,6 +30,10 @@ pub enum CapabilityGrant {
     ComputerUseObserve,
     /// Permission to drive desktop mouse and keyboard input (implies `ComputerUseObserve`).
     ComputerUseControl,
+    /// Restricts desktop control to matching app name(s) or window titles (when at least one is present).
+    ComputerAppScope { app: String },
+    /// One-shot human approval for a specific held desktop action deed.
+    ComputerActionOnce { deed: String },
 }
 
 /// Logical action submitted to `Sentinel` for pre-execution authorization.
@@ -167,6 +171,45 @@ impl SentinelPolicy {
                 action: "computer.control".to_owned(),
                 reason: "desktop input control is disabled or running in read-only mode".to_owned(),
             })
+        }
+    }
+
+    /// Authorizes a concrete desktop control action against `ComputerUseControl`, deny lists,
+    /// app scope confinement, and deterministic risk holds (`NeedsConsent`).
+    pub fn authorize_desktop_action(
+        &self,
+        ctx: &crate::desktop_guard::DesktopActionContext,
+    ) -> Result<(), SentinelError> {
+        self.authorize_computer_control()?;
+        let allowed: Vec<String> = self
+            .grants
+            .iter()
+            .filter_map(|g| match g {
+                CapabilityGrant::ComputerAppScope { app } => Some(app.clone()),
+                _ => None,
+            })
+            .collect();
+        match crate::desktop_guard::evaluate_desktop_action(ctx, &allowed) {
+            crate::desktop_guard::DesktopVerdict::Allow => Ok(()),
+            crate::desktop_guard::DesktopVerdict::Deny(reason) => {
+                Err(SentinelError::CapabilityDenied {
+                    action: format!("computer.{}", ctx.action),
+                    reason,
+                })
+            }
+            crate::desktop_guard::DesktopVerdict::Confirm { what, deed, .. } => {
+                let approved = self.grants.iter().any(
+                    |g| matches!(g, CapabilityGrant::ComputerActionOnce { deed: d } if d == &deed),
+                );
+                if approved {
+                    Ok(())
+                } else {
+                    Err(SentinelError::NeedsConsent {
+                        what,
+                        command: deed,
+                    })
+                }
+            }
         }
     }
 
@@ -687,7 +730,7 @@ fn prefix_names_marker(prefix: &str, marker: &str) -> bool {
 pub(crate) fn narrow_grant_read_only(grant: CapabilityGrant) -> Option<CapabilityGrant> {
     match grant {
         CapabilityGrant::WritePath { path } => Some(CapabilityGrant::ReadPath { path }),
-        CapabilityGrant::ExecPrefix { .. } => None,
+        CapabilityGrant::ExecPrefix { .. } | CapabilityGrant::ComputerActionOnce { .. } => None,
         CapabilityGrant::McpServer { name } => Some(CapabilityGrant::McpServerQueries { name }),
         CapabilityGrant::ComputerUseControl => Some(CapabilityGrant::ComputerUseObserve),
         other => Some(other),

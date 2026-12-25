@@ -3,14 +3,14 @@ use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use chrono::Utc;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::{DesktopActionContext, Sentinel, is_denied_desktop_window};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 use xcap::{Monitor, Window};
 
 /// Lightweight snapshot metadata gathered without capturing display pixels.
@@ -450,11 +450,25 @@ impl ComputerTool {
         Self::quick_desktop_snapshot_info().map(|meta| meta.summary)
     }
 
-    /// Captures the primary display PNG speculatively for Turn 1 vision queries.
-    pub fn capture_speculative_screenshot(
-        &self,
-    ) -> Result<(String, PathBuf, u32, u32, String), ToolError> {
-        self.capture_png(None, None, None)
+    /// Captures a fast downscaled JPEG (max 1280px) of the primary display speculatively for
+    /// Turn 1 vision fallback (still redacting built-in sensitive windows).
+    pub fn capture_speculative_screenshot(&self) -> Result<CapturedImage, ToolError> {
+        self.capture_image_file(None, None, None, Some("jpeg"), Some(1280))
+    }
+
+    /// Tree-first fast desktop snapshot: queries the warm UI Automation helper (~15-30ms) and
+    /// returns a compact 2D spatial matrix + element index when at least `min_elements`
+    /// interactive controls are visible in a non-denied foreground window.
+    ///
+    /// Returns `None` on denied windows, non-Windows platforms, or sparse/canvas apps so the
+    /// caller can fall back to a JPEG screenshot.
+    #[must_use]
+    pub fn quick_desktop_controls_map(min_elements: usize) -> Option<String> {
+        let scan = scan_foreground_controls().ok()?;
+        if scan.elements.len() < min_elements {
+            return None;
+        }
+        Some(format_controls_with_matrix(&scan))
     }
 
     fn cursor_coords() -> Result<(i32, i32), ToolError> {
@@ -466,13 +480,16 @@ impl ComputerTool {
         Ok(enigo_to_physical(&enigo, lx, ly))
     }
 
-    fn capture_png(
+    fn capture_image_file(
         &self,
         monitor_index: Option<usize>,
         window_id: Option<u32>,
         window_title: Option<&str>,
-    ) -> Result<(String, PathBuf, u32, u32, String), ToolError> {
-        let (img, label) = if window_id.is_some() || window_title.is_some() {
+        format: Option<&str>,
+        max_edge: Option<u32>,
+    ) -> Result<CapturedImage, ToolError> {
+        let (mut img, label, origin_x, origin_y) = if window_id.is_some() || window_title.is_some()
+        {
             let windows =
                 Window::all().map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
             let needle = window_title.map(|t| t.trim().to_ascii_lowercase());
@@ -497,44 +514,69 @@ impl ComputerTool {
             let win = found.ok_or_else(|| {
                 Self::err("no matching non-minimized window found for screenshot")
             })?;
-            let label = format!("window `{}`", win.title().unwrap_or_default());
+            let title = win.title().unwrap_or_default();
+            let app = win.app_name().unwrap_or_default();
+            if is_denied_desktop_window(&app, &title) {
+                return Err(ToolError::Sentinel(
+                    saydo_sentinel::SentinelError::CapabilityDenied {
+                        action: "computer.screenshot".to_owned(),
+                        reason: format!(
+                            "screenshot of sensitive window `{title}` (`{app}`) is blocked by Sentinel"
+                        ),
+                    },
+                ));
+            }
+            let label = format!("window `{title}`");
+            let ox = win.x().unwrap_or(0);
+            let oy = win.y().unwrap_or(0);
             let captured = win
                 .capture_image()
                 .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-            (captured, label)
+            (captured, label, ox, oy)
         } else {
-            let monitors =
-                Monitor::all().map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-            if monitors.is_empty() {
-                return Err(ToolError::Io(std::io::Error::other(
-                    "no display monitors found",
-                )));
-            }
-            let selected = if let Some(idx) = monitor_index {
-                monitors
-                    .into_iter()
-                    .nth(idx)
-                    .ok_or_else(|| Self::err(format!("monitor_index {idx} out of bounds")))?
-            } else {
-                let mut iter = monitors.into_iter();
-                let first = iter.next().ok_or_else(|| {
-                    ToolError::Io(std::io::Error::other("no display monitors found"))
-                })?;
-                if first.is_primary().unwrap_or(false) {
-                    first
-                } else {
-                    iter.find(|m| m.is_primary().unwrap_or(false))
-                        .unwrap_or(first)
-                }
-            };
+            let selected = select_monitor(monitor_index)?;
             let label = format!(
                 "display `{}`",
                 selected.name().unwrap_or_else(|_| "primary".to_owned())
             );
+            let ox = selected.x().unwrap_or(0);
+            let oy = selected.y().unwrap_or(0);
             let captured = selected
                 .capture_image()
                 .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-            (captured, label)
+            (captured, label, ox, oy)
+        };
+
+        // Redact any visible denied-app windows (even behind the foreground window).
+        let redacted_windows = mask_denied_windows_on_rgba(&mut img, origin_x, origin_y);
+
+        // Optional downscale for lower vision latency and token cost.
+        if let Some(limit) = max_edge.filter(|&e| e >= 128) {
+            let longest = img.width().max(img.height());
+            if longest > limit {
+                let scale = f64::from(limit) / f64::from(longest);
+                let nw = ((f64::from(img.width()) * scale).round() as u32).max(1);
+                let nh = ((f64::from(img.height()) * scale).round() as u32).max(1);
+                img = xcap::image::imageops::resize(
+                    &img,
+                    nw,
+                    nh,
+                    xcap::image::imageops::FilterType::Triangle,
+                );
+            }
+        }
+
+        let use_jpeg = matches!(
+            format
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("jpeg" | "jpg")
+        );
+        let (ext, mime_type) = if use_jpeg {
+            ("jpg", "image/jpeg")
+        } else {
+            ("png", "image/png")
         };
 
         let width = img.width();
@@ -543,13 +585,27 @@ impl ComputerTool {
         fs::create_dir_all(&dir)?;
         let ts = Utc::now().format("%Y%m%d-%H%M%S");
         let short = &Uuid::new_v4().simple().to_string()[..8];
-        let file_name = format!("shot-{ts}-{short}.png");
+        let file_name = format!("shot-{ts}-{short}.{ext}");
         let path = dir.join(&file_name);
-        img.save(&path)
-            .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+        if use_jpeg {
+            let rgb = xcap::image::DynamicImage::ImageRgba8(img).to_rgb8();
+            rgb.save(&path)
+                .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+        } else {
+            img.save(&path)
+                .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+        }
         let canonical = fs::canonicalize(&path).unwrap_or(path);
         let abs_path = strip_verbatim_prefix(canonical);
-        Ok((file_name, abs_path, width, height, label))
+        Ok(CapturedImage {
+            file_name,
+            abs_path,
+            width,
+            height,
+            label,
+            mime_type,
+            redacted_windows,
+        })
     }
 
     async fn handle_observe(&self, action: &str, args: &Value) -> Result<ToolOutput, ToolError> {
@@ -611,6 +667,7 @@ impl ComputerTool {
 
         let this = self.clone();
         let action_owned = action.to_owned();
+        let stop = INPUT_STOP.try_with(Clone::clone).ok();
         let monitor_index = args
             .get("monitor_index")
             .and_then(Value::as_u64)
@@ -625,6 +682,29 @@ impl ComputerTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let format_opt = args
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let max_edge = args
+            .get("max_edge")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let quiet_ms = args
+            .get("quiet_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(120)
+            .clamp(40, 2_000);
+        let ceiling_ms = args
+            .get("ceiling_ms")
+            .or_else(|| args.get("ms"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1_500)
+            .clamp(150, 10_000);
+        let tiny_pixels = args
+            .get("tiny_pixels")
+            .and_then(Value::as_u64)
+            .unwrap_or(600);
 
         tokio::task::spawn_blocking(move || match action_owned.as_str() {
 			// Fixed read-only query; no part of it comes from the model.
@@ -678,8 +758,28 @@ impl ComputerTool {
             }
             "windows" => {
                 let windows = Self::collect_windows()?;
-                let mut lines = vec![format!("Visible windows ({}):", windows.len())];
-                for w in windows.iter().take(40) {
+                let mut redacted = 0usize;
+                let visible: Vec<&WindowSummary> = windows
+                    .iter()
+                    .filter(|w| {
+                        if is_denied_desktop_window(&w.app_name, &w.title) {
+                            redacted += 1;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+                let mut lines = vec![format!(
+                    "Visible windows ({}{}):",
+                    visible.len(),
+                    if redacted > 0 {
+                        format!(", {redacted} sensitive hidden")
+                    } else {
+                        String::new()
+                    }
+                )];
+                for w in visible.iter().take(40) {
                     lines.push(format!(
                         "- id={} [{}] `{}` at ({}, {}) {}x{}{}",
                         w.id,
@@ -694,35 +794,60 @@ impl ComputerTool {
                 }
                 Ok(ToolOutput::ok(lines.join("\n")))
             }
+            "controls" => {
+                let scan = scan_foreground_controls()?;
+                let count = scan.elements.len();
+                Ok(ToolOutput::ok(format_controls_with_matrix(&scan)).with_receipt(json!({
+                    "kind": "controls",
+                    "count": count,
+                    "window_rect": [scan.win_x, scan.win_y, scan.win_w, scan.win_h],
+                })))
+            }
+            "wait_settle" => {
+                let settled = wait_for_screen_settle(
+                    monitor_index,
+                    quiet_ms,
+                    ceiling_ms,
+                    tiny_pixels,
+                    stop,
+                )?;
+                Ok(ToolOutput::ok(format!(
+                    "Screen settled in {} ms (changes={}, hit_ceiling={}, stopped={})",
+                    settled.waited_ms, settled.changes, settled.hit_ceiling, settled.stopped
+                ))
+                .with_receipt(json!({
+                    "kind": "wait_settle",
+                    "waited_ms": settled.waited_ms,
+                    "changes": settled.changes,
+                    "hit_ceiling": settled.hit_ceiling,
+                    "stopped": settled.stopped,
+                })))
+            }
             "screenshot" => {
                 cursor_overlay::notify_desktop_action("Looking at screen…");
-                let (file, abs_path, width, height, label) =
-                    this.capture_png(monitor_index, window_id, window_title.as_deref())?;
-                Ok(ToolOutput::ok(format!(
-                    "Captured {label} ({width}x{height}) -> .saydo/screenshots/{file}\nScreenshot file: {}",
-                    abs_path.display()
-                ))
-                .with_image(abs_path, "image/png")
-                .with_receipt(json!({
-                    "kind": "screenshot",
-                    "file": file,
-                    "width": width,
-                    "height": height,
-                    "label": label,
-                })))
+                let cap = this.capture_image_file(
+                    monitor_index,
+                    window_id,
+                    window_title.as_deref(),
+                    format_opt.as_deref(),
+                    max_edge,
+                )?;
+                let body = cap.summary_line("Captured");
+                Ok(cap.into_tool_output(body))
             }
             "snapshot" => {
                 cursor_overlay::notify_desktop_action("Looking at screen…");
                 let monitors = Self::collect_monitors()?;
                 let windows = Self::collect_windows()?;
                 let cursor = Self::cursor_coords().ok();
-                let (file, abs_path, width, height, label) =
-                    this.capture_png(monitor_index, window_id, window_title.as_deref())?;
-                let mut lines = Vec::new();
-                lines.push(format!(
-                    "Snapshot captured {label} ({width}x{height}) -> .saydo/screenshots/{file}\nScreenshot file: {}",
-                    abs_path.display()
-                ));
+                let cap = this.capture_image_file(
+                    monitor_index,
+                    window_id,
+                    window_title.as_deref(),
+                    format_opt.as_deref(),
+                    max_edge,
+                )?;
+                let mut lines = vec![cap.summary_line("Snapshot captured")];
                 if let Some((cx, cy)) = cursor {
                     lines.push(format!("Cursor: ({cx}, {cy})"));
                 }
@@ -739,8 +864,12 @@ impl ComputerTool {
                         if m.is_primary { " [primary]" } else { "" }
                     ));
                 }
-                lines.push(format!("Visible windows ({}):", windows.len()));
-                for w in windows.iter().take(25) {
+                let visible_windows: Vec<&WindowSummary> = windows
+                    .iter()
+                    .filter(|w| !is_denied_desktop_window(&w.app_name, &w.title))
+                    .collect();
+                lines.push(format!("Visible windows ({}):", visible_windows.len()));
+                for w in visible_windows.iter().take(25) {
                     let center_x = w.x + (w.width as i32) / 2;
                     let center_y = w.y + (w.height as i32) / 2;
                     lines.push(format!(
@@ -757,15 +886,7 @@ impl ComputerTool {
                         if w.is_focused { " [focused]" } else { "" }
                     ));
                 }
-                Ok(ToolOutput::ok(lines.join("\n"))
-                    .with_image(abs_path, "image/png")
-                    .with_receipt(json!({
-                        "kind": "screenshot",
-                        "file": file,
-                        "width": width,
-                        "height": height,
-                        "label": label,
-                    })))
+                Ok(cap.into_tool_output(lines.join("\n")))
             }
             other => Err(Self::err(format!("unsupported observe action `{other}`"))),
         })
@@ -773,13 +894,101 @@ impl ComputerTool {
         .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?
     }
 
-    async fn handle_control(&self, action: &str, args: &Value) -> Result<ToolOutput, ToolError> {
+    async fn handle_control(
+        &self,
+        action: &str,
+        args: &Value,
+        sentinel: &Sentinel,
+    ) -> Result<ToolOutput, ToolError> {
         let dry_run = self.dry_run;
-        let cmd = Self::parse_control_cmd(action, args, true)?;
+        let (cmd, target_label) = if action == "click_element" || action == "type_element" {
+            let elem_id = args
+                .get("element_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Self::err(format!("`{action}` requires non-empty `element_id`"))
+                })?;
+            let live_fg = Self::collect_windows()
+                .ok()
+                .and_then(|ws| ws.into_iter().find(|w| w.is_focused));
+            let found = {
+                let guard = last_ui_elements()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let (Some(cached_id), Some(fg)) = (guard.window_id, live_fg.as_ref())
+                    && fg.id != cached_id
+                {
+                    return Err(Self::err(format!(
+                        "foreground window changed from `{}` to `{}` since `controls` ran; call `controls` again before `{action}`",
+                        guard.window_title, fg.title
+                    )));
+                }
+                guard
+                    .elements
+                    .iter()
+                    .find(|e| e.id.eq_ignore_ascii_case(elem_id))
+                    .cloned()
+            }
+            .ok_or_else(|| {
+                Self::err(format!(
+                    "unknown element_id `{elem_id}`; call `controls` first to refresh UI elements"
+                ))
+            })?;
+            let label = if found.is_password {
+                format!("password {}", found.name)
+            } else {
+                found.name.clone()
+            };
+            if action == "type_element" {
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| Self::err("`type_element` requires non-empty `text`"))?
+                    .to_owned();
+                (
+                    ControlCmd::Sequence {
+                        steps: vec![
+                            ControlCmd::Click {
+                                x: Some(found.cx),
+                                y: Some(found.cy),
+                                button: Button::Left,
+                                double: false,
+                            },
+                            ControlCmd::TypeText { text },
+                        ],
+                    },
+                    Some(label),
+                )
+            } else {
+                let button = Self::parse_button(args.get("button").and_then(Value::as_str))?;
+                let double = args.get("double").and_then(Value::as_bool).unwrap_or(false);
+                (
+                    ControlCmd::Click {
+                        x: Some(found.cx),
+                        y: Some(found.cy),
+                        button,
+                        double,
+                    },
+                    Some(label),
+                )
+            }
+        } else {
+            (Self::parse_control_cmd(action, args, true)?, None)
+        };
         if cmd.contains_secret_surrogate() {
             return Ok(ToolOutput::err(
                 "refused to type unresolved `{{SECRET:...}}` surrogate into UI",
             ));
+        }
+
+        // Enforce deterministic Sentinel desktop policy (sensitive-app deny list, single-app
+        // scope confinement, and Send/Delete/Pay/Run/Secret Allow-once holds).
+        if !dry_run {
+            let windows = Self::collect_windows().unwrap_or_default();
+            authorize_control_cmd(&cmd, &windows, target_label.as_deref(), sentinel)?;
         }
 
         let summary = cmd.summary();
@@ -893,12 +1102,13 @@ impl ComputerTool {
                     .get("new_window")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-				// Any other name is looked up among the installed Start-menu apps when it runs.
-				if app_raw.chars().count() > 80 || app_raw.chars().any(char::is_control) {
-					return Err(Self::err(format!("unsupported app name `{app_raw}`")));
-				}
-				let app = normalize_app_alias(app_raw).map_or_else(|| app_raw.to_owned(), str::to_owned);
-				Ok(ControlCmd::OpenApp { app, new_window })
+                // Any other name is looked up among the installed Start-menu apps when it runs.
+                if app_raw.chars().count() > 80 || app_raw.chars().any(char::is_control) {
+                    return Err(Self::err(format!("unsupported app name `{app_raw}`")));
+                }
+                let app =
+                    normalize_app_alias(app_raw).map_or_else(|| app_raw.to_owned(), str::to_owned);
+                Ok(ControlCmd::OpenApp { app, new_window })
             }
             "sequence" => {
                 if !allow_sequence {
@@ -1097,6 +1307,7 @@ struct MonitorSummary {
     is_primary: bool,
 }
 
+#[derive(Clone)]
 struct WindowSummary {
     id: u32,
     title: String,
@@ -1351,7 +1562,7 @@ fn spawn_open_app(app: &str, new_window: bool) -> Result<(), ToolError> {
             "terminal" => (PathBuf::from("wt.exe"), Vec::new()),
             "code" => (PathBuf::from("code.cmd"), Vec::new()),
             "paint" => (PathBuf::from("mspaint.exe"), Vec::new()),
-			other => return spawn_start_app(other),
+            other => return spawn_start_app(other),
         };
         if std::process::Command::new(&exe)
             .args(&args)
@@ -1372,9 +1583,11 @@ fn spawn_open_app(app: &str, new_window: bool) -> Result<(), ToolError> {
     #[cfg(not(windows))]
     {
         let _ = new_window;
-		if normalize_app_alias(app).is_none() {
-			return Err(ComputerTool::err(format!("unsupported app `{app}` on this platform")));
-		}
+        if normalize_app_alias(app).is_none() {
+            return Err(ComputerTool::err(format!(
+                "unsupported app `{app}` on this platform"
+            )));
+        }
         std::process::Command::new(app)
             .spawn()
             .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
@@ -1386,7 +1599,7 @@ fn spawn_open_app(app: &str, new_window: bool) -> Result<(), ToolError> {
 /// matched in Rust against `Get-StartApps`, and only the listed AppID reaches `explorer.exe`.
 #[cfg(windows)]
 fn spawn_start_app(name: &str) -> Result<(), ToolError> {
-	let listing = std::process::Command::new("powershell.exe")
+    let listing = std::process::Command::new("powershell.exe")
 		.args([
 			"-NoProfile",
 			"-NonInteractive",
@@ -1395,51 +1608,52 @@ fn spawn_start_app(name: &str) -> Result<(), ToolError> {
 		])
 		.output()
 		.map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-	if !listing.status.success() {
-		return Err(ComputerTool::err(format!(
-			"could not list installed apps: {}",
-			String::from_utf8_lossy(&listing.stderr).trim()
-		)));
-	}
-	let app_id = pick_start_app(&String::from_utf8_lossy(&listing.stdout), name).ok_or_else(|| {
-		ComputerTool::err(format!(
-			"no installed app matches `{name}`; open its website with `open_url` instead"
-		))
-	})?;
-	std::process::Command::new("explorer.exe")
-		.arg(format!("shell:AppsFolder\\{app_id}"))
-		.spawn()
-		.map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
-	Ok(())
+    if !listing.status.success() {
+        return Err(ComputerTool::err(format!(
+            "could not list installed apps: {}",
+            String::from_utf8_lossy(&listing.stderr).trim()
+        )));
+    }
+    let app_id =
+        pick_start_app(&String::from_utf8_lossy(&listing.stdout), name).ok_or_else(|| {
+            ComputerTool::err(format!(
+                "no installed app matches `{name}`; open its website with `open_url` instead"
+            ))
+        })?;
+    std::process::Command::new("explorer.exe")
+        .arg(format!("shell:AppsFolder\\{app_id}"))
+        .spawn()
+        .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(())
 }
 
 /// Picks the AppID for `name` from `Name<TAB>AppID` lines: exact name first, then the shortest
 /// name containing it, then the longest name (4+ chars) it contains ("microsoft outlook").
 #[cfg_attr(not(windows), allow(dead_code))]
 fn pick_start_app(listing: &str, name: &str) -> Option<String> {
-	let want = name.trim().to_lowercase();
-	let apps: Vec<(String, &str)> = listing
-		.lines()
-		.filter_map(|l| l.trim_end_matches('\r').split_once('\t'))
-		.filter(|(_, id)| !id.trim().is_empty())
-		.map(|(n, id)| (n.trim().to_lowercase(), id.trim()))
-		.collect();
-	let exact = apps.iter().find(|(n, _)| *n == want);
-	// Two letters ("a", "it") would launch whatever app happens to contain them.
-	let within = || {
-		apps.iter()
-			.filter(|(n, _)| want.chars().count() >= 3 && n.contains(&want))
-			.min_by_key(|(n, _)| n.len())
-	};
-	let around = || {
-		apps.iter()
-			.filter(|(n, _)| n.chars().count() >= 4 && want.contains(n.as_str()))
-			.max_by_key(|(n, _)| n.len())
-	};
-	exact
-		.or_else(within)
-		.or_else(around)
-		.map(|(_, id)| (*id).to_owned())
+    let want = name.trim().to_lowercase();
+    let apps: Vec<(String, &str)> = listing
+        .lines()
+        .filter_map(|l| l.trim_end_matches('\r').split_once('\t'))
+        .filter(|(_, id)| !id.trim().is_empty())
+        .map(|(n, id)| (n.trim().to_lowercase(), id.trim()))
+        .collect();
+    let exact = apps.iter().find(|(n, _)| *n == want);
+    // Two letters ("a", "it") would launch whatever app happens to contain them.
+    let within = || {
+        apps.iter()
+            .filter(|(n, _)| want.chars().count() >= 3 && n.contains(&want))
+            .min_by_key(|(n, _)| n.len())
+    };
+    let around = || {
+        apps.iter()
+            .filter(|(n, _)| n.chars().count() >= 4 && want.contains(n.as_str()))
+            .max_by_key(|(n, _)| n.len())
+    };
+    exact
+        .or_else(within)
+        .or_else(around)
+        .map(|(_, id)| (*id).to_owned())
 }
 
 fn activate_window_by_ids(hwnd: u32, pid: u32, was_minimized: bool) -> Result<(), ToolError> {
@@ -1840,6 +2054,8 @@ impl Tool for ComputerTool {
                 "sequence".to_owned(),
                 "move".to_owned(),
                 "click".to_owned(),
+                "click_element".to_owned(),
+                "type_element".to_owned(),
                 "double_click".to_owned(),
                 "right_click".to_owned(),
                 "drag".to_owned(),
@@ -1848,13 +2064,15 @@ impl Tool for ComputerTool {
                 "key".to_owned(),
                 "hotkey".to_owned(),
                 "wait".to_owned(),
+                "wait_settle".to_owned(),
                 "snapshot".to_owned(),
                 "screenshot".to_owned(),
+                "controls".to_owned(),
                 "windows".to_owned(),
                 "screen_info".to_owned(),
                 "cursor_position".to_owned(),
                 "annotate".to_owned(),
-				"battery".to_owned(),
+                "battery".to_owned(),
             ],
         }
     }
@@ -1862,7 +2080,7 @@ impl Tool for ComputerTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "computer".to_owned(),
-            description: "Native embedded desktop control and screen vision (zero external installation). In Control mode, act directly: prefer `open_url` (with `new_window: true`) to open websites/searches reliably, `open_app` to launch any installed app by its Start-menu name (Outlook, Teams, Word, Excel, explorer, edge, chrome, notepad, calc, terminal, code, paint...), `battery` to read the charge level, `focus_window`, and `sequence` to batch actions without extra screenshots. Set `done: false` only if you still need another turn after observing or acting; otherwise Saydo completes right after executing.".to_owned(),
+            description: "Native embedded desktop control and tree-first UI mapping (zero external installation). Prefer `controls` (fast ~20ms spatial layout matrix + numbered element IDs, no screenshot needed) paired with `click_element` / `type_element`; only call `screenshot` (prefer `format: \"jpeg\"`, `max_edge: 1280`) when `controls` is sparse or pixels are needed. Use `open_url`, `open_app`, `focus_window`, `sequence`, and `wait_settle` to act quickly. Set `done: false` only if another turn is required after acting.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1870,11 +2088,18 @@ impl Tool for ComputerTool {
                         "type": "string",
                         "enum": [
                             "open_url", "open_app", "focus_window", "sequence",
-                            "move", "click", "double_click", "right_click", "drag",
-                            "scroll", "type_text", "key", "hotkey", "wait",
-							"snapshot", "screenshot", "windows", "screen_info", "cursor_position", "annotate", "battery"
+                            "move", "click", "click_element", "type_element", "double_click", "right_click", "drag",
+                            "scroll", "type_text", "key", "hotkey", "wait", "wait_settle",
+                            "snapshot", "screenshot", "controls", "windows", "screen_info", "cursor_position", "annotate", "battery"
                         ]
                     },
+                    "element_id": { "type": "string", "description": "Element ID from `controls` (e.g. `e12`) for `click_element`" },
+                    "double": { "type": "boolean", "description": "Double-click when using `click_element`" },
+                    "format": { "type": "string", "enum": ["png", "jpeg"], "description": "Image format for `screenshot`/`snapshot` (default png; jpeg reduces payload size)" },
+                    "max_edge": { "type": "integer", "description": "Optional max long-edge pixels for `screenshot`/`snapshot` downscaling (e.g. 1280)" },
+                    "quiet_ms": { "type": "integer", "description": "Quiet duration in ms for `wait_settle` (default 120)" },
+                    "ceiling_ms": { "type": "integer", "description": "Maximum wait duration in ms for `wait_settle` (default 1500)" },
+                    "tiny_pixels": { "type": "integer", "description": "Changed-pixel threshold ignored as caret flicker in `wait_settle` (default 600)" },
                     "url": { "type": "string", "description": "HTTP/HTTPS URL to open for `open_url`" },
 					"app": { "type": "string", "description": "App for `open_app`: an installed app's Start-menu name (e.g. Outlook, Teams, Word) or explorer, edge, chrome, notepad, calc, terminal, code, paint" },
                     "new_window": { "type": "boolean", "description": "Open in a fresh window when supported (default true)" },
@@ -1923,16 +2148,16 @@ impl Tool for ComputerTool {
                 .and_then(Value::as_str)
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
             match action {
-                "snapshot" | "screenshot" | "windows" | "screen_info" | "cursor_position"
-				| "annotate" | "battery" => {
+                "snapshot" | "screenshot" | "controls" | "wait_settle" | "windows"
+                | "screen_info" | "cursor_position" | "annotate" | "battery" => {
                     sentinel.authorize_computer_observe()?;
                     self.handle_observe(action, &args).await
                 }
                 "open_url" | "open_app" | "focus_window" | "sequence" | "move" | "click"
-                | "double_click" | "right_click" | "drag" | "scroll" | "type_text" | "key"
-                | "hotkey" | "wait" => {
+                | "click_element" | "type_element" | "double_click" | "right_click" | "drag"
+                | "scroll" | "type_text" | "key" | "hotkey" | "wait" => {
                     sentinel.authorize_computer_control()?;
-                    self.handle_control(action, &args).await
+                    self.handle_control(action, &args, sentinel).await
                 }
                 other => Err(Self::err(format!("unsupported action `{other}`"))),
             }
@@ -1940,11 +2165,1062 @@ impl Tool for ComputerTool {
     }
 }
 
+/// Metadata for a saved desktop screenshot or snapshot image.
+#[derive(Debug, Clone)]
+pub struct CapturedImage {
+    /// File name under `.saydo/screenshots/`.
+    pub file_name: String,
+    /// Absolute canonical path on disk.
+    pub abs_path: PathBuf,
+    /// Saved image width in pixels.
+    pub width: u32,
+    /// Saved image height in pixels.
+    pub height: u32,
+    /// Human-readable display or window label.
+    pub label: String,
+    /// MIME type (`"image/png"` or `"image/jpeg"`).
+    pub mime_type: &'static str,
+    /// Number of sensitive windows masked out before saving.
+    pub redacted_windows: usize,
+}
+
+impl CapturedImage {
+    fn summary_line(&self, verb: &str) -> String {
+        let mut s = format!(
+            "{verb} {} ({}x{}) -> .saydo/screenshots/{}\nScreenshot file: {}",
+            self.label,
+            self.width,
+            self.height,
+            self.file_name,
+            self.abs_path.display()
+        );
+        if self.redacted_windows > 0 {
+            s.push_str(&format!(
+                "\nRedacted {} sensitive window(s) before saving.",
+                self.redacted_windows
+            ));
+        }
+        s
+    }
+
+    fn into_tool_output(self, body: String) -> ToolOutput {
+        ToolOutput::ok(body)
+            .with_image(self.abs_path, self.mime_type)
+            .with_receipt(json!({
+                "kind": "screenshot",
+                "file": self.file_name,
+                "width": self.width,
+                "height": self.height,
+                "label": self.label,
+                "mime_type": self.mime_type,
+                "redacted_windows": self.redacted_windows,
+            }))
+    }
+}
+
+fn select_monitor(monitor_index: Option<usize>) -> Result<Monitor, ToolError> {
+    let monitors =
+        Monitor::all().map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+    if let Some(idx) = monitor_index {
+        monitors
+            .into_iter()
+            .nth(idx)
+            .ok_or_else(|| ComputerTool::err(format!("monitor_index {idx} out of bounds")))
+    } else {
+        let mut iter = monitors.into_iter();
+        let first = iter
+            .next()
+            .ok_or_else(|| ToolError::Io(std::io::Error::other("no display monitors found")))?;
+        if first.is_primary().unwrap_or(false) {
+            Ok(first)
+        } else {
+            Ok(iter
+                .find(|m| m.is_primary().unwrap_or(false))
+                .unwrap_or(first))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UiElementSummary {
+    id: String,
+    role: String,
+    name: String,
+    cx: i32,
+    cy: i32,
+    focused: bool,
+    is_password: bool,
+    value: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct UiScanResult {
+    win_x: i32,
+    win_y: i32,
+    win_w: i32,
+    win_h: i32,
+    elements: Vec<UiElementSummary>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct UiElementCache {
+    window_id: Option<u32>,
+    window_title: String,
+    elements: Vec<UiElementSummary>,
+}
+
+static LAST_UI_ELEMENTS: OnceLock<Mutex<UiElementCache>> = OnceLock::new();
+
+fn last_ui_elements() -> &'static Mutex<UiElementCache> {
+    LAST_UI_ELEMENTS.get_or_init(|| Mutex::new(UiElementCache::default()))
+}
+
+/// Paints a solid dark slate rectangle (`#0C0F16`) over `(rx, ry, rw, rh)` in image-local pixels.
+fn mask_rect_on_rgba(img: &mut xcap::image::RgbaImage, rx: i32, ry: i32, rw: i32, rh: i32) -> bool {
+    if rw <= 0 || rh <= 0 {
+        return false;
+    }
+    let fw = img.width() as i32;
+    let fh = img.height() as i32;
+    let x0 = rx.clamp(0, fw);
+    let y0 = ry.clamp(0, fh);
+    let x1 = rx.saturating_add(rw).clamp(0, fw);
+    let y1 = ry.saturating_add(rh).clamp(0, fh);
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let mask_px = xcap::image::Rgba([12, 15, 22, 255]);
+    for y in (y0 as u32)..(y1 as u32) {
+        for x in (x0 as u32)..(x1 as u32) {
+            img.put_pixel(x, y, mask_px);
+        }
+    }
+    true
+}
+
+/// Redacts every visible non-minimized sensitive window from `img` before it is saved or sent.
+fn mask_denied_windows_on_rgba(
+    img: &mut xcap::image::RgbaImage,
+    origin_x: i32,
+    origin_y: i32,
+) -> usize {
+    let Ok(windows) = ComputerTool::collect_windows() else {
+        return 0;
+    };
+    let mut redacted = 0usize;
+    for w in &windows {
+        if is_denied_desktop_window(&w.app_name, &w.title)
+            && mask_rect_on_rgba(
+                img,
+                w.x.saturating_sub(origin_x),
+                w.y.saturating_sub(origin_y),
+                w.width as i32,
+                w.height as i32,
+            )
+        {
+            redacted += 1;
+        }
+    }
+    redacted
+}
+
+/// Scans the foreground window's UI controls, refusing sensitive windows and updating the
+/// cached element table (bound to the foreground window's id/title) for subsequent
+/// `click_element` / `type_element` calls.
+fn scan_foreground_controls() -> Result<UiScanResult, ToolError> {
+    let windows = ComputerTool::collect_windows().unwrap_or_default();
+    let fg = windows.iter().find(|w| w.is_focused);
+    if let Some(fg) = fg
+        && is_denied_desktop_window(&fg.app_name, &fg.title)
+    {
+        return Err(ToolError::Sentinel(
+            saydo_sentinel::SentinelError::CapabilityDenied {
+                action: "computer.controls".to_owned(),
+                reason: format!(
+                    "reading UI controls of sensitive window `{}` (`{}`) is blocked by Sentinel",
+                    fg.title, fg.app_name
+                ),
+            },
+        ));
+    }
+    let scan = collect_foreground_ui_elements()?;
+    if let Ok(mut guard) = last_ui_elements().lock() {
+        *guard = UiElementCache {
+            window_id: fg.map(|w| w.id),
+            window_title: fg.map(|w| w.title.clone()).unwrap_or_default(),
+            elements: scan.elements.clone(),
+        };
+    }
+    Ok(scan)
+}
+
+fn find_target_window<'a>(
+    windows: &'a [WindowSummary],
+    window_id: Option<u32>,
+    window_title: Option<&str>,
+    point: Option<(i32, i32)>,
+) -> Option<&'a WindowSummary> {
+    if let Some(id) = window_id
+        && let Some(w) = windows.iter().find(|w| w.id == id)
+    {
+        return Some(w);
+    }
+    if let Some(title) = window_title {
+        let needle = title.trim().to_ascii_lowercase();
+        if !needle.is_empty()
+            && let Some(w) = windows.iter().find(|w| {
+                w.title.to_ascii_lowercase().contains(&needle)
+                    || w.app_name.to_ascii_lowercase().contains(&needle)
+            })
+        {
+            return Some(w);
+        }
+    }
+    if let Some((px, py)) = point {
+        // Prefer the topmost/focused window containing `(px, py)`.
+        if let Some(w) = windows.iter().find(|w| {
+            w.is_focused
+                && px >= w.x
+                && px <= w.x.saturating_add(w.width as i32)
+                && py >= w.y
+                && py <= w.y.saturating_add(w.height as i32)
+        }) {
+            return Some(w);
+        }
+        if let Some(w) = windows.iter().find(|w| {
+            px >= w.x
+                && px <= w.x.saturating_add(w.width as i32)
+                && py >= w.y
+                && py <= w.y.saturating_add(w.height as i32)
+        }) {
+            return Some(w);
+        }
+    }
+    windows.iter().find(|w| w.is_focused)
+}
+
+fn authorize_control_cmd(
+    cmd: &ControlCmd,
+    windows: &[WindowSummary],
+    target_label: Option<&str>,
+    sentinel: &Sentinel,
+) -> Result<(), ToolError> {
+    let mut active_win = windows.iter().find(|w| w.is_focused).cloned();
+    authorize_control_cmd_with_focus(cmd, windows, &mut active_win, target_label, sentinel)
+}
+
+fn authorize_control_cmd_with_focus(
+    cmd: &ControlCmd,
+    windows: &[WindowSummary],
+    active_win: &mut Option<WindowSummary>,
+    target_label: Option<&str>,
+    sentinel: &Sentinel,
+) -> Result<(), ToolError> {
+    if let ControlCmd::Sequence { steps } = cmd {
+        for step in steps {
+            authorize_control_cmd_with_focus(step, windows, active_win, target_label, sentinel)?;
+        }
+        return Ok(());
+    }
+
+    let (action, target_win, keys, text) = match cmd {
+        ControlCmd::FocusWindow {
+            window_id,
+            window_title,
+            ..
+        } => {
+            let resolved =
+                find_target_window(windows, *window_id, window_title.as_deref(), None).cloned();
+            if let Some(ref w) = resolved {
+                *active_win = Some(w.clone());
+            } else if let Some(title) = window_title {
+                *active_win = Some(WindowSummary {
+                    id: window_id.unwrap_or(0),
+                    title: title.clone(),
+                    app_name: title.clone(),
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                    is_focused: true,
+                });
+            }
+            (
+                "focus_window",
+                resolved.or_else(|| active_win.clone()),
+                Vec::new(),
+                window_title.clone(),
+            )
+        }
+        ControlCmd::OpenApp { app, .. } => {
+            let launched = WindowSummary {
+                id: 0,
+                title: app.clone(),
+                app_name: app.clone(),
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                is_focused: true,
+            };
+            *active_win = Some(launched);
+            (
+                "open_app",
+                active_win.clone(),
+                Vec::new(),
+                Some(app.clone()),
+            )
+        }
+        ControlCmd::OpenUrl { url, .. } => (
+            "open_url",
+            active_win.clone(),
+            Vec::new(),
+            Some(url.clone()),
+        ),
+        ControlCmd::Click { x, y, .. } => {
+            let resolved = if x.is_some() && y.is_some() {
+                find_target_window(windows, None, None, x.zip(*y)).cloned()
+            } else {
+                active_win.clone()
+            };
+            if let Some(ref w) = resolved {
+                *active_win = Some(w.clone());
+            }
+            ("click", resolved, Vec::new(), None)
+        }
+        ControlCmd::Drag { to_x, to_y, .. } => {
+            let resolved = find_target_window(windows, None, None, Some((*to_x, *to_y)))
+                .cloned()
+                .or_else(|| active_win.clone());
+            if let Some(ref w) = resolved {
+                *active_win = Some(w.clone());
+            }
+            ("drag", resolved, Vec::new(), None)
+        }
+        ControlCmd::TypeText { text } => (
+            "type_text",
+            active_win.clone(),
+            Vec::new(),
+            Some(text.clone()),
+        ),
+        ControlCmd::Key { label, .. } => (
+            "key",
+            active_win.clone(),
+            vec![label.clone()],
+            None,
+        ),
+        ControlCmd::Hotkey { labels, .. } => (
+            "hotkey",
+            active_win.clone(),
+            labels.clone(),
+            None,
+        ),
+        ControlCmd::Move { .. }
+        | ControlCmd::MoveRel { .. }
+        | ControlCmd::Scroll { .. }
+        | ControlCmd::Wait { .. } => {
+            return Ok(());
+        }
+        ControlCmd::Sequence { .. } => unreachable!(),
+    };
+
+    let (app_name, window_title) = match target_win {
+        Some(w) => (w.app_name, w.title),
+        None => (String::new(), text.clone().unwrap_or_default()),
+    };
+
+    let ctx = DesktopActionContext {
+        action: action.to_owned(),
+        app_name,
+        window_title,
+        target_label: target_label.map(str::to_owned),
+        keys,
+        text,
+    };
+    sentinel.authorize_desktop_action(&ctx)?;
+    Ok(())
+}
+
+/// Counts pixels whose RGB channels differ by more than a small tolerance between two equal-size RGBA buffers.
+fn pixel_diff_count(prev: &[u8], next: &[u8]) -> u64 {
+    if prev.len() != next.len() {
+        return u64::MAX;
+    }
+    let mut changed = 0u64;
+    for (a, b) in prev
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(next.as_chunks::<4>().0.iter())
+    {
+        if a[0].abs_diff(b[0]) > 8 || a[1].abs_diff(b[1]) > 8 || a[2].abs_diff(b[2]) > 8 {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+struct SettleOutcome {
+    waited_ms: u64,
+    changes: u32,
+    hit_ceiling: bool,
+    stopped: bool,
+}
+
+/// Polls the screen until meaningful pixel changes stop for `quiet_ms`, ignoring tiny caret
+/// flicker (`tiny_pixels`) and repeating small spinners, bounded by `ceiling_ms` and `stop`.
+fn wait_for_screen_settle(
+    monitor_index: Option<usize>,
+    quiet_ms: u64,
+    ceiling_ms: u64,
+    tiny_pixels: u64,
+    stop: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<SettleOutcome, ToolError> {
+    let selected = select_monitor(monitor_index)?;
+
+    let start = Instant::now();
+    let min_wait = Duration::from_millis(100);
+    let quiet = Duration::from_millis(quiet_ms);
+    let ceiling = Duration::from_millis(ceiling_ms);
+    let poll = Duration::from_millis(60);
+
+    let mut prev = selected
+        .capture_image()
+        .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?
+        .into_raw();
+    let mut last_change = start;
+    let mut changes = 0u32;
+    let mut last_diff = 0u64;
+    let mut spinner_streak = 0u32;
+
+    loop {
+        if Fence::stopped(stop.as_ref()) {
+            return Ok(SettleOutcome {
+                waited_ms: start.elapsed().as_millis() as u64,
+                changes,
+                hit_ceiling: false,
+                stopped: true,
+            });
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= ceiling {
+            return Ok(SettleOutcome {
+                waited_ms: elapsed.as_millis() as u64,
+                changes,
+                hit_ceiling: true,
+                stopped: false,
+            });
+        }
+        if elapsed >= min_wait && Instant::now().saturating_duration_since(last_change) >= quiet {
+            return Ok(SettleOutcome {
+                waited_ms: elapsed.as_millis() as u64,
+                changes,
+                hit_ceiling: false,
+                stopped: false,
+            });
+        }
+        std::thread::sleep(poll);
+        let next = selected
+            .capture_image()
+            .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?
+            .into_raw();
+        let diff = pixel_diff_count(&prev, &next);
+        prev = next;
+        if diff > tiny_pixels {
+            // Detect a small repeating spinner (similar pixel count under 25k px for 6+ frames).
+            if diff < 25_000 && diff.abs_diff(last_diff) <= 500 {
+                spinner_streak += 1;
+                if spinner_streak >= 6 && start.elapsed() >= Duration::from_millis(500) {
+                    return Ok(SettleOutcome {
+                        waited_ms: start.elapsed().as_millis() as u64,
+                        changes,
+                        hit_ceiling: false,
+                        stopped: false,
+                    });
+                }
+            } else {
+                spinner_streak = 1;
+            }
+            last_diff = diff;
+            changes += 1;
+            last_change = Instant::now();
+        }
+    }
+}
+
+/// Renders a compact 2D spatial layout matrix (`cols x rows`, default `12 x 6`) mapping each
+/// control's center into the foreground window's geometry so models understand layout without
+/// requiring a screenshot.
+fn render_spatial_matrix(scan: &UiScanResult, cols: usize, rows: usize) -> String {
+    if scan.elements.is_empty() || scan.win_w <= 0 || scan.win_h <= 0 || cols == 0 || rows == 0 {
+        return String::new();
+    }
+    let mut grid: Vec<Vec<Vec<&str>>> = vec![vec![Vec::new(); cols]; rows];
+    for el in &scan.elements {
+        let rx = ((el.cx - scan.win_x) as f64 / f64::from(scan.win_w)).clamp(0.0, 0.9999);
+        let ry = ((el.cy - scan.win_y) as f64 / f64::from(scan.win_h)).clamp(0.0, 0.9999);
+        let c = ((rx * cols as f64) as usize).min(cols - 1);
+        let r = ((ry * rows as f64) as usize).min(rows - 1);
+        if grid[r][c].len() < 3 {
+            grid[r][c].push(el.id.as_str());
+        }
+    }
+    let mut out = Vec::new();
+    out.push(format!(
+        "Spatial layout matrix ({cols}x{rows}, window {}x{} at {},{}):",
+        scan.win_w, scan.win_h, scan.win_x, scan.win_y
+    ));
+    for (r, row) in grid.iter().enumerate() {
+        let cells: Vec<String> = row
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| !cell.is_empty())
+            .map(|(c, cell)| format!("C{}:{}", c + 1, cell.join(",")))
+            .collect();
+        if !cells.is_empty() {
+            out.push(format!("  R{}: {}", r + 1, cells.join(" | ")));
+        }
+    }
+    out.join("\n")
+}
+
+/// Formats a `UiScanResult` as a 2D spatial matrix followed by the numbered element index.
+fn format_controls_with_matrix(scan: &UiScanResult) -> String {
+    let mut sections = Vec::new();
+    let matrix = render_spatial_matrix(scan, 12, 6);
+    if !matrix.is_empty() {
+        sections.push(matrix);
+    }
+    let mut lines = vec![format!(
+        "Interactive controls ({}):",
+        scan.elements.len()
+    )];
+    for el in &scan.elements {
+        let focus_tag = if el.focused { " [focused]" } else { "" };
+        let pw_tag = if el.is_password { " [password]" } else { "" };
+        let val_tag = match &el.value {
+            Some(v) if !el.is_password && !v.is_empty() => format!(" value=\"{v}\""),
+            _ => String::new(),
+        };
+        lines.push(format!(
+            "  [{}] {} \"{}\" ({}, {}){focus_tag}{pw_tag}{val_tag}",
+            el.id, el.role, el.name, el.cx, el.cy
+        ));
+    }
+    sections.push(lines.join("\n"));
+    sections.join("\n\n")
+}
+
+#[cfg(windows)]
+const UIA_SCAN_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+#[cfg(windows)]
+struct WarmUiaHelper {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines_rx: std::sync::mpsc::Receiver<std::io::Result<String>>,
+}
+
+#[cfg(windows)]
+impl WarmUiaHelper {
+    fn spawn() -> Result<Self, ToolError> {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const SCRIPT: &str = r#"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Automation;
+
+public static class SaydoUiaScanner {
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    private static string Clean(string s, int maxLen) {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new StringBuilder(Math.Min(s.Length, maxLen));
+        bool prevSpace = false;
+        foreach (char c in s.Trim()) {
+            char m = (c == '\t' || c == '\r' || c == '\n' || char.IsControl(c)) ? ' ' : c;
+            if (m == ' ') {
+                if (!prevSpace && sb.Length > 0) sb.Append(' ');
+                prevSpace = true;
+            } else {
+                sb.Append(m);
+                prevSpace = false;
+            }
+            if (sb.Length >= maxLen) break;
+        }
+        return sb.ToString().Trim();
+    }
+
+    public static void RunLoop() {
+        var cacheReq = new CacheRequest();
+        cacheReq.TreeScope = TreeScope.Element;
+        cacheReq.Add(AutomationElement.NameProperty);
+        cacheReq.Add(AutomationElement.ControlTypeProperty);
+        cacheReq.Add(AutomationElement.BoundingRectangleProperty);
+        cacheReq.Add(AutomationElement.IsEnabledProperty);
+        cacheReq.Add(AutomationElement.HasKeyboardFocusProperty);
+        cacheReq.Add(AutomationElement.IsPasswordProperty);
+        cacheReq.Add(ValuePattern.Pattern);
+        cacheReq.Add(ValuePattern.ValueProperty);
+
+        var onScreen = new PropertyCondition(AutomationElement.IsOffscreenProperty, false);
+
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            if (line == "QUIT") break;
+            if (line != "SCAN") continue;
+            try {
+                IntPtr hwnd = GetForegroundWindow();
+                if (hwnd == IntPtr.Zero) {
+                    Console.WriteLine("BEGIN\t0\t0\t0\t0");
+                    Console.WriteLine("END");
+                    Console.Out.Flush();
+                    continue;
+                }
+                RECT wr;
+                GetWindowRect(hwnd, out wr);
+                int wx = wr.Left, wy = wr.Top, ww = Math.Max(0, wr.Right - wr.Left), wh = Math.Max(0, wr.Bottom - wr.Top);
+                Console.WriteLine("BEGIN\t" + wx + "\t" + wy + "\t" + ww + "\t" + wh);
+                using (cacheReq.Activate()) {
+                    var root = AutomationElement.FromHandle(hwnd);
+                    if (root != null) {
+                        var all = root.FindAll(TreeScope.Descendants, onScreen);
+                        int count = 0;
+                        for (int i = 0; i < all.Count && count < 150; i++) {
+                            try {
+                                var el = all[i];
+                                Rect r = el.Cached.BoundingRectangle;
+                                if (r.IsEmpty || r.Width < 4 || r.Height < 4) continue;
+                                if (!el.Cached.IsEnabled) continue;
+                                string role = el.Cached.ControlType.ProgrammaticName;
+                                if (role.StartsWith("ControlType.")) role = role.Substring(12);
+                                if (role == "ScrollBar" || role == "Thumb" || role == "Separator" || role == "ToolTip") continue;
+                                string name = Clean(el.Cached.Name, 72);
+                                bool interactive = role == "Edit" || role == "ComboBox" || role == "CheckBox" ||
+                                    role == "RadioButton" || role == "Button" || role == "Hyperlink" ||
+                                    role == "MenuItem" || role == "TabItem" || role == "ListItem" || role == "TreeItem";
+                                if (name.Length == 0 && !interactive) continue;
+                                bool focused = el.Cached.HasKeyboardFocus;
+                                bool isPw = el.Cached.IsPassword;
+                                string val = "";
+                                if (!isPw) {
+                                    object patObj;
+                                    if (el.TryGetCachedPattern(ValuePattern.Pattern, out patObj)) {
+                                        val = Clean(((ValuePattern)patObj).Cached.Value, 48);
+                                    }
+                                }
+                                count++;
+                                int x = (int)Math.Round(r.X);
+                                int y = (int)Math.Round(r.Y);
+                                int w = (int)Math.Round(r.Width);
+                                int h = (int)Math.Round(r.Height);
+                                Console.WriteLine(
+                                    "e" + count + "\t" + role + "\t" + name + "\t" +
+                                    x + "\t" + y + "\t" + w + "\t" + h + "\t" +
+                                    (focused ? "1" : "0") + "\t" + (isPw ? "1" : "0") + "\t" + val
+                                );
+                            } catch {}
+                        }
+                    }
+                }
+            } catch {}
+            Console.WriteLine("END");
+            Console.Out.Flush();
+        }
+    }
+}
+'@
+[SaydoUiaScanner]::RunLoop()
+"#;
+        let mut child = Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ToolError::Io(std::io::Error::other("UIA helper missing stdin")))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ToolError::Io(std::io::Error::other("UIA helper missing stdout")))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("saydo-uia-reader".to_owned())
+            .spawn(move || {
+                use std::io::BufRead;
+                let reader = std::io::BufReader::new(stdout);
+                for line in reader.lines() {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        Ok(Self {
+            child,
+            stdin,
+            lines_rx: rx,
+        })
+    }
+
+    fn scan(&mut self) -> Result<UiScanResult, ToolError> {
+        use std::io::Write;
+        self.stdin
+            .write_all(b"SCAN\n")
+            .and_then(|()| self.stdin.flush())
+            .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?;
+
+        let deadline = Instant::now() + UIA_SCAN_TIMEOUT;
+        let mut win_x = 0i32;
+        let mut win_y = 0i32;
+        let mut win_w = 0i32;
+        let mut win_h = 0i32;
+        let mut elements = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(ToolError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "warm UIA scan timed out",
+                )));
+            }
+            let line = match self.lines_rx.recv_timeout(remaining) {
+                Ok(Ok(l)) => l,
+                Ok(Err(e)) => return Err(ToolError::Io(e)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(ToolError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "warm UIA scan timed out",
+                    )));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ToolError::Io(std::io::Error::other(
+                        "warm UIA helper closed stdout",
+                    )));
+                }
+            };
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed == "END" {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix("BEGIN\t") {
+                let parts: Vec<&str> = rest.split('\t').collect();
+                if parts.len() >= 4 {
+                    win_x = parts[0].parse().unwrap_or(0);
+                    win_y = parts[1].parse().unwrap_or(0);
+                    win_w = parts[2].parse().unwrap_or(0);
+                    win_h = parts[3].parse().unwrap_or(0);
+                }
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split('\t').collect();
+            if parts.len() < 9 {
+                continue;
+            }
+            let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                parts[3].parse::<i32>(),
+                parts[4].parse::<i32>(),
+                parts[5].parse::<i32>(),
+                parts[6].parse::<i32>(),
+            ) else {
+                continue;
+            };
+            let focused = parts[7] == "1";
+            let is_password = parts[8] == "1";
+            let value = parts
+                .get(9)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty() && !is_password)
+                .map(str::to_owned);
+            elements.push(UiElementSummary {
+                id: parts[0].to_owned(),
+                role: parts[1].to_owned(),
+                name: parts[2].to_owned(),
+                cx: x.saturating_add(w / 2),
+                cy: y.saturating_add(h / 2),
+                focused,
+                is_password,
+                value,
+            });
+        }
+        Ok(UiScanResult {
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            elements,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WarmUiaHelper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[cfg(windows)]
+static WARM_UIA: OnceLock<Mutex<Option<WarmUiaHelper>>> = OnceLock::new();
+
+/// Pre-warms the hidden UI Automation helper on a background thread so the first `controls`
+/// scan does not pay the one-time startup cost. No-op in tests or on non-Windows platforms.
+pub fn warm_ui_controls_helper() {
+    #[cfg(windows)]
+    if !cfg!(test) {
+        let _ = std::thread::Builder::new()
+            .name("saydo-uia-warm".to_owned())
+            .spawn(|| {
+                let cell = WARM_UIA.get_or_init(|| Mutex::new(None));
+                let mut guard = cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.is_none()
+                    && let Ok(helper) = WarmUiaHelper::spawn()
+                {
+                    *guard = Some(helper);
+                }
+            });
+    }
+}
+
+/// Reads up to 150 interactive UI Automation elements from the foreground window on Windows
+/// via a warm persistent hidden `UIAutomationClient` + `CacheRequest` helper (~15-30ms per scan,
+/// keeping Rust 100% `#![forbid(unsafe_code)]`).
+fn collect_foreground_ui_elements() -> Result<UiScanResult, ToolError> {
+    #[cfg(not(windows))]
+    {
+        Err(ToolError::Io(std::io::Error::other(
+            "UI Automation `controls` inspection is currently supported on Windows only",
+        )))
+    }
+    #[cfg(windows)]
+    {
+        let cell = WARM_UIA.get_or_init(|| Mutex::new(None));
+        let mut guard = cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(WarmUiaHelper::spawn()?);
+        }
+        if let Some(helper) = guard.as_mut() {
+            match helper.scan() {
+                Ok(res) => return Ok(res),
+                Err(_) => {
+                    // Helper exited or pipe broke; respawn once transparently.
+                    *guard = Some(WarmUiaHelper::spawn()?);
+                }
+            }
+        }
+        let helper = guard
+            .as_mut()
+            .ok_or_else(|| ToolError::Io(std::io::Error::other("UIA helper unavailable")))?;
+        helper.scan()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use saydo_sentinel::CapabilityGrant;
+    use tempfile::tempdir;
+
+    #[test]
+    fn spatial_matrix_maps_elements_and_masks_passwords() {
+        let scan = UiScanResult {
+            win_x: 100,
+            win_y: 50,
+            win_w: 1200,
+            win_h: 600,
+            elements: vec![
+                UiElementSummary {
+                    id: "e1".to_owned(),
+                    role: "Button".to_owned(),
+                    name: "Save".to_owned(),
+                    cx: 160,
+                    cy: 85,
+                    focused: true,
+                    is_password: false,
+                    value: None,
+                },
+                UiElementSummary {
+                    id: "e2".to_owned(),
+                    role: "Edit".to_owned(),
+                    name: "Password".to_owned(),
+                    cx: 1000,
+                    cy: 515,
+                    focused: false,
+                    is_password: true,
+                    value: Some("super_secret".to_owned()),
+                },
+            ],
+        };
+        let rendered = format_controls_with_matrix(&scan);
+        assert!(rendered.contains("Spatial layout matrix (12x6"));
+        assert!(rendered.contains("R1: C1:e1"));
+        assert!(rendered.contains("R5: C10:e2"));
+        assert!(rendered.contains("[e1] Button \"Save\" (160, 85) [focused]"));
+        assert!(rendered.contains("[password]"));
+        assert!(!rendered.contains("super_secret"));
+    }
+
+    #[test]
+    fn mask_rect_paints_sensitive_region_only() {
+        let mut img =
+            xcap::image::RgbaImage::from_pixel(20, 20, xcap::image::Rgba([255, 255, 255, 255]));
+        assert!(mask_rect_on_rgba(&mut img, 5, 5, 6, 6));
+        assert_eq!(*img.get_pixel(7, 7), xcap::image::Rgba([12, 15, 22, 255]));
+        assert_eq!(
+            *img.get_pixel(0, 0),
+            xcap::image::Rgba([255, 255, 255, 255])
+        );
+    }
+
+    #[test]
+    fn pixel_diff_counts_only_meaningful_changes() {
+        let a = vec![100u8; 4 * 10];
+        let mut b = a.clone();
+        // Sub-tolerance noise (delta 4) ignored.
+        b[0] = 104;
+        assert_eq!(pixel_diff_count(&a, &b), 0);
+        // Real change on two pixels.
+        b[4] = 200;
+        b[8] = 20;
+        assert_eq!(pixel_diff_count(&a, &b), 2);
+    }
+
+    #[test]
+    fn desktop_sentinel_denies_password_manager_and_holds_terminal_enter() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+
+        let pm_win = vec![WindowSummary {
+            id: 1,
+            title: "1Password Vault".to_owned(),
+            app_name: "1Password.exe".to_owned(),
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+            is_focused: true,
+        }];
+        let click = ControlCmd::Click {
+            x: Some(100),
+            y: Some(100),
+            button: Button::Left,
+            double: false,
+        };
+        let err = authorize_control_cmd(&click, &pm_win, None, &sentinel).unwrap_err();
+        assert!(matches!(
+            err,
+            ToolError::Sentinel(saydo_sentinel::SentinelError::CapabilityDenied { .. })
+        ));
+
+        let term_win = vec![WindowSummary {
+            id: 2,
+            title: "PowerShell".to_owned(),
+            app_name: "WindowsTerminal.exe".to_owned(),
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+            is_focused: true,
+        }];
+        let enter = ControlCmd::Key {
+            label: "enter".to_owned(),
+            key: Key::Return,
+        };
+        let err = authorize_control_cmd(&enter, &term_win, None, &sentinel).unwrap_err();
+        assert!(matches!(
+            err,
+            ToolError::Sentinel(saydo_sentinel::SentinelError::NeedsConsent { .. })
+        ));
+
+        // Sequence focusing WindowsTerminal from Notepad must still hold `key("enter")`.
+        let both_wins = vec![
+            WindowSummary {
+                id: 1,
+                title: "notes.txt".to_owned(),
+                app_name: "notepad.exe".to_owned(),
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+                is_focused: true,
+            },
+            WindowSummary {
+                id: 2,
+                title: "PowerShell".to_owned(),
+                app_name: "WindowsTerminal.exe".to_owned(),
+                x: 100,
+                y: 100,
+                width: 800,
+                height: 600,
+                is_focused: false,
+            },
+        ];
+        let seq = ControlCmd::Sequence {
+            steps: vec![
+                ControlCmd::FocusWindow {
+                    window_id: None,
+                    window_title: Some("PowerShell".to_owned()),
+                    move_cursor: false,
+                },
+                ControlCmd::TypeText {
+                    text: "echo hi".to_owned(),
+                },
+                ControlCmd::Key {
+                    label: "enter".to_owned(),
+                    key: Key::Return,
+                },
+            ],
+        };
+        let err = authorize_control_cmd(&seq, &both_wins, None, &sentinel).unwrap_err();
+        assert!(matches!(
+            err,
+            ToolError::Sentinel(saydo_sentinel::SentinelError::NeedsConsent { .. })
+        ));
+
+        // Sequence launching Slack from Notepad must still hold `key("enter")` as `Send`.
+        let launch_and_send = ControlCmd::Sequence {
+            steps: vec![
+                ControlCmd::OpenApp {
+                    app: "slack".to_owned(),
+                    new_window: false,
+                },
+                ControlCmd::TypeText {
+                    text: "hello".to_owned(),
+                },
+                ControlCmd::Key {
+                    label: "enter".to_owned(),
+                    key: Key::Return,
+                },
+            ],
+        };
+        let err = authorize_control_cmd(&launch_and_send, &both_wins, None, &sentinel).unwrap_err();
+        assert!(matches!(
+            err,
+            ToolError::Sentinel(saydo_sentinel::SentinelError::NeedsConsent { .. })
+        ));
+    }
 
     /// The lease is global: tests that hold or time it run one at a time.
     fn lease_tests_one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
@@ -2206,61 +3482,76 @@ mod tests {
         assert!(ok_app.ok);
         assert!(ok_app.content.contains("explorer"));
 
-		let other_app = tool
-			.execute(json!({ "action": "open_app", "app": "Outlook" }), &sentinel)
-			.await
-			.unwrap();
-		assert!(other_app.ok);
+        let other_app = tool
+            .execute(json!({ "action": "open_app", "app": "Outlook" }), &sentinel)
+            .await
+            .unwrap();
+        assert!(other_app.ok);
 
-		let bad_app = tool
-			.execute(json!({ "action": "open_app", "app": "calc\nnotepad" }), &sentinel)
-			.await
-			.unwrap_err();
-		assert!(bad_app.to_string().contains("unsupported app"));
+        let bad_app = tool
+            .execute(
+                json!({ "action": "open_app", "app": "calc\nnotepad" }),
+                &sentinel,
+            )
+            .await
+            .unwrap_err();
+        assert!(bad_app.to_string().contains("unsupported app"));
     }
 
-	#[test]
-	fn start_app_lookup_prefers_exact_then_closest_name() {
-		let listing = "Outlook (classic)\tMicrosoft.Office.OUTLOOK.EXE.15\r\n\
+    #[test]
+    fn start_app_lookup_prefers_exact_then_closest_name() {
+        let listing = "Outlook (classic)\tMicrosoft.Office.OUTLOOK.EXE.15\r\n\
 			Outlook\tMicrosoft.OutlookForWindows_8wekyb3d8bbwe!App\r\n\
 			Word\tMicrosoft.Office.WINWORD.EXE.15\r\n\
 			WordPad\tWordPadId\r\n\
 			Microsoft Teams\tMSTeams_8wekyb3d8bbwe!MSTeams\r\n\
 			Broken\t\r\n";
-		let pick = |name| pick_start_app(listing, name);
-		assert_eq!(pick("outlook").as_deref(), Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe!App"));
-		assert_eq!(pick("Word").as_deref(), Some("Microsoft.Office.WINWORD.EXE.15"));
-		assert_eq!(pick("teams").as_deref(), Some("MSTeams_8wekyb3d8bbwe!MSTeams"));
-		assert_eq!(pick("microsoft outlook").as_deref(), Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe!App"));
-		assert_eq!(pick("broken"), None);
-		assert_eq!(pick("photoshop"), None);
-		assert_eq!(pick("wo"), None);
-	}
+        let pick = |name| pick_start_app(listing, name);
+        assert_eq!(
+            pick("outlook").as_deref(),
+            Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe!App")
+        );
+        assert_eq!(
+            pick("Word").as_deref(),
+            Some("Microsoft.Office.WINWORD.EXE.15")
+        );
+        assert_eq!(
+            pick("teams").as_deref(),
+            Some("MSTeams_8wekyb3d8bbwe!MSTeams")
+        );
+        assert_eq!(
+            pick("microsoft outlook").as_deref(),
+            Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe!App")
+        );
+        assert_eq!(pick("broken"), None);
+        assert_eq!(pick("photoshop"), None);
+        assert_eq!(pick("wo"), None);
+    }
 
-	// Opens Calculator (packaged app) and Character Map (Win32 app) on the real desktop.
-	#[cfg(windows)]
-	#[test]
-	#[ignore = "launches real windows"]
-	fn start_app_launches_packaged_and_win32_apps() {
-		spawn_start_app("Calculator").unwrap();
-		spawn_start_app("Character Map").unwrap();
-		assert!(spawn_start_app("no such app xyz").is_err());
-	}
+    // Opens Calculator (packaged app) and Character Map (Win32 app) on the real desktop.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "launches real windows"]
+    fn start_app_launches_packaged_and_win32_apps() {
+        spawn_start_app("Calculator").unwrap();
+        spawn_start_app("Character Map").unwrap();
+        assert!(spawn_start_app("no such app xyz").is_err());
+    }
 
-	#[cfg(windows)]
-	#[tokio::test]
-	#[ignore = "reads the real battery"]
-	async fn battery_reads_charge_level() {
-		let dir = tempdir().unwrap();
-		let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
-		sentinel.grant(CapabilityGrant::ComputerUseObserve);
-		let out = ComputerTool::new(dir.path(), false)
-			.execute(json!({ "action": "battery" }), &sentinel)
-			.await
-			.unwrap();
-		println!("{}", out.content);
-		assert!(out.content.contains('%') || out.content.contains("No battery"));
-	}
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "reads the real battery"]
+    async fn battery_reads_charge_level() {
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseObserve);
+        let out = ComputerTool::new(dir.path(), false)
+            .execute(json!({ "action": "battery" }), &sentinel)
+            .await
+            .unwrap();
+        println!("{}", out.content);
+        assert!(out.content.contains('%') || out.content.contains("No battery"));
+    }
 
     #[tokio::test]
     async fn sequence_and_focus_window_validate_in_dry_run() {

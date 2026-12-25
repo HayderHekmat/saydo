@@ -6,6 +6,7 @@
 //! cache-physics visualization, Sentinel firewall configuration, Memory/Skills, and Ledger.
 
 pub mod agent_tool;
+pub mod doctor;
 pub mod error;
 pub mod library;
 pub mod live;
@@ -18,6 +19,10 @@ pub mod state;
 pub mod viz;
 
 pub use agent_tool::{AgentsTool, TeamsTool};
+pub use doctor::{
+    CheckStatus, DoctorCheck, DoctorReport, LocalFileEntry, PrivacyAudit, format_doctor_report,
+    run_doctor,
+};
 pub use error::UiError;
 pub use library::{
     AgentBlueprint, ApplyTemplateReq, ApplyTemplateResp, BundledSkill, ComposerPrefill,

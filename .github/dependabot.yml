@@ -1,7 +1,17 @@
-# Keeps the commit-pinned actions in .github/workflows current.
+# Keeps the commit-pinned actions in .github/workflows and Cargo dependencies current.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - minor
+          - patch
