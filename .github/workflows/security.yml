@@ -113,6 +113,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Write results
@@ -159,10 +160,18 @@ jobs:
           open("README.md", "w", encoding="utf-8").write(new)
           EOF
       - name: Commit if changed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git diff --quiet README.md && exit 0
+          BRANCH="chore/security-results"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
           git commit -m "Update security results in README" README.md
-          git pull --rebase
-          git push
+          git push --force origin "$BRANCH"
+          if ! gh pr list --head "$BRANCH" --state open --json number --jq 'length' | grep -q '^[1-9]'; then
+            gh pr create --base "${{ github.event.repository.default_branch }}" --head "$BRANCH" \
+              --title "Update security results in README" \
+              --body "Automated security check summary update from the Security workflow."
+          fi
