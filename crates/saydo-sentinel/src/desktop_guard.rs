@@ -479,6 +479,8 @@ mod tests {
         assert!(is_denied_desktop_window("1Password.exe", "Vault"));
         assert!(is_denied_desktop_window("bitwarden.exe", "Bitwarden"));
         assert!(is_denied_desktop_window("chrome.exe", "Saydo — Team Room"));
+        assert!(is_denied_desktop_window("msedge.exe", "Saydo - Work - Microsoft Edge"));
+        assert!(is_denied_desktop_window("saydo.exe", "Saydo"));
         assert!(!is_denied_desktop_window("notepad.exe", "notes.txt"));
     }
 

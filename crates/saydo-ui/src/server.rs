@@ -5687,9 +5687,15 @@ async fn get_screenshot(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Response, UiError> {
-    let Some(stem) = name.strip_suffix(".png") else {
+    let (stem, ext, content_type) = if let Some(s) = name.strip_suffix(".png") {
+        (s, "png", "image/png")
+    } else if let Some(s) = name.strip_suffix(".jpg") {
+        (s, "jpg", "image/jpeg")
+    } else if let Some(s) = name.strip_suffix(".jpeg") {
+        (s, "jpeg", "image/jpeg")
+    } else {
         return Err(UiError::BadRequest(
-            "screenshot filename must end with .png".to_owned(),
+            "screenshot filename must end with .png, .jpg, or .jpeg".to_owned(),
         ));
     };
     let clean_stem = sanitize_identifier(stem)?;
@@ -5697,14 +5703,14 @@ async fn get_screenshot(
     let path = cell
         .join(".saydo")
         .join("screenshots")
-        .join(format!("{clean_stem}.png"));
+        .join(format!("{clean_stem}.{ext}"));
     if !path.is_file() {
         return Err(UiError::NotFound("screenshot not found".to_owned()));
     }
     let bytes = fs::read(&path)?;
     Ok((
         [
-            (header::CONTENT_TYPE, "image/png"),
+            (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "private, max-age=300"),
         ],
         bytes,

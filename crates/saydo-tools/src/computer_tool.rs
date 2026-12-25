@@ -1159,10 +1159,16 @@ impl ComputerTool {
             }
             "move" => {
                 if args.get("x").is_some() || args.get("y").is_some() {
-                    Ok(ControlCmd::Move {
-                        x: Self::req_i32(args, "x")?,
-                        y: Self::req_i32(args, "y")?,
-                    })
+                    let norm = args
+                        .get("normalized")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let (x, y) = resolve_xy_pair(
+                        Self::req_i32(args, "x")?,
+                        Self::req_i32(args, "y")?,
+                        norm,
+                    );
+                    Ok(ControlCmd::Move { x, y })
                 } else {
                     let dx = args
                         .get("dx")
@@ -1184,19 +1190,21 @@ impl ComputerTool {
                 }
             }
             "click" | "double_click" | "right_click" => {
+                let norm = args
+                    .get("normalized")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let raw_x = args.get("x").and_then(Value::as_i64);
                 let raw_y = args.get("y").and_then(Value::as_i64);
                 let (x, y) = match (raw_x, raw_y) {
-                    (Some(xv), Some(yv)) => (
-                        Some(
-                            i32::try_from(xv)
-                                .map_err(|_| Self::err("field `x` is out of i32 range"))?,
-                        ),
-                        Some(
-                            i32::try_from(yv)
-                                .map_err(|_| Self::err("field `y` is out of i32 range"))?,
-                        ),
-                    ),
+                    (Some(xv), Some(yv)) => {
+                        let rx = i32::try_from(xv)
+                            .map_err(|_| Self::err("field `x` is out of i32 range"))?;
+                        let ry = i32::try_from(yv)
+                            .map_err(|_| Self::err("field `y` is out of i32 range"))?;
+                        let (px, py) = resolve_xy_pair(rx, ry, norm);
+                        (Some(px), Some(py))
+                    }
                     (None, None) => (None, None),
                     _ => {
                         return Err(Self::err(
@@ -1219,12 +1227,28 @@ impl ComputerTool {
                     double,
                 })
             }
-            "drag" => Ok(ControlCmd::Drag {
-                from_x: Self::req_i32(args, "from_x")?,
-                from_y: Self::req_i32(args, "from_y")?,
-                to_x: Self::req_i32(args, "to_x")?,
-                to_y: Self::req_i32(args, "to_y")?,
-            }),
+            "drag" => {
+                let norm = args
+                    .get("normalized")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (from_x, from_y) = resolve_xy_pair(
+                    Self::req_i32(args, "from_x")?,
+                    Self::req_i32(args, "from_y")?,
+                    norm,
+                );
+                let (to_x, to_y) = resolve_xy_pair(
+                    Self::req_i32(args, "to_x")?,
+                    Self::req_i32(args, "to_y")?,
+                    norm,
+                );
+                Ok(ControlCmd::Drag {
+                    from_x,
+                    from_y,
+                    to_x,
+                    to_y,
+                })
+            }
             "scroll" => {
                 let delta_x = args.get("delta_x").and_then(Value::as_i64).unwrap_or(0);
                 let delta_y = args.get("delta_y").and_then(Value::as_i64).unwrap_or(0);
@@ -1380,6 +1404,27 @@ enum ControlCmd {
     Wait {
         ms: u64,
     },
+}
+
+fn scale_normalized_xy(x: i32, y: i32, screen_w: i32, screen_h: i32) -> (i32, i32) {
+    let max_x = screen_w.saturating_sub(1).max(0);
+    let max_y = screen_h.saturating_sub(1).max(0);
+    let px = (((f64::from(x.clamp(0, 1000)) * f64::from(screen_w.max(1))) / 1000.0).round() as i32)
+        .clamp(0, max_x);
+    let py = (((f64::from(y.clamp(0, 1000)) * f64::from(screen_h.max(1))) / 1000.0).round() as i32)
+        .clamp(0, max_y);
+    (px, py)
+}
+
+fn resolve_xy_pair(x: i32, y: i32, normalized: bool) -> (i32, i32) {
+    if !normalized {
+        return (x, y);
+    }
+    let (sw, sh) = select_monitor(None)
+        .ok()
+        .map(|m| (m.width().unwrap_or(1920) as i32, m.height().unwrap_or(1080) as i32))
+        .unwrap_or((1920, 1080));
+    scale_normalized_xy(x, y, sw, sh)
 }
 
 fn scale_coord(val: i32, src_max: i32, dst_max: i32) -> i32 {
@@ -2084,7 +2129,7 @@ impl Tool for ComputerTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "computer".to_owned(),
-            description: "Native embedded desktop control and tree-first UI mapping (zero external installation). Prefer `controls` (fast spatial layout matrix + numbered element IDs, no screenshot needed) paired with `click_element` / `type_element`. When a screenshot is needed for clicking, call `screenshot` with `format: \"jpeg\"` (omit `max_edge` so image pixels match physical click coordinates 1:1). If an app is already open in `windows`, use `focus_window` instead of `open_app` so you do not open a duplicate window. Use `open_url`, `open_app`, `focus_window`, `sequence`, and `wait_settle` to act quickly. Set `done: false` only if another turn is required after acting.".to_owned(),
+            description: "Native embedded desktop control and tree-first UI mapping (zero external installation). Prefer `controls` (spatial layout matrix + numbered element IDs, no screenshot needed) paired with `click_element` / `type_element`. When clicking/dragging from a `screenshot` (`format: \"jpeg\"`), either pass `normalized: true` with 0..1000 coordinates (500,500 = screen center) OR exact physical screen pixels (never pass 0..1000 coords without `normalized: true`). If an app is already open in `windows`, use `focus_window` instead of `open_app` so you do not open a duplicate window. Set `done: false` only if another turn is required after acting.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -2113,8 +2158,9 @@ impl Tool for ComputerTool {
                         "items": { "type": "object" },
                         "description": "Ordered list of 1..=16 control actions for `sequence` (each object takes `action` plus that action's fields)"
                     },
-                    "x": { "type": "integer", "description": "Screen X coordinate (optional for click/double_click/right_click to use current cursor)" },
-                    "y": { "type": "integer", "description": "Screen Y coordinate (optional for click/double_click/right_click to use current cursor)" },
+                    "x": { "type": "integer", "description": "Screen X coordinate (physical pixels, or 0..1000 when `normalized: true`)" },
+                    "y": { "type": "integer", "description": "Screen Y coordinate (physical pixels, or 0..1000 when `normalized: true`)" },
+                    "normalized": { "type": "boolean", "description": "Set true when passing 0..1000 normalized screen coordinates for click/move/drag (500,500 = screen center)" },
                     "dx": { "type": "integer", "description": "Relative horizontal cursor offset in pixels for `move` (e.g. -150 left, +150 right)" },
                     "dy": { "type": "integer", "description": "Relative vertical cursor offset in pixels for `move` (e.g. -120 up, +120 down)" },
                     "from_x": { "type": "integer" },
@@ -2195,18 +2241,22 @@ pub struct CapturedImage {
 impl CapturedImage {
     fn summary_line(&self, verb: &str) -> String {
         let mut s = format!(
-            "{verb} {} ({}x{}) -> .saydo/screenshots/{}\nScreenshot file: {}",
+            "{verb} {} ({}x{}) -> .saydo/screenshots/{}\nScreenshot file: {}\nCoordinates: physical pixels are 0..{} x 0..{} (center {},{}), or pass `\"normalized\": true` with 0..1000 coordinates.",
             self.label,
             self.width,
             self.height,
             self.file_name,
-            self.abs_path.display()
+            self.abs_path.display(),
+            self.phys_width,
+            self.phys_height,
+            self.phys_width / 2,
+            self.phys_height / 2,
         );
         if self.width != self.phys_width || self.height != self.phys_height {
             let sx = f64::from(self.phys_width) / f64::from(self.width.max(1));
             let sy = f64::from(self.phys_height) / f64::from(self.height.max(1));
             s.push_str(&format!(
-                "\nCoordinate scale: physical screen is {}x{} (multiply image x by {sx:.3}, y by {sy:.3} for click/drag).",
+                "\nCoordinate scale: original capture is {}x{} (multiply image x by {sx:.3}, y by {sy:.3}, or pass `\"normalized\": true` with 0..1000).",
                 self.phys_width, self.phys_height
             ));
         }
@@ -3123,6 +3173,14 @@ mod tests {
         assert!(rendered.contains("[e1] Button \"Save\" (160, 85) [focused]"));
         assert!(rendered.contains("[password]"));
         assert!(!rendered.contains("super_secret"));
+    }
+
+    #[test]
+    fn normalized_0_to_1000_coords_map_to_physical_screen() {
+        // 342, 95 in 0..1000 on 1920x1080 -> (657, 103) (Rectangle button in Paint).
+        assert_eq!(scale_normalized_xy(342, 95, 1920, 1080), (657, 103));
+        assert_eq!(scale_normalized_xy(500, 500, 1920, 1080), (960, 540));
+        assert_eq!(scale_normalized_xy(1000, 1000, 1920, 1080), (1919, 1079));
     }
 
     #[test]

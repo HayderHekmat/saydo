@@ -19,6 +19,23 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.14.4] - 2026-12-25
+
+### Added
+
+- **Desktop Sentinel safety policy & app confinement** (`crates/saydo-sentinel/src/desktop_guard.rs`, `policy.rs`, `guard.rs`, `proofs.rs`, `crates/saydo-tools/src/computer_tool.rs`): added deterministic sensitive-window denial and screenshot pixel redaction (password managers, authenticators, OS security prompts, and Saydo's own desktop/browser windows), optional **Confine to app(s)** (`desktop_only_apps` / `--only-app`), and **Allow once** holds (`DesktopRiskClass`: `send`, `delete`, `pay`, `run`, `secret`) with focus tracking across `sequence` steps (including `focus_window`, `click`, `drag`, and `open_app`).
+- **Tree-first Windows UI Automation mapping & adaptive settle** (`crates/saydo-tools/src/computer_tool.rs`, `crates/saydo-ui/src/server.rs`): added a warm hidden PowerShell/C# UIA helper with a bounded BFS `TreeWalker` (`IsOffscreen` filtered, `8s` READY handshake, `3s` scan timeout), `controls` spatial layout matrix + element IDs, `click_element`/`type_element` with window-bound cache checks, `wait_settle` pixel-diff polling, and native-resolution JPEG speculative captures (enabling `image = { version = "0.25", default-features = false, features = ["jpeg"] }`).
+- **Normalized `0..1000` desktop coordinates** (`crates/saydo-tools/src/computer_tool.rs`): added `normalized: true` support to `move`, `click`/`double_click`/`right_click`, and `drag`, clamped to `0..screen_w-1` × `0..screen_h-1`, plus coordinate scale hints when `max_edge` downscales a capture.
+- **Standalone stdio MCP server** (`crates/saydo-tools/src/mcp_server.rs`, `crates/saydo-cli/src/main.rs`): added `saydo mcp serve --dir <cell>` (with `--desktop-observe`, `--desktop-control`, and `--only-app`) and `saydo mcp setup <client>` snippets for Claude Code, Codex, Cursor, Claude Desktop, and VS Code, with fail-closed pre-call ledger checks and `ToolAuthorized` recorded only after Sentinel approval.
+- **Doctor & privacy audit** (`crates/saydo-ui/src/doctor.rs`, `crates/saydo-cli/src/main.rs`, `crates/saydo-ui/src/server.rs`, `assets/index.html`, `assets/app.js`): added `saydo doctor [--privacy] [--json]`, `POST /api/doctor`, and the **Check setup and privacy** button under **Settings → Safety** to verify workspace setup, ledger integrity, OS sandbox canary confinement, desktop readiness, local `.saydo/` file sizes (skipping symlinks), and credential-scrubbed endpoints including `base_urls`. Returns a non-zero exit code when any check fails.
+- **Expanded desktop loop detection** (`crates/saydo-orchestrator/src/engine.rs`): added A↔B oscillation detection, 3-turn observe-only streak detection, and repeated identical `type_text`/`type_element` detection.
+- **Cargo Dependabot config** (`.github/dependabot.yml`): added monthly grouped minor/patch updates for Cargo dependencies.
+
+### Fixed
+
+- **JPEG screenshot serving** (`crates/saydo-ui/src/server.rs`): updated `GET /api/screenshots/{name}` to serve `.jpg` and `.jpeg` with `image/jpeg` alongside `.png`.
+- **Saydo browser window protection** (`crates/saydo-sentinel/src/desktop_guard.rs`): kept `"saydo — "` and `"saydo - "` in `DENIED_WINDOW_TOKENS` with tests covering Chrome, Edge, and native `saydo.exe`.
+
 ## [0.14.3] - 2026-12-25
 
 ### Added
