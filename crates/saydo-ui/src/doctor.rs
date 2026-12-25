@@ -35,6 +35,8 @@ pub struct LocalFileEntry {
 pub struct PrivacyAudit {
     pub local_files: Vec<LocalFileEntry>,
     pub total_bytes: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_dirs: Vec<String>,
     pub endpoints: Vec<String>,
     pub telemetry: &'static str,
 }
@@ -110,6 +112,13 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
         );
         for entry in &audit.local_files {
             let _ = writeln!(out, "    - {:<40} {:>10} B", entry.path, entry.bytes);
+        }
+        if !audit.skipped_dirs.is_empty() {
+            let _ = writeln!(
+                out,
+                "    (skipped deeper folders beyond depth {MAX_WALK_DEPTH}: {})",
+                audit.skipped_dirs.join(", ")
+            );
         }
         let _ = writeln!(out, "  Endpoints : {}", audit.endpoints.len());
         if audit.endpoints.is_empty() {
@@ -304,18 +313,20 @@ fn check_windows_elevation() -> DoctorCheck {
 }
 
 fn build_privacy_audit(dir: &Path) -> PrivacyAudit {
-    let (local_files, total_bytes) = collect_local_files(dir);
+    let (local_files, total_bytes, skipped_dirs) = collect_local_files(dir);
     let endpoints = collect_configured_endpoints(&dir.join("saydo.json"));
     PrivacyAudit {
         local_files,
         total_bytes,
+        skipped_dirs,
         endpoints,
         telemetry: TELEMETRY_STATEMENT,
     }
 }
 
-fn collect_local_files(dir: &Path) -> (Vec<LocalFileEntry>, u64) {
+fn collect_local_files(dir: &Path) -> (Vec<LocalFileEntry>, u64, Vec<String>) {
     let mut entries = Vec::new();
+    let mut skipped_dirs = Vec::new();
 
     let config_path = dir.join("saydo.json");
     if let Ok(meta) = fs::metadata(&config_path)
@@ -329,12 +340,20 @@ fn collect_local_files(dir: &Path) -> (Vec<LocalFileEntry>, u64) {
 
     let state_dir = dir.join(".saydo");
     if state_dir.is_dir() {
-        walk_bounded(&state_dir, ".saydo", 0, MAX_WALK_DEPTH, &mut entries);
+        walk_bounded(
+            &state_dir,
+            ".saydo",
+            0,
+            MAX_WALK_DEPTH,
+            &mut entries,
+            &mut skipped_dirs,
+        );
     }
 
     entries.sort_by(|a, b| a.path.cmp(&b.path));
+    skipped_dirs.sort();
     let total_bytes = entries.iter().map(|e| e.bytes).sum();
-    (entries, total_bytes)
+    (entries, total_bytes, skipped_dirs)
 }
 
 fn walk_bounded(
@@ -343,6 +362,7 @@ fn walk_bounded(
     depth: usize,
     max_depth: usize,
     out: &mut Vec<LocalFileEntry>,
+    skipped_dirs: &mut Vec<String>,
 ) {
     let Ok(read_dir) = fs::read_dir(dir) else {
         return;
@@ -364,8 +384,12 @@ fn walk_bounded(
                     bytes: meta.len(),
                 });
             }
-        } else if ft.is_dir() && depth + 1 < max_depth {
-            walk_bounded(&item.path(), &rel, depth + 1, max_depth, out);
+        } else if ft.is_dir() {
+            if depth + 1 < max_depth {
+                walk_bounded(&item.path(), &rel, depth + 1, max_depth, out, skipped_dirs);
+            } else if fs::read_dir(item.path()).is_ok_and(|mut entries| entries.next().is_some()) {
+                skipped_dirs.push(rel);
+            }
         }
     }
 }
@@ -501,7 +525,23 @@ mod tests {
         let dir = tempdir().unwrap();
         let state_dir = dir.path().join(".saydo");
         let sub_dir = state_dir.join("logs");
+        let deep_dir = state_dir
+            .join("d1")
+            .join("d2")
+            .join("d3")
+            .join("d4")
+            .join("d5")
+            .join("d6");
+        let empty_deep_dir = state_dir
+            .join("d1")
+            .join("d2")
+            .join("d3")
+            .join("d4")
+            .join("d5")
+            .join("empty");
         fs::create_dir_all(&sub_dir).unwrap();
+        fs::create_dir_all(&deep_dir).unwrap();
+        fs::create_dir_all(&empty_deep_dir).unwrap();
 
         let cfg = serde_json::to_string(&json!({
             "mcp_servers": [{ "url": "https://u:p@mcp.test/api?token=secret" }],
@@ -511,11 +551,13 @@ mod tests {
         fs::write(dir.path().join("saydo.json"), &cfg).unwrap();
         fs::write(state_dir.join("ledger.jsonl"), "").unwrap();
         fs::write(sub_dir.join("run.log"), "hello").unwrap();
+        fs::write(deep_dir.join("old.log"), "ignored").unwrap();
 
         let audit = build_privacy_audit(dir.path());
         assert_eq!(audit.telemetry, "none (local-only, zero telemetry)");
         assert_eq!(audit.local_files.len(), 3);
         assert_eq!(audit.total_bytes, (cfg.len() + 5) as u64);
+        assert_eq!(audit.skipped_dirs, vec![".saydo/d1/d2/d3/d4/d5/d6"]);
         assert_eq!(
             audit.endpoints,
             vec!["https://hook.test", "https://mcp.test"]
