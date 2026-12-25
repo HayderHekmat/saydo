@@ -2712,7 +2712,9 @@ fn format_controls_with_matrix(scan: &UiScanResult) -> String {
 }
 
 #[cfg(windows)]
-const UIA_SCAN_TIMEOUT: Duration = Duration::from_millis(1_500);
+const UIA_READY_TIMEOUT: Duration = Duration::from_millis(8_000);
+#[cfg(windows)]
+const UIA_SCAN_TIMEOUT: Duration = Duration::from_millis(3_000);
 
 #[cfg(windows)]
 struct WarmUiaHelper {
@@ -2771,12 +2773,15 @@ public static class SaydoUiaScanner {
         cacheReq.Add(AutomationElement.ControlTypeProperty);
         cacheReq.Add(AutomationElement.BoundingRectangleProperty);
         cacheReq.Add(AutomationElement.IsEnabledProperty);
+        cacheReq.Add(AutomationElement.IsOffscreenProperty);
         cacheReq.Add(AutomationElement.HasKeyboardFocusProperty);
         cacheReq.Add(AutomationElement.IsPasswordProperty);
         cacheReq.Add(ValuePattern.Pattern);
         cacheReq.Add(ValuePattern.ValueProperty);
 
-        var onScreen = new PropertyCondition(AutomationElement.IsOffscreenProperty, false);
+        var walker = TreeWalker.ControlViewWalker;
+        Console.WriteLine("READY");
+        Console.Out.Flush();
 
         string line;
         while ((line = Console.ReadLine()) != null) {
@@ -2797,42 +2802,53 @@ public static class SaydoUiaScanner {
                 using (cacheReq.Activate()) {
                     var root = AutomationElement.FromHandle(hwnd);
                     if (root != null) {
-                        var all = root.FindAll(TreeScope.Descendants, onScreen);
+                        var queue = new System.Collections.Generic.Queue<AutomationElement>();
+                        queue.Enqueue(root);
+                        int visited = 0;
                         int count = 0;
-                        for (int i = 0; i < all.Count && count < 150; i++) {
-                            try {
-                                var el = all[i];
-                                Rect r = el.Cached.BoundingRectangle;
-                                if (r.IsEmpty || r.Width < 4 || r.Height < 4) continue;
-                                if (!el.Cached.IsEnabled) continue;
-                                string role = el.Cached.ControlType.ProgrammaticName;
-                                if (role.StartsWith("ControlType.")) role = role.Substring(12);
-                                if (role == "ScrollBar" || role == "Thumb" || role == "Separator" || role == "ToolTip") continue;
-                                string name = Clean(el.Cached.Name, 72);
-                                bool interactive = role == "Edit" || role == "ComboBox" || role == "CheckBox" ||
-                                    role == "RadioButton" || role == "Button" || role == "Hyperlink" ||
-                                    role == "MenuItem" || role == "TabItem" || role == "ListItem" || role == "TreeItem";
-                                if (name.Length == 0 && !interactive) continue;
-                                bool focused = el.Cached.HasKeyboardFocus;
-                                bool isPw = el.Cached.IsPassword;
-                                string val = "";
-                                if (!isPw) {
-                                    object patObj;
-                                    if (el.TryGetCachedPattern(ValuePattern.Pattern, out patObj)) {
-                                        val = Clean(((ValuePattern)patObj).Cached.Value, 48);
+                        while (queue.Count > 0 && count < 150 && visited < 1200) {
+                            var cur = queue.Dequeue();
+                            AutomationElement child = null;
+                            try { child = walker.GetFirstChild(cur); } catch {}
+                            while (child != null && count < 150 && visited < 1200) {
+                                visited++;
+                                try {
+                                    queue.Enqueue(child);
+                                    Rect r = child.Cached.BoundingRectangle;
+                                    if (!r.IsEmpty && r.Width >= 4 && r.Height >= 4 && child.Cached.IsEnabled && !child.Cached.IsOffscreen) {
+                                        string role = child.Cached.ControlType.ProgrammaticName;
+                                        if (role.StartsWith("ControlType.")) role = role.Substring(12);
+                                        if (role != "ScrollBar" && role != "Thumb" && role != "Separator" && role != "ToolTip") {
+                                            string name = Clean(child.Cached.Name, 72);
+                                            bool interactive = role == "Edit" || role == "ComboBox" || role == "CheckBox" ||
+                                                role == "RadioButton" || role == "Button" || role == "Hyperlink" ||
+                                                role == "MenuItem" || role == "TabItem" || role == "ListItem" || role == "TreeItem";
+                                            if (name.Length > 0 || interactive) {
+                                                bool focused = child.Cached.HasKeyboardFocus;
+                                                bool isPw = child.Cached.IsPassword;
+                                                string val = "";
+                                                if (!isPw) {
+                                                    object patObj;
+                                                    if (child.TryGetCachedPattern(ValuePattern.Pattern, out patObj)) {
+                                                        val = Clean(((ValuePattern)patObj).Cached.Value, 48);
+                                                    }
+                                                }
+                                                count++;
+                                                int x = (int)Math.Round(r.X);
+                                                int y = (int)Math.Round(r.Y);
+                                                int w = (int)Math.Round(r.Width);
+                                                int h = (int)Math.Round(r.Height);
+                                                Console.WriteLine(
+                                                    "e" + count + "\t" + role + "\t" + name + "\t" +
+                                                    x + "\t" + y + "\t" + w + "\t" + h + "\t" +
+                                                    (focused ? "1" : "0") + "\t" + (isPw ? "1" : "0") + "\t" + val
+                                                );
+                                            }
+                                        }
                                     }
-                                }
-                                count++;
-                                int x = (int)Math.Round(r.X);
-                                int y = (int)Math.Round(r.Y);
-                                int w = (int)Math.Round(r.Width);
-                                int h = (int)Math.Round(r.Height);
-                                Console.WriteLine(
-                                    "e" + count + "\t" + role + "\t" + name + "\t" +
-                                    x + "\t" + y + "\t" + w + "\t" + h + "\t" +
-                                    (focused ? "1" : "0") + "\t" + (isPw ? "1" : "0") + "\t" + val
-                                );
-                            } catch {}
+                                } catch {}
+                                try { child = walker.GetNextSibling(child); } catch { child = null; }
+                            }
                         }
                     }
                 }
@@ -2873,11 +2889,23 @@ public static class SaydoUiaScanner {
                     }
                 }
             });
-        Ok(Self {
+        let helper = Self {
             child,
             stdin,
             lines_rx: rx,
-        })
+        };
+        // Wait for one-time C# compilation handshake before returning ready.
+        match helper.lines_rx.recv_timeout(UIA_READY_TIMEOUT) {
+            Ok(Ok(line)) if line.trim() == "READY" => Ok(helper),
+            Ok(Ok(other)) => Err(ToolError::Io(std::io::Error::other(format!(
+                "unexpected UIA helper banner: {other}"
+            )))),
+            Ok(Err(e)) => Err(ToolError::Io(e)),
+            Err(_) => Err(ToolError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "warm UIA helper startup timed out",
+            ))),
+        }
     }
 
     fn scan(&mut self) -> Result<UiScanResult, ToolError> {
@@ -3079,6 +3107,25 @@ mod tests {
         assert!(rendered.contains("[e1] Button \"Save\" (160, 85) [focused]"));
         assert!(rendered.contains("[password]"));
         assert!(!rendered.contains("super_secret"));
+    }
+
+    #[test]
+    fn jpeg_encoding_and_downscaling_work() {
+        let dir = tempdir().unwrap();
+        let img = xcap::image::RgbaImage::from_pixel(64, 32, xcap::image::Rgba([40, 80, 120, 255]));
+        let resized = xcap::image::imageops::resize(
+            &img,
+            32,
+            16,
+            xcap::image::imageops::FilterType::Triangle,
+        );
+        assert_eq!((resized.width(), resized.height()), (32, 16));
+        let path = dir.path().join("test.jpg");
+        let rgb = xcap::image::DynamicImage::ImageRgba8(resized).to_rgb8();
+        rgb.save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        // JPEG SOI magic bytes (FF D8).
+        assert!(bytes.len() > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8);
     }
 
     #[test]
