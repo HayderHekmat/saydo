@@ -151,10 +151,13 @@ The single pre-tool enforcement seam (`saydo_sentinel::ExecutionGate`) shared ac
 An opt-in pre-edit check inside `Execution Gate` that requires completed search or `Code Graph` caller-impact inspection before modifying a file (or public symbol) for the first time, and blocks same-file siblings in the same parallel batch (`batch-deny`) after a first-touch denial.
 
 ### `Learning Pipeline`
-The deep module (`saydo_tools::LearningPipeline`) bridging offline `Dream Cycle` consolidation, `Event Ledger` trace hashes, host-owned `Candidate Spec` provenance (`.saydo/dream_candidates.json`), `skill_scan` security gating, and atomic skill draft promotion.
+The deep module (`saydo_tools::LearningPipeline`) bridging offline `Dream Cycle` consolidation, failure-to-candidate extraction from `.saydo/ledger.jsonl` into quarantined `SKILL.md` and `RULES.md` drafts, HMAC-signed `Candidate Spec` provenance (`.saydo/dream_candidates.json`), deterministic `Replay Evaluation`, `skill_scan` security gating, and atomic skill draft promotion.
 
 ### `Candidate Spec`
-A SHA-256 content-addressed provenance record binding a Dream-drafted `Skill Capsule` to its canonical body, recent `Event Ledger` trace hashes, episodic evidence, and `skill_scan` verdict. Stored in host-protected `.saydo/dream_candidates.json` so tampered or stripped drafts are refused before promotion.
+A SHA-256 content-addressed provenance record binding a Dream-drafted `Skill Capsule` to its canonical body, recent `Event Ledger` trace hashes, episodic or failure evidence, and `skill_scan` verdict. Stored in `.saydo/dream_candidates.json` with an HMAC-SHA256 signature keyed outside `.saydo/` so tampered, forged, or stripped drafts are refused before promotion.
+
+### `Replay Evaluation`
+A deterministic pre-promotion check (`ReplayEvaluation`) that scores a quarantined skill draft against recorded `.saydo/ledger.jsonl` traces—measuring addressed failures (`tool_denied`, `receipt.revert`, loop-detector trips), `skill_scan` risk, and regressions against previously successful tool calls—refusing promotion if the draft unconditionally bans a safe recorded tool.
 
 ### `Harness Companion`
 Drop-in safety and auditing modes for external coding-agent harnesses (such as Claude Code, Codex, Cursor, and OpenCode): `saydo doctor --harness-audit` scans `.claude/`, `.cursor/`, `.mcp.json`, skills, and hook scripts, while `saydo proxy --shield` runs a zero-config loopback DLP and destructive-shell firewall.

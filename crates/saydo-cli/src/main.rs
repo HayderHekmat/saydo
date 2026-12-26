@@ -17,7 +17,7 @@ use saydo_orchestrator::{
     build_antigravity_sidecar,
 };
 use saydo_sentinel::{CapabilityGrant, Sentinel};
-use saydo_tools::{MemoryTool, SkillTool};
+use saydo_tools::{LearningPipeline, MemoryTool, SkillTool};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1564,8 +1564,7 @@ fn cmd_ledger(action: LedgerAction) -> Result<()> {
 }
 
 fn cmd_dream(dir: &Path) -> Result<()> {
-    let mem = MemoryTool::new(dir);
-    let report = mem.dream()?;
+    let report = LearningPipeline::new(dir).consolidate()?;
     let mut ledger = EventLedger::open(dir.join(".saydo").join("ledger.jsonl"))?;
     ledger.append(
         "dream-cycle",
