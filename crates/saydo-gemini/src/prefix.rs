@@ -10,6 +10,74 @@ use sha2::{Digest, Sha256};
 pub const GEMINI4_MIN_CACHE_PREFIX_TOKENS: u64 = 4_096;
 /// Minimum incremental delta tokens recommended for optimal implicit cache continuation.
 pub const GEMINI4_MIN_DELTA_TOKENS: u64 = 2_050;
+/// Skill pinned first in the eager `lean@1` kernel so cache guidance survives trimming.
+const PINNED_LEAN_SKILL: &str = "gemini-4-cache";
+/// Maximum skills eagerly loaded into `PrefixFrame` under `lean@1`.
+pub const LEAN_MAX_EAGER_SKILLS: usize = 3;
+/// Blocking token ceiling for `PrefixFrame` under `lean@1`.
+pub const LEAN_TOKEN_BUDGET: u64 = 8_000;
+
+/// Controls whether all eligible skills enter `PrefixFrame` or a budgeted eager kernel is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ContextProfile {
+    /// Include every eligible skill in `PrefixFrame` (default, unchanged behavior).
+    #[default]
+    #[serde(rename = "full")]
+    Full,
+    /// `lean@1`: load at most 3 eager skills under a blocking 8,000-token prefix budget;
+    /// remaining skills are routed on demand via keyword triggers.
+    #[serde(rename = "lean@1")]
+    Lean,
+}
+
+/// Keyword trigger rule mapping prompt terms to a deferred skill slug (from `skill-triggers.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillTriggerRule {
+    /// Skill name to suggest loading on demand.
+    pub skill: String,
+    /// Case-insensitive substrings that activate this skill when present in a prompt.
+    pub keywords: Vec<String>,
+}
+
+/// Telemetry emitted by `PrefixFrame::new_with_profile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextProfileReport {
+    pub profile: ContextProfile,
+    pub eager_skills: Vec<String>,
+    pub deferred_skills: Vec<String>,
+    pub estimated_prefix_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u64>,
+    pub budget_exceeded: bool,
+}
+
+/// Matches a user prompt against trigger rules and returns sorted, deduplicated skill names
+/// that are currently in `deferred_skills`.
+#[must_use]
+pub fn route_deferred_skills(
+    prompt: &str,
+    rules: &[SkillTriggerRule],
+    deferred_skills: &[String],
+) -> Vec<String> {
+    if rules.is_empty() || deferred_skills.is_empty() {
+        return Vec::new();
+    }
+    let prompt_lower = prompt.to_lowercase();
+    let mut matched: Vec<String> = rules
+        .iter()
+        .filter(|rule| deferred_skills.iter().any(|d| d == &rule.skill))
+        .filter(|rule| {
+            rule.keywords.iter().any(|kw| {
+                let needle = kw.trim().to_lowercase();
+                !needle.is_empty() && prompt_lower.contains(&needle)
+            })
+        })
+        .map(|rule| rule.skill.clone())
+        .collect();
+    matched.sort();
+    matched.dedup();
+    matched
+}
 
 /// Immutable leading prompt frame shared across turns and forked parallel workers.
 /// Serialized in canonical sorted order so its SHA-256 `prefix_fingerprint` never drifts.
@@ -30,23 +98,86 @@ impl PrefixFrame {
     #[must_use]
     pub fn new(
         constitution: impl Into<String>,
+        skills_digest: Vec<(String, String)>,
+        compact_tool_catalog: Vec<ToolDescriptor>,
+    ) -> Self {
+        Self::new_with_profile(
+            constitution,
+            skills_digest,
+            compact_tool_catalog,
+            ContextProfile::Full,
+        )
+        .0
+    }
+
+    /// Builds a canonically sorted, fingerprinted `PrefixFrame` under `profile`, returning
+    /// which skills stayed eager vs. were deferred to meet `lean@1` caps and token budget.
+    #[must_use]
+    pub fn new_with_profile(
+        constitution: impl Into<String>,
         mut skills_digest: Vec<(String, String)>,
         mut compact_tool_catalog: Vec<ToolDescriptor>,
-    ) -> Self {
+        profile: ContextProfile,
+    ) -> (Self, ContextProfileReport) {
         let constitution_str = constitution.into();
         skills_digest.sort();
         compact_tool_catalog.sort();
 
-        let canonical_text =
-            render_canonical_prefix(&constitution_str, &skills_digest, &compact_tool_catalog);
-        let fingerprint = sha256_hex(canonical_text.as_bytes());
+        let (mut eager_kept, mut deferred, budget_tokens) = match profile {
+            ContextProfile::Full => (skills_digest, Vec::new(), None),
+            ContextProfile::Lean => {
+                // Keep `PINNED_LEAN_SKILL` first during budget trimming, then sort canonically.
+                skills_digest.sort_by(|a, b| {
+                    let a_unpinned = a.0 != PINNED_LEAN_SKILL;
+                    let b_unpinned = b.0 != PINNED_LEAN_SKILL;
+                    a_unpinned.cmp(&b_unpinned).then_with(|| a.cmp(b))
+                });
+                let split = skills_digest.len().min(LEAN_MAX_EAGER_SKILLS);
+                let rest = skills_digest.split_off(split);
+                let deferred_names = rest.into_iter().map(|(name, _)| name).collect();
+                (skills_digest, deferred_names, Some(LEAN_TOKEN_BUDGET))
+            }
+        };
 
-        Self {
-            constitution: constitution_str,
-            skills_digest,
-            compact_tool_catalog,
-            fingerprint,
+        if let Some(budget) = budget_tokens {
+            // Blocking token budget: demote trailing (lowest-priority unpinned) eager skills first.
+            while !eager_kept.is_empty()
+                && estimate_tokens(&render_canonical_prefix(
+                    &constitution_str,
+                    &eager_kept,
+                    &compact_tool_catalog,
+                )) > budget
+            {
+                if let Some((name, _)) = eager_kept.pop() {
+                    deferred.push(name);
+                }
+            }
+            eager_kept.sort();
         }
+        let canonical_text =
+            render_canonical_prefix(&constitution_str, &eager_kept, &compact_tool_catalog);
+        let estimated_prefix_tokens = estimate_tokens(&canonical_text);
+        deferred.sort();
+        let budget_exceeded = budget_tokens.is_some_and(|b| estimated_prefix_tokens > b);
+        let fingerprint = sha256_hex(canonical_text.as_bytes());
+        let report = ContextProfileReport {
+            profile,
+            eager_skills: eager_kept.iter().map(|(name, _)| name.clone()).collect(),
+            deferred_skills: deferred,
+            estimated_prefix_tokens,
+            budget_tokens,
+            budget_exceeded,
+        };
+
+        (
+            Self {
+                constitution: constitution_str,
+                skills_digest: eager_kept,
+                compact_tool_catalog,
+                fingerprint,
+            },
+            report,
+        )
     }
 
     /// Renders the exact deterministic system prompt string hashed by `fingerprint`.
@@ -352,5 +483,78 @@ mod tests {
         assert_eq!(a2.fingerprint, a1.fingerprint);
         assert_eq!(b1.drifted_from, None);
         assert_eq!(a3.drifted_from, Some(a1.fingerprint));
+    }
+
+    #[test]
+    fn lean_profile_caps_eager_kernel_enforces_budget_and_routes_deferred_skills() {
+        let skills = vec![
+            ("alpha".to_owned(), "First skill".to_owned()),
+            ("beta".to_owned(), "Second skill".to_owned()),
+            ("gamma".to_owned(), "Third skill".to_owned()),
+            ("gemini-4-cache".to_owned(), "Cache hygiene".to_owned()),
+            ("rust-testing".to_owned(), "Cargo test guide".to_owned()),
+        ];
+
+        let (full_frame, full_report) =
+            PrefixFrame::new_with_profile("Rules.", skills.clone(), Vec::new(), ContextProfile::Full);
+        assert_eq!(full_frame.skills_digest.len(), 5);
+        assert!(full_report.deferred_skills.is_empty());
+        assert_eq!(full_report.budget_tokens, None);
+
+        let (lean_frame, lean_report) =
+            PrefixFrame::new_with_profile("Rules.", skills, Vec::new(), ContextProfile::Lean);
+        assert_eq!(lean_frame.skills_digest.len(), LEAN_MAX_EAGER_SKILLS);
+        assert!(lean_report.eager_skills.contains(&"gemini-4-cache".to_owned()));
+        assert_eq!(lean_report.deferred_skills, vec!["gamma", "rust-testing"]);
+        assert_eq!(lean_report.budget_tokens, Some(LEAN_TOKEN_BUDGET));
+        assert!(!lean_report.budget_exceeded);
+
+        let rules = vec![
+            SkillTriggerRule {
+                skill: "rust-testing".to_owned(),
+                keywords: vec!["cargo".to_owned(), "clippy".to_owned()],
+            },
+            SkillTriggerRule {
+                skill: "alpha".to_owned(),
+                keywords: vec!["alpha".to_owned()],
+            },
+        ];
+        // Already-eager `alpha` is not routed; deferred `rust-testing` matches `Cargo`.
+        assert_eq!(
+            route_deferred_skills("Run Cargo checks for alpha", &rules, &lean_report.deferred_skills),
+            vec!["rust-testing"]
+        );
+
+        // Blocking budget demotes oversized skill descriptions out of the eager kernel.
+        let huge = "x".repeat((LEAN_TOKEN_BUDGET as usize) * 4);
+        let (trimmed, trimmed_report) = PrefixFrame::new_with_profile(
+            "Small rules.",
+            vec![("huge-skill".to_owned(), huge)],
+            Vec::new(),
+            ContextProfile::Lean,
+        );
+        assert!(trimmed.skills_digest.is_empty());
+        assert_eq!(trimmed_report.deferred_skills, vec!["huge-skill"]);
+        assert!(!trimmed_report.budget_exceeded);
+
+        // Pinned `gemini-4-cache` must survive trimming when an earlier-sorting skill is oversized.
+        let oversized = "x".repeat((LEAN_TOKEN_BUDGET as usize) * 4);
+        let (pin_frame, pin_report) = PrefixFrame::new_with_profile(
+            "Small rules.",
+            vec![
+                ("alpha".to_owned(), "Keep me too.".to_owned()),
+                ("beta".to_owned(), oversized),
+                (PINNED_LEAN_SKILL.to_owned(), "Cache hygiene".to_owned()),
+            ],
+            Vec::new(),
+            ContextProfile::Lean,
+        );
+        assert_eq!(pin_report.eager_skills, vec!["alpha", PINNED_LEAN_SKILL]);
+        assert_eq!(pin_report.deferred_skills, vec!["beta"]);
+        assert!(!pin_report.budget_exceeded);
+        assert_eq!(
+            pin_frame.skills_digest.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", PINNED_LEAN_SKILL]
+        );
     }
 }

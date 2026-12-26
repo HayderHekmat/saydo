@@ -5,9 +5,10 @@ use saydo_core::{
     BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
 };
 use saydo_gemini::{
-    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ByoaPreset, ChatGptAdapter, Gemini4Adapter,
-    GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest,
-    ModelResponse, OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, resolve_binary,
+    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ByoaPreset, ChatGptAdapter, ContextProfile,
+    ContextProfileReport, Gemini4Adapter, GeminiApiMode, MockScriptedAdapter, ModelAdapter,
+    ModelAdapterFuture, ModelRequest, ModelResponse, OpenAiCompatAdapter, PrefixFrame,
+    ProviderError, SkillTriggerRule, ToolCall, resolve_binary, route_deferred_skills,
 };
 use saydo_orchestrator::{AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome, TaskStatus};
 use saydo_sentinel::{CapabilityGrant, Sentinel};
@@ -188,6 +189,10 @@ pub struct CellConfig {
     /// hard-blocked from activation. Critical findings are always blocked.
     #[serde(default = "default_skill_block_threshold")]
     pub skill_block_threshold: u8,
+    /// Prefix skill-loading budget profile (`"full"` default, or `"lean@1"` for a 3-skill
+    /// eager kernel capped at 8,000 tokens with trigger-routed deferred skills).
+    #[serde(default)]
+    pub context_profile: ContextProfile,
 }
 
 const fn default_skill_block_threshold() -> u8 {
@@ -234,6 +239,7 @@ impl Default for CellConfig {
             notify_sound: NotifyMode::default(),
             notify_desktop: NotifyMode::default(),
             skill_block_threshold: default_skill_block_threshold(),
+            context_profile: ContextProfile::Full,
         }
     }
 }
@@ -1857,12 +1863,25 @@ pub fn compute_prefix_frame(cell_dir: &Path, tools: &ToolRegistry) -> Result<Pre
 }
 
 /// Computes the deterministic `PrefixFrame` filtered to an optional per-agent skill allowlist
-/// (`None` includes all active skills; `Some([])` includes none).
+/// (`None` includes all active skills; `Some([])` includes none), honoring the Cell's
+/// `context_profile` (`full` or `lean@1`).
 pub fn compute_prefix_frame_for_skills(
     cell_dir: &Path,
     tools: &ToolRegistry,
     allowed_skills: Option<&[String]>,
 ) -> Result<PrefixFrame, UiError> {
+    let profile = load_cell_config(cell_dir)?.context_profile;
+    Ok(compute_prefix_frame_with_profile(cell_dir, tools, allowed_skills, profile)?.0)
+}
+
+/// Computes the deterministic `PrefixFrame` and `ContextProfileReport` under an explicit
+/// `ContextProfile`.
+pub fn compute_prefix_frame_with_profile(
+    cell_dir: &Path,
+    tools: &ToolRegistry,
+    allowed_skills: Option<&[String]>,
+    profile: ContextProfile,
+) -> Result<(PrefixFrame, ContextProfileReport), UiError> {
     let skills = SkillTool::new(cell_dir).discover()?;
     let skills_digest: Vec<(String, String)> = skills
         .into_iter()
@@ -1892,11 +1911,223 @@ pub fn compute_prefix_frame_for_skills(
         constitution.push_str("\n\n[RULES]\n");
         constitution.push_str(&rules_trimmed);
     }
-    Ok(PrefixFrame::new(
+    Ok(PrefixFrame::new_with_profile(
         constitution,
         skills_digest,
         tools.compact_catalog(),
+        profile,
     ))
+}
+
+/// Loads optional on-demand skill trigger rules from `.saydo/skill-triggers.json` (BOM-tolerant).
+#[must_use]
+pub fn load_skill_triggers(cell_dir: &Path) -> Vec<SkillTriggerRule> {
+    let path = cell_dir.join(".saydo").join("skill-triggers.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(saydo_core::strip_utf8_bom(&raw)).ok())
+        .unwrap_or_default()
+}
+
+/// Returns a trailing `[ROUTED_SKILLS]` hint naming deferred `lean@1` skills triggered by `prompt`.
+/// Keeps `PrefixFrame` immutable so KV-cache alignment is never broken.
+#[must_use]
+pub fn routed_skills_hint(
+    cell_dir: &Path,
+    cfg: &CellConfig,
+    prompt: &str,
+    allowed_skills: Option<&[String]>,
+) -> String {
+    if cfg.context_profile != ContextProfile::Lean {
+        return String::new();
+    }
+    let rules = load_skill_triggers(cell_dir);
+    if rules.is_empty() {
+        return String::new();
+    }
+    let tools = cell_tools(cell_dir, cfg);
+    let Ok((_, report)) =
+        compute_prefix_frame_with_profile(cell_dir, &tools, allowed_skills, ContextProfile::Lean)
+    else {
+        return String::new();
+    };
+    let hits = route_deferred_skills(prompt, &rules, &report.deferred_skills);
+    if hits.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n[ROUTED_SKILLS]\nRelevant deferred skills matched this request (call `skill` with `action: \"load\"` before acting if needed): {}",
+        hits.join(", ")
+    )
+}
+
+/// One detected language/framework stack inside a Cell workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedStack {
+    pub id: String,
+    pub label: String,
+    pub markers: Vec<String>,
+    pub suggested_skills: Vec<String>,
+}
+
+/// Aggregated stack fingerprint with suggested skills and starter `RULES.md` defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectStackReport {
+    pub stacks: Vec<DetectedStack>,
+    pub suggested_skills: Vec<String>,
+    pub suggested_rules: String,
+}
+
+fn json_has_dep(path: &Path, name: &str, exact: bool) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(saydo_core::strip_utf8_bom(&raw))
+    else {
+        return false;
+    };
+    ["dependencies", "devDependencies", "require", "require-dev"]
+        .iter()
+        .filter_map(|k| val.get(*k).and_then(|v| v.as_object()))
+        .flat_map(|obj| obj.keys())
+        .any(|k| {
+            if exact {
+                k == name
+            } else {
+                k.starts_with(name)
+            }
+        })
+}
+
+/// Auto-detects the workspace stack(s) (Rust, Next.js/TypeScript/Node.js, Python, Go,
+/// Symfony/PHP) from top-level marker files to suggest relevant Skill Capsules and `RULES.md`
+/// defaults. Strictly read-only and BOM-tolerant.
+#[must_use]
+pub fn detect_project_stack(cell_dir: &Path) -> Option<ProjectStackReport> {
+    let mut stacks = Vec::new();
+    let mut rule_lines = Vec::new();
+
+    if cell_dir.join("Cargo.toml").is_file() {
+        stacks.push(DetectedStack {
+            id: "rust".to_owned(),
+            label: "Rust".to_owned(),
+            markers: vec!["Cargo.toml".to_owned()],
+            suggested_skills: vec!["rust-checks".to_owned(), "cargo-test".to_owned()],
+        });
+        rule_lines.push("- Rust: verify changes with `cargo test` and `cargo clippy --all-targets`.");
+    }
+
+    let pkg = cell_dir.join("package.json");
+    if pkg.is_file() {
+        let is_next = json_has_dep(&pkg, "next", true);
+        let has_ts = cell_dir.join("tsconfig.json").is_file();
+        let (id, label, markers, skills, rule) = if is_next {
+            let mut m = vec!["package.json".to_owned()];
+            if has_ts {
+                m.push("tsconfig.json".to_owned());
+            }
+            (
+                "nextjs",
+                "Next.js",
+                m,
+                vec!["nextjs-patterns".to_owned(), "react-checks".to_owned()],
+                "- Next.js: run typecheck/build (`npm run build`) and keep server/client boundaries explicit.",
+            )
+        } else if has_ts {
+            (
+                "typescript",
+                "TypeScript",
+                vec!["package.json".to_owned(), "tsconfig.json".to_owned()],
+                vec!["typescript-checks".to_owned()],
+                "- TypeScript: run `tsc --noEmit` and project tests after edits.",
+            )
+        } else {
+            (
+                "node",
+                "Node.js",
+                vec!["package.json".to_owned()],
+                vec!["node-checks".to_owned()],
+                "- Node.js: run the project test script after edits.",
+            )
+        };
+        stacks.push(DetectedStack {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            markers,
+            suggested_skills: skills,
+        });
+        rule_lines.push(rule);
+    }
+
+    let py_markers: Vec<String> = ["pyproject.toml", "requirements.txt", "setup.py"]
+        .into_iter()
+        .filter(|m| cell_dir.join(m).is_file())
+        .map(str::to_owned)
+        .collect();
+    if !py_markers.is_empty() {
+        stacks.push(DetectedStack {
+            id: "python".to_owned(),
+            label: "Python".to_owned(),
+            markers: py_markers,
+            suggested_skills: vec!["python-pytest".to_owned()],
+        });
+        rule_lines.push("- Python: verify changes with `pytest` and keep virtualenvs isolated.");
+    }
+
+    if cell_dir.join("go.mod").is_file() {
+        stacks.push(DetectedStack {
+            id: "go".to_owned(),
+            label: "Go".to_owned(),
+            markers: vec!["go.mod".to_owned()],
+            suggested_skills: vec!["go-test".to_owned()],
+        });
+        rule_lines.push("- Go: verify changes with `go test ./...` and `go vet ./...`.");
+    }
+
+    let composer = cell_dir.join("composer.json");
+    if composer.is_file() {
+        let is_symfony = json_has_dep(&composer, "symfony/", false);
+        let (id, label, skills, rule) = if is_symfony {
+            (
+                "symfony",
+                "Symfony",
+                vec!["symfony-checks".to_owned(), "php-checks".to_owned()],
+                "- Symfony: verify changes with `php bin/phpunit` and clear cache only when config changes.",
+            )
+        } else {
+            (
+                "php",
+                "PHP",
+                vec!["php-checks".to_owned()],
+                "- PHP: run `composer test` or `phpunit` after edits.",
+            )
+        };
+        stacks.push(DetectedStack {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            markers: vec!["composer.json".to_owned()],
+            suggested_skills: skills,
+        });
+        rule_lines.push(rule);
+    }
+
+    if stacks.is_empty() {
+        return None;
+    }
+
+    let mut suggested_skills: Vec<String> = stacks
+        .iter()
+        .flat_map(|s| s.suggested_skills.iter().cloned())
+        .collect();
+    suggested_skills.sort();
+    suggested_skills.dedup();
+    let suggested_rules = format!("# Project Rules\n{}\n", rule_lines.join("\n"));
+
+    Some(ProjectStackReport {
+        stacks,
+        suggested_skills,
+        suggested_rules,
+    })
 }
 
 /// Reads chat messages from `<cell>/.saydo/chats/<channel_id>.jsonl`.
@@ -2433,5 +2664,72 @@ mod tests {
             sentinel.authorize_and_resolve_exec("git push --force origin main"),
             Err(saydo_sentinel::SentinelError::CapabilityDenied { .. })
         ));
+    }
+
+    #[test]
+    fn detect_project_stack_handles_single_multi_stack_and_bom_manifests() {
+        let empty = tempfile::tempdir().unwrap();
+        assert!(detect_project_stack(empty.path()).is_none());
+
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        fs::write(
+            repo.path().join("package.json"),
+            "\u{feff}{\"dependencies\":{\"next\":\"15.0.0\"}}",
+        )
+        .unwrap();
+        fs::write(repo.path().join("tsconfig.json"), "{}").unwrap();
+        fs::write(
+            repo.path().join("composer.json"),
+            "{\"require\":{\"symfony/framework-bundle\":\"^7.0\"}}",
+        )
+        .unwrap();
+        fs::write(repo.path().join("pyproject.toml"), "[project]\nname=\"x\"\n").unwrap();
+        fs::write(repo.path().join("go.mod"), "module example.com/x\n").unwrap();
+
+        let report = detect_project_stack(repo.path()).unwrap();
+        let ids: Vec<&str> = report.stacks.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["rust", "nextjs", "python", "go", "symfony"]);
+        assert!(report.suggested_skills.contains(&"rust-checks".to_owned()));
+        assert!(report.suggested_skills.contains(&"nextjs-patterns".to_owned()));
+        assert!(report.suggested_rules.contains("cargo test"));
+        assert!(report.suggested_rules.contains("php bin/phpunit"));
+    }
+
+    #[test]
+    fn lean_context_profile_and_bom_skill_triggers_route_deferred_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        for slug in ["alpha", "beta", "gamma", "rust-checks"] {
+            let sd = dir.path().join("skills").join(slug);
+            fs::create_dir_all(&sd).unwrap();
+            fs::write(
+                sd.join("SKILL.md"),
+                format!("---\nname: {slug}\ndescription: Skill {slug}.\n---\n\nBody.\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            dir.path().join(".saydo").join("skill-triggers.json"),
+            "\u{feff}[{\"skill\":\"rust-checks\",\"keywords\":[\"clippy\",\"cargo\"]}]",
+        )
+        .unwrap();
+
+        let cfg = CellConfig {
+            context_profile: ContextProfile::Lean,
+            ..CellConfig::default()
+        };
+        save_cell_config(dir.path(), &cfg).unwrap();
+        let tools = cell_tools(dir.path(), &cfg);
+        let (frame, report) =
+            compute_prefix_frame_with_profile(dir.path(), &tools, None, ContextProfile::Lean)
+                .unwrap();
+        assert_eq!(frame.skills_digest.len(), 3);
+        assert!(report.deferred_skills.contains(&"rust-checks".to_owned()));
+
+        let hint = routed_skills_hint(dir.path(), &cfg, "Please run clippy", None);
+        assert!(hint.contains("[ROUTED_SKILLS]"));
+        assert!(hint.contains("rust-checks"));
+        assert!(routed_skills_hint(dir.path(), &cfg, "Write a haiku", None).is_empty());
     }
 }
