@@ -19,6 +19,24 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.15.2] - 2026-12-27
+
+### Added
+
+- **About version info (UI/API/CLI)** (`crates/saydo-ui`, `crates/saydo-cli`): added About version reporting across the web UI, API, and CLI, and deduplicated plugin library saves (#40).
+- **Per-agent allowed write paths** (`crates/saydo-sentinel/src/policy.rs`, `guard.rs`, `crates/saydo-orchestrator/src/engine.rs`, `crates/saydo-ui`): added optional `allowed_write_paths` patterns per agent (normalized to strip `./` and leading `/`), enforced in `SentinelPolicy::authorize_write` for both 1:1 chats and parallel Team Room workers (`fork_named_workers_scoped`), and surfaced in each agent's prompt.
+- **Team Goal, Soul & Rules + `RULES.md` editor** (`crates/saydo-ui`): added `goal`, `soul`, and `rules` fields to `TeamProfile` and the Team dialog, injected team context (`[Team: <name>]`, Focus, Goal, Team Soul, Team Rules) into every team member's prompt, and added an editable `RULES.md` panel alongside `SOUL.md`.
+- **Workflow step verification** (`crates/saydo-ui/src/library.rs`, `server.rs`, `assets/app.js`): added optional `expected_files` and `expected_pattern` checks per workflow step (`POST /api/workflow/verify-step`) so missing deliverables or verdicts fail the step instead of marking the workflow finished.
+- **Ledger checkpoint recovery** (`crates/saydo-core/src/ledger.rs`, `crates/saydo-cli/src/main.rs`): added `saydo ledger reset-checkpoint` and an interactive `reset` recovery prompt on startup when `.saydo/` was wiped or recreated at the same path, plus automatic external-checkpoint skipping for temporary directories (`std::env::temp_dir()`).
+
+### Fixed
+
+- **CLI prompt truncation losing agent role & task** (`crates/saydo-gemini/src/byoa.rs`): pinned `[SYSTEM]`, the first user message (role + task), the latest user message, and `[SAYDO_TOOLS]`/`[CONSTRAINTS]` in `format_cli_prompt_with_cap`, trimming oldest `[TOOL_RESULT]` bodies first and raising the stdin-fed Claude Code cap to `120_000` characters.
+- **Claude Code prompt caching** (`crates/saydo-gemini/src/byoa.rs`): pooled warm Claude Code sessions (`claude -p --resume <session_id>`) across turns within an agent step with capped delta prompts, and set `DISABLE_PROMPT_CACHING=1` on one-shot calls.
+- **Linux OS sandbox for external tools & child processes** (`crates/saydo-tools/src/shell_tool.rs`): allowed allowlisted tools outside `/usr` (such as `/opt/node22` or `nvm`) to read/execute their `bin` and sibling runtime directories without exposing `$HOME/.local/share`, and switched workspace sandboxes to `SeccompMode::NetworkOnly` so test runners (`node --test`) can spawn sandboxed child processes.
+- **Deleted agent/team chat cleanup** (`crates/saydo-ui/src/server.rs`, `agent_tool.rs`): cleared `.saydo/chats/<id>.jsonl` when removing an agent or team via the API or agent/team tools, and cleared orphaned `parent_id` references on remaining agents.
+- **Workflow chat-switch & Second opinion reliability** (`crates/saydo-ui/assets/app.js`): verified step replies directly from the server response instead of the active view so switching chats or enabling Second opinion does not spuriously fail a workflow.
+
 ## [0.15.1] - 2026-12-26
 
 ### Added
