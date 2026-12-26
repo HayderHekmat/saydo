@@ -304,21 +304,22 @@ struct LibraryFile {
 }
 
 /// Resolves the library JSON path:
-/// 1. `SAYDO_LIBRARY_PATH` when set and non-empty.
-/// 2. `<initial_cell>/.saydo/library.json` during tests (keeps parallel tests isolated).
+/// 1. `<initial_cell>/.saydo/library.json` during tests (keeps parallel tests isolated even if
+///    `SAYDO_LIBRARY_PATH` is set in the shell).
+/// 2. `SAYDO_LIBRARY_PATH` when set and non-empty.
 /// 3. `%APPDATA%\saydo\library.json` (Windows) or `$XDG_CONFIG_HOME/saydo/library.json` /
 ///    `$HOME/.config/saydo/library.json` (Unix).
 /// 4. Fallback to `<initial_cell>/.saydo/library.json`.
 #[must_use]
 pub fn default_library_path(initial_cell: &Path) -> PathBuf {
+    if cfg!(test) {
+        return initial_cell.join(".saydo").join("library.json");
+    }
     if let Some(custom) = std::env::var_os("SAYDO_LIBRARY_PATH")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
     {
         return custom;
-    }
-    if cfg!(test) {
-        return initial_cell.join(".saydo").join("library.json");
     }
     let config_root = std::env::var_os("APPDATA")
         .map(PathBuf::from)

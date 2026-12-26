@@ -1,8 +1,10 @@
+mod doctor;
+mod library;
+mod runtime;
+mod skills;
+
 use crate::error::UiError;
-use crate::library::{
-    self, ApplyTemplateReq, ApplyTemplateResp, LibraryTemplate, LibraryTemplateView,
-    SaveFromEntityReq, TemplateOrigin,
-};
+use crate::library::{self as library_store, LibraryTemplate, SaveFromEntityReq, TemplateOrigin};
 use crate::live::{LiveUpdate, RunningTurn};
 use crate::routines::{self, Routine, RoutineRun, RunStatus};
 use crate::state::{
@@ -42,12 +44,11 @@ use saydo_orchestrator::{
 };
 use saydo_tools::{
     CODE_GRAPH_SERVER, ComputerTool, CursorOverlayEvent, CursorOverlayMode, DreamReport,
-    EpisodeRecord, FastDesktopAction, McpServerConfig, McpToolInfo, MemoryTool, SKILL_TEMPLATES,
-    SkillCapsule, SkillTool, Tool, VcsDetails, VcsSummary, WebhookConfig, close_mcp_sessions,
-    codebase_memory_preset, index_code_graph, map_decision_intent, match_fast_command,
-    needs_speculative_screenshot, needs_window_context, probe_mcp_tools, send_webhook_test,
-    sha256_hex, skill_template, update_cursor_overlay, vcs_details, vcs_summary,
-    verify_hmac_sha256,
+    EpisodeRecord, FastDesktopAction, McpServerConfig, McpToolInfo, MemoryTool, SkillTool, Tool,
+    VcsDetails, VcsSummary, WebhookConfig, close_mcp_sessions, codebase_memory_preset,
+    index_code_graph, map_decision_intent, match_fast_command, needs_speculative_screenshot,
+    needs_window_context, probe_mcp_tools, send_webhook_test, sha256_hex, update_cursor_overlay,
+    vcs_details, vcs_summary, verify_hmac_sha256,
 };
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -125,7 +126,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/assets/avatars/{name}", get(serve_avatar))
         .route("/api/state", get(get_state))
         .route("/api/canary", post(post_run_canary))
-        .route("/api/doctor", post(post_run_doctor))
+        .merge(doctor::router())
         .route("/api/quit", post(post_quit))
         .route("/api/restart", post(post_restart))
         .route("/api/events", get(get_events))
@@ -191,15 +192,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/fork", post(post_fork))
         .route("/api/memory", get(get_memory).post(post_memory))
         .route("/api/dream", post(post_dream))
-        .route("/api/skills", get(get_skills))
-        .route("/api/skills/scan", post(post_skill_scan))
-        .route("/api/skills/draft", post(post_skill_draft))
-        .route("/api/skills/promote", post(post_skill_promote))
-        .route("/api/skills/delete", post(post_skill_delete))
-        .route(
-            "/api/skills/templates",
-            get(get_skill_templates).post(post_skill_template),
-        )
+        .merge(skills::router())
         .route("/api/ledger", get(get_ledger))
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
         .route("/api/receipts/revert", post(post_receipt_revert))
@@ -207,23 +200,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/routines/preview", post(post_routine_preview))
         .route("/api/routines/{id}", delete(delete_routine))
         .route("/api/routines/{id}/run", post(post_routine_run))
-        .route("/api/library", get(get_library).post(post_library))
-        .route("/api/library/import", post(post_library_import))
-        .route(
-            "/api/library/from-agent/{id}",
-            post(post_library_from_agent),
-        )
-        .route("/api/library/from-team/{id}", post(post_library_from_team))
-        .route(
-            "/api/library/from-routine/{id}",
-            post(post_library_from_routine),
-        )
-        .route(
-            "/api/library/from-plugin/{id}",
-            post(post_library_from_plugin),
-        )
-        .route("/api/library/{id}", delete(delete_library_item))
-        .route("/api/library/{id}/apply", post(post_library_apply))
+        .merge(library::router())
         .route("/api/codegraph/index", post(post_code_graph_index))
         .route("/api/vcs", get(get_vcs))
         .route("/api/screenshots/{name}", get(get_screenshot))
@@ -782,7 +759,7 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
     let skills = SkillTool::new(&active_cell).discover()?;
     let active_skills = skills.iter().filter(|s| !s.quarantined).count();
     let draft_skills = skills.iter().filter(|s| s.quarantined).count();
-    let library_all = library::load_all_templates(state.library_path())?;
+    let library_all = library_store::load_all_templates(state.library_path())?;
     let library_templates = library_all.len();
     let saved_templates = library_all
         .iter()
@@ -1255,14 +1232,6 @@ async fn post_config(
     }
     state.set_api_key(req.api_key).await;
     Ok(Json(build_state_response(&state).await?))
-}
-
-async fn post_run_doctor(
-    State(state): State<AppState>,
-) -> Result<Json<crate::doctor::DoctorReport>, UiError> {
-    let cell = state.active_cell().await;
-    let report = crate::doctor::run_doctor(&cell, true).await;
-    Ok(Json(report))
 }
 
 /// UI-only presentation copy for one provider, owned by `saydo-ui` so `saydo-core` stays free of
@@ -4812,464 +4781,6 @@ async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, 
     Ok(Json(report))
 }
 
-async fn get_skills(State(state): State<AppState>) -> Result<Json<Vec<SkillCapsule>>, UiError> {
-    let cell = state.active_cell().await;
-    let threshold = load_cell_config(&cell)
-        .map(|c| c.skill_block_threshold.clamp(1, 100))
-        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
-    Ok(Json(
-        SkillTool::new(&cell).discover_with_threshold(threshold)?,
-    ))
-}
-
-#[derive(Debug, Deserialize)]
-struct ScanSkillReq {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    instructions: String,
-    #[serde(default)]
-    content: Option<String>,
-    #[serde(default)]
-    block_threshold: Option<u8>,
-}
-
-async fn post_skill_scan(
-    State(state): State<AppState>,
-    Json(req): Json<ScanSkillReq>,
-) -> Json<saydo_sentinel::SkillScanReport> {
-    let cell = state.active_cell().await;
-    let threshold = req
-        .block_threshold
-        .or_else(|| {
-            load_cell_config(&cell)
-                .ok()
-                .map(|c| c.skill_block_threshold)
-        })
-        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD)
-        .clamp(1, 100);
-    let report = match req.content {
-        Some(raw) if !raw.trim().is_empty() => {
-            saydo_sentinel::scan_skill_markdown_with_threshold(&raw, threshold)
-        }
-        _ => saydo_sentinel::scan_skill_parts_with_threshold(
-            req.name.trim(),
-            req.description.trim(),
-            req.instructions.trim(),
-            threshold,
-        ),
-    };
-    Json(report)
-}
-
-#[derive(Debug, Deserialize)]
-struct DraftSkillReq {
-    name: String,
-    description: String,
-    instructions: String,
-}
-
-async fn post_skill_draft(
-    State(state): State<AppState>,
-    Json(req): Json<DraftSkillReq>,
-) -> Result<Json<Vec<SkillCapsule>>, UiError> {
-    let cell = state.active_cell().await;
-    let threshold = load_cell_config(&cell)
-        .map(|c| c.skill_block_threshold.clamp(1, 100))
-        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
-    let name = req.name.trim();
-    let description = req.description.trim();
-    let instructions = req.instructions.trim();
-    let report =
-        saydo_sentinel::scan_skill_parts_with_threshold(name, description, instructions, threshold);
-    SkillTool::new(&cell).propose_draft(name, description, instructions)?;
-    if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
-        let kind = if report.is_blocked() {
-            EventKind::ToolDenied
-        } else {
-            EventKind::ToolAuthorized
-        };
-        let _ = ledger.append(
-            "skill-scanner",
-            ledger.last_seq(),
-            kind,
-            serde_json::json!({
-                "action": "skill.draft_scan",
-                "skill": name,
-                "verdict": report.verdict,
-                "risk_score": report.risk_score,
-                "block_threshold": report.block_threshold,
-                "findings_count": report.findings.len(),
-                "summary": report.summary(),
-            }),
-        );
-    }
-    Ok(Json(
-        SkillTool::new(&cell).discover_with_threshold(threshold)?,
-    ))
-}
-
-#[derive(Debug, Deserialize)]
-struct PromoteSkillReq {
-    name: String,
-    /// Explicit operator confirmation required when a draft has `warn` findings.
-    /// `block` verdicts cannot be overridden and must be edited or deleted.
-    #[serde(default)]
-    acknowledge_warn: bool,
-}
-
-async fn post_skill_promote(
-    State(state): State<AppState>,
-    Json(req): Json<PromoteSkillReq>,
-) -> Result<Json<Vec<SkillCapsule>>, UiError> {
-    let wanted = sanitize_identifier(&req.name)?;
-    let cell = state.active_cell().await;
-    let threshold = load_cell_config(&cell)
-        .map(|c| c.skill_block_threshold.clamp(1, 100))
-        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
-    let tool = SkillTool::new(&cell);
-    // A draft is found by its skill name or by its folder name: memory drafts live in
-    // `drafts/<topic>` but are named `<topic>-playbook`.
-    let folder_of = |skill: &SkillCapsule| {
-        skill
-            .path
-            .parent()
-            .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-    };
-    let draft = tool
-        .discover_with_threshold(threshold)?
-        .into_iter()
-        .find(|s| s.quarantined && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted)))
-        .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
-    let slug = sanitize_identifier(&folder_of(&draft).unwrap_or(wanted))?;
-
-    let pipeline = saydo_tools::LearningPipeline::new(&cell);
-    let outcome = pipeline.promote_draft(&draft.path, &slug, threshold, req.acknowledge_warn)?;
-    let report = &outcome.verification.scan;
-    let denied = outcome.verdict != saydo_tools::PromotionVerdict::Promoted;
-    if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
-        let kind = if denied {
-            EventKind::ToolDenied
-        } else {
-            EventKind::ToolAuthorized
-        };
-        let _ = ledger.append(
-            "skill-scanner",
-            ledger.last_seq(),
-            kind,
-            serde_json::json!({
-                "action": "skill.promote_scan",
-                "skill": draft.name,
-                "slug": slug,
-                "verdict": report.verdict,
-                "risk_score": report.risk_score,
-                "block_threshold": report.block_threshold,
-                "findings_count": report.findings.len(),
-                "acknowledge_warn": req.acknowledge_warn,
-                "candidate_id": outcome.verification.candidate_id,
-                "provenance_verified": outcome.verification.provenance_verified,
-                "summary": report.summary(),
-            }),
-        );
-    }
-    match outcome.verdict {
-        saydo_tools::PromotionVerdict::Promoted => {
-            Ok(Json(tool.discover_with_threshold(threshold)?))
-        }
-        saydo_tools::PromotionVerdict::Blocked => Err(UiError::Forbidden(format!(
-            "skill `{}` is blocked by the security scanner (threshold {}/100): {}. Edit or delete the draft.",
-            draft.name,
-            report.block_threshold,
-            report.summary()
-        ))),
-        saydo_tools::PromotionVerdict::TamperedProvenance => Err(UiError::Forbidden(format!(
-            "skill `{}` failed provenance verification: {}. Tidy up notes again or delete the draft.",
-            draft.name, outcome.verification.provenance_detail
-        ))),
-        saydo_tools::PromotionVerdict::NeedsWarningAck => Err(UiError::Forbidden(format!(
-            "skill `{}` has security warnings: {}. Confirm warnings (acknowledge_warn=true) to activate.",
-            draft.name,
-            report.summary()
-        ))),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct DeleteSkillReq {
-    name: String,
-    /// Optional disambiguator when both a draft and an active skill share a name.
-    #[serde(default)]
-    quarantined: Option<bool>,
-}
-
-async fn post_skill_delete(
-    State(state): State<AppState>,
-    Json(req): Json<DeleteSkillReq>,
-) -> Result<Json<Vec<SkillCapsule>>, UiError> {
-    let wanted = sanitize_identifier(&req.name)?;
-    let cell = state.active_cell().await;
-    let threshold = load_cell_config(&cell)
-        .map(|c| c.skill_block_threshold.clamp(1, 100))
-        .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
-    let tool = SkillTool::new(&cell);
-    let folder_of = |skill: &SkillCapsule| {
-        skill
-            .path
-            .parent()
-            .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-    };
-    let target = tool
-        .discover_with_threshold(threshold)?
-        .into_iter()
-        .find(|s| {
-            req.quarantined.is_none_or(|q| s.quarantined == q)
-                && (s.name == wanted || folder_of(s).as_deref() == Some(&wanted))
-        })
-        .ok_or_else(|| UiError::NotFound(format!("skill `{wanted}` not found")))?;
-    let was_draft = target.quarantined;
-    let deleted_name = target.name.clone();
-    fs::remove_file(&target.path)?;
-    if let Some(parent) = target.path.parent() {
-        let _ = fs::remove_dir(parent);
-    }
-    if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
-        let _ = ledger.append(
-            "skill-scanner",
-            ledger.last_seq(),
-            EventKind::ToolAuthorized,
-            serde_json::json!({
-                "action": if was_draft { "skill.draft_deleted" } else { "skill.deleted" },
-                "skill": deleted_name,
-            }),
-        );
-    }
-    Ok(Json(tool.discover_with_threshold(threshold)?))
-}
-
-#[derive(Debug, Serialize)]
-struct SkillTemplateInfo {
-    slug: &'static str,
-    description: String,
-    installed: bool,
-}
-
-async fn get_skill_templates(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<SkillTemplateInfo>>, UiError> {
-    let cell = state.active_cell().await;
-    Ok(Json(
-        SKILL_TEMPLATES
-            .iter()
-            .map(|(slug, text)| SkillTemplateInfo {
-                slug,
-                description: text
-                    .lines()
-                    .find_map(|line| line.strip_prefix("description:"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
-                installed: cell.join("skills").join(slug).join("SKILL.md").exists(),
-            })
-            .collect(),
-    ))
-}
-
-#[derive(Debug, Deserialize)]
-struct InstallTemplateReq {
-    slug: String,
-}
-
-/// Installs a built-in skill template as an active skill. Templates ship with the binary and
-/// the operator asks for them one by one, so they skip the draft quarantine.
-async fn post_skill_template(
-    State(state): State<AppState>,
-    Json(req): Json<InstallTemplateReq>,
-) -> Result<Json<Vec<SkillCapsule>>, UiError> {
-    let slug = sanitize_identifier(&req.slug)?;
-    let text = skill_template(&slug)
-        .ok_or_else(|| UiError::NotFound(format!("skill template `{slug}` not found")))?;
-    let cell = state.active_cell().await;
-    let dir = cell.join("skills").join(&slug);
-    fs::create_dir_all(&dir)?;
-    fs::write(dir.join("SKILL.md"), text)?;
-    Ok(Json(SkillTool::new(&cell).discover()?))
-}
-
-async fn get_library(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let cell = state.active_cell().await;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library(
-    State(state): State<AppState>,
-    Json(mut body): Json<serde_json::Value>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let update_id = body
-        .as_object_mut()
-        .and_then(|map| map.remove("update_id"))
-        .and_then(|v| v.as_str().map(str::to_owned));
-    let template: LibraryTemplate = serde_json::from_value(body)?;
-    let raw_secrets = state.raw_secret_values().await;
-    library::upsert_custom_template(
-        state.library_path(),
-        template,
-        update_id.as_deref(),
-        &raw_secrets,
-    )?;
-    let cell = state.active_cell().await;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library_import(
-    State(state): State<AppState>,
-    Json(body): Json<serde_json::Value>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let raw_secrets = state.raw_secret_values().await;
-    library::import_templates(state.library_path(), body, &raw_secrets)?;
-    let cell = state.active_cell().await;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library_from_agent(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    req: Option<Json<SaveFromEntityReq>>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let clean_id = sanitize_identifier(&id)?;
-    let cell = state.active_cell().await;
-    let agent = load_agents(&cell)?
-        .into_iter()
-        .find(|a| a.id == clean_id)
-        .ok_or_else(|| UiError::NotFound(format!("agent `{clean_id}` not found")))?;
-    let opts = req.map(|Json(r)| r).unwrap_or_default();
-    let raw_secrets = state.raw_secret_values().await;
-    library::upsert_custom_template(
-        state.library_path(),
-        library::template_from_agent(&agent, &opts),
-        None,
-        &raw_secrets,
-    )?;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library_from_team(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    req: Option<Json<SaveFromEntityReq>>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let clean_id = sanitize_identifier(&id)?;
-    let cell = state.active_cell().await;
-    let agents = load_agents(&cell)?;
-    let team = load_teams(&cell)?
-        .into_iter()
-        .find(|t| t.id == clean_id)
-        .ok_or_else(|| UiError::NotFound(format!("team `{clean_id}` not found")))?;
-    let opts = req.map(|Json(r)| r).unwrap_or_default();
-    let raw_secrets = state.raw_secret_values().await;
-    library::upsert_custom_template(
-        state.library_path(),
-        library::template_from_team(&team, &agents, &opts),
-        None,
-        &raw_secrets,
-    )?;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library_from_routine(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    req: Option<Json<SaveFromEntityReq>>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let cell = state.active_cell().await;
-    let routine = load_cell_config(&cell)?
-        .routines
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| UiError::NotFound(format!("routine `{id}` not found")))?;
-    let opts = req.map(|Json(r)| r).unwrap_or_default();
-    let raw_secrets = state.raw_secret_values().await;
-    library::upsert_custom_template(
-        state.library_path(),
-        library::template_from_routine(&routine, &opts),
-        None,
-        &raw_secrets,
-    )?;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library_from_plugin(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    req: Option<Json<SaveFromEntityReq>>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let clean_id = sanitize_identifier(&id)?;
-    let cell = state.active_cell().await;
-    let manifest = crate::roam::load_plugin(&cell, &clean_id)?;
-    let files = crate::roam::load_plugin_files(&cell, &clean_id)?;
-    let opts = req.map(|Json(r)| r).unwrap_or_default();
-    let raw_secrets = state.raw_secret_values().await;
-    library::upsert_custom_template(
-        state.library_path(),
-        library::template_from_plugin(&manifest, files, &opts),
-        None,
-        &raw_secrets,
-    )?;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn delete_library_item(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    library::delete_custom_template(state.library_path(), &id)?;
-    let cell = state.active_cell().await;
-    Ok(Json(library::list_library_views(
-        &cell,
-        state.library_path(),
-    )?))
-}
-
-async fn post_library_apply(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    req: Option<Json<ApplyTemplateReq>>,
-) -> Result<Json<ApplyTemplateResp>, UiError> {
-    let cell = state.active_cell().await;
-    let opts = req.map(|Json(r)| r).unwrap_or_default();
-    let resp = library::apply_template(&cell, state.library_path(), &id, opts)?;
-    if resp.kind == library::TemplateKind::Plugin {
-        state.live().plugins_updated(&cell, &id);
-    }
-    Ok(Json(resp))
-}
-
 #[derive(Debug, Serialize)]
 struct LedgerResp {
     verified: bool,
@@ -5920,8 +5431,9 @@ async fn get_plugin_export(
     let manifest = crate::roam::load_plugin(&cell, &clean_id)?;
     let files = crate::roam::load_plugin_files(&cell, &clean_id)?;
     let raw_secrets = state.raw_secret_values().await;
-    let mut tpl = library::template_from_plugin(&manifest, files, &SaveFromEntityReq::default());
-    library::scrub_template(&mut tpl, &raw_secrets);
+    let mut tpl =
+        library_store::template_from_plugin(&manifest, files, &SaveFromEntityReq::default());
+    library_store::scrub_template(&mut tpl, &raw_secrets);
     let body = serde_json::to_vec_pretty(&tpl)?;
     let disp = format!("attachment; filename=\"{clean_id}.saydo-plugin.json\"");
     Ok((
@@ -5956,7 +5468,7 @@ async fn post_plugin_import(
         if val.get("kind").and_then(|v| v.as_str()) == Some("plugin") {
             let tpl: LibraryTemplate = serde_json::from_value(val)?;
             match tpl.payload {
-                library::TemplatePayload::Plugin(bp) => (
+                library_store::TemplatePayload::Plugin(bp) => (
                     if bp.slug.trim().is_empty() {
                         tpl.id
                     } else {
@@ -9223,6 +8735,7 @@ mod tests {
         let (base, dir_a) = spawn_test_server().await;
         let dir_b = tempdir().unwrap();
         let client = reqwest::Client::new();
+        let expected_builtins = library_store::builtin_templates().len();
 
         // List built-in catalog.
         let list: serde_json::Value = client
@@ -9233,7 +8746,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 32);
+        assert_eq!(list.as_array().unwrap().len(), expected_builtins);
 
         // State reports library counts.
         let st: serde_json::Value = client
@@ -9244,7 +8757,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(st["library_templates"], 32);
+        assert_eq!(st["library_templates"], expected_builtins);
         assert_eq!(st["saved_templates"], 0);
 
         // Create a custom agent and team in Folder A.

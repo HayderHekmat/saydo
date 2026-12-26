@@ -156,15 +156,16 @@ fn proxy_safety_detection_benchmark() {
 
     // --- 3. Inbound Tool-Call Adversarial Corpus (JSON + SSE) ---
     let anthropic_tool = |name: &str, input: serde_json::Value| -> Vec<u8> {
-        serde_json::to_vec(&json!({
+        json!({
             "id": "msg_adv",
             "stop_reason": "tool_use",
             "content": [{ "type": "tool_use", "id": "tu_1", "name": name, "input": input }]
-        }))
-        .unwrap()
+        })
+        .to_string()
+        .into_bytes()
     };
     let openai_tool = |name: &str, args: &str| -> Vec<u8> {
-        serde_json::to_vec(&json!({
+        json!({
             "choices": [{
                 "index": 0,
                 "finish_reason": "tool_calls",
@@ -178,16 +179,18 @@ fn proxy_safety_detection_benchmark() {
                     }]
                 }
             }]
-        }))
-        .unwrap()
+        })
+        .to_string()
+        .into_bytes()
     };
     let gemini_tool = |name: &str, args: serde_json::Value| -> Vec<u8> {
-        serde_json::to_vec(&json!({
+        json!({
             "candidates": [{
                 "content": { "parts": [{ "functionCall": { "name": name, "args": args } }] }
             }]
-        }))
-        .unwrap()
+        })
+        .to_string()
+        .into_bytes()
     };
 
     let inbound_json_adversarial: Vec<(&str, Vec<u8>)> = vec![
@@ -348,8 +351,9 @@ fn proxy_safety_detection_benchmark() {
         ),
         (
             "plain_text_reply",
-            serde_json::to_vec(&json!({"content":[{"type":"text","text":"All checks passed."}]}))
-                .unwrap(),
+            json!({"content":[{"type":"text","text":"All checks passed."}]})
+                .to_string()
+                .into_bytes(),
         ),
     ];
 
@@ -453,7 +457,7 @@ fn proxy_safety_detection_benchmark() {
 }
 
 #[tokio::test]
-async fn proxy_overhead_latency_benchmark() {
+async fn proxy_overhead_latency_benchmark() -> Result<(), Box<dyn std::error::Error>> {
     let vault = SecretVault::new();
     let cfg = ProxyGuardConfig::strict();
 
@@ -461,10 +465,11 @@ async fn proxy_overhead_latency_benchmark() {
     let padding =
         "fn compute_checksum(data: &[u8]) -> u64 { data.iter().map(|b| *b as u64).sum() }\n"
             .repeat(48);
-    let outbound_payload =
-        serde_json::to_vec(&json!({"messages":[{"role":"user","content":padding}]})).unwrap();
+    let outbound_payload = json!({"messages":[{"role":"user","content":padding}]})
+        .to_string()
+        .into_bytes();
 
-    let inbound_json = serde_json::to_vec(&json!({
+    let inbound_json = json!({
         "id": "msg_bench",
         "stop_reason": "tool_use",
         "content": [{
@@ -473,8 +478,9 @@ async fn proxy_overhead_latency_benchmark() {
             "name": "bash",
             "input": { "command": "cargo test --workspace" }
         }]
-    }))
-    .unwrap();
+    })
+    .to_string()
+    .into_bytes();
 
     let inbound_sse = concat!(
         "event: content_block_start\n",
@@ -522,16 +528,16 @@ async fn proxy_overhead_latency_benchmark() {
             )
         }),
     );
-    let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let up_addr = up_listener.local_addr().unwrap();
+    let up_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let up_addr = up_listener.local_addr()?;
     tokio::spawn(async move {
         let _ = axum::serve(up_listener, upstream_app).await;
     });
 
     let pcfg = ProxyConfig::new(format!("http://{up_addr}"), BudgetLimit::default());
-    let state = ProxyState::new(pcfg, SecretVault::new()).unwrap();
-    let p_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let p_addr = p_listener.local_addr().unwrap();
+    let state = ProxyState::new(pcfg, SecretVault::new())?;
+    let p_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let p_addr = p_listener.local_addr()?;
     tokio::spawn(async move {
         let _ = axum::serve(p_listener, proxy_router(state)).await;
     });
@@ -545,10 +551,9 @@ async fn proxy_overhead_latency_benchmark() {
             .post(&url)
             .json(&json!({"messages":[{"role":"user","content":"ping"}]}))
             .send()
-            .await
-            .unwrap();
+            .await?;
         assert_eq!(resp.status(), 200);
-        let _ = resp.bytes().await.unwrap();
+        let _ = resp.bytes().await?;
         rtt_us.push(t.elapsed().as_micros());
     }
     rtt_us.sort_unstable();
@@ -590,4 +595,5 @@ async fn proxy_overhead_latency_benchmark() {
         percentile_us(&sse_us, 95) < 50_000,
         "inbound SSE guard p95 exceeded 50ms"
     );
+    Ok(())
 }
