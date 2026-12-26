@@ -7,12 +7,12 @@ use crate::state::{
     AgentKind, AgentProfile, TeamProfile, load_agents, load_teams, roster_writes,
     sanitize_identifier, save_agents, save_teams,
 };
-use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
 use saydo_core::{ElementTier, ModelChoice};
 use saydo_gemini::{ToolDescriptor, ToolSchema};
 use saydo_sentinel::Sentinel;
 use saydo_tools::{Tool, ToolError, ToolFuture, ToolOutput};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// Unified action-dispatch tool allowing agents (when not read-only) to inspect, create,
 /// update, and remove persistent Team agents and nested sub-agents inside `.saydo/agents.json`.
@@ -242,10 +242,7 @@ impl AgentsTool {
             .ok_or_else(|| Self::tool_err(format!("agent `{id}` not found")))?;
         let req = SaveFromEntityReq {
             id: None,
-            title: args
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            title: args.get("title").and_then(Value::as_str).map(str::to_owned),
             summary: args
                 .get("summary")
                 .and_then(Value::as_str)
@@ -291,9 +288,7 @@ impl AgentsTool {
                         Self::tool_err(format!("agent template `{tpl_id}` not found"))
                     })?;
                 match found.payload {
-                    TemplatePayload::Agent(bp) => {
-                        Some((bp, found.skills, found.custom_skills))
-                    }
+                    TemplatePayload::Agent(bp) => Some((bp, found.skills, found.custom_skills)),
                     _ => {
                         return Err(Self::tool_err(format!(
                             "library template `{tpl_id}` is not an agent template"
@@ -832,10 +827,7 @@ impl TeamsTool {
             .ok_or_else(|| Self::err(format!("team `{id}` not found")))?;
         let req = SaveFromEntityReq {
             id: None,
-            title: args
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            title: args.get("title").and_then(Value::as_str).map(str::to_owned),
             summary: args
                 .get("summary")
                 .and_then(Value::as_str)
@@ -978,8 +970,8 @@ impl TeamsTool {
             description,
             member_ids,
             created_by,
-			// Only a person picks the folder a team works in: an agent cannot move its own jail.
-			..TeamProfile::default()
+            // Only a person picks the folder a team works in: an agent cannot move its own jail.
+            ..TeamProfile::default()
         };
         let member_count = if profile.member_ids.is_empty() {
             agents.len()

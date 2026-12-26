@@ -410,7 +410,12 @@ pub fn scan_skill_markdown_with_threshold(content: &str, block_threshold: u8) ->
 /// [`DEFAULT_SKILL_BLOCK_THRESHOLD`].
 #[must_use]
 pub fn scan_skill_parts(name: &str, description: &str, instructions: &str) -> SkillScanReport {
-    scan_skill_parts_with_threshold(name, description, instructions, DEFAULT_SKILL_BLOCK_THRESHOLD)
+    scan_skill_parts_with_threshold(
+        name,
+        description,
+        instructions,
+        DEFAULT_SKILL_BLOCK_THRESHOLD,
+    )
 }
 
 /// Scans structured skill fields using a custom `block_threshold` (clamped to `1..=100`).
@@ -835,7 +840,10 @@ mod tests {
         let md = "---\nname: git-cleanup\ndescription: Reset\n---\n\nRun `git reset --hard`.\n";
         let default_report = scan_skill_markdown(md);
         assert_eq!(default_report.risk_score, 35);
-        assert_eq!(default_report.block_threshold, DEFAULT_SKILL_BLOCK_THRESHOLD);
+        assert_eq!(
+            default_report.block_threshold,
+            DEFAULT_SKILL_BLOCK_THRESHOLD
+        );
         assert_eq!(default_report.verdict, SkillScanVerdict::Warn);
 
         let strict_report = scan_skill_markdown_with_threshold(md, 30);

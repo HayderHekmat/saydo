@@ -2,6 +2,7 @@ use crate::adapter::{ModelAdapter, ModelAdapterFuture};
 use crate::error::ProviderError;
 use crate::stream::{DraftWriter, StatusWriter};
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
+use saydo_core::{ElementTier, Provider, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -14,7 +15,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
-use saydo_core::{ElementTier, Provider, TokenUsage};
 
 const MAX_CLI_PROMPT_CHARS: usize = 28_000;
 const MAX_STREAM_TURNS: usize = 20;
@@ -63,10 +63,7 @@ fn append_stderr_tail(tail: &mut String, chunk: &str) {
 }
 
 fn format_agy_stderr_suffix(tail: &Arc<std::sync::Mutex<String>>) -> String {
-    let text = tail
-        .lock()
-        .map(|g| g.trim().to_owned())
-        .unwrap_or_default();
+    let text = tail.lock().map(|g| g.trim().to_owned()).unwrap_or_default();
     if text.is_empty() {
         String::new()
     } else {
@@ -124,7 +121,8 @@ fn reap_idle_agy_sessions(pool: &mut AgyPoolMap, ttl: Duration) {
     for bucket in pool.values_mut() {
         bucket.retain(|entry| match entry.try_lock() {
             Ok(mut s) => {
-                matches!(s.child.try_wait(), Ok(None)) && now.saturating_duration_since(s.last_used) < ttl
+                matches!(s.child.try_wait(), Ok(None))
+                    && now.saturating_duration_since(s.last_used) < ttl
             }
             Err(_) => true, // Actively in use.
         });
@@ -166,11 +164,7 @@ fn agent_role_hash(logical: &[crate::types::Message]) -> u64 {
         .iter()
         .rev()
         .find(|m| m.role == Role::User)
-        .and_then(|m| {
-            m.text
-                .lines()
-                .find(|line| line.starts_with("[Agent Role:"))
-        })
+        .and_then(|m| m.text.lines().find(|line| line.starts_with("[Agent Role:")))
         .map_or(0, hash_message_text)
 }
 
@@ -440,6 +434,12 @@ fn subtract_cumulative_usage(current: TokenUsage, previous: TokenUsage) -> Token
         cached_input_tokens: current
             .cached_input_tokens
             .saturating_sub(previous.cached_input_tokens),
+        cache_write_5m_tokens: current
+            .cache_write_5m_tokens
+            .saturating_sub(previous.cache_write_5m_tokens),
+        cache_write_1h_tokens: current
+            .cache_write_1h_tokens
+            .saturating_sub(previous.cache_write_1h_tokens),
         output_tokens: current.output_tokens.saturating_sub(previous.output_tokens),
         thinking_tokens: current
             .thinking_tokens
@@ -688,12 +688,12 @@ pub const fn agy_model_id(tier: ElementTier, thinking: ThinkingLevel) -> &'stati
 /// A model a local CLI (Claude Code, Codex) offers for `--model`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliModel {
-	/// Value passed to `--model` (an alias such as `opus`, or a full id).
-	pub id: String,
-	/// Name the CLI shows, such as `Opus 5.5`.
-	pub label: String,
-	/// Effort levels the model takes, lowest first. Empty: no effort setting.
-	pub efforts: &'static [ThinkingLevel],
+    /// Value passed to `--model` (an alias such as `opus`, or a full id).
+    pub id: String,
+    /// Name the CLI shows, such as `Opus 5.5`.
+    pub label: String,
+    /// Effort levels the model takes, lowest first. Empty: no effort setting.
+    pub efforts: &'static [ThinkingLevel],
 }
 
 /// Asks the Antigravity CLI (`agy models`) which models it currently offers.
@@ -786,70 +786,70 @@ fn agy_models_from(stdout: &str) -> Vec<CliModel> {
 /// Sends the stream-json `initialize` control request, which answers without calling a model.
 /// `None` when the CLI does not answer within 30 seconds or answers without a list.
 pub async fn list_claude_models(exe: &Path) -> Option<Vec<CliModel>> {
-	let mut child = Command::new(exe)
-		.args([
-			"-p",
-			"--input-format",
-			"stream-json",
-			"--output-format",
-			"stream-json",
-			"--verbose",
-		])
-		.stdin(Stdio::piped())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::null())
-		.kill_on_drop(true)
-		.spawn()
-		.ok()?;
-	let mut stdin = child.stdin.take()?;
-	stdin
+    let mut child = Command::new(exe)
+        .args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    stdin
 		.write_all(
 			b"{\"type\":\"control_request\",\"request_id\":\"saydo-models\",\"request\":{\"subtype\":\"initialize\"}}\n",
 		)
 		.await
 		.ok()?;
-	let mut lines = BufReader::new(child.stdout.take()?).lines();
-	let models = timeout(Duration::from_secs(30), async {
-		while let Ok(Some(line)) = lines.next_line().await {
-			let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-				continue;
-			};
-			if msg["type"] == "control_response" {
-				let response = &msg["response"];
-				return response["response"]["models"]
-					.as_array()
-					.or_else(|| response["models"].as_array())
-					.cloned();
-			}
-		}
-		None
-	})
-	.await
-	.ok()
-	.flatten()?;
-	// Dropping stdin and the child ends the CLI (kill_on_drop).
-	let listed = claude_models_from(&models);
-	(!listed.is_empty()).then_some(listed)
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let models = timeout(Duration::from_secs(30), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg["type"] == "control_response" {
+                let response = &msg["response"];
+                return response["response"]["models"]
+                    .as_array()
+                    .or_else(|| response["models"].as_array())
+                    .cloned();
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()?;
+    // Dropping stdin and the child ends the CLI (kill_on_drop).
+    let listed = claude_models_from(&models);
+    (!listed.is_empty()).then_some(listed)
 }
 
 /// The `models` array of the CLI's `initialize` answer, as menu rows.
 fn claude_models_from(models: &[Value]) -> Vec<CliModel> {
-	models
-		.iter()
-		.filter_map(|m| {
-			let id = m["value"].as_str()?;
-			// "default" is the CLI's own pick; the menu offers that as leaving the model empty.
-			(id != "default" && !id.starts_with('-')).then(|| CliModel {
-				id: id.to_owned(),
-				label: m["displayName"].as_str().unwrap_or(id).to_owned(),
-				efforts: if m["supportsEffort"].as_bool().unwrap_or(false) {
-					&ThinkingLevel::ALL
-				} else {
-					&[]
-				},
-			})
-		})
-		.collect()
+    models
+        .iter()
+        .filter_map(|m| {
+            let id = m["value"].as_str()?;
+            // "default" is the CLI's own pick; the menu offers that as leaving the model empty.
+            (id != "default" && !id.starts_with('-')).then(|| CliModel {
+                id: id.to_owned(),
+                label: m["displayName"].as_str().unwrap_or(id).to_owned(),
+                efforts: if m["supportsEffort"].as_bool().unwrap_or(false) {
+                    &ThinkingLevel::ALL
+                } else {
+                    &[]
+                },
+            })
+        })
+        .collect()
 }
 
 /// Asks the Codex CLI which models it offers, the same list its own `/model` picker shows,
@@ -857,16 +857,16 @@ fn claude_models_from(models: &[Value]) -> Vec<CliModel> {
 /// then `model/list`. No model is called. `None` when the CLI does not answer within 30 seconds
 /// or answers without a list.
 pub async fn list_codex_models(exe: &Path) -> Option<Vec<CliModel>> {
-	let mut child = Command::new(exe)
-		.arg("app-server")
-		.stdin(Stdio::piped())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::null())
-		.kill_on_drop(true)
-		.spawn()
-		.ok()?;
-	let mut stdin = child.stdin.take()?;
-	stdin
+    let mut child = Command::new(exe)
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    stdin
 		.write_all(
 			b"{\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"saydo\",\"version\":\"1\"}}}\n\
 			  {\"method\":\"initialized\"}\n\
@@ -874,55 +874,55 @@ pub async fn list_codex_models(exe: &Path) -> Option<Vec<CliModel>> {
 		)
 		.await
 		.ok()?;
-	let mut lines = BufReader::new(child.stdout.take()?).lines();
-	let models = timeout(Duration::from_secs(30), async {
-		while let Ok(Some(line)) = lines.next_line().await {
-			let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-				continue;
-			};
-			if msg["id"] == 1 {
-				return msg["result"]["data"].as_array().cloned();
-			}
-		}
-		None
-	})
-	.await
-	.ok()
-	.flatten()?;
-	// Dropping stdin and the child ends the CLI (kill_on_drop).
-	let listed = codex_models_from(&models);
-	(!listed.is_empty()).then_some(listed)
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let models = timeout(Duration::from_secs(30), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg["id"] == 1 {
+                return msg["result"]["data"].as_array().cloned();
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()?;
+    // Dropping stdin and the child ends the CLI (kill_on_drop).
+    let listed = codex_models_from(&models);
+    (!listed.is_empty()).then_some(listed)
 }
 
 /// The `data` array of Codex's `model/list` answer, as menu rows. Hidden models are skipped.
 // ponytail: only the first page; add `nextCursor` paging if Codex ever lists more than one page.
 fn codex_models_from(models: &[Value]) -> Vec<CliModel> {
-	models
-		.iter()
-		.filter(|m| m["hidden"] != true)
-		.filter_map(|m| {
-			let id = m["model"]
-				.as_str()
-				.or_else(|| m["id"].as_str())
-				.filter(|id| !id.starts_with('-'))?;
-			let supported: Vec<&str> = m["supportedReasoningEfforts"]
-				.as_array()
-				.into_iter()
-				.flatten()
-				.filter_map(|e| e["reasoningEffort"].as_str())
-				.collect();
-			// Saydo's levels the model takes, from `low` up, so the slice stays static.
-			let takes = ThinkingLevel::ALL
-				.iter()
-				.take_while(|level| supported.contains(&level.as_str()))
-				.count();
-			Some(CliModel {
-				id: id.to_owned(),
-				label: m["displayName"].as_str().unwrap_or(id).to_owned(),
-				efforts: &ThinkingLevel::ALL[..takes],
-			})
-		})
-		.collect()
+    models
+        .iter()
+        .filter(|m| m["hidden"] != true)
+        .filter_map(|m| {
+            let id = m["model"]
+                .as_str()
+                .or_else(|| m["id"].as_str())
+                .filter(|id| !id.starts_with('-'))?;
+            let supported: Vec<&str> = m["supportedReasoningEfforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["reasoningEffort"].as_str())
+                .collect();
+            // Saydo's levels the model takes, from `low` up, so the slice stays static.
+            let takes = ThinkingLevel::ALL
+                .iter()
+                .take_while(|level| supported.contains(&level.as_str()))
+                .count();
+            Some(CliModel {
+                id: id.to_owned(),
+                label: m["displayName"].as_str().unwrap_or(id).to_owned(),
+                efforts: &ThinkingLevel::ALL[..takes],
+            })
+        })
+        .collect()
 }
 
 /// Probes host `PATH` (and `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows) for supported BYOA CLIs.
@@ -986,7 +986,11 @@ pub fn resolve_binary(preset: ByoaPreset, override_bin: Option<&str>) -> Option<
 
     if preset == ByoaPreset::Hermes {
         // Matches Hermes installer locations (`HERMES_HOME/bin`, `%LOCALAPPDATA%\hermes\bin`, `~/.local/bin`).
-        let bin_name = if cfg!(windows) { "hermes.exe" } else { "hermes" };
+        let bin_name = if cfg!(windows) {
+            "hermes.exe"
+        } else {
+            "hermes"
+        };
         let mut dirs = Vec::new();
         if let Ok(home) = std::env::var("HERMES_HOME")
             && !home.trim().is_empty()
@@ -1535,10 +1539,7 @@ impl ByoaCliAdapter {
                     }
                 }
                 let arc = Arc::new(Mutex::new(spawn_agy_stream_session(&key)?));
-                guard
-                    .entry(key.clone())
-                    .or_default()
-                    .push(Arc::clone(&arc));
+                guard.entry(key.clone()).or_default().push(Arc::clone(&arc));
                 let locked = arc.clone().lock_owned().await;
                 (arc, locked, None)
             }
@@ -1582,12 +1583,11 @@ impl ByoaCliAdapter {
         let hard_cap = Duration::from_secs(hard_cap_secs);
         let mut draft = DraftWriter::current();
         let mut status = StatusWriter::current();
-        let make_cli_failed = |err: std::io::Error, tail: &Arc<std::sync::Mutex<String>>| {
-            ProviderError::CliFailed {
+        let make_cli_failed =
+            |err: std::io::Error, tail: &Arc<std::sync::Mutex<String>>| ProviderError::CliFailed {
                 binary: exe.display().to_string(),
                 reason: format!("{err}{}", format_agy_stderr_suffix(tail)),
-            }
-        };
+            };
         let make_cli_timeout = |secs: u64, tail: &Arc<std::sync::Mutex<String>>| {
             let stderr_suffix = format_agy_stderr_suffix(tail);
             let binary = if stderr_suffix.is_empty() {
@@ -2006,8 +2006,7 @@ fn find_tool_fence_open(slice: &str) -> Option<(usize, usize)> {
         }
         const TAG_LEN: usize = "saydo_tool".len();
         if let Some(tag) = slice.get(idx..idx + TAG_LEN)
-            && (tag.eq_ignore_ascii_case("saydo_tool")
-                || tag.eq_ignore_ascii_case("saydo-tool"))
+            && (tag.eq_ignore_ascii_case("saydo_tool") || tag.eq_ignore_ascii_case("saydo-tool"))
         {
             let body_start = idx + TAG_LEN;
             let valid_delim = match slice.as_bytes().get(body_start) {
@@ -2148,18 +2147,14 @@ fn parse_cli_usage(meta: Option<&Value>) -> TokenUsage {
         return TokenUsage::default();
     };
     // Anthropic (Claude Code) counts cache reads and writes apart from `input_tokens`.
-    let cache_read = m.get("cache_read_input_tokens").and_then(Value::as_u64);
-    let cache_write = m.get("cache_creation_input_tokens").and_then(Value::as_u64);
-    if cache_read.is_some() || cache_write.is_some() {
-        let read = cache_read.unwrap_or(0);
-        return TokenUsage {
-            input_tokens: m.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
-                + read
-                + cache_write.unwrap_or(0),
-            cached_input_tokens: read,
-            output_tokens: m.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-            thinking_tokens: 0,
-        };
+    if m.get("cache_read_input_tokens").is_some()
+        || m.get("cache_creation_input_tokens").is_some()
+        || m.pointer("/cache_creation/ephemeral_1h_input_tokens")
+            .is_some()
+        || m.pointer("/cache_creation/ephemeral_5m_input_tokens")
+            .is_some()
+    {
+        return crate::anthropic::parse_anthropic_usage(m);
     }
     let raw_in = m
         .get("input_tokens")
@@ -2192,6 +2187,7 @@ fn parse_cli_usage(meta: Option<&Value>) -> TokenUsage {
             .or_else(|| m.get("thoughtsTokenCount"))
             .and_then(Value::as_u64)
             .unwrap_or(0),
+        ..TokenUsage::default()
     }
 }
 
@@ -2201,52 +2197,60 @@ mod tests {
     use crate::types::Message;
     use saydo_core::ModelChoice;
 
-	#[test]
-	fn claude_cli_model_list_drops_default_and_keeps_effort_support() {
-		let answer: Value = serde_json::json!([
-			{"value": "default", "displayName": "Default (recommended)", "supportsEffort": true},
-			{"value": "opus", "displayName": "Opus 5.5", "supportsEffort": true},
-			{"value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "overflow": true},
-			{"value": "--evil", "displayName": "Flag"}
-		]);
-		let listed = claude_models_from(answer.as_array().unwrap());
-		assert_eq!(
-			listed,
-			[
-				CliModel { id: "opus".into(), label: "Opus 5.5".into(), efforts: &ThinkingLevel::ALL },
-				CliModel {
-					id: "claude-haiku-4-5-20251001".into(),
-					label: "Haiku 4.5".into(),
-					efforts: &[],
-				},
-			]
-		);
-	}
+    #[test]
+    fn claude_cli_model_list_drops_default_and_keeps_effort_support() {
+        let answer: Value = serde_json::json!([
+            {"value": "default", "displayName": "Default (recommended)", "supportsEffort": true},
+            {"value": "opus", "displayName": "Opus 5.5", "supportsEffort": true},
+            {"value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "overflow": true},
+            {"value": "--evil", "displayName": "Flag"}
+        ]);
+        let listed = claude_models_from(answer.as_array().unwrap());
+        assert_eq!(
+            listed,
+            [
+                CliModel {
+                    id: "opus".into(),
+                    label: "Opus 5.5".into(),
+                    efforts: &ThinkingLevel::ALL
+                },
+                CliModel {
+                    id: "claude-haiku-4-5-20251001".into(),
+                    label: "Haiku 4.5".into(),
+                    efforts: &[],
+                },
+            ]
+        );
+    }
 
-	#[test]
-	fn codex_model_list_skips_hidden_and_keeps_the_efforts_each_model_takes() {
-		// Shape of `model/list` in codex-rs/app-server-protocol/schema/json/v2/ModelListResponse.json.
-		let effort = |e: &str| serde_json::json!({"reasoningEffort": e, "description": ""});
-		let answer: Value = serde_json::json!([
-			{"id": "a", "model": "gpt-a-codex", "displayName": "GPT-A Codex", "hidden": false,
-			 "supportedReasoningEfforts": [effort("low"), effort("medium"), effort("high"), effort("xhigh")]},
-			{"id": "b", "model": "gpt-b-mini", "displayName": "GPT-B mini", "hidden": false,
-			 "supportedReasoningEfforts": [effort("minimal"), effort("low"), effort("medium"), effort("high")]},
-			{"id": "c", "model": "gpt-c", "displayName": "GPT-C", "hidden": false, "supportedReasoningEfforts": []},
-			{"id": "h", "model": "gpt-hidden", "displayName": "Hidden", "hidden": true},
-			{"id": "x", "model": "--evil", "displayName": "Flag", "hidden": false}
-		]);
-		let listed = codex_models_from(answer.as_array().unwrap());
-		let row = |id: &str, label: &str, n: usize| CliModel {
-			id: id.into(),
-			label: label.into(),
-			efforts: &ThinkingLevel::ALL[..n],
-		};
-		assert_eq!(
-			listed,
-			[row("gpt-a-codex", "GPT-A Codex", 4), row("gpt-b-mini", "GPT-B mini", 3), row("gpt-c", "GPT-C", 0)]
-		);
-	}
+    #[test]
+    fn codex_model_list_skips_hidden_and_keeps_the_efforts_each_model_takes() {
+        // Shape of `model/list` in codex-rs/app-server-protocol/schema/json/v2/ModelListResponse.json.
+        let effort = |e: &str| serde_json::json!({"reasoningEffort": e, "description": ""});
+        let answer: Value = serde_json::json!([
+            {"id": "a", "model": "gpt-a-codex", "displayName": "GPT-A Codex", "hidden": false,
+             "supportedReasoningEfforts": [effort("low"), effort("medium"), effort("high"), effort("xhigh")]},
+            {"id": "b", "model": "gpt-b-mini", "displayName": "GPT-B mini", "hidden": false,
+             "supportedReasoningEfforts": [effort("minimal"), effort("low"), effort("medium"), effort("high")]},
+            {"id": "c", "model": "gpt-c", "displayName": "GPT-C", "hidden": false, "supportedReasoningEfforts": []},
+            {"id": "h", "model": "gpt-hidden", "displayName": "Hidden", "hidden": true},
+            {"id": "x", "model": "--evil", "displayName": "Flag", "hidden": false}
+        ]);
+        let listed = codex_models_from(answer.as_array().unwrap());
+        let row = |id: &str, label: &str, n: usize| CliModel {
+            id: id.into(),
+            label: label.into(),
+            efforts: &ThinkingLevel::ALL[..n],
+        };
+        assert_eq!(
+            listed,
+            [
+                row("gpt-a-codex", "GPT-A Codex", 4),
+                row("gpt-b-mini", "GPT-B mini", 3),
+                row("gpt-c", "GPT-C", 0)
+            ]
+        );
+    }
 
     #[test]
     fn maps_element_tiers_to_agy_models() {
@@ -2324,12 +2328,18 @@ mod tests {
             ..ModelChoice::default()
         };
         assert!(
-            args(ByoaPreset::Agy, family("gemini-4-neon", ThinkingLevel::Extra))
-                .contains("--model gemini-4-neon-xhigh ")
+            args(
+                ByoaPreset::Agy,
+                family("gemini-4-neon", ThinkingLevel::Extra)
+            )
+            .contains("--model gemini-4-neon-xhigh ")
         );
         assert!(
-            args(ByoaPreset::Agy, family("gemini-4-carbon", ThinkingLevel::Low))
-                .contains("--model gemini-4-carbon-low ")
+            args(
+                ByoaPreset::Agy,
+                family("gemini-4-carbon", ThinkingLevel::Low)
+            )
+            .contains("--model gemini-4-carbon-low ")
         );
 
         let mut custom = ByoaConfig::new(ByoaPreset::Custom);
@@ -2622,18 +2632,50 @@ mod tests {
             cached_input_tokens: 0,
             output_tokens: 14,
             thinking_tokens: 12,
+            ..TokenUsage::default()
         };
         let turn2_cum = TokenUsage {
             input_tokens: 18_278,
             cached_input_tokens: 13_793,
             output_tokens: 28,
             thinking_tokens: 24,
+            ..TokenUsage::default()
         };
         let diff = subtract_cumulative_usage(turn2_cum, turn1);
         assert_eq!(diff.input_tokens, 2_288);
         assert_eq!(diff.cached_input_tokens, 13_793);
         assert_eq!(diff.output_tokens, 14);
         assert_eq!(diff.thinking_tokens, 12);
+
+        // Verify Claude Code 5m + 1h cache-write parsing and cumulative subtraction.
+        let cc_t1 = parse_cli_usage(Some(&serde_json::json!({
+            "input_tokens": 100,
+            "cache_read_input_tokens": 200,
+            "cache_creation_input_tokens": 700,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 300,
+                "ephemeral_1h_input_tokens": 400
+            },
+            "output_tokens": 25
+        })));
+        assert_eq!(cc_t1.input_tokens, 1_000);
+        assert_eq!(cc_t1.cache_write_5m_tokens, 300);
+        assert_eq!(cc_t1.cache_write_1h_tokens, 400);
+
+        let cc_t2 = parse_cli_usage(Some(&serde_json::json!({
+            "input_tokens": 150,
+            "cache_read_input_tokens": 900,
+            "cache_creation_input_tokens": 1_200,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 500,
+                "ephemeral_1h_input_tokens": 700
+            },
+            "output_tokens": 60
+        })));
+        let cc_delta = subtract_cumulative_usage(cc_t2, cc_t1);
+        assert_eq!(cc_delta.cache_write_5m_tokens, 200);
+        assert_eq!(cc_delta.cache_write_1h_tokens, 300);
+        assert_eq!(cc_delta.output_tokens, 35);
 
         // Verify `find_delta_start` continues cleanly even after multi-turn tool calls shrink replay history
         // (`screenshot` -> `click` -> next chat turn `"maxim"`).
@@ -2735,15 +2777,24 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
             },
         };
         assert_eq!(
-            adapter.cli_model(&req_for("gemini-helium", ThinkingLevel::Extra)).as_deref(),
+            adapter
+                .cli_model(&req_for("gemini-helium", ThinkingLevel::Extra))
+                .as_deref(),
             Some("gemini-helium-xhigh")
         );
         assert_eq!(
-            adapter.cli_model(&req_for("claude-opus-5-5", ThinkingLevel::Extra)).as_deref(),
+            adapter
+                .cli_model(&req_for("claude-opus-5-5", ThinkingLevel::Extra))
+                .as_deref(),
             Some("claude-opus-5-5-high")
         );
         assert_eq!(
-            adapter.cli_model(&req_for("gemini-pro-orchestrator-neon", ThinkingLevel::Medium)).as_deref(),
+            adapter
+                .cli_model(&req_for(
+                    "gemini-pro-orchestrator-neon",
+                    ThinkingLevel::Medium
+                ))
+                .as_deref(),
             Some("gemini-pro-orchestrator-neon")
         );
     }
@@ -2783,7 +2834,16 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         let hermes = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::Hermes));
         assert_eq!(
             hermes.build_args(&req, "hi"),
-            vec!["chat", "-Q", "--model", "nous/hermes-4", "--reasoning", "high", "-q", "hi"]
+            vec![
+                "chat",
+                "-Q",
+                "--model",
+                "nous/hermes-4",
+                "--reasoning",
+                "high",
+                "-q",
+                "hi"
+            ]
         );
 
         let openclaw = ByoaCliAdapter::new(ByoaConfig::new(ByoaPreset::OpenClaw));
@@ -2804,7 +2864,8 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
             ]
         );
 
-        let envelope = r#"{"ok":true,"status":"ok","final":"All green.","usage":{"input":120,"output":35}}"#;
+        let envelope =
+            r#"{"ok":true,"status":"ok","final":"All green.","usage":{"input":120,"output":35}}"#;
         let parsed = parse_byoa_output(ByoaPreset::OpenClaw, "openclaw-default", envelope).unwrap();
         assert_eq!(parsed.text, "All green.");
         assert_eq!(parsed.usage.input_tokens, 120);
@@ -2819,27 +2880,57 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
     #[test]
     fn agy_timeout_scales_by_tier_and_stderr_tail_bounds_utf8() {
         assert_eq!(
-            agy_turn_timeout_secs(120, ElementTier::Hydrogen, ThinkingLevel::Low, "gemini-4-hydrogen-low"),
+            agy_turn_timeout_secs(
+                120,
+                ElementTier::Hydrogen,
+                ThinkingLevel::Low,
+                "gemini-4-hydrogen-low"
+            ),
             120
         );
         assert_eq!(
-            agy_turn_timeout_secs(120, ElementTier::Hydrogen, ThinkingLevel::Medium, "gemini-helium-medium"),
+            agy_turn_timeout_secs(
+                120,
+                ElementTier::Hydrogen,
+                ThinkingLevel::Medium,
+                "gemini-helium-medium"
+            ),
             240
         );
         assert_eq!(
-            agy_turn_timeout_secs(120, ElementTier::Carbon, ThinkingLevel::Medium, "gemini-4-carbon-medium"),
+            agy_turn_timeout_secs(
+                120,
+                ElementTier::Carbon,
+                ThinkingLevel::Medium,
+                "gemini-4-carbon-medium"
+            ),
             240
         );
         assert_eq!(
-            agy_turn_timeout_secs(120, ElementTier::Neon, ThinkingLevel::High, "gemini-4-neon-high"),
+            agy_turn_timeout_secs(
+                120,
+                ElementTier::Neon,
+                ThinkingLevel::High,
+                "gemini-4-neon-high"
+            ),
             240
         );
         assert_eq!(
-            agy_turn_timeout_secs(120, ElementTier::Hydrogen, ThinkingLevel::High, "gemini-4-hydrogen-high"),
+            agy_turn_timeout_secs(
+                120,
+                ElementTier::Hydrogen,
+                ThinkingLevel::High,
+                "gemini-4-hydrogen-high"
+            ),
             240
         );
         assert_eq!(
-            agy_turn_timeout_secs(360, ElementTier::Neon, ThinkingLevel::Extra, "gemini-4-neon-xhigh"),
+            agy_turn_timeout_secs(
+                360,
+                ElementTier::Neon,
+                ThinkingLevel::Extra,
+                "gemini-4-neon-xhigh"
+            ),
             360
         );
 
@@ -2879,7 +2970,11 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
             }],
         };
         // Step 2: [User, Model(empty), Tool1], last_turn_count = 1
-        let step2 = vec![user_msg.clone(), Message::text(Role::Model, ""), tool1.clone()];
+        let step2 = vec![
+            user_msg.clone(),
+            Message::text(Role::Model, ""),
+            tool1.clone(),
+        ];
         assert_eq!(find_delta_start(&step2, sent_hash, 0, 1, 0), Some(2));
         // Step 3: [User, Model(empty), Tool1, Model(empty), Tool2], last_turn_count = 3
         let step3 = vec![
@@ -3039,10 +3134,7 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         assert_eq!(steering.len(), 2);
         let diff_hash = hash_tool_calls(&[call_diff]);
         let status_hash = hash_tool_calls(&[call_status]);
-        assert_eq!(
-            find_delta_start(turns, sent_hash, 0, 1, diff_hash),
-            Some(2)
-        );
+        assert_eq!(find_delta_start(turns, sent_hash, 0, 1, diff_hash), Some(2));
         // A different session that emitted `vcs.status` MUST NOT match `model_diff`.
         assert_eq!(find_delta_start(turns, sent_hash, 0, 1, status_hash), None);
 

@@ -21,6 +21,96 @@ pub struct EpisodeRecord {
     pub fact: String,
 }
 
+/// Content-addressed provenance proof binding a Dream-drafted Skill Capsule to immutable
+/// `EventLedger` trace hashes, episodic evidence, and its `skill_scan` security verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateSpec {
+    /// Deterministic SHA-256 hex digest over canonical skill name, body, `trace_refs`, and `evidence_refs`.
+    pub id: String,
+    /// Drafted skill identifier (`<slug>-playbook`).
+    pub skill_name: String,
+    /// Sorted immutable `EventLedger` trace references (`ledger:<seq>:<hash_prefix>`).
+    pub trace_refs: Vec<String>,
+    /// Sorted episodic evidence references (`episode:<topic>:<count>`).
+    pub evidence_refs: Vec<String>,
+    /// Static `saydo_sentinel::scan_skill_markdown` verdict.
+    pub scan_verdict: saydo_sentinel::SkillScanVerdict,
+    /// Cumulative `skill_scan` risk score (`0..=100`).
+    pub scan_risk_score: u8,
+}
+
+impl CandidateSpec {
+    /// Builds a canonically sorted, SHA-256 content-addressed `CandidateSpec`.
+    #[must_use]
+    pub fn new(
+        skill_name: impl Into<String>,
+        body: &str,
+        mut trace_refs: Vec<String>,
+        mut evidence_refs: Vec<String>,
+        scan_verdict: saydo_sentinel::SkillScanVerdict,
+        scan_risk_score: u8,
+    ) -> Self {
+        let skill_name = skill_name.into();
+        for r in &mut trace_refs {
+            *r = r.trim().to_owned();
+        }
+        trace_refs.retain(|r| !r.is_empty());
+        trace_refs.sort();
+        trace_refs.dedup();
+
+        for r in &mut evidence_refs {
+            *r = r.trim().to_owned();
+        }
+        evidence_refs.retain(|r| !r.is_empty());
+        evidence_refs.sort();
+        evidence_refs.dedup();
+
+        let id = compute_candidate_id(&skill_name, body, &trace_refs, &evidence_refs);
+        Self {
+            id,
+            skill_name,
+            trace_refs,
+            evidence_refs,
+            scan_verdict,
+            scan_risk_score,
+        }
+    }
+
+    /// Verifies that `self.id`, `trace_refs`, `evidence_refs`, and `body` have not been tampered
+    /// with or reordered out of canonical form.
+    #[must_use]
+    pub fn verify_integrity(&self, body: &str) -> bool {
+        let sorted_traces = self.trace_refs.windows(2).all(|w| w[0] < w[1]);
+        let sorted_evidence = self.evidence_refs.windows(2).all(|w| w[0] < w[1]);
+        if !sorted_traces || !sorted_evidence {
+            return false;
+        }
+        compute_candidate_id(
+            &self.skill_name,
+            body,
+            &self.trace_refs,
+            &self.evidence_refs,
+        ) == self.id
+    }
+}
+
+fn compute_candidate_id(
+    skill_name: &str,
+    body: &str,
+    trace_refs: &[String],
+    evidence_refs: &[String],
+) -> String {
+    let canonical = json!({
+        "v": 1,
+        "skill_name": skill_name,
+        "body": body,
+        "trace_refs": trace_refs,
+        "evidence_refs": evidence_refs,
+    })
+    .to_string();
+    crate::fs_tool::sha256_hex(canonical.as_bytes())
+}
+
 /// Summary produced by an offline `DreamCycle`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DreamReport {
@@ -32,6 +122,9 @@ pub struct DreamReport {
     pub promoted_facts: Vec<String>,
     /// Paths of the quarantined candidate `SKILL.md` drafts written, one per recurring topic.
     pub drafted_skill_paths: Vec<PathBuf>,
+    /// Content-addressed `CandidateSpec` provenance proofs for each drafted skill.
+    #[serde(default)]
+    pub candidates: Vec<CandidateSpec>,
 }
 
 /// Unified persistent memory & offline Dreaming tool (`remember`, `recall`, `forget`, `dream`).
@@ -189,29 +282,67 @@ impl MemoryTool {
             fs::write(self.memory_md(), updated_memory)?;
         }
 
+        let trace_refs = crate::learning_pipeline::read_recent_ledger_trace_refs(
+            &self.saydo_dir.join("ledger.jsonl"),
+        );
         let mut drafted_skill_paths = Vec::new();
+        let mut candidates = Vec::new();
         for (top_topic, facts) in topic_counts.iter().filter(|(_, facts)| facts.len() >= 2) {
             let slug = slugify(top_topic);
+            let skill_name = format!("{slug}-playbook");
             let draft_dir = self.skills_dir.join("drafts").join(&slug);
             fs::create_dir_all(&draft_dir)?;
             let draft_file = draft_dir.join("SKILL.md");
-            let mut body = format!(
-                "---\nname: {slug}-playbook\ndescription: Quarantined auto-drafted skill consolidated from recurring `{top_topic}` episodes.\nstatus: quarantined\n---\n\n# {top_topic} Playbook (Quarantined Draft)\n\n"
-            );
+
+            let mut markdown_body = format!("# {top_topic} Playbook (Quarantined Draft)\n\n");
             for f in facts {
-                body.push_str("- ");
-                body.push_str(f);
-                body.push('\n');
+                markdown_body.push_str("- ");
+                markdown_body.push_str(f);
+                markdown_body.push('\n');
             }
-            fs::write(&draft_file, body)?;
+
+            let scan = saydo_sentinel::scan_skill_markdown(&markdown_body);
+            let verdict_label = match scan.verdict {
+                saydo_sentinel::SkillScanVerdict::Pass => "pass",
+                saydo_sentinel::SkillScanVerdict::Warn => "warn",
+                saydo_sentinel::SkillScanVerdict::Block => "block",
+            };
+            let evidence_refs = vec![format!("episode:{slug}:{}", facts.len())];
+            let candidate = CandidateSpec::new(
+                &skill_name,
+                &markdown_body,
+                trace_refs.clone(),
+                evidence_refs,
+                scan.verdict,
+                scan.risk_score,
+            );
+
+            let traces_csv = if candidate.trace_refs.is_empty() {
+                "none".to_owned()
+            } else {
+                candidate.trace_refs.join(", ")
+            };
+            let evidence_csv = if candidate.evidence_refs.is_empty() {
+                "none".to_owned()
+            } else {
+                candidate.evidence_refs.join(", ")
+            };
+            let full_doc = format!(
+                "---\nname: {skill_name}\ndescription: Quarantined auto-drafted skill consolidated from recurring `{top_topic}` episodes.\nstatus: quarantined\ncandidate_id: {}\nscan_verdict: {verdict_label} (score {})\ntrace_refs: [{traces_csv}]\nevidence_refs: [{evidence_csv}]\n---\n\n{markdown_body}",
+                candidate.id, candidate.scan_risk_score
+            );
+            fs::write(&draft_file, full_doc)?;
             drafted_skill_paths.push(draft_file);
+            candidates.push(candidate);
         }
+        crate::learning_pipeline::save_dream_candidates(&self.saydo_dir, &candidates)?;
 
         Ok(DreamReport {
             scanned_episodes,
             unique_episodes,
             promoted_facts,
             drafted_skill_paths,
+            candidates,
         })
     }
 
@@ -604,5 +735,45 @@ mod tests {
             let text = fs::read_to_string(draft).unwrap();
             assert!(!text.lines().any(|l| l.starts_with("- [forged]")));
         }
+    }
+
+    #[test]
+    fn dream_binds_ledger_trace_hashes_and_verifies_candidate_integrity() {
+        let dir = tempdir().unwrap();
+        let saydo_dir = dir.path().join(".saydo");
+        fs::create_dir_all(&saydo_dir).unwrap();
+        fs::write(
+            saydo_dir.join("ledger.jsonl"),
+            "{\"seq\":1,\"entry_hash\":\"abcdef1234567890\"}\n{\"seq\":2,\"entry_hash\":\"9988776655443322\"}\n",
+        )
+        .unwrap();
+
+        let mem = MemoryTool::new(dir.path());
+        mem.remember_fact("deploy", "Always run cargo clippy before tagging")
+            .unwrap();
+        mem.remember_fact("deploy", "Verify SHA-256 receipts after edits")
+            .unwrap();
+
+        let report = mem.dream().unwrap();
+        assert_eq!(report.candidates.len(), 1);
+        let cand = &report.candidates[0];
+        assert_eq!(cand.skill_name, "deploy-playbook");
+        assert_eq!(cand.scan_verdict, saydo_sentinel::SkillScanVerdict::Pass);
+        assert_eq!(
+            cand.trace_refs,
+            vec!["ledger:1:abcdef123456", "ledger:2:998877665544"]
+        );
+
+        let draft_text = fs::read_to_string(&report.drafted_skill_paths[0]).unwrap();
+        assert!(draft_text.contains(&format!("candidate_id: {}", cand.id)));
+        assert!(draft_text.contains("ledger:1:abcdef123456"));
+
+        let body = draft_text.split_once("\n---\n\n").unwrap().1;
+        assert!(cand.verify_integrity(body));
+        assert!(!cand.verify_integrity("tampered body"));
+
+        let mut tampered = cand.clone();
+        tampered.trace_refs.reverse();
+        assert!(!tampered.verify_integrity(body));
     }
 }

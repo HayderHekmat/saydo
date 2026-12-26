@@ -410,7 +410,9 @@ impl ProviderCatalog {
                     latency_ms: elapsed(),
                     model_count: 0,
                     tested_model: None,
-                    detail: other.problem().unwrap_or_else(|| "Not connected.".to_owned()),
+                    detail: other
+                        .problem()
+                        .unwrap_or_else(|| "Not connected.".to_owned()),
                 };
             }
         };
@@ -513,15 +515,12 @@ impl ProviderCatalog {
         let fail_detail = match status {
             200..=299 => None,
             401 => Some("Chat endpoint rejected the key (401).".to_owned()),
-            403 => {
-                Some("Chat endpoint refused access (403). Check key permissions.".to_owned())
-            }
+            403 => Some("Chat endpoint refused access (403). Check key permissions.".to_owned()),
             404 => Some(format!(
                 "Model {model} was not found on the chat endpoint (404)."
             )),
             429 => Some(
-                "Rate limited by provider (429). Key is valid; wait a moment and retry."
-                    .to_owned(),
+                "Rate limited by provider (429). Key is valid; wait a moment and retry.".to_owned(),
             ),
             other => Some(format!("Chat endpoint answered HTTP {other}.")),
         };
@@ -890,8 +889,7 @@ fn parse_model_list(provider: Provider, body: &Value) -> Result<Vec<ListedModel>
     Ok(items
         .iter()
         .filter(|m| {
-            provider != Provider::ChatGpt
-                || m["visibility"].as_str().is_none_or(|v| v == "list")
+            provider != Provider::ChatGpt || m["visibility"].as_str().is_none_or(|v| v == "list")
         })
         .filter_map(|m| {
             let id = m["id"].as_str().or_else(|| m["slug"].as_str())?.to_owned();
@@ -1035,7 +1033,9 @@ mod tests {
         )
     }
 
-    async fn start_header_capture_server(body: Value) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<String>>) {
+    async fn start_header_capture_server(
+        body: Value,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1084,8 +1084,11 @@ mod tests {
 
     #[tokio::test]
     async fn validate_and_connect_normalizes_urls_enforces_ssrf_and_guards_origin_change() {
-        let server =
-            TestServer::start(vec![("/v1/models", json_reply("200 OK", &json!({"data": [{"id": "m1"}]})))]).await;
+        let server = TestServer::start(vec![(
+            "/v1/models",
+            json_reply("200 OK", &json!({"data": [{"id": "m1"}]})),
+        )])
+        .await;
         let versioned = TestServer::start(vec![
             (
                 "/v1/openai/models",
@@ -1182,8 +1185,8 @@ mod tests {
                     existing_key: None,
                     new_base_url: Some(url),
                     previous_base_url: None,
-                clear_key: false,
-                clear_base_url: false,
+                    clear_key: false,
+                    clear_base_url: false,
                 })
                 .await
                 .unwrap_err();
@@ -1475,8 +1478,8 @@ mod tests {
                     existing_key: None,
                     new_base_url: None,
                     previous_base_url: None,
-                clear_key: false,
-                clear_base_url: false,
+                    clear_key: false,
+                    clear_base_url: false,
                 })
                 .await
                 .is_ok()
@@ -1521,8 +1524,8 @@ mod tests {
                     existing_key: None,
                     new_base_url: None,
                     previous_base_url: None,
-                clear_key: false,
-                clear_base_url: false,
+                    clear_key: false,
+                    clear_base_url: false,
                 })
                 .await
                 .unwrap_err();
@@ -1732,7 +1735,10 @@ mod tests {
         // probe returns 3 tiers with zero HTTP hits.
         let gemini_bad = TestServer::start(vec![(
             "/v1/models",
-            json_reply("400 Bad Request", &json!({"error": {"status": "API_KEY_INVALID"}})),
+            json_reply(
+                "400 Bad Request",
+                &json!({"error": {"status": "API_KEY_INVALID"}}),
+            ),
         )])
         .await;
         let err = ProviderCatalog::with_base_override(&gemini_bad.base_url)
@@ -1791,7 +1797,10 @@ mod tests {
         let outcome = ProviderCatalog::new()
             .probe(Provider::Compatible, None, Some(&redir.base_url))
             .await;
-        assert!(matches!(outcome, ProbeOutcome::BadResponse(_)), "{outcome:?}");
+        assert!(
+            matches!(outcome, ProbeOutcome::BadResponse(_)),
+            "{outcome:?}"
+        );
         assert_eq!(target.hit_count("/v1/models"), 0);
 
         // 403 -> AccessDenied, 401 -> AuthRejected, empty `{}` -> BadResponse.
@@ -1823,7 +1832,10 @@ mod tests {
         let outcome = ProviderCatalog::new()
             .probe(Provider::Compatible, None, Some(&empty.base_url))
             .await;
-        assert!(matches!(outcome, ProbeOutcome::BadResponse(_)), "{outcome:?}");
+        assert!(
+            matches!(outcome, ProbeOutcome::BadResponse(_)),
+            "{outcome:?}"
+        );
     }
 
     #[tokio::test]
@@ -1853,8 +1865,10 @@ mod tests {
         let catalog = ProviderCatalog {
             base_override: Some(server.base_url.clone()),
         };
-        let ProbeOutcome::Connected(models) =
-            catalog.probe(Provider::NvidiaNim, Some("nvapi-test"), None).await // gitleaks:allow (fake test value)
+        let ProbeOutcome::Connected(models) = catalog
+            .probe(Provider::NvidiaNim, Some("nvapi-test"), None)
+            .await
+        // gitleaks:allow (fake test value)
         else {
             panic!("expected Connected outcome");
         };
@@ -1870,10 +1884,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_endpoint_verifies_chat_route_and_catches_401() {
-        let models_ok = json_reply(
-            "200 OK",
-            &json!({"data": [{"id": "demo-chat"}]}),
-        );
+        let models_ok = json_reply("200 OK", &json!({"data": [{"id": "demo-chat"}]}));
         let unauth_server = TestServer::start(vec![
             ("/v1/models", models_ok.clone()),
             (
@@ -1883,7 +1894,12 @@ mod tests {
         ])
         .await;
         let res = ProviderCatalog::new()
-            .test_endpoint(Provider::Compatible, None, Some(&unauth_server.base_url), None)
+            .test_endpoint(
+                Provider::Compatible,
+                None,
+                Some(&unauth_server.base_url),
+                None,
+            )
             .await;
         assert!(!res.ok, "{res:?}");
         assert!(res.detail.contains("401"), "{res:?}");

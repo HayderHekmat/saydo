@@ -710,7 +710,7 @@ fn read_custom_unlocked(library_path: &Path) -> Result<Vec<LibraryTemplate>, UiE
         return Ok(Vec::new());
     }
     let raw = fs::read_to_string(library_path)?;
-    let mut parsed: LibraryFile = serde_json::from_str(&raw)?;
+    let mut parsed: LibraryFile = serde_json::from_str(saydo_core::strip_utf8_bom(&raw))?;
     for tpl in &mut parsed.templates {
         tpl.origin = TemplateOrigin::Custom;
     }
@@ -2771,13 +2771,8 @@ mod tests {
         )
         .unwrap();
         let tpl = template_from_plugin(&saved, files, &SaveFromEntityReq::default());
-        let stored = upsert_custom_template(
-            &lib,
-            tpl,
-            None,
-            &["sk-live-secret-9999".to_owned()],
-        )
-        .unwrap();
+        let stored =
+            upsert_custom_template(&lib, tpl, None, &["sk-live-secret-9999".to_owned()]).unwrap();
         if let TemplatePayload::Plugin(bp) = &stored.payload {
             assert!(!bp.files["index.html"].contains("sk-live-secret-9999"));
         } else {
@@ -2785,13 +2780,8 @@ mod tests {
         }
 
         // Custom plugin template installs unapproved into another Cell.
-        let applied = apply_template(
-            cell_b.path(),
-            &lib,
-            &stored.id,
-            ApplyTemplateReq::default(),
-        )
-        .unwrap();
+        let applied =
+            apply_template(cell_b.path(), &lib, &stored.id, ApplyTemplateReq::default()).unwrap();
         assert_eq!(applied.kind, TemplateKind::Plugin);
         let installed = crate::roam::load_plugin(cell_b.path(), "my-widget").unwrap();
         assert!(!installed.approved);
@@ -2799,13 +2789,8 @@ mod tests {
         assert_eq!(installed.mount, "widget");
 
         // Built-in plugin template installs approved and ready to enable.
-        let bi = apply_template(
-            cell_b.path(),
-            &lib,
-            "codeburn",
-            ApplyTemplateReq::default(),
-        )
-        .unwrap();
+        let bi =
+            apply_template(cell_b.path(), &lib, "codeburn", ApplyTemplateReq::default()).unwrap();
         assert_eq!(bi.kind, TemplateKind::Plugin);
         let cb = crate::roam::load_plugin(cell_b.path(), "codeburn").unwrap();
         assert!(cb.approved);

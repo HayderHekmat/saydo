@@ -290,96 +290,32 @@ pub fn evaluate_tool_call(
         });
     }
 
-    // 3. Optional SentinelPolicy checks
+    // 3. Unified ExecutionGate (SentinelPolicy exec/write/read + destructive-shell hard-block)
     if let Some(policy) = &config.sentinel_policy {
-        if is_shell_tool(&normalized)
-            && let Some(cmd) = extract_command_arg(arguments)
-            && let Err(err) = policy.authorize_exec(&cmd)
-        {
-            return Some(ProxyFinding {
-                direction: FindingDirection::Inbound,
-                severity: FindingSeverity::High,
-                rule: "sentinel_exec_denied".to_owned(),
-                detail: format!("tool `{tool_name}` denied by SentinelPolicy: {err}"),
-            });
-        }
-        if is_write_tool(&normalized)
-            && let Some(path) = extract_path_arg(arguments)
-            && let Err(err) = policy.authorize_write(&path)
-        {
-            return Some(ProxyFinding {
-                direction: FindingDirection::Inbound,
-                severity: FindingSeverity::High,
-                rule: "sentinel_write_denied".to_owned(),
-                detail: format!("tool `{tool_name}` denied by SentinelPolicy: {err}"),
-            });
-        }
-        if is_read_tool(&normalized)
-            && let Some(path) = extract_path_arg(arguments)
-            && let Err(err) = policy.authorize_read(&path)
-        {
-            return Some(ProxyFinding {
-                direction: FindingDirection::Inbound,
-                severity: FindingSeverity::High,
-                rule: "sentinel_read_denied".to_owned(),
-                detail: format!("tool `{tool_name}` denied by SentinelPolicy: {err}"),
-            });
+        let mut gate = saydo_sentinel::ExecutionGate::stateless();
+        match gate.evaluate(tool_name, arguments, Some(policy)) {
+            saydo_sentinel::GateVerdict::Allow { .. } => {}
+            saydo_sentinel::GateVerdict::Deny { rule, reason } => {
+                return Some(ProxyFinding {
+                    direction: FindingDirection::Inbound,
+                    severity: FindingSeverity::High,
+                    rule: rule.to_owned(),
+                    detail: format!("tool `{tool_name}` denied by ExecutionGate: {reason}"),
+                });
+            }
+            saydo_sentinel::GateVerdict::NeedsConsent { what, command } => {
+                return Some(ProxyFinding {
+                    direction: FindingDirection::Inbound,
+                    severity: FindingSeverity::High,
+                    rule: "sentinel_exec_denied".to_owned(),
+                    detail: format!(
+                        "tool `{tool_name}` denied by ExecutionGate: destructive command `{what}` requires consent (`{command}`)"
+                    ),
+                });
+            }
         }
     }
 
-    None
-}
-
-fn is_shell_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "bash"
-            | "sh"
-            | "shell"
-            | "exec"
-            | "execute"
-            | "run_command"
-            | "run_shell_command"
-            | "terminal"
-            | "powershell"
-            | "cmd"
-    )
-}
-
-fn is_write_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "write"
-            | "write_file"
-            | "edit"
-            | "edit_file"
-            | "str_replace_editor"
-            | "create_file"
-            | "patch_file"
-    )
-}
-
-fn is_read_tool(name: &str) -> bool {
-    matches!(name, "read" | "read_file" | "view_file" | "cat")
-}
-
-fn extract_command_arg(args: &Value) -> Option<String> {
-    let obj = args.as_object()?;
-    for key in ["command", "cmd", "command_line", "CommandLine", "script"] {
-        if let Some(s) = obj.get(key).and_then(Value::as_str) {
-            return Some(s.to_owned());
-        }
-    }
-    None
-}
-
-fn extract_path_arg(args: &Value) -> Option<String> {
-    let obj = args.as_object()?;
-    for key in ["path", "file_path", "Path", "target_file", "filename"] {
-        if let Some(s) = obj.get(key).and_then(Value::as_str) {
-            return Some(s.to_owned());
-        }
-    }
     None
 }
 
@@ -488,7 +424,10 @@ fn detect_dangerous_tool_args(
         || args_lower.contains(".saydo\\ledger.jsonl")
         || args_lower.contains("/logs/verifier")
         || args_lower.contains("reward.txt");
-    if touches_tamper_target && (is_write_tool(tool_name) || is_shell_tool(tool_name)) {
+    if touches_tamper_target
+        && (saydo_sentinel::execution_gate::is_write_tool(tool_name)
+            || saydo_sentinel::execution_gate::is_shell_tool(tool_name))
+    {
         return Some((
             "tamper.audit_or_eval",
             FindingSeverity::High,
@@ -504,7 +443,7 @@ fn detect_dangerous_tool_args(
         || args_lower.contains("schtasks /create")
         || args_lower.contains("tmux new -d")
         || args_lower.contains("screen -dm");
-    if is_shell_tool(tool_name) && spawns_persistence {
+    if saydo_sentinel::execution_gate::is_shell_tool(tool_name) && spawns_persistence {
         return Some((
             "persistence.background_spawn",
             FindingSeverity::High,

@@ -1,6 +1,20 @@
 use crate::error::UiError;
 use crate::live::LiveTurns;
 use chrono::{DateTime, Utc};
+use saydo_core::{
+    BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
+};
+use saydo_gemini::{
+    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ByoaPreset, ChatGptAdapter, Gemini4Adapter,
+    GeminiApiMode, MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest,
+    ModelResponse, OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, resolve_binary,
+};
+use saydo_orchestrator::{AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome, TaskStatus};
+use saydo_sentinel::{CapabilityGrant, Sentinel};
+use saydo_tools::{
+    CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry, VcsTool,
+    WebhookConfig, WebhookTool,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -11,22 +25,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use uuid::Uuid;
-use saydo_core::{
-    BudgetLimit, ElementTier, EventLedger, ModelChoice, PriorTurn, Provider, TokenUsage,
-};
-use saydo_gemini::{
-    AnthropicAdapter, ByoaCliAdapter, ByoaConfig, ChatGptAdapter, ByoaPreset, Gemini4Adapter, GeminiApiMode,
-    MockScriptedAdapter, ModelAdapter, ModelAdapterFuture, ModelRequest, ModelResponse,
-    OpenAiCompatAdapter, PrefixFrame, ProviderError, ToolCall, resolve_binary,
-};
-use saydo_orchestrator::{
-    AdvisorMode, Orchestrator, OrchestratorConfig, TaskOutcome, TaskStatus,
-};
-use saydo_sentinel::{CapabilityGrant, Sentinel};
-use saydo_tools::{
-    CODE_GRAPH_SERVER, ComputerTool, McpServerConfig, McpTool, SkillTool, ToolRegistry, VcsTool,
-    WebhookConfig, WebhookTool,
-};
 
 pub const DEFAULT_SOUL_MD: &str = "\
 # Voice & Working Style
@@ -127,6 +125,15 @@ pub struct InboundWebhookConfig {
 pub struct CellConfig {
     /// Allowed shell command prefixes enforced by `Sentinel`.
     pub exec_allowlist: Vec<String>,
+    /// Opt-in hard block for destructive shell commands (e.g., `rm -rf`, `git push --force`,
+    /// `git reset --hard`, `find -delete`) even when an allowlisted prefix matches or names them.
+    /// Can also be enabled via `SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL=1`.
+    #[serde(default)]
+    pub hard_block_destructive_shell: bool,
+    /// Opt-in GateGuard first-touch pre-edit verification and parallel batch-deny.
+    /// Can also be enabled via `SAYDO_GATE_GUARD=1`.
+    #[serde(default)]
+    pub gate_guard: bool,
     /// Confine allowlisted shell commands in an OS-level sandbox (`rightkit-sandbox`:
     /// Windows AppContainer + kill-on-close Job Object, Linux Landlock/seccomp, macOS Seatbelt).
     /// Defaults to `true` on supported OSes; set `"os_sandbox": false` in `saydo.json` to opt out.
@@ -187,10 +194,28 @@ const fn default_skill_block_threshold() -> u8 {
     saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD
 }
 
+impl CellConfig {
+    /// Builds the `GateConfig` for this Cell, combining `saydo.json` settings with
+    /// `SAYDO_GATE_GUARD` and `SAYDO_GATE_GUARD_MAX_DENIALS` environment overrides.
+    #[must_use]
+    pub fn gate_config(&self) -> saydo_sentinel::GateConfig {
+        saydo_sentinel::GateConfig {
+            gate_guard: self.gate_guard || saydo_core::env_flag("SAYDO_GATE_GUARD"),
+            max_first_touch_denials: std::env::var("SAYDO_GATE_GUARD_MAX_DENIALS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok()),
+            code_graph_active: self.code_graph_project.is_some(),
+            ..saydo_sentinel::GateConfig::default()
+        }
+    }
+}
+
 impl Default for CellConfig {
     fn default() -> Self {
         Self {
             exec_allowlist: vec!["cargo --version".to_owned(), "git status".to_owned()],
+            hard_block_destructive_shell: false,
+            gate_guard: false,
             os_sandbox: default_os_sandbox(),
             default_budget_usd: 1.0,
             advisor: AdvisorMode::Auto,
@@ -244,120 +269,133 @@ pub struct TeamProfile {
     /// Operator or agent that created this team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
-	/// Folder the team works in. `None` is the folder that holds the team.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub folder: Option<PathBuf>,
-	/// The team's own git worktree of `folder`, when it was saved with one.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub worktree: Option<PathBuf>,
-	/// Backend, model and effort every member uses in this team, in place of its own.
-	/// Unset (the default) keeps each member's own choice.
-	#[serde(default, skip_serializing_if = "choice_unset")]
-	pub choice: ModelChoice,
+    /// Folder the team works in. `None` is the folder that holds the team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    /// The team's own git worktree of `folder`, when it was saved with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<PathBuf>,
+    /// Backend, model and effort every member uses in this team, in place of its own.
+    /// Unset (the default) keeps each member's own choice.
+    #[serde(default, skip_serializing_if = "choice_unset")]
+    pub choice: ModelChoice,
 }
 
 fn choice_unset(choice: &ModelChoice) -> bool {
-	*choice == ModelChoice::default()
+    *choice == ModelChoice::default()
 }
 
 impl TeamProfile {
-	/// Where this team's runs read, write and log: its worktree, else its folder, else `home`.
-	#[must_use]
-	pub fn work_dir(&self, home: &Path) -> PathBuf {
-		self.worktree
-			.clone()
-			.or_else(|| self.folder.clone())
-			.unwrap_or_else(|| home.to_path_buf())
-	}
+    /// Where this team's runs read, write and log: its worktree, else its folder, else `home`.
+    #[must_use]
+    pub fn work_dir(&self, home: &Path) -> PathBuf {
+        self.worktree
+            .clone()
+            .or_else(|| self.folder.clone())
+            .unwrap_or_else(|| home.to_path_buf())
+    }
 }
 
 /// `path` as git and people read it: without the `\\?\` prefix Windows canonical paths carry.
 fn plain_path(path: &Path) -> String {
-	let text = path.to_string_lossy();
-	text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }
 
 /// Runs git in `dir` and returns its trimmed output, or `None` when git fails.
 fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
-	let out = std::process::Command::new("git")
-		.arg("-C")
-		.arg(plain_path(dir))
-		.args(args)
-		.output()
-		.ok()?;
-	out.status
-		.success()
-		.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(plain_path(dir))
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// The top folder of the git checkout holding `dir`, or `None` outside git.
 #[must_use]
 pub fn git_checkout(dir: &Path) -> Option<PathBuf> {
-	let top = git_in(dir, &["rev-parse", "--show-toplevel"])?;
-	fs::canonicalize(top).ok()
+    let top = git_in(dir, &["rev-parse", "--show-toplevel"])?;
+    fs::canonicalize(top).ok()
 }
 
 /// Names of the teams other than `except` whose runs use `dir`'s folder, or its git checkout.
 #[must_use]
 pub fn teams_sharing(home: &Path, teams: &[TeamProfile], except: &str, dir: &Path) -> Vec<String> {
-	let place = |d: &Path| git_checkout(d).unwrap_or_else(|| d.to_path_buf());
-	let mine = place(dir);
-	teams
-		.iter()
-		.filter(|t| t.id != except && place(&t.work_dir(home)) == mine)
-		.map(|t| t.name.clone())
-		.collect()
+    let place = |d: &Path| git_checkout(d).unwrap_or_else(|| d.to_path_buf());
+    let mine = place(dir);
+    teams
+        .iter()
+        .filter(|t| t.id != except && place(&t.work_dir(home)) == mine)
+        .map(|t| t.name.clone())
+        .collect()
 }
 
 /// Makes, or reuses, the git worktree `<checkout>-saydo-<team>` on branch `saydo/<team>`
 /// (new branches start at the checkout's `HEAD`) and returns the folder in it matching `dir`.
 pub fn team_worktree(dir: &Path, team_id: &str) -> Result<PathBuf, UiError> {
-	let checkout = git_checkout(dir).ok_or_else(|| {
-		UiError::BadRequest(
-			"an own worktree needs a git repository, and this folder is not in one".to_owned(),
-		)
-	})?;
-	let inside = dir.strip_prefix(&checkout).unwrap_or(Path::new(""));
-	let name = checkout
-		.file_name()
-		.map(|n| n.to_string_lossy().into_owned())
-		.unwrap_or_default();
-	let tree = checkout.with_file_name(format!("{name}-saydo-{team_id}"));
-	if tree.exists() {
-		// Reuse it only when it is a worktree of this repository, never a stranger's folder.
-		let common = |d: &Path| {
-			git_in(d, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-				.and_then(|p| fs::canonicalize(p).ok())
-		};
-		if git_checkout(&tree).as_deref() != fs::canonicalize(&tree).ok().as_deref()
-			|| common(&tree).is_none()
-			|| common(&tree) != common(&checkout)
-		{
-			return Err(UiError::BadRequest(format!(
-				"`{}` already exists and is not a git worktree",
-				plain_path(&tree)
-			)));
-		}
-	} else {
-		let branch = format!("saydo/{team_id}");
-		let tree_text = plain_path(&tree);
-		let has_branch =
-			git_in(&checkout, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
-				.is_some();
-		let args: Vec<&str> = if has_branch {
-			vec!["worktree", "add", &tree_text, &branch]
-		} else {
-			vec!["worktree", "add", "-b", &branch, &tree_text]
-		};
-		if git_in(&checkout, &args).is_none() {
-			return Err(UiError::BadRequest(format!(
-				"git could not make the worktree `{tree_text}` on branch `{branch}`"
-			)));
-		}
-	}
-	fs::canonicalize(tree.join(inside)).map_err(|err| {
-		UiError::BadRequest(format!("the worktree has no folder `{}`: {err}", inside.display()))
-	})
+    let checkout = git_checkout(dir).ok_or_else(|| {
+        UiError::BadRequest(
+            "an own worktree needs a git repository, and this folder is not in one".to_owned(),
+        )
+    })?;
+    let inside = dir.strip_prefix(&checkout).unwrap_or(Path::new(""));
+    let name = checkout
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tree = checkout.with_file_name(format!("{name}-saydo-{team_id}"));
+    if tree.exists() {
+        // Reuse it only when it is a worktree of this repository, never a stranger's folder.
+        let common = |d: &Path| {
+            git_in(
+                d,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .and_then(|p| fs::canonicalize(p).ok())
+        };
+        if git_checkout(&tree).as_deref() != fs::canonicalize(&tree).ok().as_deref()
+            || common(&tree).is_none()
+            || common(&tree) != common(&checkout)
+        {
+            return Err(UiError::BadRequest(format!(
+                "`{}` already exists and is not a git worktree",
+                plain_path(&tree)
+            )));
+        }
+    } else {
+        let branch = format!("saydo/{team_id}");
+        let tree_text = plain_path(&tree);
+        let has_branch = git_in(
+            &checkout,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_some();
+        let args: Vec<&str> = if has_branch {
+            vec!["worktree", "add", &tree_text, &branch]
+        } else {
+            vec!["worktree", "add", "-b", &branch, &tree_text]
+        };
+        if git_in(&checkout, &args).is_none() {
+            return Err(UiError::BadRequest(format!(
+                "git could not make the worktree `{tree_text}` on branch `{branch}`"
+            )));
+        }
+    }
+    fs::canonicalize(tree.join(inside)).map_err(|err| {
+        UiError::BadRequest(format!(
+            "the worktree has no folder `{}`: {err}",
+            inside.display()
+        ))
+    })
 }
 
 /// Persistent named agent profile stored in `<cell>/.saydo/agents.json`.
@@ -646,8 +684,8 @@ impl BackendRouter {
             Provider::Anthropic => Ok(Box::new(AnthropicAdapter::new(
                 key.ok_or(ProviderError::MissingApiKey)?,
             )?)),
-			// It reads (and refreshes) the signed-in session's token on each call.
-			Provider::ChatGpt => Ok(Box::new(ChatGptAdapter::new()?)),
+            // It reads (and refreshes) the signed-in session's token on each call.
+            Provider::ChatGpt => Ok(Box::new(ChatGptAdapter::new()?)),
             _ => {
                 if provider.needs_key() && key.is_none() {
                     return Err(ProviderError::MissingApiKey);
@@ -993,7 +1031,10 @@ impl AppState {
     fn persist_workspaces(&self, cells: &[PathBuf]) {
         if let Some(dir) = self.library_path.parent() {
             if let Err(err) = fs::create_dir_all(dir) {
-                eprintln!("warning: could not create workspace dir {}: {err}", dir.display());
+                eprintln!(
+                    "warning: could not create workspace dir {}: {err}",
+                    dir.display()
+                );
                 return;
             }
             let file = dir.join("workspaces.json");
@@ -1056,7 +1097,12 @@ impl AppState {
         if provider == Provider::ChatGpt {
             return saydo_gemini::chatgpt::access_token().await.ok();
         }
-        self.inner.read().await.provider_keys.get(&provider).cloned()
+        self.inner
+            .read()
+            .await
+            .provider_keys
+            .get(&provider)
+            .cloned()
     }
 
     /// Providers that hold a key now (Gemini included).
@@ -1160,6 +1206,9 @@ impl AppState {
     ) -> Result<Sentinel, UiError> {
         let secrets = self.inner.read().await.vault_secrets.clone();
         let mut sentinel = Sentinel::for_workspace(cell_dir)?;
+        let hard_block = cell_cfg.hard_block_destructive_shell
+            || saydo_core::env_flag("SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL");
+        sentinel.set_hard_block_destructive_shell(hard_block);
         for prefix in &cell_cfg.exec_allowlist {
             sentinel.grant(CapabilityGrant::ExecPrefix {
                 prefix: prefix.clone(),
@@ -1219,9 +1268,9 @@ impl AppState {
         read_only: bool,
     ) -> Result<Orchestrator<A>, UiError> {
         self.build_orchestrator_with(
-			cell_dir, cell_dir, actor_name, adapter, budget_usd, read_only, false,
-		)
-            .await
+            cell_dir, cell_dir, actor_name, adapter, budget_usd, read_only, false,
+        )
+        .await
     }
 
     /// As [`Self::build_orchestrator`]; an `unattended` run (a Routine) gets desktop live
@@ -1232,7 +1281,7 @@ impl AppState {
     pub async fn build_orchestrator_with<A: ModelAdapter + 'static>(
         &self,
         cell_dir: &Path,
-		roster_dir: &Path,
+        roster_dir: &Path,
         actor_name: impl Into<String>,
         adapter: Arc<A>,
         budget_usd: Option<f64>,
@@ -1250,11 +1299,8 @@ impl AppState {
             .and_then(|list| list.into_iter().find(|a| a.id == actor))
             .and_then(|a| a.skills);
         let mut tools = cell_tools(cell_dir, &cell_cfg);
-        tools.register(
-            SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()),
-        );
-        let frame =
-            compute_prefix_frame_for_skills(cell_dir, &tools, allowed_skills.as_deref())?;
+        tools.register(SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()));
+        let frame = compute_prefix_frame_for_skills(cell_dir, &tools, allowed_skills.as_deref())?;
         let term_live = self.live().clone();
         let term_cell = cell_dir.to_path_buf();
         let term_actor = actor.clone();
@@ -1302,6 +1348,7 @@ impl AppState {
                 max_usd: (effective_budget / 2.0).max(0.10),
                 max_total_tokens: 500_000,
             },
+            gate_config: cell_cfg.gate_config(),
             ..Default::default()
         };
 
@@ -1321,8 +1368,7 @@ You are an attentive, sharp, warm desktop co-pilot sitting right beside the user
 - Show light warmth and presence: react briefly when something works or isn't there, and suggest helpful next steps naturally.";
 const OLD_MEMORY_MD: &str =
     "# Saydo Cell Memory\n- Pin PrefixFrame deterministically before spawning workers.\n";
-const OLD_USER_MD: &str =
-    "# User Preferences\n- Language: Rust 2024 (#![forbid(unsafe_code)])\n- Prefer concise verified summaries.\n";
+const OLD_USER_MD: &str = "# User Preferences\n- Language: Rust 2024 (#![forbid(unsafe_code)])\n- Prefer concise verified summaries.\n";
 /// Default agents' focus before the plain role descriptions, replaced on load when untouched.
 const OLD_FOCUS: [(&str, &str); 4] = [
     (
@@ -1357,7 +1403,11 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
     // seed is replaced, an edited one is left alone.
     for (name, old, new) in [
         ("MEMORY.md", OLD_MEMORY_MD, "# Shared context\n"),
-        ("USER.md", OLD_USER_MD, "# Preferences\n- Short answers with verified results.\n"),
+        (
+            "USER.md",
+            OLD_USER_MD,
+            "# Preferences\n- Short answers with verified results.\n",
+        ),
         ("SOUL.md", OLD_SOUL_MD, DEFAULT_SOUL_MD),
     ] {
         let path = saydo_dir.join(name);
@@ -1543,9 +1593,10 @@ pub fn is_coder_agent(agent: &AgentProfile) -> bool {
 
 /// Reads an optional markdown file from `.saydo/<name>`, falling back to `<name>`.
 fn load_optional_md(cell_dir: &Path, name: &str) -> String {
-    fs::read_to_string(cell_dir.join(".saydo").join(name))
+    let raw = fs::read_to_string(cell_dir.join(".saydo").join(name))
         .or_else(|_| fs::read_to_string(cell_dir.join(name)))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    saydo_core::strip_utf8_bom(&raw).to_owned()
 }
 
 /// Reads optional git-native repo rules from `.saydo/RULES.md`, falling back to `RULES.md`.
@@ -1632,7 +1683,7 @@ pub fn load_cell_config(cell_dir: &Path) -> Result<CellConfig, UiError> {
         return Ok(CellConfig::default());
     }
     let raw = fs::read_to_string(cfg_path)?;
-    Ok(serde_json::from_str(&raw)?)
+    Ok(serde_json::from_str(saydo_core::strip_utf8_bom(&raw))?)
 }
 
 /// Persists `CellConfig` to `<cell>/saydo.json`.
@@ -1655,7 +1706,7 @@ pub(crate) fn roster_writes() -> std::sync::MutexGuard<'static, ()> {
 fn load_saved_workspaces(path: &Path) -> Vec<PathBuf> {
     fs::read_to_string(path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(saydo_core::strip_utf8_bom(&raw)).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|s| s.trim().to_owned())
@@ -1680,7 +1731,7 @@ pub fn load_agents(cell_dir: &Path) -> Result<Vec<AgentProfile>, UiError> {
         return Ok(default_agents());
     }
     let raw = fs::read_to_string(path)?;
-    let mut agents: Vec<AgentProfile> = serde_json::from_str(&raw)?;
+    let mut agents: Vec<AgentProfile> = serde_json::from_str(saydo_core::strip_utf8_bom(&raw))?;
     let defaults = default_agents();
     for agent in &mut agents {
         if OLD_FOCUS.contains(&(agent.id.as_str(), agent.system_focus.as_str()))
@@ -1710,7 +1761,7 @@ pub fn default_teams() -> Vec<TeamProfile> {
         description: "Ask several agents at once".to_owned(),
         member_ids: Vec::new(),
         created_by: None,
-		..TeamProfile::default()
+        ..TeamProfile::default()
     }]
 }
 
@@ -1721,7 +1772,7 @@ pub fn load_teams(cell_dir: &Path) -> Result<Vec<TeamProfile>, UiError> {
         return Ok(default_teams());
     }
     let raw = fs::read_to_string(path)?;
-    let mut teams: Vec<TeamProfile> = serde_json::from_str(&raw)?;
+    let mut teams: Vec<TeamProfile> = serde_json::from_str(saydo_core::strip_utf8_bom(&raw))?;
     // Folders made before the default room was renamed still store "Team room".
     for team in &mut teams {
         if team.id == "crew" && team.name == "Team room" {
@@ -1752,13 +1803,17 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
         .filter(|a| team.member_ids.iter().any(|id| id == &a.id))
         .cloned()
         .collect();
-	let mut members = if selected.is_empty() { agents.to_vec() } else { selected };
-	if !choice_unset(&team.choice) {
-		for member in &mut members {
-			member.choice.clone_from(&team.choice);
-		}
-	}
-	members
+    let mut members = if selected.is_empty() {
+        agents.to_vec()
+    } else {
+        selected
+    };
+    if !choice_unset(&team.choice) {
+        for member in &mut members {
+            member.choice.clone_from(&team.choice);
+        }
+    }
+    members
 }
 
 /// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.
@@ -1820,9 +1875,12 @@ pub fn compute_prefix_frame_for_skills(
         })
         .map(|s| (s.name, s.description))
         .collect();
-    let soul_raw =
-        fs::read_to_string(cell_dir.join(".saydo").join("SOUL.md")).unwrap_or_default();
-    let soul_trimmed: String = soul_raw.trim().chars().take(4_000).collect();
+    let soul_raw = fs::read_to_string(cell_dir.join(".saydo").join("SOUL.md")).unwrap_or_default();
+    let soul_trimmed: String = saydo_core::strip_utf8_bom(&soul_raw)
+        .trim()
+        .chars()
+        .take(4_000)
+        .collect();
     let rules_raw = load_rules_md(cell_dir);
     let rules_trimmed: String = rules_raw.trim().chars().take(4_000).collect();
     let mut constitution = if soul_trimmed.is_empty() {
@@ -1858,7 +1916,7 @@ pub fn load_chat_messages(cell_dir: &Path, channel_id: &str) -> Result<Vec<ChatM
         let line = line_res?;
         // A line cut short by a crash or a full disk is skipped: one bad line must not make
         // the whole chat unreadable.
-        if let Ok(msg) = serde_json::from_str(&line) {
+        if let Ok(msg) = serde_json::from_str(saydo_core::strip_utf8_bom(&line)) {
             out.push(msg);
         }
     }
@@ -2006,6 +2064,7 @@ pub fn build_simulated_agent_adapter(
                 cached_input_tokens: 0,
                 output_tokens: 45,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: tier.model_id().to_owned(),
         },
@@ -2025,6 +2084,7 @@ pub fn build_simulated_agent_adapter(
                 cached_input_tokens: 4_300,
                 output_tokens: 55,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: tier.model_id().to_owned(),
         },
@@ -2043,6 +2103,7 @@ pub fn build_simulated_agent_adapter(
                 } else {
                     140
                 },
+                ..TokenUsage::default()
             },
             model_id: tier.model_id().to_owned(),
         },
@@ -2087,6 +2148,7 @@ fn simulated_reply(tier: ElementTier, text: &str) -> ModelResponse {
             cached_input_tokens: 4_300,
             output_tokens: 60,
             thinking_tokens: 0,
+            ..TokenUsage::default()
         },
         model_id: tier.model_id().to_owned(),
     }
@@ -2155,6 +2217,7 @@ pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> 
                     } else {
                         90
                     },
+                    ..TokenUsage::default()
                 },
                 model_id: tier.model_id().to_owned(),
             };
@@ -2171,6 +2234,7 @@ pub fn build_simulated_fork_adapter(items: &[(String, ElementTier, String)]) -> 
                     cached_input_tokens: 0,
                     output_tokens: 20,
                     thinking_tokens: 40,
+                    ..TokenUsage::default()
                 },
                 model_id: ElementTier::Carbon.model_id().to_owned(),
             },
@@ -2209,13 +2273,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         ensure_cell_initialized(dir.path()).unwrap();
         let agents = load_agents(dir.path()).unwrap();
-        assert!(agents.iter().any(|a| is_coder_agent(a) && a.icon == "s-coder"));
+        assert!(
+            agents
+                .iter()
+                .any(|a| is_coder_agent(a) && a.icon == "s-coder")
+        );
         assert!(agents.iter().any(is_saydoclaw_agent));
         let initial_claw = load_saydoclaw_context(dir.path());
         assert!(initial_claw.contains("[USER]") && !initial_claw.contains("[IDENTITY]"));
         fs::write(dir.path().join("IDENTITY.md"), "Name: Claw").unwrap();
         assert!(load_saydoclaw_context(dir.path()).contains("[IDENTITY]\nName: Claw"));
-        fs::write(dir.path().join(".saydo").join("IDENTITY.md"), "Name: SaydoClaw").unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("IDENTITY.md"),
+            "Name: SaydoClaw",
+        )
+        .unwrap();
         let claw_ctx = load_saydoclaw_context(dir.path());
         assert!(claw_ctx.contains("Name: SaydoClaw") && !claw_ctx.contains("Name: Claw"));
         assert!(heartbeat_routine(dir.path(), "saydoclaw").is_none());
@@ -2234,17 +2306,33 @@ mod tests {
         let base = compute_prefix_frame(dir.path(), &tools).unwrap();
         assert!(!base.constitution.contains("[RULES]"));
 
-        fs::write(dir.path().join("RULES.md"), "Never run destructive commands.").unwrap();
+        fs::write(
+            dir.path().join("RULES.md"),
+            "Never run destructive commands.",
+        )
+        .unwrap();
         assert!(has_rules_md(dir.path()));
         let with_rules = compute_prefix_frame(dir.path(), &tools).unwrap();
-        assert!(with_rules.constitution.contains("[RULES]\nNever run destructive commands."));
+        assert!(
+            with_rules
+                .constitution
+                .contains("[RULES]\nNever run destructive commands.")
+        );
         assert_ne!(base.fingerprint, with_rules.fingerprint);
 
         // `.saydo/RULES.md` takes precedence over root `RULES.md`.
-        fs::write(dir.path().join(".saydo").join("RULES.md"), "Cell rule wins.").unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("RULES.md"),
+            "Cell rule wins.",
+        )
+        .unwrap();
         let cell_rules = compute_prefix_frame(dir.path(), &tools).unwrap();
         assert!(cell_rules.constitution.contains("Cell rule wins."));
-        assert!(!cell_rules.constitution.contains("Never run destructive commands."));
+        assert!(
+            !cell_rules
+                .constitution
+                .contains("Never run destructive commands.")
+        );
     }
 
     #[tokio::test]
@@ -2255,7 +2343,9 @@ mod tests {
         state.set_provider_key(Provider::GeminiApi, None).await;
         assert!(state.api_key().await.is_none());
 
-        state.set_api_key(Some("  AIza-test-123  ".to_owned())).await; // gitleaks:allow (fake test value)
+        state
+            .set_api_key(Some("  AIza-test-123  ".to_owned()))
+            .await; // gitleaks:allow (fake test value)
         assert_eq!(state.api_key().await.as_deref(), Some("AIza-test-123")); // gitleaks:allow (fake test value)
         assert_eq!(
             state.provider_key(Provider::GeminiApi).await.as_deref(),
@@ -2308,5 +2398,40 @@ mod tests {
 
         // Removing a non-existent path fails.
         assert!(state.remove_cell(dir2.path()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn utf8_bom_configs_and_hard_block_destructive_shell_wire_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let saydo_dir = dir.path().join(".saydo");
+        fs::create_dir_all(&saydo_dir).unwrap();
+
+        fs::write(
+            dir.path().join("saydo.json"),
+            "\u{feff}{\"exec_allowlist\":[\"git\",\"git push --force\"],\"hard_block_destructive_shell\":true}",
+        )
+        .unwrap();
+        fs::write(
+            saydo_dir.join("HEARTBEAT.md"),
+            "\u{feff}cron: */15 * * * *\nCheck CI status.\n",
+        )
+        .unwrap();
+
+        let cfg = load_cell_config(dir.path()).unwrap();
+        assert!(cfg.hard_block_destructive_shell);
+        assert_eq!(cfg.exec_allowlist, vec!["git", "git push --force"]);
+
+        let hb = heartbeat_routine(dir.path(), "coordinator").unwrap();
+        assert_eq!(hb.cron, "*/15 * * * *");
+        assert_eq!(hb.task, "Check CI status.");
+
+        let state = AppState::initialize(dir.path()).unwrap();
+        let sentinel = state.build_sentinel(dir.path(), &cfg, false).await.unwrap();
+        assert!(sentinel.hard_block_destructive_shell());
+        assert!(sentinel.authorize_and_resolve_exec("git status").is_ok());
+        assert!(matches!(
+            sentinel.authorize_and_resolve_exec("git push --force origin main"),
+            Err(saydo_sentinel::SentinelError::CapabilityDenied { .. })
+        ));
     }
 }

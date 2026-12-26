@@ -32,9 +32,27 @@ impl Sentinel {
         self.policy.workspace_root()
     }
 
+    /// Exposes the underlying `SentinelPolicy` for unified pre-tool gating.
+    #[must_use]
+    pub fn policy(&self) -> &SentinelPolicy {
+        &self.policy
+    }
+
     /// Adds a capability grant dynamically (e.g., during Cell initialization).
     pub fn grant(&mut self, grant: CapabilityGrant) {
         self.policy.add_grant(grant);
+    }
+
+    /// Enables or disables the opt-in hard block for destructive shell commands even under
+    /// allowlisted prefixes.
+    pub fn set_hard_block_destructive_shell(&mut self, enabled: bool) {
+        self.policy.set_hard_block_destructive_shell(enabled);
+    }
+
+    /// Returns whether destructive shell commands are hard-blocked even under allowlisted prefixes.
+    #[must_use]
+    pub fn hard_block_destructive_shell(&self) -> bool {
+        self.policy.hard_block_destructive_shell()
     }
 
     /// Derives an advise-only `Sentinel` (no writes, no exec) sharing the same secret vault.

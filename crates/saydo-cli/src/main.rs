@@ -225,6 +225,11 @@ enum Commands {
         /// Optional JSONL file path to append structured proxy audit events.
         #[arg(long)]
         log_jsonl: Option<PathBuf>,
+        /// Zero-config companion shield for Claude Code / Codex / Cursor:
+        /// forces `block` mode, attaches workspace `SentinelPolicy` (defaulting to `.`),
+        /// and enables `hard_block_destructive_shell`.
+        #[arg(long)]
+        shield: bool,
     },
     /// Run the boot-time "Denial Canary" self-test inside the OS sandbox (outside read, outside write, network egress).
     Canary {
@@ -235,7 +240,7 @@ enum Commands {
         #[arg(long, default_value_t = 10)]
         timeout_secs: u64,
     },
-    /// Run environment, sandbox, desktop, and optional privacy diagnostics.
+    /// Run environment, sandbox, desktop, and optional privacy/harness diagnostics.
     Doctor {
         /// Cell directory to inspect.
         #[arg(long, default_value = ".")]
@@ -243,6 +248,9 @@ enum Commands {
         /// Print every local Cell file size and every configured remote endpoint.
         #[arg(long)]
         privacy: bool,
+        /// Audit external harness configs (`.claude/`, `.cursor/`, `.mcp.json`, skills, hooks).
+        #[arg(long)]
+        harness_audit: bool,
         /// Emit machine-readable JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
@@ -563,12 +571,17 @@ async fn main() -> Result<()> {
             block_tools,
             allow_rules,
             log_jsonl,
+            shield,
         }) => {
             cmd_proxy(
                 &upstream,
                 &host,
                 port,
-                mode.into(),
+                if shield {
+                    saydo_ui::ProxyMode::Block
+                } else {
+                    mode.into()
+                },
                 dir.as_deref(),
                 budget_usd,
                 budget_tokens,
@@ -579,11 +592,17 @@ async fn main() -> Result<()> {
                 block_tools,
                 allow_rules,
                 log_jsonl,
+                shield,
             )
             .await
         }
         Some(Commands::Canary { dir, timeout_secs }) => cmd_canary(&dir, timeout_secs).await,
-        Some(Commands::Doctor { dir, privacy, json }) => cmd_doctor(&dir, privacy, json).await,
+        Some(Commands::Doctor {
+            dir,
+            privacy,
+            harness_audit,
+            json,
+        }) => cmd_doctor(&dir, privacy, harness_audit, json).await,
         Some(Commands::Mcp { action }) => match action {
             McpAction::Serve {
                 dir,
@@ -599,8 +618,15 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn cmd_doctor(dir: &Path, privacy: bool, as_json: bool) -> Result<()> {
-    let report = saydo_ui::run_doctor(dir, privacy).await;
+async fn cmd_doctor(dir: &Path, privacy: bool, harness_audit: bool, as_json: bool) -> Result<()> {
+    let report = saydo_ui::run_doctor_with_options(
+        dir,
+        saydo_ui::DoctorOptions {
+            privacy,
+            harness_audit,
+        },
+    )
+    .await;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -623,8 +649,19 @@ async fn cmd_mcp_serve(
     only_apps: &[String],
 ) -> Result<()> {
     let workspace = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let cell_cfg = saydo_ui::load_cell_config(&workspace).unwrap_or_default();
     let mut sentinel = Sentinel::for_workspace(&workspace)
         .context("failed to initialize workspace-jailed Sentinel")?;
+    sentinel.set_hard_block_destructive_shell(
+        cell_cfg.hard_block_destructive_shell
+            || saydo_core::env_flag("SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL"),
+    );
+    for prefix in &cell_cfg.exec_allowlist {
+        sentinel.grant(CapabilityGrant::ExecPrefix {
+            prefix: prefix.clone(),
+        });
+    }
+    let gate_config = cell_cfg.gate_config();
     let mut registry = saydo_tools::ToolRegistry::with_standard_tools(&workspace);
     if desktop_control {
         sentinel.grant(CapabilityGrant::ComputerUseControl);
@@ -645,8 +682,12 @@ async fn cmd_mcp_serve(
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
-    let mut ledger = EventLedger::open(&ledger_path)
-        .with_context(|| format!("failed to open MCP audit ledger at {}", ledger_path.display()))?;
+    let mut ledger = EventLedger::open(&ledger_path).with_context(|| {
+        format!(
+            "failed to open MCP audit ledger at {}",
+            ledger_path.display()
+        )
+    })?;
     let mut audit = |ev: saydo_tools::McpToolAudit| -> std::result::Result<(), String> {
         match ev.phase {
             saydo_tools::McpAuditPhase::PreCall => {
@@ -702,7 +743,7 @@ async fn cmd_mcp_serve(
         }
         Ok(())
     };
-    saydo_tools::serve_stdio(&registry, &sentinel, Some(&mut audit))
+    saydo_tools::serve_stdio_with_gate(&registry, &sentinel, gate_config, Some(&mut audit))
         .await
         .context("MCP stdio server error")
 }
@@ -942,6 +983,7 @@ async fn cmd_proxy(
     block_tools: Vec<String>,
     allow_rules: Vec<String>,
     log_jsonl: Option<PathBuf>,
+    shield: bool,
 ) -> Result<()> {
     let is_loopback = host == "localhost"
         || host
@@ -964,19 +1006,27 @@ async fn cmd_proxy(
     guard.blocked_tools = block_tools;
     guard.allowed_rules = allow_rules;
 
+    let effective_dir = dir.or_else(|| shield.then_some(Path::new(".")));
     let mut ledger = None;
-    if let Some(cell_dir) = dir {
-        if let Ok(policy) = saydo_sentinel::SentinelPolicy::for_workspace(cell_dir) {
-            guard.sentinel_policy = Some(policy);
-        }
+    if let Some(cell_dir) = effective_dir {
+        guard.sentinel_policy = build_proxy_guard_policy(cell_dir, shield)?;
         let ledger_path = cell_dir.join(".saydo").join("ledger.jsonl");
-        if let Some(parent) = ledger_path.parent() {
-            let _ = fs::create_dir_all(parent);
+        let should_open_ledger = dir.is_some() || ledger_path.parent().is_some_and(Path::is_dir);
+        if should_open_ledger {
+            if let Some(parent) = ledger_path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create {}", parent.display()))?;
+            }
+            ledger =
+                Some(EventLedger::open(&ledger_path).with_context(|| {
+                    format!("failed to open ledger at {}", ledger_path.display())
+                })?);
+        } else {
+            eprintln!(
+                "Note: no `.saydo/` directory found in `{}`; running proxy without creating a ledger (pass `--dir` to enable ledger logging).",
+                cell_dir.display()
+            );
         }
-        ledger = Some(
-            EventLedger::open(&ledger_path)
-                .with_context(|| format!("failed to open ledger at {}", ledger_path.display()))?,
-        );
     }
 
     let mut cfg = saydo_ui::ProxyConfig::new(
@@ -1340,8 +1390,9 @@ fn cmd_library(action: LibraryAction) -> Result<()> {
             let lib = saydo_ui::default_library_path(&dir);
             let raw = fs::read_to_string(&file)
                 .with_context(|| format!("cannot read {}", file.display()))?;
-            let value: serde_json::Value = serde_json::from_str(&raw)
-                .with_context(|| format!("invalid JSON in {}", file.display()))?;
+            let value: serde_json::Value =
+                serde_json::from_str(saydo_core::strip_utf8_bom(&raw))
+                    .with_context(|| format!("invalid JSON in {}", file.display()))?;
             let imported = saydo_ui::import_templates(&lib, value, &[])?;
             for tpl in imported {
                 println!("Imported `{}` ({})", tpl.id, tpl.payload.kind().as_str());
@@ -1576,6 +1627,7 @@ async fn cmd_heartbeat(
                 cached_input_tokens: 4_100,
                 output_tokens: 30,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: ElementTier::Hydrogen.model_id().to_owned(),
         }]));
@@ -1619,6 +1671,9 @@ fn build_orchestrator<A: ModelAdapter + 'static>(
         .with_context(|| format!("invalid {}", dir.join("saydo.json").display()))?;
 
     let mut sentinel = Sentinel::for_workspace(dir)?;
+    let hard_block = cell_cfg.hard_block_destructive_shell
+        || saydo_core::env_flag("SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL");
+    sentinel.set_hard_block_destructive_shell(hard_block);
     for prefix in &cell_cfg.exec_allowlist {
         sentinel.grant(CapabilityGrant::ExecPrefix {
             prefix: prefix.clone(),
@@ -1643,6 +1698,7 @@ fn build_orchestrator<A: ModelAdapter + 'static>(
             max_usd: budget_usd.unwrap_or(cell_cfg.default_budget_usd).max(0.01),
             max_total_tokens: 2_000_000,
         },
+        gate_config: cell_cfg.gate_config(),
         ..Default::default()
     };
 
@@ -1665,6 +1721,7 @@ fn build_simulated_run_adapter(prompt: &str) -> MockScriptedAdapter {
                 cached_input_tokens: 0,
                 output_tokens: 45,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: ElementTier::Hydrogen.model_id().to_owned(),
         },
@@ -1684,6 +1741,7 @@ fn build_simulated_run_adapter(prompt: &str) -> MockScriptedAdapter {
                 cached_input_tokens: 4_300,
                 output_tokens: 55,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: ElementTier::Hydrogen.model_id().to_owned(),
         },
@@ -1697,6 +1755,7 @@ fn build_simulated_run_adapter(prompt: &str) -> MockScriptedAdapter {
                 cached_input_tokens: 4_800,
                 output_tokens: 80,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: ElementTier::Hydrogen.model_id().to_owned(),
         },
@@ -1757,5 +1816,82 @@ fn print_fork_report(report: &saydo_orchestrator::ForkReport, simulated: bool) {
             w.prefix_fingerprint.get(..12).unwrap_or_default(),
             w.answer
         );
+    }
+}
+
+/// Builds the `SentinelPolicy` attached to `saydo proxy`.
+/// - When `<cell_dir>/saydo.json` exists, parses it strictly and enforces its `exec_allowlist`
+///   and `hard_block_destructive_shell` (also honoring `SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL` or `shield`).
+/// - When `--shield` runs in a repo with no `saydo.json`, enforces workspace path jailing and
+///   hard-blocks destructive shell commands while permitting normal non-destructive coding commands.
+fn build_proxy_guard_policy(
+    cell_dir: &Path,
+    shield: bool,
+) -> Result<Option<saydo_sentinel::SentinelPolicy>> {
+    let mut policy =
+        saydo_sentinel::SentinelPolicy::for_workspace(cell_dir).with_context(|| {
+            format!(
+                "failed to initialize Sentinel policy for {}",
+                cell_dir.display()
+            )
+        })?;
+    let env_hard_block = saydo_core::env_flag("SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL");
+    let config_path = cell_dir.join("saydo.json");
+    if config_path.is_file() {
+        let cell_cfg = saydo_ui::load_cell_config(cell_dir)
+            .with_context(|| format!("invalid {}", config_path.display()))?;
+        for prefix in cell_cfg.exec_allowlist {
+            policy.add_grant(CapabilityGrant::ExecPrefix { prefix });
+        }
+        if cell_cfg.hard_block_destructive_shell || env_hard_block || shield {
+            policy.set_hard_block_destructive_shell(true);
+        }
+    } else if shield {
+        policy.set_allow_non_destructive_exec(true);
+        if env_hard_block {
+            policy.set_hard_block_destructive_shell(true);
+        }
+    }
+    Ok(Some(policy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shield_allows_safe_commands_without_saydo_json_and_enforces_allowlist_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Zero-config repo (no saydo.json): safe coding commands pass, destructive ones are hard-blocked.
+        let zero_cfg = build_proxy_guard_policy(dir.path(), true).unwrap().unwrap();
+        assert!(zero_cfg.authorize_exec("cargo test").is_ok());
+        assert!(zero_cfg.authorize_exec("git diff").is_ok());
+        assert!(matches!(
+            zero_cfg.authorize_exec("git push --force origin main"),
+            Err(saydo_sentinel::SentinelError::CapabilityDenied { .. })
+        ));
+        assert!(matches!(
+            zero_cfg.authorize_exec("rm -rf ./target"),
+            Err(saydo_sentinel::SentinelError::CapabilityDenied { .. })
+        ));
+
+        // 2. Repo with saydo.json: strict exec_allowlist + hard_block_destructive_shell apply.
+        fs::write(
+            dir.path().join("saydo.json"),
+            r#"{"exec_allowlist":["git status","git push --force"]}"#,
+        )
+        .unwrap();
+        let with_cfg = build_proxy_guard_policy(dir.path(), true).unwrap().unwrap();
+        assert!(with_cfg.authorize_exec("git status").is_ok());
+        assert!(with_cfg.authorize_exec("cargo test").is_err());
+        assert!(matches!(
+            with_cfg.authorize_exec("git push --force origin main"),
+            Err(saydo_sentinel::SentinelError::CapabilityDenied { .. })
+        ));
+
+        // 3. Corrupt saydo.json fails explicitly instead of silently swallowing the parse error.
+        fs::write(dir.path().join("saydo.json"), "{invalid json").unwrap();
+        assert!(build_proxy_guard_policy(dir.path(), true).is_err());
     }
 }

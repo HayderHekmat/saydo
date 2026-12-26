@@ -2,6 +2,7 @@ use crate::error::ProviderError;
 use crate::types::{
     GeminiApiMode, Message, ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall,
 };
+use saydo_core::TokenUsage;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -9,7 +10,6 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use saydo_core::TokenUsage;
 
 /// Boxed future alias avoiding proc-macro `async-trait` dependencies.
 pub type ModelAdapterFuture<'a> =
@@ -527,6 +527,7 @@ fn parse_usage_metadata(meta: Option<&Value>) -> TokenUsage {
         cached_input_tokens: count(m, "cachedContentTokenCount"),
         output_tokens: count(m, "candidatesTokenCount"),
         thinking_tokens: count(m, "thoughtsTokenCount"),
+        ..TokenUsage::default()
     }
 }
 
@@ -539,6 +540,7 @@ fn parse_interaction_usage(usage: Option<&Value>) -> TokenUsage {
         cached_input_tokens: count(u, "total_cached_tokens"),
         output_tokens: count(u, "total_output_tokens"),
         thinking_tokens: count(u, "total_thought_tokens"),
+        ..TokenUsage::default()
     }
 }
 

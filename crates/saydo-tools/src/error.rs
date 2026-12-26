@@ -1,5 +1,5 @@
-use thiserror::Error;
 use saydo_sentinel::SentinelError;
+use thiserror::Error;
 
 /// Errors returned by Saydo tools and `ToolRegistry`.
 #[derive(Debug, Error)]

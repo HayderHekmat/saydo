@@ -189,6 +189,7 @@ mod tests {
             cached_input_tokens: 0,
             output_tokens: 10_000,
             thinking_tokens: 0,
+            ..TokenUsage::default()
         };
         // On Neon ($2.50/M in + $12/M out), 100k in = $0.25, 10k out = $0.12 -> trips $0.01 limit.
         let err = breaker

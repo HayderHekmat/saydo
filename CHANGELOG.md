@@ -19,6 +19,26 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.15.0] - 2026-12-26
+
+### Added
+
+- **Unified `ExecutionGate` / GateGuard** (`crates/saydo-sentinel/src/execution_gate.rs`, `crates/saydo-orchestrator`, `crates/saydo-tools/src/mcp_server.rs`, `crates/saydo-ui`): added opt-in first-touch pre-edit verification, parallel `batch-deny`, word-boundary code-graph caller-impact checks (including `get_code_snippet`, Rust `pub const`/`pub static`/`pub mod`/`pub(crate)`/`pub(super)`, and Python `def`/`async def`/`class`), lexical `.`/`..` path normalization, and string-safe comment-only edit filtering.
+- **Verifiable `LearningPipeline`** (`crates/saydo-tools/src/learning_pipeline.rs`, `crates/saydo-tools/src/memory_tool.rs`, `crates/saydo-ui/src/server.rs`): added host-owned `.saydo/dream_candidates.json` provenance tracking for Dream Cycle drafts with fail-closed parsing, frontmatter-only `status: quarantined` stripping, and strict rejection of unrecorded/forged `candidate_id` claims.
+- **`saydo proxy --shield`** (`crates/saydo-cli/src/main.rs`): added zero-config companion shield mode that forces `block` mode, attaches workspace `SentinelPolicy`, honors `SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL`, fails explicitly on corrupt `saydo.json`, and avoids creating `.saydo/ledger.jsonl` unless `--dir` is provided or `.saydo/` already exists.
+- **`saydo doctor --harness-audit`** (`crates/saydo-ui/src/doctor.rs`, `crates/saydo-cli/src/main.rs`): scans external harness configs and scripts (`.claude/`, `.cursor/`, `.codex/`, `.mcp.json`, `hooks/`, `skills/`, including `.toml`/`.yaml`/`.yml`/`.bat`/`.cmd`), skips `node_modules`/`.git`, ignores `||` logical OR, bounds `rm -rf /` checks, and prevents comment lines from downgrading active `--dangerously-skip-permissions` findings.
+- **UI Canvas Roam plugin** (`crates/saydo-ui/src/roam.rs`): added built-in DOM mockup inspector with desktop/mobile preview, edit log export (`.edits.json`), child-safe text editing, normalized style diffing, blob URL cleanup, copy feedback, and hardened HTML/inline-style sanitization.
+
+### Changed
+
+- **UI Automation module extraction** (`crates/saydo-tools/src/ui_tree.rs`, `computer_tool.rs`, `lib.rs`): extracted the Windows UI Automation scanner and 2D spatial layout matrix formatter into `ui_tree.rs` while keeping `warm_ui_controls_helper` re-exported at the crate root.
+
+### Fixed
+
+- **MCP CLI snippet escaping** (`crates/saydo-tools/src/mcp_server.rs`): hardened `escape_double_quoted` to double backslashes before `"`, `$`, `` ` ``, and end-of-string and strip `\r`/`\n`, and documented the POSIX-style escaping assumption for PowerShell users.
+- **Doctor privacy audit skipped directories** (`crates/saydo-ui/src/doctor.rs`): reported only non-empty directories beyond `MAX_WALK_DEPTH` in `PrivacyAudit.skipped_dirs` and removed the unused `serde(default)` attribute.
+- **Security workflow PR loop** (`.github/workflows/security.yml`): skipped rewriting `README.md` and opening a new `chore/security-results` PR when the 4-row security results table is unchanged (ignoring date and run URL changes).
+
 ## [0.14.4] - 2026-12-25
 
 ### Added

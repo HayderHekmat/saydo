@@ -143,3 +143,21 @@ A reusable multi-step sequence of instructions—optionally addressing specific 
 
 ### `System Steering`
 An append-only mid-run policy or escalation directive inserted after the conversation history rather than mutating the leading instructions, preserving prefix cache alignment while shifting subsequent model behavior.
+
+### `Execution Gate`
+The single pre-tool enforcement seam (`saydo_sentinel::ExecutionGate`) shared across the Orchestrator, MCP Server, and loopback proxy (`saydo proxy`). It combines `Sentinel Policy` checks (path jail, command allowlist, opt-in destructive-shell hard block) with `GateGuard` first-touch verification and parallel `batch-deny`.
+
+### `GateGuard`
+An opt-in pre-edit check inside `Execution Gate` that requires completed search or `Code Graph` caller-impact inspection before modifying a file (or public symbol) for the first time, and blocks same-file siblings in the same parallel batch (`batch-deny`) after a first-touch denial.
+
+### `Learning Pipeline`
+The deep module (`saydo_tools::LearningPipeline`) bridging offline `Dream Cycle` consolidation, `Event Ledger` trace hashes, host-owned `Candidate Spec` provenance (`.saydo/dream_candidates.json`), `skill_scan` security gating, and atomic skill draft promotion.
+
+### `Candidate Spec`
+A SHA-256 content-addressed provenance record binding a Dream-drafted `Skill Capsule` to its canonical body, recent `Event Ledger` trace hashes, episodic evidence, and `skill_scan` verdict. Stored in host-protected `.saydo/dream_candidates.json` so tampered or stripped drafts are refused before promotion.
+
+### `Harness Companion`
+Drop-in safety and auditing modes for external coding-agent harnesses (such as Claude Code, Codex, Cursor, and OpenCode): `saydo doctor --harness-audit` scans `.claude/`, `.cursor/`, `.mcp.json`, skills, and hook scripts, while `saydo proxy --shield` runs a zero-config loopback DLP and destructive-shell firewall.
+
+### `UI Canvas`
+A built-in `Roam` panel plugin (`ui-canvas`) for inspecting sanitized HTML mockups across desktop and mobile (`393×852`) viewports, editing copy or styles inline, and exporting a structured `.edits.json` log for `Coder` to apply with SHA-256 receipts and one-click revert.

@@ -12,7 +12,7 @@ pub use budget::{BudgetBreaker, BudgetLimit, BudgetSnapshot};
 pub use domain::{
     CostRates, ElementTier, GoalLineage, KeyMode, ModelChoice, PriorTurn, Provider, ProviderKind,
     ProviderSpec, TaskSpec, ThinkingLevel, TokenUsage, api_equivalent_rates, claude_takes_effort,
-    openai_takes_effort, rates_for_model,
+    env_flag, openai_takes_effort, rates_for_model, strip_utf8_bom,
 };
 pub use error::CoreError;
 pub use ledger::{EventKind, EventLedger, LedgerEntry};

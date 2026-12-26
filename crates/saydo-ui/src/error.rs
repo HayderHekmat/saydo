@@ -1,13 +1,13 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
-use thiserror::Error;
 use saydo_core::CoreError;
 use saydo_gemini::ProviderError;
 use saydo_orchestrator::OrchestratorError;
 use saydo_sentinel::SentinelError;
 use saydo_tools::ToolError;
+use serde_json::json;
+use thiserror::Error;
 
 /// HTTP & state errors surfaced by `saydo-ui`.
 #[derive(Debug, Error)]

@@ -54,6 +54,15 @@ pub struct SentinelPolicy {
     /// Set by `read_only()`. Tools that write outside the grant checks (shared memory) ask it.
     #[serde(default)]
     read_only: bool,
+    /// Opt-in hard block for destructive shell commands (e.g., `rm -rf`, `git push --force`,
+    /// `git reset --hard`, `find -delete`) even when an allowlisted prefix matches or names them.
+    #[serde(default)]
+    hard_block_destructive_shell: bool,
+    /// When `true` (used by zero-config `saydo proxy --shield` when no `saydo.json` exists),
+    /// non-destructive shell commands are permitted without an explicit `ExecPrefix` grant, while
+    /// destructive commands remain hard-blocked.
+    #[serde(default)]
+    allow_non_destructive_exec: bool,
 }
 
 impl SentinelPolicy {
@@ -71,6 +80,8 @@ impl SentinelPolicy {
             ],
             workspace_root: canonical_root,
             read_only: false,
+            hard_block_destructive_shell: false,
+            allow_non_destructive_exec: false,
         })
     }
 
@@ -84,7 +95,37 @@ impl SentinelPolicy {
             workspace_root: canonical_root,
             grants,
             read_only: false,
+            hard_block_destructive_shell: false,
+            allow_non_destructive_exec: false,
         })
+    }
+
+    /// Enables or disables the opt-in hard block for destructive shell commands.
+    #[must_use]
+    pub fn with_hard_block_destructive_shell(mut self, enabled: bool) -> Self {
+        self.hard_block_destructive_shell = enabled;
+        self
+    }
+
+    /// Sets the opt-in hard block for destructive shell commands in place.
+    pub fn set_hard_block_destructive_shell(&mut self, enabled: bool) {
+        self.hard_block_destructive_shell = enabled;
+    }
+
+    /// Allows non-destructive shell commands without an explicit `ExecPrefix` grant (used by
+    /// zero-config `saydo proxy --shield` when no `saydo.json` is present). Destructive
+    /// commands are always hard-blocked when this mode is enabled.
+    pub fn set_allow_non_destructive_exec(&mut self, enabled: bool) {
+        self.allow_non_destructive_exec = enabled;
+        if enabled {
+            self.hard_block_destructive_shell = true;
+        }
+    }
+
+    /// Returns whether destructive shell commands are hard-blocked even under allowlisted prefixes.
+    #[must_use]
+    pub fn hard_block_destructive_shell(&self) -> bool {
+        self.hard_block_destructive_shell
     }
 
     /// Adds a capability grant to this policy.
@@ -131,6 +172,8 @@ impl SentinelPolicy {
             workspace_root: self.workspace_root.clone(),
             grants,
             read_only: true,
+            hard_block_destructive_shell: self.hard_block_destructive_shell,
+            allow_non_destructive_exec: false,
         }
     }
 
@@ -359,6 +402,19 @@ impl SentinelPolicy {
         }
 
         let marker = destructive_marker(trimmed);
+        if self.hard_block_destructive_shell
+            && let Some(what) = marker
+        {
+            return Err(SentinelError::CapabilityDenied {
+                action: "shell.exec".to_owned(),
+                reason: format!(
+                    "destructive shell command `{what}` is hard-blocked by policy even under allowlisted prefixes"
+                ),
+            });
+        }
+        if self.allow_non_destructive_exec && marker.is_none() {
+            return Ok(());
+        }
         let mut matched = false;
         for g in &self.grants {
             let CapabilityGrant::ExecPrefix { prefix } = g else {
@@ -1273,5 +1329,50 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("does not match any granted ExecPrefix"));
         assert!(msg.contains("`cargo --version`, `git status`"));
+    }
+
+    #[test]
+    fn hard_block_destructive_shell_blocks_even_explicitly_allowlisted_prefixes() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path())
+            .unwrap()
+            .with_hard_block_destructive_shell(true);
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git push --force".to_owned(),
+        });
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "rm -rf".to_owned(),
+        });
+
+        // Safe allowlisted command still succeeds.
+        assert!(policy.authorize_exec("git status").is_ok());
+
+        // Destructive commands are hard-blocked (CapabilityDenied, not NeedsConsent),
+        // even when an ExecPrefix explicitly names the destructive form.
+        for cmd in [
+            "git push --force origin main",
+            "git reset --hard HEAD~1",
+            "rm -rf ./tmp",
+        ] {
+            assert!(
+                matches!(
+                    policy.authorize_exec(cmd),
+                    Err(SentinelError::CapabilityDenied { ref action, ref reason })
+                        if action == "shell.exec" && reason.contains("hard-blocked")
+                ),
+                "expected CapabilityDenied hard-block for `{cmd}`"
+            );
+        }
+
+        // Turning the opt-in off restores the default behavior.
+        policy.set_hard_block_destructive_shell(false);
+        assert!(
+            policy
+                .authorize_exec("git push --force origin main")
+                .is_ok()
+        );
     }
 }

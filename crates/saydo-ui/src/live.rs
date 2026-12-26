@@ -7,15 +7,15 @@
 
 use crate::error::UiError;
 use crate::state::{ChatMessage, append_chat_message};
+use saydo_orchestrator::{
+    ConsentRequest, ConsentSink, LiveProgressEvent, ProgressSink, StopSignal,
+};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{broadcast, oneshot};
-use saydo_orchestrator::{
-    ConsentRequest, ConsentSink, LiveProgressEvent, ProgressSink, StopSignal,
-};
 
 /// Steps a turn keeps for a page that opens or reloads while it runs.
 const BACKLOG: usize = 200;
@@ -354,10 +354,7 @@ impl LiveTurns {
 
     /// Tells the open pages that plugins changed.
     pub fn plugins_updated(&self, cell: &Path, id: &str) {
-        self.publish(
-            cell,
-            LiveUpdate::Plugins { id: id.to_owned() },
-        );
+        self.publish(cell, LiveUpdate::Plugins { id: id.to_owned() });
     }
 
     /// The chats of `cell` working now, sorted, each with its steps so far, and the feed of

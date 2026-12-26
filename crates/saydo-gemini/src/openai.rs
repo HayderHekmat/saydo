@@ -256,7 +256,9 @@ impl OpenAiCompatAdapter {
             })
             .collect();
         if text.trim().is_empty() && tool_calls.is_empty() {
-            let reason = choice["finish_reason"].as_str().unwrap_or("no reason given");
+            let reason = choice["finish_reason"]
+                .as_str()
+                .unwrap_or("no reason given");
             text = if !reasoning.trim().is_empty() {
                 format!(
                     "[model returned reasoning only without a final answer: {reason}]\n\n{}",
@@ -272,6 +274,7 @@ impl OpenAiCompatAdapter {
             cached_input_tokens: n("/usage/prompt_tokens_details/cached_tokens"),
             output_tokens: n("/usage/completion_tokens"),
             thinking_tokens: n("/usage/completion_tokens_details/reasoning_tokens"),
+            ..TokenUsage::default()
         };
         let model = body["model"]
             .as_str()
@@ -345,6 +348,7 @@ impl OpenAiCompatAdapter {
                     cached_input_tokens: n("/usage/prompt_tokens_details/cached_tokens"),
                     output_tokens: n("/usage/completion_tokens"),
                     thinking_tokens: n("/usage/completion_tokens_details/reasoning_tokens"),
+                    ..TokenUsage::default()
                 };
             }
             if let Some(choice) = event.pointer("/choices/0") {
@@ -526,16 +530,15 @@ impl ModelAdapter for OpenAiCompatAdapter {
                     .take(200)
                     .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
                     .collect();
-                eprintln!(
-                    "[openai] HTTP {} body_snippet={snippet}",
-                    status.as_u16()
-                );
+                eprintln!("[openai] HTTP {} body_snippet={snippet}", status.as_u16());
                 return Err(ProviderError::ApiStatus {
                     status: status.as_u16(),
                     body: raw,
                 });
             }
-            let is_sse = content_type.to_ascii_lowercase().contains("text/event-stream");
+            let is_sse = content_type
+                .to_ascii_lowercase()
+                .contains("text/event-stream");
             let mut response = if is_sse {
                 status_writer.set("Connected · waiting for model…");
                 self.read_sse_stream(model, resp, started, status_writer)
@@ -997,15 +1000,21 @@ mod tests {
         let drafts = Arc::new(Mutex::new(Vec::<String>::new()));
         let status_log = Arc::clone(&statuses);
         let draft_log = Arc::clone(&drafts);
-        let status_sink: StatusSink = Arc::new(move |s| status_log.lock().unwrap().push(s.to_owned()));
+        let status_sink: StatusSink =
+            Arc::new(move |s| status_log.lock().unwrap().push(s.to_owned()));
         let draft_sink: DraftSink = Arc::new(move |s| draft_log.lock().unwrap().push(s.to_owned()));
-        let res = with_status_sink(status_sink, with_draft_sink(draft_sink, adapter.generate(&req)))
-            .await
-            .unwrap();
+        let res = with_status_sink(
+            status_sink,
+            with_draft_sink(draft_sink, adapter.generate(&req)),
+        )
+        .await
+        .unwrap();
         assert_eq!(res.text, "Hello from NIM.");
         let seen_statuses = statuses.lock().unwrap().clone();
         assert!(
-            seen_statuses.iter().any(|s| s == "Connected · waiting for model…"),
+            seen_statuses
+                .iter()
+                .any(|s| s == "Connected · waiting for model…"),
             "statuses={seen_statuses:?}"
         );
         assert!(

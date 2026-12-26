@@ -144,20 +144,27 @@ jobs:
               e["PROXY_RESULT"], "Did not finish, see the run")
           kani = {"success": "Pass: 5/5 `saydo-sentinel` proofs verified", "failure": "Fail: Kani proof failure detected"}.get(
               e["KANI_RESULT"], "Did not finish, see the run")
-          day = datetime.date.today().isoformat()
-          block = (
-              "<!-- security-results:start -->\n"
+          table = (
               "| Check | Result |\n| :--- | :--- |\n"
               f"| Dependency advisories (`cargo audit`) | {audit} |\n"
               f"| Committed secrets (`gitleaks`) | {secrets} |\n"
               f"| Proxy safety & DLP benchmark (`saydo proxy`) | {proxy} |\n"
-              f"| Formal verification (`cargo kani -p saydo-sentinel`) | {kani} |\n\n"
+              f"| Formal verification (`cargo kani -p saydo-sentinel`) | {kani} |"
+          )
+          day = datetime.date.today().isoformat()
+          block = (
+              "<!-- security-results:start -->\n"
+              f"{table}\n\n"
               f"Last checked {day} on the default branch ([run]({e['RUN_URL']})).\n"
               "<!-- security-results:end -->"
           )
           text = open("README.md", encoding="utf-8").read()
-          new = re.sub(r"<!-- security-results:start -->.*?<!-- security-results:end -->", lambda _: block, text, flags=re.S)
-          open("README.md", "w", encoding="utf-8").write(new)
+          match = re.search(r"<!-- security-results:start -->\n(.*?)\n\nLast checked ", text, flags=re.S)
+          if match and match.group(1).strip() == table.strip():
+              print("Security results table unchanged; skipping README update.")
+          else:
+              new = re.sub(r"<!-- security-results:start -->.*?<!-- security-results:end -->", lambda _: block, text, flags=re.S)
+              open("README.md", "w", encoding="utf-8").write(new)
           EOF
       - name: Commit if changed
         env:

@@ -1217,7 +1217,9 @@ mod tests {
 
         // 2. Wildcard Gemini route rejects traversal payloads that reach the handler.
         let trav = client
-            .post(format!("http://{proxy_addr}/v1beta/models/gemini-4/..%2fadmin"))
+            .post(format!(
+                "http://{proxy_addr}/v1beta/models/gemini-4/..%2fadmin"
+            ))
             .json(&serde_json::json!({}))
             .send()
             .await

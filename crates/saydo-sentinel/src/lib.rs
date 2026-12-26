@@ -7,6 +7,7 @@
 pub mod command_pipe;
 pub mod desktop_guard;
 pub mod error;
+pub mod execution_gate;
 pub mod guard;
 pub mod policy;
 #[cfg(kani)]
@@ -24,6 +25,7 @@ pub use desktop_guard::{
     DesktopVerdict, evaluate_desktop_action, is_denied_desktop_window,
 };
 pub use error::SentinelError;
+pub use execution_gate::{ExecutionGate, GateConfig, GateVerdict, TargetClass};
 pub use guard::Sentinel;
 pub use policy::{ActionRequest, CapabilityGrant, SentinelPolicy};
 pub use skill_scan::{

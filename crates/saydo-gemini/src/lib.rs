@@ -38,7 +38,9 @@ pub use prefix::{
     CacheAdvisory, CompiledPrompt, PrefixCompiler, PrefixDrift, PrefixDriftGuard, PrefixFrame,
     VolatileSuffix,
 };
-pub use stream::{DraftSink, DraftWriter, StatusSink, StatusWriter, with_draft_sink, with_status_sink};
+pub use stream::{
+    DraftSink, DraftWriter, StatusSink, StatusWriter, with_draft_sink, with_status_sink,
+};
 pub use types::{
     GeminiApiMode, ImageAttachment, Message, ModelRequest, ModelResponse, Role, SystemSteering,
     ThinkingLevel, ToolCall, ToolDescriptor, ToolResult, ToolSchema,
