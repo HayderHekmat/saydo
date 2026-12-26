@@ -9,14 +9,14 @@ use crate::live::{LiveUpdate, RunningTurn};
 use crate::routines::{self, Routine, RoutineRun, RunStatus};
 use crate::state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
-    ExecutionBackend, InboundWebhookConfig, NotifyMode, PLAN_DECLINED, RunHistoryEntry,
-    SecretPublicInfo, TeamProfile, append_chat_message, build_simulated_agent_adapter,
-    build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
-    clean_display_path, clear_chat, compute_prefix_frame, git_checkout, has_rules_md,
-    heartbeat_routine, is_coder_agent, is_saydoclaw_agent, load_agents, load_cell_config,
-    load_chat_messages, load_saydoclaw_context, load_teams, room_memory, roster_writes,
-    sanitize_identifier, save_agents, save_cell_config, save_teams, team_members, team_worktree,
-    teams_sharing,
+    ExecutionBackend, InboundWebhookConfig, NotifyMode, PLAN_DECLINED, ProjectStackReport,
+    RunHistoryEntry, SecretPublicInfo, TeamProfile, append_chat_message,
+    build_simulated_agent_adapter, build_simulated_fork_adapter, build_simulated_plan_adapter,
+    cell_tools, chat_memory, clean_display_path, clear_chat, compute_prefix_frame,
+    compute_prefix_frame_with_profile, detect_project_stack, git_checkout, has_rules_md, heartbeat_routine, is_coder_agent,
+    is_saydoclaw_agent, load_agents, load_cell_config, load_chat_messages, load_saydoclaw_context,
+    load_teams, room_memory, roster_writes, routed_skills_hint, sanitize_identifier, save_agents,
+    save_cell_config, save_teams, team_members, team_worktree, teams_sharing,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -33,10 +33,11 @@ use saydo_core::{
     ProviderKind, TaskSpec,
 };
 use saydo_gemini::{
-    ByoaConfig, ByoaPreset, CliModel, ConnectRequest, DetectedCli, EndpointTestResult, FieldUpdate,
-    GeminiApiMode, GeminiDecisionClient, ListedModel, ModelAdapter, ProbeOutcome, ProviderCatalog,
-    ThinkingLevel, agy_model_id, catalog, detect_available_clis, list_agy_models,
-    list_claude_models, list_codex_models, prewarm_agy_worker, resolve_binary,
+    ByoaConfig, ByoaPreset, CliModel, ConnectRequest, ContextProfile, DetectedCli,
+    EndpointTestResult, FieldUpdate, GeminiApiMode, GeminiDecisionClient, ListedModel,
+    ModelAdapter, ProbeOutcome, ProviderCatalog, ThinkingLevel, agy_model_id, catalog,
+    detect_available_clis, list_agy_models, list_claude_models, list_codex_models,
+    prewarm_agy_worker, resolve_binary,
 };
 use saydo_orchestrator::{
     AdvisorMode, CronExpr, ForkReport, Orchestrator, OrchestratorError, ReviewOutcome, TaskOutcome,
@@ -722,6 +723,12 @@ struct StateResponse {
     avatars: Vec<&'static str>,
     /// True when `.saydo/RULES.md` or `RULES.md` is present and loaded into the prefix frame.
     has_rules_md: bool,
+    /// Skills deferred out of `PrefixFrame` under `context_profile: "lean@1"`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deferred_skills: Vec<String>,
+    /// Auto-detected project/framework stack(s) with suggested skills and starter `RULES.md`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detected_stack: Option<ProjectStackReport>,
     /// Lightweight git repository summary for the active folder, if inside one.
     #[serde(skip_serializing_if = "Option::is_none")]
     vcs: Option<VcsSummary>,
@@ -766,7 +773,12 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         .filter(|t| t.origin == TemplateOrigin::Custom)
         .count();
 
-    let frame = compute_prefix_frame(&active_cell, &cell_tools(&active_cell, &config))?;
+    let (frame, profile_report) = compute_prefix_frame_with_profile(
+        &active_cell,
+        &cell_tools(&active_cell, &config),
+        None,
+        config.context_profile,
+    )?;
 
     let mut saved_prompt_chars = 0;
     let mut advisor_consults = 0;
@@ -863,6 +875,8 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         providers,
         avatars: AVATARS.iter().map(|(name, _)| *name).collect(),
         has_rules_md: has_rules_md(&active_cell),
+        deferred_skills: profile_report.deferred_skills,
+        detected_stack: detect_project_stack(&active_cell),
         vcs: vcs_summary(&active_cell).await,
         consent_token: state.consent_token(),
     })
@@ -1134,6 +1148,9 @@ struct UpdateConfigReq {
     /// Cumulative risk score (`1..=100`) at or above which `SKILL.md` drafts are blocked.
     #[serde(default)]
     skill_block_threshold: Option<u8>,
+    /// Context profile (`"full"` or `"lean@1"`); omitted keeps the current one.
+    #[serde(default)]
+    context_profile: Option<ContextProfile>,
 }
 
 async fn post_config(
@@ -1223,6 +1240,9 @@ async fn post_config(
     }
     if let Some(threshold) = req.skill_block_threshold {
         config.skill_block_threshold = threshold.clamp(1, 100);
+    }
+    if let Some(profile) = req.context_profile {
+        config.context_profile = profile;
     }
     save_cell_config(&cell, &config)?;
     // The server list may have changed: sessions of removed servers must not linger.
@@ -4128,10 +4148,26 @@ fn chat_reply(
 /// `None` means there is nothing left to run. With the fast command router on, a request to
 /// one acting agent that is neither a plan nor up for review goes to the router first, and
 /// the router carried it out and stored the reply.
+fn coordinator_skills(agents: &[AgentProfile]) -> Option<&[String]> {
+    agents
+        .iter()
+        .find(|a| a.id == "coordinator")
+        .and_then(|a| a.skills.as_deref())
+}
+
+fn routed_skills_suffix(dir: &Path, allowed_skills: Option<&[String]>, prompt: &str) -> String {
+    let Ok(cfg) = load_cell_config(dir) else {
+        return String::new();
+    };
+    routed_skills_hint(dir, &cfg, prompt, allowed_skills)
+}
+
 async fn prompt_extras(
     state: &AppState,
     turn: &RunningTurn,
     answering: &[&AgentProfile],
+    work_dir: &Path,
+    allowed_skills: Option<&[String]>,
     text: &str,
     req: &ChatSendReq,
 ) -> Result<Option<String>, UiError> {
@@ -4172,6 +4208,7 @@ async fn prompt_extras(
     if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
         extras.push_str(&lang_hint);
     }
+    extras.push_str(&routed_skills_suffix(work_dir, allowed_skills, text));
     Ok(Some(extras))
 }
 
@@ -4191,7 +4228,9 @@ async fn send_to_agent(
     let plan = req.mode == "plan";
     let (mut task, mode_read_only) = chat_task(agent, history, text, &req.mode);
     let backend = effective_backend(req.backend, req.simulate);
-    let Some(extras) = prompt_extras(state, turn_ctx, &[agent], text, req).await? else {
+    let Some(extras) =
+        prompt_extras(state, turn_ctx, &[agent], cell, agent.skills.as_deref(), text, req).await?
+    else {
         return Ok(None);
     };
     task.prompt.push_str(&extras);
@@ -4382,7 +4421,17 @@ async fn send_to_team(
     let mut subtasks = room_tasks(&team.id, &targets, history, text, plan);
     let backend = effective_backend(req.backend, req.simulate);
     let answering: Vec<&AgentProfile> = targets.iter().collect();
-    let Some(extras) = prompt_extras(state, turn, &answering, text, req).await? else {
+    let Some(extras) = prompt_extras(
+        state,
+        turn,
+        &answering,
+        &work,
+        coordinator_skills(all_agents),
+        text,
+        req,
+    )
+    .await?
+    else {
         return Ok(None);
     };
     for sub in &mut subtasks {
@@ -4583,6 +4632,9 @@ async fn post_run(
 
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
+    let agents = load_agents(&cell).unwrap_or_default();
+    let hint = routed_skills_suffix(&cell, coordinator_skills(&agents), &task.prompt);
+    task.prompt.push_str(&hint);
     let backend = effective_backend(req.backend, req.simulate);
     let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let tier = req.tier.unwrap_or(ElementTier::Hydrogen);
@@ -4642,7 +4694,7 @@ async fn post_fork(
         ));
     }
 
-    let subtasks: Vec<TaskSpec> = clean_prompts
+    let mut subtasks: Vec<TaskSpec> = clean_prompts
         .iter()
         .enumerate()
         .map(|(i, p)| TaskSpec::new(format!("sub-{}", i + 1), p.clone()))
@@ -4650,6 +4702,12 @@ async fn post_fork(
 
     let cell = state.active_cell().await;
     let _run = state.run_shared(&cell).await;
+    let agents = load_agents(&cell).unwrap_or_default();
+    let coord_skills = coordinator_skills(&agents);
+    for sub in &mut subtasks {
+        let hint = routed_skills_suffix(&cell, coord_skills, &sub.prompt);
+        sub.prompt.push_str(&hint);
+    }
     let backend = effective_backend(req.backend, req.simulate);
     let simulated = (backend == ExecutionBackend::Simulate).then(|| {
         let items: Vec<(String, ElementTier, String)> = clean_prompts
@@ -9345,5 +9403,134 @@ mod tests {
             crate::state::compute_prefix_frame_for_skills(dir.path(), &tools, Some(&[])).unwrap();
         assert!(!all_frame.skills_digest.is_empty());
         assert!(none_frame.skills_digest.is_empty());
+    }
+
+    #[tokio::test]
+    async fn state_reports_detected_stack_and_lean_context_profile_deferred_skills() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        for slug in ["alpha", "beta", "gamma", "rust-checks"] {
+            let sd = dir.path().join("skills").join(slug);
+            fs::create_dir_all(&sd).unwrap();
+            fs::write(
+                sd.join("SKILL.md"),
+                format!("---\nname: {slug}\ndescription: Skill {slug}.\n---\n\nBody.\n"),
+            )
+            .unwrap();
+        }
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+
+        let full: serde_json::Value = client
+            .get(format!("{base}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(full["detected_stack"]["stacks"][0]["id"], "rust");
+        assert!(full.get("deferred_skills").is_none());
+
+        let lean: serde_json::Value = client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0,
+                "exec_allowlist": ["cargo --version"],
+                "context_profile": "lean@1"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(lean["config"]["context_profile"], "lean@1");
+        assert_eq!(lean["deferred_skills"].as_array().unwrap().len(), 2);
+        assert_ne!(full["prefix_fingerprint"], lean["prefix_fingerprint"]);
+    }
+
+    #[tokio::test]
+    async fn prompt_extras_routes_deferred_skills_from_work_dir_and_orchestrator_allowlist() {
+        let cell_dir = tempdir().unwrap();
+        let work_dir = tempdir().unwrap();
+        let state = AppState::initialize(cell_dir.path()).unwrap();
+        crate::state::ensure_cell_initialized(work_dir.path()).unwrap();
+
+        // `cell_dir` stays `full` with no triggers; `work_dir` enables `lean@1` and defers `rust-checks`.
+        for slug in ["alpha", "beta", "gamma", "rust-checks"] {
+            let sd = work_dir.path().join("skills").join(slug);
+            fs::create_dir_all(&sd).unwrap();
+            fs::write(
+                sd.join("SKILL.md"),
+                format!("---\nname: {slug}\ndescription: Skill {slug}.\n---\n\nBody.\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            work_dir.path().join(".saydo").join("skill-triggers.json"),
+            r#"[{"skill":"rust-checks","keywords":["clippy"]}]"#,
+        )
+        .unwrap();
+        let work_cfg = CellConfig {
+            context_profile: ContextProfile::Lean,
+            ..CellConfig::default()
+        };
+        save_cell_config(work_dir.path(), &work_cfg).unwrap();
+
+        // Specialist is narrowed to `rust-checks`, while coordinator has `None` (all skills).
+        let mut specialist = load_agents(cell_dir.path()).unwrap().into_iter().next().unwrap();
+        specialist.id = "rust-specialist".to_owned();
+        specialist.skills = Some(vec!["rust-checks".to_owned()]);
+        let turn = state.live().begin(cell_dir.path(), "crew");
+        let req = ChatSendReq {
+            message: "Please run clippy".to_owned(),
+            simulate: true,
+            backend: None,
+            api_mode: GeminiApiMode::default(),
+            budget_usd: None,
+            mode: String::new(),
+            review: false,
+            voice_lang: None,
+            unattended: false,
+            sender: None,
+        };
+
+        // Using `work_dir` + coordinator's allowlist (`None`) injects `[ROUTED_SKILLS]`.
+        let team_extras = prompt_extras(
+            &state,
+            &turn,
+            &[&specialist],
+            work_dir.path(),
+            None,
+            "Please run clippy",
+            &req,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(team_extras.contains("[ROUTED_SKILLS]"));
+        assert!(team_extras.contains("rust-checks"));
+
+        // Passing `cell_dir` (full profile, no triggers) produces no hint.
+        let cell_extras = prompt_extras(
+            &state,
+            &turn,
+            &[&specialist],
+            cell_dir.path(),
+            specialist.skills.as_deref(),
+            "Please run clippy",
+            &req,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!cell_extras.contains("[ROUTED_SKILLS]"));
     }
 }

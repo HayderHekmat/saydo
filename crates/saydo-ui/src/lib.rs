@@ -46,9 +46,10 @@ pub use roam::{BoardItem, BoardState, BoardTool, PluginManifest, PluginsTool};
 pub use server::{Access, build_router, build_router_with, serve};
 pub use state::{
     AgentKind, AgentProfile, AnyAdapter, AppState, CellConfig, ChatMessage, ComputerUseMode,
-    ExecutionBackend, RunHistoryEntry, SecretPublicInfo, TeamProfile, cell_tools, chat_memory,
-    compute_prefix_frame, default_teams, ensure_cell_initialized, load_agents, load_cell_config,
-    load_teams, save_teams, team_members,
+    DetectedStack, ExecutionBackend, ProjectStackReport, RunHistoryEntry, SecretPublicInfo,
+    TeamProfile, cell_tools, chat_memory, compute_prefix_frame, compute_prefix_frame_with_profile,
+    default_teams, detect_project_stack, ensure_cell_initialized, load_agents, load_cell_config,
+    load_skill_triggers, load_teams, routed_skills_hint, save_teams, team_members,
 };
 pub use viz::{
     ActorLane, CachePoint, GraphEdge, GraphNode, SwimlaneEvent, TierMetrics, VisualizationSnapshot,

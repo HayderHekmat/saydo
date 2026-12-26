@@ -164,3 +164,12 @@ Drop-in safety and auditing modes for external coding-agent harnesses (such as C
 
 ### `UI Canvas`
 A built-in `Roam` panel plugin (`ui-canvas`) for inspecting sanitized HTML mockups across desktop and mobile (`393×852`) viewports, editing copy or styles inline, and exporting a structured `.edits.json` log for `Coder` to apply with SHA-256 receipts and one-click revert.
+
+### `Context Profile` (`lean@1`)
+A `saydo.json` setting (`context_profile`: `"full"` default or `"lean@1"`) controlling how many active `Skill Capsule` digests enter the immutable `Prefix Frame`. Under `lean@1`, at most 3 skills stay eager (pinning `gemini-4-cache` first) under a blocking 8,000-token prefix budget, and the remaining skills are deferred.
+
+### `Deferred Skill Routing`
+On-demand suggestion of `lean@1`-deferred skills via BOM-tolerant `.saydo/skill-triggers.json` keyword rules. Matched skill names are appended as a trailing `[ROUTED_SKILLS]` hint so the leading `Prefix Frame` and its KV cache stay unchanged.
+
+### `Project Stack Detection`
+Read-only inspection of top-level workspace manifests (`Cargo.toml`, `package.json`, `tsconfig.json`, `pyproject.toml`, `requirements.txt`, `setup.py`, `go.mod`, `composer.json`) returned as `detected_stack` (`ProjectStackReport`) on `GET /api/state` with suggested skill slugs and starter `RULES.md` defaults.

@@ -1409,6 +1409,14 @@ fn build_byoa_adapter(dir: &Path, preset: ByoaPreset, byoa_bin: Option<String>) 
     ByoaCliAdapter::new(cfg)
 }
 
+fn with_routed_skills(dir: &Path, prompt: &str) -> String {
+    let Ok(cfg) = saydo_ui::load_cell_config(dir) else {
+        return prompt.to_owned();
+    };
+    let hint = saydo_ui::routed_skills_hint(dir, &cfg, prompt, None);
+    format!("{prompt}{hint}")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     dir: &Path,
@@ -1421,7 +1429,10 @@ async fn cmd_run(
     byoa_bin: Option<String>,
     choice: ModelChoice,
 ) -> Result<()> {
-    let mut task = TaskSpec::new(format!("task-{}", Uuid::new_v4()), prompt);
+    let mut task = TaskSpec::new(
+        format!("task-{}", Uuid::new_v4()),
+        with_routed_skills(dir, prompt),
+    );
     task.initial_tier = tier.to_option();
     task.choice = choice;
 
@@ -1476,7 +1487,7 @@ async fn cmd_fork(
     let subtasks: Vec<TaskSpec> = prompts
         .iter()
         .enumerate()
-        .map(|(i, p)| TaskSpec::new(format!("sub-{}", i + 1), p.clone()))
+        .map(|(i, p)| TaskSpec::new(format!("sub-{}", i + 1), with_routed_skills(dir, p)))
         .collect();
 
     if simulate {

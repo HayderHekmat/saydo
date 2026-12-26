@@ -35,8 +35,9 @@ pub use health::{
 };
 pub use openai::OpenAiCompatAdapter;
 pub use prefix::{
-    CacheAdvisory, CompiledPrompt, PrefixCompiler, PrefixDrift, PrefixDriftGuard, PrefixFrame,
-    VolatileSuffix,
+    CacheAdvisory, CompiledPrompt, ContextProfile, ContextProfileReport, LEAN_MAX_EAGER_SKILLS,
+    LEAN_TOKEN_BUDGET, PrefixCompiler, PrefixDrift, PrefixDriftGuard, PrefixFrame,
+    SkillTriggerRule, VolatileSuffix, route_deferred_skills,
 };
 pub use stream::{
     DraftSink, DraftWriter, StatusSink, StatusWriter, with_draft_sink, with_status_sink,
