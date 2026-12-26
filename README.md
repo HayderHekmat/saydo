@@ -568,7 +568,7 @@ After each run on the default branch the workflow writes the results into the ta
 | Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
 | Formal verification (`cargo kani -p saydo-sentinel`) | Pass: 5/5 `saydo-sentinel` proofs verified |
 
-Last checked 2026-12-25 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/51852820051)).
+Last checked 2026-12-25 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/51863703870)).
 <!-- security-results:end -->
 
 ## Use it from another machine
