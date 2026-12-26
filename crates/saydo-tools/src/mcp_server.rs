@@ -156,6 +156,18 @@ pub async fn handle_jsonrpc_line(
     sentinel: &Sentinel,
     audit: Option<&mut (dyn FnMut(McpToolAudit) -> Result<(), String> + Send + '_)>,
 ) -> Option<String> {
+    let mut gate = saydo_sentinel::ExecutionGate::stateless();
+    handle_jsonrpc_line_with_gate(line, registry, sentinel, &mut gate, audit).await
+}
+
+/// Processes one newline-delimited JSON-RPC 2.0 request through a stateful `ExecutionGate`.
+pub async fn handle_jsonrpc_line_with_gate(
+    line: &str,
+    registry: &ToolRegistry,
+    sentinel: &Sentinel,
+    gate: &mut saydo_sentinel::ExecutionGate,
+    audit: Option<&mut (dyn FnMut(McpToolAudit) -> Result<(), String> + Send + '_)>,
+) -> Option<String> {
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(err) => {
@@ -205,7 +217,7 @@ pub async fn handle_jsonrpc_line(
                 .collect();
             jsonrpc_result(id, json!({ "tools": tools }))
         }
-        "tools/call" => handle_tools_call(id, params, registry, sentinel, audit).await,
+        "tools/call" => handle_tools_call(id, params, registry, sentinel, gate, audit).await,
         _ => jsonrpc_error(id, -32601, &format!("Method not found: {method}")),
     };
 
@@ -217,6 +229,23 @@ pub async fn handle_jsonrpc_line(
 pub async fn serve_stdio(
     registry: &ToolRegistry,
     sentinel: &Sentinel,
+    audit: Option<&mut (dyn FnMut(McpToolAudit) -> Result<(), String> + Send + '_)>,
+) -> std::io::Result<()> {
+    let gate_guard = std::env::var("SAYDO_GATE_GUARD")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let gate_config = saydo_sentinel::GateConfig {
+        gate_guard,
+        ..saydo_sentinel::GateConfig::default()
+    };
+    serve_stdio_with_gate(registry, sentinel, gate_config, audit).await
+}
+
+/// As [`serve_stdio`], with an explicit `GateConfig` (loaded from `saydo.json` + env vars).
+pub async fn serve_stdio_with_gate(
+    registry: &ToolRegistry,
+    sentinel: &Sentinel,
+    gate_config: saydo_sentinel::GateConfig,
     mut audit: Option<&mut (dyn FnMut(McpToolAudit) -> Result<(), String> + Send + '_)>,
 ) -> std::io::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<String>>(16);
@@ -230,11 +259,15 @@ pub async fn serve_stdio(
     });
 
     let stdout = std::io::stdout();
+    let mut gate = saydo_sentinel::ExecutionGate::new(gate_config);
     while let Some(line_res) = rx.recv().await {
         let line = line_res?;
         if line.trim().is_empty() {
             continue;
         }
+        // Stdio serves one JSON-RPC request per line, so batch-deny does not trigger across
+        // separate stdio requests until JSON-RPC batch arrays are supported.
+        gate.begin_batch();
         let mut audit_failed: Option<String> = None;
         let has_audit = audit.is_some();
         let reply = {
@@ -247,10 +280,11 @@ pub async fn serve_stdio(
                 }
                 Ok(())
             };
-            handle_jsonrpc_line(
+            handle_jsonrpc_line_with_gate(
                 &line,
                 registry,
                 sentinel,
+                &mut gate,
                 has_audit.then_some(
                     &mut wrapped as &mut (dyn FnMut(McpToolAudit) -> Result<(), String> + Send),
                 ),
@@ -276,6 +310,7 @@ async fn handle_tools_call(
     params: Value,
     registry: &ToolRegistry,
     sentinel: &Sentinel,
+    gate: &mut saydo_sentinel::ExecutionGate,
     audit: Option<&mut (dyn FnMut(McpToolAudit) -> Result<(), String> + Send + '_)>,
 ) -> String {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
@@ -311,13 +346,35 @@ async fn handle_tools_call(
         return jsonrpc_error(id, -32000, &format!("Audit ledger write failed: {err}"));
     }
 
-    let (text, is_error, denied) = match registry.dispatch(&call, sentinel).await {
-        Ok(result) => (sentinel.scrub_observation(&result.output), !result.ok, false),
-        Err(crate::error::ToolError::Sentinel(err)) => {
-            (sentinel.scrub_observation(&err.to_string()), true, true)
-        }
-        Err(err) => (sentinel.scrub_observation(&err.to_string()), true, false),
-    };
+    let (text, is_error, denied) =
+        match gate.evaluate(&call.name, &call.arguments, Some(sentinel.policy())) {
+            saydo_sentinel::GateVerdict::Deny { reason, .. } => {
+                (sentinel.scrub_observation(&reason), true, true)
+            }
+            saydo_sentinel::GateVerdict::NeedsConsent { what, command } => (
+                sentinel.scrub_observation(&format!(
+                    "destructive shell command `{what}` requires explicit consent: `{command}`"
+                )),
+                true,
+                true,
+            ),
+            saydo_sentinel::GateVerdict::Allow { .. } => {
+                match registry.dispatch(&call, sentinel).await {
+                    Ok(result) => {
+                        gate.record_completed_call(&call.name, &call.arguments, result.ok);
+                        (
+                            sentinel.scrub_observation(&result.output),
+                            !result.ok,
+                            false,
+                        )
+                    }
+                    Err(crate::error::ToolError::Sentinel(err)) => {
+                        (sentinel.scrub_observation(&err.to_string()), true, true)
+                    }
+                    Err(err) => (sentinel.scrub_observation(&err.to_string()), true, false),
+                }
+            }
+        };
 
     if let Some(on_audit) = audit
         && let Err(err) = on_audit(McpToolAudit {
@@ -555,5 +612,90 @@ mod tests {
         assert!(edge[0].snippet.contains(r#""foo\\\"\$(id)barbaz""#));
         assert!(!edge[0].snippet.contains('\n'));
         assert!(!edge[0].snippet.contains('\r'));
+    }
+
+    #[tokio::test]
+    async fn mcp_server_execution_gate_blocks_first_touch_and_credits_search() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn alpha() {}\n").unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let reg = ToolRegistry::with_standard_tools(dir.path());
+        let mut gate = saydo_sentinel::ExecutionGate::new(saydo_sentinel::GateConfig {
+            gate_guard: true,
+            ..saydo_sentinel::GateConfig::default()
+        });
+
+        // 1. Search first -> credited by ExecutionGate.
+        gate.begin_batch();
+        let search_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "fs",
+                "arguments": {"action": "search", "path": ".", "query": "lib.rs"}
+            }
+        })
+        .to_string();
+        let search_reply =
+            handle_jsonrpc_line_with_gate(&search_req, &reg, &sentinel, &mut gate, None)
+                .await
+                .unwrap();
+        let search_val: Value = serde_json::from_str(&search_reply).unwrap();
+        assert_eq!(search_val["result"]["isError"], false);
+
+        // 2. Edit `lib.rs` -> passes on first touch because search was credited.
+        gate.begin_batch();
+        let edit_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fs",
+                "arguments": {
+                    "action": "edit",
+                    "path": "lib.rs",
+                    "old_text": "alpha",
+                    "new_text": "beta"
+                }
+            }
+        })
+        .to_string();
+        let edit_reply = handle_jsonrpc_line_with_gate(&edit_req, &reg, &sentinel, &mut gate, None)
+            .await
+            .unwrap();
+        let edit_val: Value = serde_json::from_str(&edit_reply).unwrap();
+        assert_eq!(edit_val["result"]["isError"], false);
+
+        // 3. Edit unsearched `other.rs` -> denied by GateGuard first-touch.
+        std::fs::write(dir.path().join("other.rs"), "pub fn x() {}\n").unwrap();
+        gate.begin_batch();
+        let other_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "fs",
+                "arguments": {
+                    "action": "edit",
+                    "path": "other.rs",
+                    "old_text": "x",
+                    "new_text": "y"
+                }
+            }
+        })
+        .to_string();
+        let other_reply =
+            handle_jsonrpc_line_with_gate(&other_req, &reg, &sentinel, &mut gate, None)
+                .await
+                .unwrap();
+        let other_val: Value = serde_json::from_str(&other_reply).unwrap();
+        assert_eq!(other_val["result"]["isError"], true);
+        assert!(
+            other_val["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("GateGuard first-touch")
+        );
     }
 }

@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
 use saydo_core::{ElementTier, TaskSpec};
 use saydo_gemini::ThinkingLevel;
+use serde::{Deserialize, Serialize};
 
 /// Describes a tier transition decided by `TriElementRouter`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

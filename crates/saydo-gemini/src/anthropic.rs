@@ -3,9 +3,9 @@
 use crate::adapter::{ModelAdapter, ModelAdapterFuture, image_base64};
 use crate::error::ProviderError;
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
+use saydo_core::{Provider, TokenUsage};
 use serde_json::{Value, json};
 use std::time::Duration;
-use saydo_core::{Provider, TokenUsage};
 
 /// Anthropic API version sent on every request.
 pub const API_VERSION: &str = "2026-10-21";
@@ -158,22 +158,10 @@ impl AnthropicAdapter {
             ));
         }
 
-        // Anthropic counts cache reads and writes apart from `input_tokens`; Saydo counts
-        // cached tokens as part of the input.
-        // ponytail: cache writes are priced like plain input (Anthropic charges 1.25x).
-        let n = |key: &str| {
-            body.pointer(&format!("/usage/{key}"))
-                .and_then(Value::as_u64)
-        };
-        let cached = n("cache_read_input_tokens").unwrap_or(0);
-        let usage = TokenUsage {
-            input_tokens: n("input_tokens").unwrap_or(0)
-                + cached
-                + n("cache_creation_input_tokens").unwrap_or(0),
-            cached_input_tokens: cached,
-            output_tokens: n("output_tokens").unwrap_or(0),
-            thinking_tokens: 0,
-        };
+        let usage = body
+            .get("usage")
+            .map(parse_anthropic_usage)
+            .unwrap_or_default();
         Ok(ModelResponse {
             text: text_parts.join("\n"),
             tool_calls,
@@ -184,6 +172,32 @@ impl AnthropicAdapter {
                 .unwrap_or(requested)
                 .to_owned(),
         })
+    }
+}
+
+/// Parses an Anthropic `usage` object (shared by `AnthropicAdapter` and Claude Code BYOA),
+/// folding cache reads and 5m/1h cache writes into `input_tokens` while tracking each tier.
+pub(crate) fn parse_anthropic_usage(usage: &Value) -> TokenUsage {
+    let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let cached = n("cache_read_input_tokens");
+    let cache_write_total = n("cache_creation_input_tokens");
+    let write_1h = usage
+        .pointer("/cache_creation/ephemeral_1h_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let write_5m = usage
+        .pointer("/cache_creation/ephemeral_5m_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| cache_write_total.saturating_sub(write_1h));
+    TokenUsage {
+        input_tokens: n("input_tokens")
+            + cached
+            + cache_write_total.max(write_5m.saturating_add(write_1h)),
+        cached_input_tokens: cached,
+        cache_write_5m_tokens: write_5m,
+        cache_write_1h_tokens: write_1h,
+        output_tokens: n("output_tokens"),
+        thinking_tokens: 0,
     }
 }
 
@@ -405,5 +419,30 @@ mod tests {
         assert!(!saydo_core::claude_takes_effort(
             "claude-3-5-haiku-20241022"
         ));
+    }
+
+    #[test]
+    fn parse_response_tracks_1h_and_5m_cache_creation_tokens() {
+        let body = json!({
+            "model": "claude-sonnet-4-6",
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Done."}],
+            "usage": {
+                "input_tokens": 100,
+                "cache_read_input_tokens": 500,
+                "cache_creation_input_tokens": 1400,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 400,
+                    "ephemeral_1h_input_tokens": 1000
+                },
+                "output_tokens": 50
+            }
+        });
+        let r = AnthropicAdapter::parse_response("claude-sonnet-4-6", &body).unwrap();
+        assert_eq!(r.usage.input_tokens, 2000);
+        assert_eq!(r.usage.cached_input_tokens, 500);
+        assert_eq!(r.usage.cache_write_5m_tokens, 400);
+        assert_eq!(r.usage.cache_write_1h_tokens, 1000);
+        assert_eq!(r.usage.output_tokens, 50);
     }
 }

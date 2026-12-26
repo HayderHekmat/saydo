@@ -1,6 +1,8 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use crate::shell_tool::remove_model_keys;
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::Sentinel;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -11,8 +13,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
 /// Time limit for discovery (`tools/list`, probe), including a server start.
 const EXCHANGE_TIMEOUT_SECS: u64 = 30;
@@ -921,8 +921,8 @@ fn cap_output(mut text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use saydo_sentinel::CapabilityGrant;
+    use tempfile::tempdir;
 
     #[test]
     fn program_path_finds_windows_scripts_on_path_only() {

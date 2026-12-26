@@ -310,7 +310,11 @@ pub fn evaluate_desktop_action(
     // If the operator pinned desktop control to specific app(s), deny everything else.
     if !allowed_apps.is_empty() {
         let permitted = if ctx.action == "open_app" {
-            let req_stem = ctx.text.as_deref().map(normalize_app_stem).unwrap_or_default();
+            let req_stem = ctx
+                .text
+                .as_deref()
+                .map(normalize_app_stem)
+                .unwrap_or_default();
             allowed_apps.iter().any(|a| {
                 let needle = normalize_app_stem(a);
                 !needle.is_empty() && req_stem == needle
@@ -479,7 +483,10 @@ mod tests {
         assert!(is_denied_desktop_window("1Password.exe", "Vault"));
         assert!(is_denied_desktop_window("bitwarden.exe", "Bitwarden"));
         assert!(is_denied_desktop_window("chrome.exe", "Saydo — Team Room"));
-        assert!(is_denied_desktop_window("msedge.exe", "Saydo - Work - Microsoft Edge"));
+        assert!(is_denied_desktop_window(
+            "msedge.exe",
+            "Saydo - Work - Microsoft Edge"
+        ));
         assert!(is_denied_desktop_window("saydo.exe", "Saydo"));
         assert!(!is_denied_desktop_window("notepad.exe", "notes.txt"));
     }

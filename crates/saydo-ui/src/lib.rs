@@ -20,8 +20,8 @@ pub mod viz;
 
 pub use agent_tool::{AgentsTool, TeamsTool};
 pub use doctor::{
-    CheckStatus, DoctorCheck, DoctorReport, LocalFileEntry, PrivacyAudit, format_doctor_report,
-    run_doctor,
+    CheckStatus, DoctorCheck, DoctorOptions, DoctorReport, HarnessAuditFinding, HarnessAuditReport,
+    LocalFileEntry, PrivacyAudit, format_doctor_report, run_doctor, run_doctor_with_options,
 };
 pub use error::UiError;
 pub use library::{

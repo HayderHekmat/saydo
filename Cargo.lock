@@ -1929,6 +1929,7 @@ name = "saydo-sentinel"
 version = "0.14.4"
 dependencies = [
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",

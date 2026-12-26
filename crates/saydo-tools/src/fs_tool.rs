@@ -1,10 +1,10 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
+use saydo_gemini::{ToolDescriptor, ToolSchema};
+use saydo_sentinel::Sentinel;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
-use saydo_gemini::{ToolDescriptor, ToolSchema};
-use saydo_sentinel::Sentinel;
 
 /// Largest file `read` returns and `search` scans.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -163,19 +163,18 @@ impl Tool for FsTool {
                     // Fall back to CRLF-normalized matching when exact match misses so edits
                     // succeed and preserve the file's original line endings.
                     let (effective_old, effective_new);
-                    let (needle, replacement): (&str, &str) =
-                        if current.contains(old_text) {
-                            (old_text, new_text)
-                        } else if current.contains("\r\n")
-                            && !old_text.contains("\r\n")
-                            && old_text.contains('\n')
-                        {
-                            effective_old = old_text.replace('\n', "\r\n");
-                            effective_new = new_text.replace("\r\n", "\n").replace('\n', "\r\n");
-                            (&effective_old, &effective_new)
-                        } else {
-                            (old_text, new_text)
-                        };
+                    let (needle, replacement): (&str, &str) = if current.contains(old_text) {
+                        (old_text, new_text)
+                    } else if current.contains("\r\n")
+                        && !old_text.contains("\r\n")
+                        && old_text.contains('\n')
+                    {
+                        effective_old = old_text.replace('\n', "\r\n");
+                        effective_new = new_text.replace("\r\n", "\n").replace('\n', "\r\n");
+                        (&effective_old, &effective_new)
+                    } else {
+                        (old_text, new_text)
+                    };
                     let count = current.matches(needle).count();
                     if count == 0 {
                         return Ok(ToolOutput::err(format!(
@@ -254,7 +253,10 @@ impl Tool for FsTool {
                     } else {
                         String::new()
                     };
-                    Ok(ToolOutput::ok(format!("{note}{}{more}", matches.join("\n"))))
+                    Ok(ToolOutput::ok(format!(
+                        "{note}{}{more}",
+                        matches.join("\n")
+                    )))
                 }
                 other => Err(ToolError::InvalidArgs {
                     tool: "fs".to_owned(),
@@ -461,10 +463,17 @@ mod tests {
             .execute(json!({"action": "search", "query": "SAYDO"}), &sentinel)
             .await
             .unwrap();
-        assert!(folded.content.starts_with("no exact-case matches; ignoring case:"));
+        assert!(
+            folded
+                .content
+                .starts_with("no exact-case matches; ignoring case:")
+        );
         assert!(folded.content.contains("alpha.txt:1: Saydo rocks"));
         let none = fs_tool
-            .execute(json!({"action": "search", "path": "notes", "query": "zebra"}), &sentinel)
+            .execute(
+                json!({"action": "search", "path": "notes", "query": "zebra"}),
+                &sentinel,
+            )
             .await
             .unwrap();
         assert!(none.content.contains("no matches for \"zebra\" in notes"));
@@ -532,7 +541,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
         let fs_tool = FsTool::new();
-        fs::write(dir.path().join("code.rs"), "let a = 1;\nlet b = 1;\nlet c = 2;\n").unwrap();
+        fs::write(
+            dir.path().join("code.rs"),
+            "let a = 1;\nlet b = 1;\nlet c = 2;\n",
+        )
+        .unwrap();
 
         let miss = fs_tool
             .execute(

@@ -1129,6 +1129,12 @@ struct UpdateConfigReq {
     exec_allowlist: Vec<String>,
     #[serde(default)]
     os_sandbox: Option<bool>,
+    /// Opt-in hard block for destructive shell commands even under allowlisted prefixes.
+    #[serde(default)]
+    hard_block_destructive_shell: Option<bool>,
+    /// Opt-in GateGuard first-touch pre-edit verification and parallel batch-deny.
+    #[serde(default)]
+    gate_guard: Option<bool>,
     api_key: Option<String>,
     /// Advisor policy; omitted keeps the current one.
     advisor: Option<AdvisorMode>,
@@ -1172,6 +1178,12 @@ async fn post_config(
     let mut index_with = None;
     if let Some(os_sandbox) = req.os_sandbox {
         config.os_sandbox = os_sandbox;
+    }
+    if let Some(hard_block) = req.hard_block_destructive_shell {
+        config.hard_block_destructive_shell = hard_block;
+    }
+    if let Some(gate_guard) = req.gate_guard {
+        config.gate_guard = gate_guard;
     }
     config.default_budget_usd = req.default_budget_usd;
     config.exec_allowlist = req
@@ -4108,10 +4120,11 @@ async fn try_fast_desktop_route(
     } else {
         if want_shot && shot_opt.is_none() {
             let tool = ComputerTool::new(cell, dry_run);
-            shot_opt = tokio::task::spawn_blocking(move || tool.capture_speculative_screenshot().ok())
-                .await
-                .ok()
-                .flatten();
+            shot_opt =
+                tokio::task::spawn_blocking(move || tool.capture_speculative_screenshot().ok())
+                    .await
+                    .ok()
+                    .flatten();
         }
         if let Some(cap) = shot_opt {
             extra_context.push_str(&format!(
@@ -4788,7 +4801,7 @@ async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, 
     let cell = state.active_cell().await;
     // Tidying rewrites the shared notes, so it waits for the runs in this Cell to finish.
     let _run = state.run_alone(&cell).await;
-    let report = MemoryTool::new(&cell).dream()?;
+    let report = saydo_tools::LearningPipeline::new(&cell).consolidate()?;
     let mut ledger = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))?;
     ledger.append(
         "dream-cycle",
@@ -4804,7 +4817,9 @@ async fn get_skills(State(state): State<AppState>) -> Result<Json<Vec<SkillCapsu
     let threshold = load_cell_config(&cell)
         .map(|c| c.skill_block_threshold.clamp(1, 100))
         .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD);
-    Ok(Json(SkillTool::new(&cell).discover_with_threshold(threshold)?))
+    Ok(Json(
+        SkillTool::new(&cell).discover_with_threshold(threshold)?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -4828,7 +4843,11 @@ async fn post_skill_scan(
     let cell = state.active_cell().await;
     let threshold = req
         .block_threshold
-        .or_else(|| load_cell_config(&cell).ok().map(|c| c.skill_block_threshold))
+        .or_else(|| {
+            load_cell_config(&cell)
+                .ok()
+                .map(|c| c.skill_block_threshold)
+        })
         .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD)
         .clamp(1, 100);
     let report = match req.content {
@@ -4887,7 +4906,9 @@ async fn post_skill_draft(
             }),
         );
     }
-    Ok(Json(SkillTool::new(&cell).discover_with_threshold(threshold)?))
+    Ok(Json(
+        SkillTool::new(&cell).discover_with_threshold(threshold)?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -4925,10 +4946,10 @@ async fn post_skill_promote(
         .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
     let slug = sanitize_identifier(&folder_of(&draft).unwrap_or(wanted))?;
 
-    let raw = fs::read_to_string(&draft.path)?;
-    let report = saydo_sentinel::scan_skill_markdown_with_threshold(&raw, threshold);
-    let denied = report.is_blocked()
-        || (report.verdict == saydo_sentinel::SkillScanVerdict::Warn && !req.acknowledge_warn);
+    let pipeline = saydo_tools::LearningPipeline::new(&cell);
+    let outcome = pipeline.promote_draft(&draft.path, &slug, threshold, req.acknowledge_warn)?;
+    let report = &outcome.verification.scan;
+    let denied = outcome.verdict != saydo_tools::PromotionVerdict::Promoted;
     if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
         let kind = if denied {
             EventKind::ToolDenied
@@ -4948,35 +4969,32 @@ async fn post_skill_promote(
                 "block_threshold": report.block_threshold,
                 "findings_count": report.findings.len(),
                 "acknowledge_warn": req.acknowledge_warn,
+                "candidate_id": outcome.verification.candidate_id,
+                "provenance_verified": outcome.verification.provenance_verified,
                 "summary": report.summary(),
             }),
         );
     }
-    if report.is_blocked() {
-        return Err(UiError::Forbidden(format!(
+    match outcome.verdict {
+        saydo_tools::PromotionVerdict::Promoted => {
+            Ok(Json(tool.discover_with_threshold(threshold)?))
+        }
+        saydo_tools::PromotionVerdict::Blocked => Err(UiError::Forbidden(format!(
             "skill `{}` is blocked by the security scanner (threshold {}/100): {}. Edit or delete the draft.",
             draft.name,
             report.block_threshold,
             report.summary()
-        )));
-    }
-    if report.verdict == saydo_sentinel::SkillScanVerdict::Warn && !req.acknowledge_warn {
-        return Err(UiError::Forbidden(format!(
+        ))),
+        saydo_tools::PromotionVerdict::TamperedProvenance => Err(UiError::Forbidden(format!(
+            "skill `{}` failed provenance verification: {}. Tidy up notes again or delete the draft.",
+            draft.name, outcome.verification.provenance_detail
+        ))),
+        saydo_tools::PromotionVerdict::NeedsWarningAck => Err(UiError::Forbidden(format!(
             "skill `{}` has security warnings: {}. Confirm warnings (acknowledge_warn=true) to activate.",
             draft.name,
             report.summary()
-        )));
+        ))),
     }
-
-    let active_dir = cell.join("skills").join(&slug);
-    fs::create_dir_all(&active_dir)?;
-    let cleaned = raw.replace("status: quarantined\n", "");
-    fs::write(active_dir.join("SKILL.md"), cleaned)?;
-    fs::remove_file(&draft.path)?;
-    if let Some(parent) = draft.path.parent() {
-        let _ = fs::remove_dir(parent);
-    }
-    Ok(Json(tool.discover_with_threshold(threshold)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -9036,6 +9054,7 @@ mod tests {
                 cached_input_tokens: 0,
                 output_tokens: 10,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: "mock".to_owned(),
         };

@@ -22,10 +22,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     names.sort();
-    let mut code = String::from("/// Mascot avatars embedded from `assets/avatars/`.\npub const AVATARS: &[(&str, &[u8])] = &[\n");
+    let mut code = String::from(
+        "/// Mascot avatars embedded from `assets/avatars/`.\npub const AVATARS: &[(&str, &[u8])] = &[\n",
+    );
     for name in &names {
-        let path = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join(dir).join(name);
-        writeln!(code, "    ({name:?}, include_bytes!({:?})),", path.display().to_string())?;
+        let path = Path::new(&env::var("CARGO_MANIFEST_DIR")?)
+            .join(dir)
+            .join(name);
+        writeln!(
+            code,
+            "    ({name:?}, include_bytes!({:?})),",
+            path.display().to_string()
+        )?;
     }
     code.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR")?).join("avatars.rs"), code)?;

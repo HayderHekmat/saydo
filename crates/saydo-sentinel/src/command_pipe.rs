@@ -408,7 +408,9 @@ mod tests {
         let mut auth = CommandAuthority::new("sess-1", test_key());
         let mut verifier = CommandVerifier::new("sess-1", test_key());
 
-        let c1 = auth.mint("fs", r#"{"action":"read","path":"a.rs"}"#).unwrap();
+        let c1 = auth
+            .mint("fs", r#"{"action":"read","path":"a.rs"}"#)
+            .unwrap();
         let c2 = auth
             .mint("shell", r#"{"action":"exec","command":"cargo test"}"#)
             .unwrap();

@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
 pub use saydo_core::ThinkingLevel;
 use saydo_core::{ElementTier, ModelChoice, TokenUsage};
+use serde::{Deserialize, Serialize};
 
 /// Gemini 4 HTTP API mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

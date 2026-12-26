@@ -254,7 +254,10 @@ fn collect_skills(
 /// Parses one `SKILL.md`; an unreadable or malformed file yields `None` so discovery skips it.
 fn parse_skill_md(path: &Path, quarantined: bool, block_threshold: u8) -> Option<SkillCapsule> {
     let raw = fs::read_to_string(path).ok()?;
-    let normalized = raw.replace("\r\n", "\n");
+    let normalized = raw
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&raw)
+        .replace("\r\n", "\n");
     let rest = normalized.strip_prefix("---\n")?;
     let (frontmatter, body) = rest.split_once("\n---\n")?;
 
@@ -386,5 +389,24 @@ mod tests {
         let active = load("clash").await.unwrap();
         assert!(active.ok);
         assert_eq!(active.content, "Active body.");
+    }
+
+    #[test]
+    fn skill_md_with_utf8_bom_is_parsed() {
+        let dir = tempdir().unwrap();
+        let skill_dir = dir.path().join("skills").join("bom-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "\u{feff}---\r\nname: bom-skill\r\ndescription: Windows BOM test\r\n---\r\n\r\nBody text.\r\n",
+        )
+        .unwrap();
+
+        let tool = SkillTool::new(dir.path());
+        let found = tool.discover().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "bom-skill");
+        assert_eq!(found[0].description, "Windows BOM test");
+        assert_eq!(found[0].body, "Body text.");
     }
 }

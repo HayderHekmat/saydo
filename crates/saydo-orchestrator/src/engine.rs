@@ -73,6 +73,9 @@ pub struct OrchestratorConfig {
     /// Share of the USD budget held back for the answer. Once only this much is left, the next
     /// turn runs without tools, so a task that runs low still answers instead of failing.
     pub final_answer_reserve: f64,
+    /// Unified pre-tool `ExecutionGate` configuration (GateGuard first-touch + parallel batch-deny).
+    #[serde(default)]
+    pub gate_config: saydo_sentinel::GateConfig,
 }
 
 impl Default for OrchestratorConfig {
@@ -92,6 +95,7 @@ impl Default for OrchestratorConfig {
             compact_after_chars: 48_000,
             keep_recent_messages: 6,
             final_answer_reserve: 0.15,
+            gate_config: saydo_sentinel::GateConfig::default(),
         }
     }
 }
@@ -308,6 +312,7 @@ pub struct Orchestrator<A: ModelAdapter> {
     consent: Option<ConsentHandle>,
     command_authority: saydo_sentinel::CommandAuthority,
     command_verifier: saydo_sentinel::CommandVerifier,
+    execution_gate: saydo_sentinel::ExecutionGate,
 }
 
 impl<A: ModelAdapter + 'static> Orchestrator<A> {
@@ -329,6 +334,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let key = saydo_sentinel::SessionKey::from_bytes(raw_key);
         let command_authority = saydo_sentinel::CommandAuthority::new(&session_id, key.clone());
         let command_verifier = saydo_sentinel::CommandVerifier::new(session_id, key);
+        let execution_gate = saydo_sentinel::ExecutionGate::new(config.gate_config.clone());
         Self {
             adapter,
             sentinel,
@@ -342,6 +348,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             consent: None,
             command_authority,
             command_verifier,
+            execution_gate,
         }
     }
 
@@ -820,6 +827,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let mut signature_parts = Vec::new();
             let mut io_hasher = std::collections::hash_map::DefaultHasher::new();
             let distinct_before = distinct_tools.len();
+            self.execution_gate.begin_batch();
 
             for call in &response.tool_calls {
                 // Calls the model asked for but that have not started are not run after a stop.
@@ -1253,38 +1261,59 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         call: &ToolCall,
         receipts: &mut Vec<Value>,
     ) -> Result<ToolResult, OrchestratorError> {
-        let dispatched = match serde_json::to_string(&call.arguments) {
-            Ok(args_canonical) => match self.command_authority.mint(&call.name, &args_canonical) {
-                Ok(cap) => {
-                    saydo_tools::with_input_stop(
-                        self.stop.watch(),
-                        self.tools.dispatch_signed(
-                            call,
-                            &args_canonical,
-                            &cap,
-                            &mut self.command_verifier,
-                            &self.sentinel,
-                        ),
-                    )
-                    .await
-                }
-                Err(err) => Err(ToolError::Sentinel(err)),
-            },
-            Err(err) => Err(ToolError::InvalidArgs {
-                tool: call.name.clone(),
-                reason: format!("failed to canonicalize tool arguments: {err}"),
-            }),
-        };
-        let dispatched = match dispatched {
-            Err(ToolError::Sentinel(SentinelError::NeedsConsent { what, command })) => {
+        let dispatched = match self.execution_gate.evaluate(
+            &call.name,
+            &call.arguments,
+            Some(self.sentinel.policy()),
+        ) {
+            saydo_sentinel::GateVerdict::Deny { rule, reason } => {
+                Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
+                    action: format!("{}:{rule}", call.name),
+                    reason,
+                }))
+            }
+            saydo_sentinel::GateVerdict::NeedsConsent { what, command } => {
                 self.ask_consent(actor, call, what, command).await
             }
-            other => other,
+            saydo_sentinel::GateVerdict::Allow { .. } => {
+                let raw_dispatch = match serde_json::to_string(&call.arguments) {
+                    Ok(args_canonical) => {
+                        match self.command_authority.mint(&call.name, &args_canonical) {
+                            Ok(cap) => {
+                                saydo_tools::with_input_stop(
+                                    self.stop.watch(),
+                                    self.tools.dispatch_signed(
+                                        call,
+                                        &args_canonical,
+                                        &cap,
+                                        &mut self.command_verifier,
+                                        &self.sentinel,
+                                    ),
+                                )
+                                .await
+                            }
+                            Err(err) => Err(ToolError::Sentinel(err)),
+                        }
+                    }
+                    Err(err) => Err(ToolError::InvalidArgs {
+                        tool: call.name.clone(),
+                        reason: format!("failed to canonicalize tool arguments: {err}"),
+                    }),
+                };
+                match raw_dispatch {
+                    Err(ToolError::Sentinel(SentinelError::NeedsConsent { what, command })) => {
+                        self.ask_consent(actor, call, what, command).await
+                    }
+                    other => other,
+                }
+            }
         };
         let mut receipt = None;
         let (kind, ok, output, images) = match dispatched {
             Ok((result, made)) => {
                 receipt = made;
+                self.execution_gate
+                    .record_completed_call(&call.name, &call.arguments, result.ok);
                 self.ledger.append(
                     actor,
                     parent,
@@ -2080,6 +2109,7 @@ mod tests {
                     cached_input_tokens: 4000,
                     output_tokens: 40,
                     thinking_tokens: 0,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-hydrogen".to_owned(),
             },
@@ -2095,6 +2125,7 @@ mod tests {
                     cached_input_tokens: 4500,
                     output_tokens: 40,
                     thinking_tokens: 0,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-hydrogen".to_owned(),
             },
@@ -2110,6 +2141,7 @@ mod tests {
                     cached_input_tokens: 4800,
                     output_tokens: 50,
                     thinking_tokens: 100,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-carbon".to_owned(),
             },
@@ -2125,6 +2157,7 @@ mod tests {
                     cached_input_tokens: 5000,
                     output_tokens: 50,
                     thinking_tokens: 200,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-neon".to_owned(),
             },
@@ -2140,6 +2173,7 @@ mod tests {
                     cached_input_tokens: 5200,
                     output_tokens: 40,
                     thinking_tokens: 150,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-neon".to_owned(),
             },
@@ -2151,6 +2185,7 @@ mod tests {
                     cached_input_tokens: 5500,
                     output_tokens: 30,
                     thinking_tokens: 0,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-hydrogen".to_owned(),
             },
@@ -2236,6 +2271,7 @@ mod tests {
                     cached_input_tokens: 4100,
                     output_tokens: 20,
                     thinking_tokens: 0,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-hydrogen".to_owned(),
             },
@@ -2247,6 +2283,7 @@ mod tests {
                     cached_input_tokens: 4100,
                     output_tokens: 20,
                     thinking_tokens: 0,
+                    ..TokenUsage::default()
                 },
                 model_id: "gemini-4-hydrogen".to_owned(),
             },
@@ -2300,6 +2337,7 @@ mod tests {
                 cached_input_tokens: 0,
                 output_tokens: 50,
                 thinking_tokens: 0,
+                ..TokenUsage::default()
             },
             model_id: "mock".to_owned(),
         }
@@ -3676,9 +3714,18 @@ mod tests {
 
         // 1. Observe-only streak (3 consecutive distinct observe turns -> observe_loop_detected).
         let (adapter, mut orch) = make_orch_with_stub(vec![
-            reply("", vec![call("1", "computer", json!({"action": "screenshot"}))]),
-            reply("", vec![call("2", "computer", json!({"action": "windows"}))]),
-            reply("", vec![call("3", "computer", json!({"action": "controls"}))]),
+            reply(
+                "",
+                vec![call("1", "computer", json!({"action": "screenshot"}))],
+            ),
+            reply(
+                "",
+                vec![call("2", "computer", json!({"action": "windows"}))],
+            ),
+            reply(
+                "",
+                vec![call("3", "computer", json!({"action": "controls"}))],
+            ),
             reply("Done.", Vec::new()),
         ]);
         let mut task = TaskSpec::new("t-obs", "Check screen");
@@ -3703,9 +3750,19 @@ mod tests {
         };
         let (adapter, mut orch) = make_orch_with_stub(vec![
             reply("", type_call("1", "hello world 123")),
-            reply("", vec![call("l1", "fs", json!({"action": "list", "path": "."}))]),
+            reply(
+                "",
+                vec![call("l1", "fs", json!({"action": "list", "path": "."}))],
+            ),
             reply("", type_call("2", "Hello World 123")),
-            reply("", vec![call("m1", "memory", json!({"action": "recall", "query": "x"}))]),
+            reply(
+                "",
+                vec![call(
+                    "m1",
+                    "memory",
+                    json!({"action": "recall", "query": "x"}),
+                )],
+            ),
             reply("", type_call("3", " HELLO WORLD 123 ")),
             reply("Stopped typing.", Vec::new()),
         ]);
@@ -3723,7 +3780,13 @@ mod tests {
 
         // 3. A <-> B oscillation (A, B, A, B -> oscillation_detected).
         let call_a = || vec![call("a", "fs", json!({"action": "list", "path": "."}))];
-        let call_b = || vec![call("b", "computer", json!({"action": "type_text", "text": "ab", "done": false}))];
+        let call_b = || {
+            vec![call(
+                "b",
+                "computer",
+                json!({"action": "type_text", "text": "ab", "done": false}),
+            )]
+        };
         let (adapter, mut orch) = make_orch_with_stub(vec![
             reply("", call_a()),
             reply("", call_b()),
@@ -3747,7 +3810,13 @@ mod tests {
     #[tokio::test]
     async fn computer_needs_consent_grants_computer_action_once_when_allowed() {
         let dir = tempdir().unwrap();
-        let enter_call = || vec![call("k1", "computer", json!({"action": "key", "key": "enter"}))];
+        let enter_call = || {
+            vec![call(
+                "k1",
+                "computer",
+                json!({"action": "key", "key": "enter"}),
+            )]
+        };
         let adapter = Arc::new(MockScriptedAdapter::new(vec![
             reply("", enter_call()),
             reply("Message sent.", Vec::new()),
@@ -3787,7 +3856,13 @@ mod tests {
     #[tokio::test]
     async fn computer_needs_consent_refuses_when_declined_or_unattended() {
         let dir = tempdir().unwrap();
-        let enter_call = || vec![call("k1", "computer", json!({"action": "key", "key": "enter"}))];
+        let enter_call = || {
+            vec![call(
+                "k1",
+                "computer",
+                json!({"action": "key", "key": "enter"}),
+            )]
+        };
 
         // 1. Unattended (consent == None) refuses with a clear human-confirmation message.
         let adapter = Arc::new(MockScriptedAdapter::new(vec![
@@ -3849,5 +3924,76 @@ mod tests {
                 .iter()
                 .any(|r| !r.ok && r.output.contains("you did not allow"))
         }));
+    }
+
+    #[tokio::test]
+    async fn execution_gate_enforces_first_touch_and_parallel_batch_deny_in_orchestrator() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.rs"),
+            "fn main() { let a = 1; let b = 2; }\n",
+        )
+        .unwrap();
+
+        let script = vec![
+            // Batch 1: two parallel edits to `app.rs` without prior search -> first-touch + batch-deny.
+            reply(
+                "",
+                vec![
+                    call(
+                        "e1",
+                        "fs",
+                        json!({"action": "edit", "path": "app.rs", "old_text": "let a = 1;", "new_text": "let a = 10;"}),
+                    ),
+                    call(
+                        "e2",
+                        "fs",
+                        json!({"action": "edit", "path": "app.rs", "old_text": "let b = 2;", "new_text": "let b = 20;"}),
+                    ),
+                ],
+            ),
+            // Batch 2: after seeing the denial, retry succeeds.
+            reply(
+                "",
+                vec![call(
+                    "e3",
+                    "fs",
+                    json!({"action": "edit", "path": "app.rs", "old_text": "let a = 1;", "new_text": "let a = 10;"}),
+                )],
+            ),
+            reply("Updated app.rs safely.", Vec::new()),
+        ];
+
+        let config = OrchestratorConfig {
+            gate_config: saydo_sentinel::GateConfig {
+                gate_guard: true,
+                ..saydo_sentinel::GateConfig::default()
+            },
+            ..OrchestratorConfig::default()
+        };
+        let (adapter, mut orch) = mk_orch(dir.path(), script, config);
+        let out = orch
+            .run_task(&TaskSpec::new("t-gateguard", "Edit app.rs"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+
+        let reqs = adapter.recorded_requests();
+        let batch1_results = &reqs[1]
+            .messages
+            .iter()
+            .find(|m| !m.tool_results.is_empty())
+            .unwrap()
+            .tool_results;
+        assert_eq!(batch1_results.len(), 2);
+        assert!(!batch1_results[0].ok);
+        assert!(batch1_results[0].output.contains("GateGuard first-touch"));
+        assert!(!batch1_results[1].ok);
+        assert!(batch1_results[1].output.contains("GateGuard batch-deny"));
+
+        // Second turn applied the edit cleanly.
+        let final_src = std::fs::read_to_string(dir.path().join("app.rs")).unwrap();
+        assert!(final_src.contains("let a = 10;"));
+        assert!(final_src.contains("let b = 2;"));
     }
 }

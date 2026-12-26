@@ -914,9 +914,7 @@ impl ComputerTool {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    Self::err(format!("`{action}` requires non-empty `element_id`"))
-                })?;
+                .ok_or_else(|| Self::err(format!("`{action}` requires non-empty `element_id`")))?;
             let live_fg = Self::collect_windows()
                 .ok()
                 .and_then(|ws| ws.into_iter().find(|w| w.is_focused));
@@ -1166,11 +1164,8 @@ impl ComputerTool {
                         .get("normalized")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let (x, y) = resolve_xy_pair(
-                        Self::req_i32(args, "x")?,
-                        Self::req_i32(args, "y")?,
-                        norm,
-                    );
+                    let (x, y) =
+                        resolve_xy_pair(Self::req_i32(args, "x")?, Self::req_i32(args, "y")?, norm);
                     Ok(ControlCmd::Move { x, y })
                 } else {
                     let dx = args
@@ -1425,7 +1420,12 @@ fn resolve_xy_pair(x: i32, y: i32, normalized: bool) -> (i32, i32) {
     }
     let (sw, sh) = select_monitor(None)
         .ok()
-        .map(|m| (m.width().unwrap_or(1920) as i32, m.height().unwrap_or(1080) as i32))
+        .map(|m| {
+            (
+                m.width().unwrap_or(1920) as i32,
+                m.height().unwrap_or(1080) as i32,
+            )
+        })
         .unwrap_or((1920, 1080));
     scale_normalized_xy(x, y, sw, sh)
 }
@@ -2551,18 +2551,8 @@ fn authorize_control_cmd_with_focus(
             Vec::new(),
             Some(text.clone()),
         ),
-        ControlCmd::Key { label, .. } => (
-            "key",
-            active_win.clone(),
-            vec![label.clone()],
-            None,
-        ),
-        ControlCmd::Hotkey { labels, .. } => (
-            "hotkey",
-            active_win.clone(),
-            labels.clone(),
-            None,
-        ),
+        ControlCmd::Key { label, .. } => ("key", active_win.clone(), vec![label.clone()], None),
+        ControlCmd::Hotkey { labels, .. } => ("hotkey", active_win.clone(), labels.clone(), None),
         ControlCmd::Move { .. }
         | ControlCmd::MoveRel { .. }
         | ControlCmd::Scroll { .. }

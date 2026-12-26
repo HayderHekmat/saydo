@@ -1,8 +1,8 @@
 use crate::error::ToolError;
 use crate::registry::{Tool, ToolFuture, ToolOutput};
 use saydo_gemini::{ToolDescriptor, ToolSchema};
-pub use saydo_sentinel::hmac_sha256_hex;
 use saydo_sentinel::Sentinel;
+pub use saydo_sentinel::hmac_sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -365,7 +365,10 @@ mod tests {
         }]);
 
         // List hides the full secret URL path.
-        let list = tool.execute(json!({"action": "list"}), &sentinel).await.unwrap();
+        let list = tool
+            .execute(json!({"action": "list"}), &sentinel)
+            .await
+            .unwrap();
         assert!(list.ok);
         assert!(list.content.contains("make-leads"));
         assert!(!list.content.contains("secret-path"));

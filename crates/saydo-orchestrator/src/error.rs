@@ -1,8 +1,8 @@
-use thiserror::Error;
 use saydo_core::CoreError;
 use saydo_gemini::ProviderError;
 use saydo_sentinel::SentinelError;
 use saydo_tools::ToolError;
+use thiserror::Error;
 
 /// Errors emitted by `saydo-orchestrator`.
 #[derive(Debug, Error)]

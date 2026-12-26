@@ -131,7 +131,8 @@ pub fn load_plugins(cell_dir: &Path) -> Result<Vec<PluginManifest>, UiError> {
             continue;
         }
         if let Ok(raw) = std::fs::read_to_string(&manifest_path)
-            && let Ok(mut manifest) = serde_json::from_str::<PluginManifest>(&raw)
+            && let Ok(mut manifest) =
+                serde_json::from_str::<PluginManifest>(saydo_core::strip_utf8_bom(&raw))
         {
             if manifest.id.is_empty() {
                 manifest.id = entry.file_name().to_string_lossy().into_owned();
@@ -177,7 +178,7 @@ pub fn seed_builtin_plugins(cell_dir: &Path, force: bool) -> Result<usize, UiErr
     std::fs::create_dir_all(&root)?;
     let mut added = 0usize;
 
-    let builtins: [(&str, &str, &str, &str, &str); 3] = [
+    let builtins: [(&str, &str, &str, &str, &str); 4] = [
         (
             "codeburn",
             "CodeBurn",
@@ -198,6 +199,13 @@ pub fn seed_builtin_plugins(cell_dir: &Path, force: bool) -> Result<usize, UiErr
             "Real transparent snowfall extension drawn directly over the live Saydo UI.",
             "overlay",
             SNOW_OVERLAY_PLUGIN_HTML,
+        ),
+        (
+            "ui-canvas",
+            "UI Canvas",
+            "Interactive DOM mockup inspector: select, edit text, restyle, switch desktop/mobile viewports, and export structured .edits.json patches for Coder.",
+            "panel",
+            UI_CANVAS_PLUGIN_HTML,
         ),
     ];
 
@@ -238,7 +246,7 @@ pub fn load_plugin(cell_dir: &Path, id: &str) -> Result<PluginManifest, UiError>
         return Err(UiError::NotFound(format!("plugin `{id}` not found")));
     }
     let raw = std::fs::read_to_string(path)?;
-    let mut m: PluginManifest = serde_json::from_str(&raw)?;
+    let mut m: PluginManifest = serde_json::from_str(saydo_core::strip_utf8_bom(&raw))?;
     if m.id.is_empty() {
         m.id = sanitize_identifier(id)?;
     }
@@ -786,7 +794,7 @@ pub fn load_board(cell_dir: &Path) -> Result<BoardState, UiError> {
         return Ok(BoardState::default());
     }
     let raw = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw).unwrap_or_default())
+    Ok(serde_json::from_str(saydo_core::strip_utf8_bom(&raw)).unwrap_or_default())
 }
 
 fn save_board_unlocked(cell_dir: &Path, board: &BoardState) -> Result<(), UiError> {
@@ -1735,6 +1743,259 @@ pub(crate) const PROXYWATCH_PLUGIN_HTML: &str = r##"<!doctype html>
 </html>
 "##;
 
+pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>UI Canvas — Roam DOM patch bridge</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0f17; --card:#121826; --line:#233047; --text:#e6edf7; --muted:#8fa1bd; --accent:#4ade80; --sel:#38bdf8; }
+  * { box-sizing:border-box; }
+  :focus-visible { outline:2px solid var(--sel); outline-offset:2px; }
+  body { margin:0; font:13px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:grid; grid-template-rows:auto 1fr; height:100vh; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--card); }
+  header .title { font-weight:700; letter-spacing:.03em; margin-right:auto; }
+  button, select, input { background:#182133; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 9px; font:inherit; cursor:pointer; }
+  button.primary { background:#14532d; border-color:var(--accent); color:#dcfce7; }
+  button.active { border-color:var(--sel); color:#e0f2fe; }
+  main { display:grid; grid-template-columns:1fr 300px; min-height:0; }
+  .stage-wrap { overflow:auto; padding:18px; display:flex; justify-content:center; align-items:flex-start; background:radial-gradient(#1e293b 1px, transparent 1px) 0 0/16px 16px; }
+  #stage { width:100%; min-height:420px; background:#ffffff; color:#0f172a; border-radius:10px; box-shadow:0 12px 36px rgba(0,0,0,.45); padding:24px; transition:width .15s ease; }
+  #stage.mobile { width:393px; min-height:852px; border:8px solid #1e293b; border-radius:28px; }
+  #stage [data-saydo-selected="1"] { outline:2px solid var(--sel) !important; outline-offset:2px; }
+  aside { border-left:1px solid var(--line); background:var(--card); padding:12px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  textarea { width:100%; min-height:110px; background:#0b0f17; color:#cbd5e1; border:1px solid var(--line); border-radius:6px; padding:8px; font:11px/1.4 ui-monospace,monospace; }
+  .log { font:11px/1.4 ui-monospace,monospace; color:var(--muted); max-height:150px; overflow:auto; border:1px solid var(--line); border-radius:6px; padding:8px; background:#0b0f17; }
+</style>
+</head>
+<body>
+<header>
+  <span class="title">UI Canvas &middot; Roam DOM patch bridge</span>
+  <button id="btn-desktop" class="active">Desktop</button>
+  <button id="btn-mobile">Mobile 393&times;852</button>
+  <button id="btn-mode" class="active">Edit mode</button>
+  <button id="btn-export-json" class="primary">Export .edits.json</button>
+  <button id="btn-export-html">Export .edited.html</button>
+  <button id="btn-copy-prompt">Copy patch for Coder</button>
+</header>
+<main>
+  <div class="stage-wrap">
+    <div id="stage">
+      <section style="max-width:640px;margin:0 auto;font-family:system-ui,sans-serif;">
+        <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ecfdf5;color:#065f46;font-size:12px;font-weight:600;">Saydo UI Canvas</span>
+        <h1 style="margin:12px 0 8px;font-size:28px;line-height:1.2;">Click any element to inspect or double-click to edit text.</h1>
+        <p style="color:#475569;margin:0 0 18px;">Paste your own HTML snippet in the right panel, tweak copy, color, spacing, or delete nodes, then export <code>ui-canvas.edits.json</code> for Coder to apply with a SHA-256 receipt.</p>
+        <div style="display:flex;gap:10px;">
+          <button style="background:#0f172a;color:#fff;border:none;padding:10px 16px;border-radius:8px;font-weight:600;">Save changes</button>
+          <button style="background:#f1f5f9;color:#0f172a;border:1px solid #cbd5e1;padding:10px 16px;border-radius:8px;font-weight:600;">Cancel</button>
+        </div>
+      </section>
+    </div>
+  </div>
+  <aside>
+    <label>Selected element<input id="sel-path" readonly placeholder="(click an element)" /></label>
+    <label>Text content<input id="sel-text" placeholder="Edit selected text" /></label>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <label>Text color<input id="sel-color" placeholder="#0f172a" /></label>
+      <label>Background<input id="sel-bg" placeholder="#ffffff" /></label>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <button id="btn-apply" class="primary" style="flex:1;">Update element</button>
+      <button id="btn-delete">Delete element</button>
+    </div>
+    <label>Load custom HTML<textarea id="html-input" placeholder="Paste self-contained HTML mockup..."></textarea></label>
+    <button id="btn-load-html">Load into stage</button>
+    <label>Edit log (<span id="edit-count">0</span>)</label>
+    <div id="edit-log" class="log">(no edits yet)</div>
+  </aside>
+</main>
+<script>
+(() => {
+  const stage = document.getElementById('stage');
+  const selPath = document.getElementById('sel-path');
+  const selText = document.getElementById('sel-text');
+  const selColor = document.getElementById('sel-color');
+  const selBg = document.getElementById('sel-bg');
+  const editLogEl = document.getElementById('edit-log');
+  const editCountEl = document.getElementById('edit-count');
+  let editMode = true;
+  let selected = null;
+  const edits = [];
+
+  function cssPath(el) {
+    const parts = [];
+    let cur = el;
+    while (cur && cur !== stage && cur.nodeType === 1) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id) { part += '#' + cur.id; parts.unshift(part); break; }
+      const sibs = cur.parentElement ? Array.from(cur.parentElement.children).filter(c => c.tagName === cur.tagName) : [];
+      if (sibs.length > 1) part += ':nth-of-type(' + (sibs.indexOf(cur) + 1) + ')';
+      parts.unshift(part);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ') || 'stage';
+  }
+
+  function record(action, el, before, after) {
+    edits.push({ selector: cssPath(el), action, before, after, ts: new Date().toISOString() });
+    editCountEl.textContent = String(edits.length);
+    editLogEl.textContent = JSON.stringify(edits, null, 2);
+  }
+
+  function select(el) {
+    if (selected) selected.removeAttribute('data-saydo-selected');
+    selected = el && el !== stage ? el : null;
+    if (!selected) { selPath.value = ''; selText.value = ''; return; }
+    selected.setAttribute('data-saydo-selected', '1');
+    selPath.value = cssPath(selected);
+    selText.value = selected.textContent.trim();
+    selColor.value = selected.style.color || '';
+    selBg.value = selected.style.background || '';
+  }
+
+  stage.addEventListener('click', (e) => {
+    if (!editMode) return;
+    e.preventDefault();
+    e.stopPropagation();
+    select(e.target);
+  });
+
+  stage.addEventListener('dblclick', (e) => {
+    if (!editMode || e.target === stage) return;
+    e.preventDefault();
+    const el = e.target;
+    const before = el.textContent;
+    el.contentEditable = 'true';
+    el.focus();
+    const finish = () => {
+      el.contentEditable = 'false';
+      el.removeEventListener('blur', finish);
+      if (el.textContent !== before) record('text', el, before, el.textContent);
+      select(el);
+    };
+    el.addEventListener('blur', finish);
+  });
+
+  function normalizeStyleValue(prop, val) {
+    if (!val) return '';
+    const probe = document.createElement('span');
+    probe.style[prop] = val;
+    return probe.style[prop] || val.trim();
+  }
+
+  document.getElementById('btn-apply').onclick = () => {
+    if (!selected) return;
+    if (selected.children.length === 0 && selText.value !== selected.textContent.trim()) {
+      const before = selected.textContent;
+      selected.textContent = selText.value;
+      record('text', selected, before, selText.value);
+    }
+    const nextColor = normalizeStyleValue('color', selColor.value);
+    const curColor = selected.style.color || '';
+    if (nextColor !== curColor) {
+      selected.style.color = selColor.value;
+      record('style.color', selected, curColor, selected.style.color || selColor.value);
+    }
+    const nextBg = normalizeStyleValue('background', selBg.value);
+    const curBg = selected.style.background || '';
+    if (nextBg !== curBg) {
+      selected.style.background = selBg.value;
+      record('style.background', selected, curBg, selected.style.background || selBg.value);
+    }
+  };
+
+  document.getElementById('btn-delete').onclick = () => {
+    if (!selected) return;
+    const target = selected;
+    record('delete', target, target.outerHTML.slice(0, 120), null);
+    target.remove();
+    select(null);
+  };
+
+  document.getElementById('btn-desktop').onclick = () => {
+    stage.classList.remove('mobile');
+    document.getElementById('btn-desktop').classList.add('active');
+    document.getElementById('btn-mobile').classList.remove('active');
+  };
+  document.getElementById('btn-mobile').onclick = () => {
+    stage.classList.add('mobile');
+    document.getElementById('btn-mobile').classList.add('active');
+    document.getElementById('btn-desktop').classList.remove('active');
+  };
+  document.getElementById('btn-mode').onclick = (e) => {
+    editMode = !editMode;
+    e.target.textContent = editMode ? 'Edit mode' : 'Interact mode';
+    e.target.classList.toggle('active', editMode);
+    if (!editMode) select(null);
+  };
+  function sanitizeHtml(raw) {
+    const doc = new DOMParser().parseFromString(raw, 'text/html');
+    const blocked = new Set(['script','iframe','object','embed','link','meta','base','style','noscript','svg','math','template']);
+    const clean = (node) => {
+      for (const child of Array.from(node.childNodes)) {
+        if (child.nodeType === 1) {
+          if (blocked.has(child.tagName.toLowerCase())) { child.remove(); continue; }
+          for (const attr of Array.from(child.attributes)) {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+            if (name.startsWith('on') || name === 'srcdoc' || name === 'srcset' || name === 'poster' || name === 'background') {
+              child.removeAttribute(attr.name);
+            } else if (name === 'style') {
+              if (/url\s*\(|expression\s*\(|behavior\s*:|-moz-binding\s*:|position\s*:\s*(fixed|sticky)/i.test(attr.value)) {
+                child.removeAttribute(attr.name);
+              }
+            } else if (['href','src','action','formaction','xlink:href'].includes(name) &&
+                       (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:'))) {
+              child.removeAttribute(attr.name);
+            }
+          }
+          clean(child);
+        }
+      }
+    };
+    clean(doc.body);
+    return doc.body;
+  }
+  document.getElementById('btn-load-html').onclick = () => {
+    const raw = document.getElementById('html-input').value.trim();
+    if (!raw) return;
+    select(null);
+    stage.replaceChildren(...Array.from(sanitizeHtml(raw).childNodes).map(n => document.importNode(n, true)));
+  };
+
+  function download(name, text, mime) {
+    const a = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([text], { type: mime }));
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  document.getElementById('btn-export-json').onclick = () => download('ui-canvas.edits.json', JSON.stringify({ edits }, null, 2), 'application/json');
+  document.getElementById('btn-export-html').onclick = () => {
+    if (selected) selected.removeAttribute('data-saydo-selected');
+    download('ui-canvas.edited.html', stage.innerHTML, 'text/html');
+  };
+  document.getElementById('btn-copy-prompt').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    const msg = 'Apply these UI Canvas edits via fs.edit so each change gets a SHA-256 receipt:\n```json\n' + JSON.stringify({ edits }, null, 2) + '\n```';
+    try {
+      await navigator.clipboard.writeText(msg);
+      btn.textContent = 'Copied';
+    } catch {
+      btn.textContent = 'Copy failed';
+    }
+    setTimeout(() => { btn.textContent = orig; }, 1500);
+  };
+})();
+</script>
+</body>
+</html>
+"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1812,6 +2073,15 @@ mod tests {
                 .iter()
                 .any(|p| p.id == "snow-overlay" && p.mount == "overlay" && p.approved)
         );
+        assert!(
+            seeded
+                .iter()
+                .any(|p| p.id == "ui-canvas" && p.mount == "panel" && p.approved)
+        );
+        let (canvas_html, _) =
+            read_approved_plugin_file(dir.path(), "ui-canvas", "index.html").unwrap();
+        let canvas_text = String::from_utf8(canvas_html).unwrap();
+        assert!(canvas_text.contains("edits.json"));
     }
 
     #[tokio::test]

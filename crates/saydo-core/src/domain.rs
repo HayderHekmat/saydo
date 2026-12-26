@@ -105,9 +105,9 @@ pub enum Provider {
     /// OpenAI Chat Completions API with the configured key.
     #[serde(rename = "openai")]
     OpenAi,
-	/// OpenAI Responses API on the user's ChatGPT plan, after Sign in with ChatGPT.
-	#[serde(rename = "chatgpt")]
-	ChatGpt,
+    /// OpenAI Responses API on the user's ChatGPT plan, after Sign in with ChatGPT.
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
     /// OpenRouter (OpenAI-compatible) with the configured key.
     #[serde(rename = "openrouter")]
     OpenRouter,
@@ -533,8 +533,7 @@ impl Provider {
     /// A local HTTP server with a default loopback address (no API key required).
     #[must_use]
     pub const fn is_local(self) -> bool {
-        matches!(self.spec().kind, ProviderKind::Local)
-            && self.spec().default_base_url.is_some()
+        matches!(self.spec().kind, ProviderKind::Local) && self.spec().default_base_url.is_some()
     }
 
     /// Model used at each tier when the choice names no model. `None` means the provider has
@@ -580,6 +579,23 @@ pub fn openai_takes_effort(model: &str) -> bool {
         .is_some_and(|major| major >= 5)
 }
 
+/// Strips a leading UTF-8 Byte Order Mark (`\u{feff}`) if present.
+/// Windows editors (Notepad, PowerShell `Out-File -Encoding utf8`) frequently emit a BOM on
+/// JSON and Markdown files, which otherwise breaks `serde_json::from_str` and YAML frontmatter.
+#[must_use]
+pub fn strip_utf8_bom(raw: &str) -> &str {
+    raw.strip_prefix('\u{feff}').unwrap_or(raw)
+}
+
+/// Returns `true` when environment variable `name` is set to `"1"`, `"true"`, or `"yes"`
+/// (ASCII case-insensitive, trimmed).
+#[must_use]
+pub fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 /// Price of one call of `model_id`. Gemini tier models and models without a known price use
 /// the tier's rates, so the spending limit never runs blind. Local/LAN endpoints and local CLIs
 /// Per-million-token USD rates for billing / budget enforcement. Local servers, local CLIs,
@@ -589,16 +605,12 @@ pub fn openai_takes_effort(model: &str) -> bool {
 pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
     let free = model_id.split_once(':').is_some_and(|(owner, _)| {
         owner == "chatgpt"
-            || Provider::ALL
-                .iter()
-                .any(|p| matches!(p.kind(), ProviderKind::Cli | ProviderKind::Local) && p.id() == owner)
+            || Provider::ALL.iter().any(|p| {
+                matches!(p.kind(), ProviderKind::Cli | ProviderKind::Local) && p.id() == owner
+            })
     });
     if free {
-        return CostRates {
-            input_per_million: 0.0,
-            cached_input_per_million: 0.0,
-            output_per_million: 0.0,
-        };
+        return CostRates::free();
     }
     api_equivalent_rates(model_id, tier)
 }
@@ -614,6 +626,8 @@ pub fn api_equivalent_rates(model_id: &str, tier: ElementTier) -> CostRates {
     let claude = |input: f64, output: f64| CostRates {
         input_per_million: input,
         cached_input_per_million: input * 0.1,
+        cache_write_5m_per_million: input * 1.25,
+        cache_write_1h_per_million: input * 2.0,
         output_per_million: output,
     };
     let is_local = model_id.split_once(':').is_some_and(|(owner, _)| {
@@ -622,15 +636,9 @@ pub fn api_equivalent_rates(model_id: &str, tier: ElementTier) -> CostRates {
             .any(|p| p.kind() == ProviderKind::Local && p.id() == owner)
     });
     if is_local {
-        return CostRates {
-            input_per_million: 0.0,
-            cached_input_per_million: 0.0,
-            output_per_million: 0.0,
-        };
+        return CostRates::free();
     }
-    let unprefixed = model_id
-        .split_once(':')
-        .map_or(model_id, |(_, rest)| rest);
+    let unprefixed = model_id.split_once(':').map_or(model_id, |(_, rest)| rest);
     let id = unprefixed
         .rsplit('/')
         .next()
@@ -657,6 +665,8 @@ pub fn api_equivalent_rates(model_id: &str, tier: ElementTier) -> CostRates {
         m if m.starts_with("gpt-5") || m.starts_with("o3") || m.starts_with("o4") => CostRates {
             input_per_million: 1.25,
             cached_input_per_million: 0.125,
+            cache_write_5m_per_million: 1.25,
+            cache_write_1h_per_million: 1.25,
             output_per_million: 10.00,
         },
         _ => tier.default_rates(),
@@ -724,19 +734,40 @@ impl ModelChoice {
 pub struct CostRates {
     /// Cost per 1M uncached input tokens.
     pub input_per_million: f64,
-    /// Cost per 1M cached input tokens (5% of uncached rate under 95% Gemini 4 implicit caching).
+    /// Cost per 1M cached input tokens (5% of uncached rate under 95% Gemini 4 implicit caching,
+    /// or 10% for Anthropic prompt-cache reads).
     pub cached_input_per_million: f64,
+    /// Cost per 1M 5-minute ephemeral prompt-cache write tokens (Anthropic: 1.25x input).
+    #[serde(default)]
+    pub cache_write_5m_per_million: f64,
+    /// Cost per 1M 1-hour extended prompt-cache write tokens (Anthropic: 2.0x input).
+    #[serde(default)]
+    pub cache_write_1h_per_million: f64,
     /// Cost per 1M output (and thinking) tokens.
     pub output_per_million: f64,
 }
 
 impl CostRates {
+    /// Zero-cost rates for local servers or flat-rate CLI subscriptions.
+    #[must_use]
+    pub const fn free() -> Self {
+        Self {
+            input_per_million: 0.0,
+            cached_input_per_million: 0.0,
+            cache_write_5m_per_million: 0.0,
+            cache_write_1h_per_million: 0.0,
+            output_per_million: 0.0,
+        }
+    }
+
     /// Constructs rates applying Gemini 4's 95% implicit prefix cache discount (`0.05 * input`).
     #[must_use]
     pub const fn with_cache_discount(input_per_million: f64, output_per_million: f64) -> Self {
         Self {
             input_per_million,
             cached_input_per_million: input_per_million * 0.05,
+            cache_write_5m_per_million: input_per_million,
+            cache_write_1h_per_million: input_per_million,
             output_per_million,
         }
     }
@@ -747,12 +778,22 @@ impl CostRates {
 pub struct TokenUsage {
     /// Total prompt tokens evaluated (includes cached prefix tokens when provider reports total).
     pub input_tokens: u64,
-    /// Subset of `input_tokens` served from Gemini 4 implicit/explicit KV cache.
+    /// Subset of `input_tokens` served from Gemini 4 implicit/explicit KV cache or Anthropic cache reads.
     pub cached_input_tokens: u64,
+    /// Subset of `input_tokens` written to a 5-minute ephemeral prompt cache (Anthropic 1.25x).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_5m_tokens: u64,
+    /// Subset of `input_tokens` written to a 1-hour extended prompt cache (Anthropic 2.0x).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_1h_tokens: u64,
     /// Generated candidate output tokens.
     pub output_tokens: u64,
     /// Internal reasoning tokens emitted by the tier.
     pub thinking_tokens: u64,
+}
+
+const fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 impl TokenUsage {
@@ -774,17 +815,36 @@ impl TokenUsage {
             .saturating_add(self.thinking_tokens)
     }
 
-    /// Computes USD cost given tier rates, billing cached prefix tokens at 5% rate.
+    /// Computes USD cost given tier/model rates, billing cache reads and 5m/1h cache writes separately.
     #[must_use]
     pub fn cost_usd(&self, rates: CostRates) -> f64 {
         let cached = self.cached_input_tokens.min(self.input_tokens);
-        let uncached = self.input_tokens.saturating_sub(cached);
+        let after_read = self.input_tokens.saturating_sub(cached);
+        let write_1h = self.cache_write_1h_tokens.min(after_read);
+        let after_1h = after_read.saturating_sub(write_1h);
+        let write_5m = self.cache_write_5m_tokens.min(after_1h);
+        let uncached = after_1h.saturating_sub(write_5m);
         let output_total = self.output_tokens.saturating_add(self.thinking_tokens);
+
+        let write_5m_rate =
+            if rates.cache_write_5m_per_million > 0.0 || rates.input_per_million == 0.0 {
+                rates.cache_write_5m_per_million
+            } else {
+                rates.input_per_million
+            };
+        let write_1h_rate =
+            if rates.cache_write_1h_per_million > 0.0 || rates.input_per_million == 0.0 {
+                rates.cache_write_1h_per_million
+            } else {
+                rates.input_per_million
+            };
 
         let uncached_cost = (uncached as f64 / 1_000_000.0) * rates.input_per_million;
         let cached_cost = (cached as f64 / 1_000_000.0) * rates.cached_input_per_million;
+        let write_5m_cost = (write_5m as f64 / 1_000_000.0) * write_5m_rate;
+        let write_1h_cost = (write_1h as f64 / 1_000_000.0) * write_1h_rate;
         let output_cost = (output_total as f64 / 1_000_000.0) * rates.output_per_million;
-        uncached_cost + cached_cost + output_cost
+        uncached_cost + cached_cost + write_5m_cost + write_1h_cost + output_cost
     }
 
     /// Accumulates another turn's usage into `self`.
@@ -793,6 +853,12 @@ impl TokenUsage {
         self.cached_input_tokens = self
             .cached_input_tokens
             .saturating_add(other.cached_input_tokens);
+        self.cache_write_5m_tokens = self
+            .cache_write_5m_tokens
+            .saturating_add(other.cache_write_5m_tokens);
+        self.cache_write_1h_tokens = self
+            .cache_write_1h_tokens
+            .saturating_add(other.cache_write_1h_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.thinking_tokens = self.thinking_tokens.saturating_add(other.thinking_tokens);
     }
@@ -998,13 +1064,22 @@ mod tests {
             assert!(!spec.label.is_empty(), "empty label for {}", spec.id);
             match spec.kind {
                 ProviderKind::Api => {
-                    assert!(spec.default_base_url.is_some(), "{} missing base URL", spec.id);
+                    assert!(
+                        spec.default_base_url.is_some(),
+                        "{} missing base URL",
+                        spec.id
+                    );
                     if spec.key_mode == KeyMode::Required {
                         assert!(spec.key_env.is_some(), "{} missing key_env", spec.id);
                     }
                 }
                 ProviderKind::Local => {
-                    assert_ne!(spec.key_mode, KeyMode::Required, "{} should not require key", spec.id);
+                    assert_ne!(
+                        spec.key_mode,
+                        KeyMode::Required,
+                        "{} should not require key",
+                        spec.id
+                    );
                 }
                 ProviderKind::Cli => {
                     assert_eq!(spec.key_mode, KeyMode::None);
@@ -1029,6 +1104,7 @@ mod tests {
             cached_input_tokens: 900_000,
             output_tokens: 0,
             thinking_tokens: 0,
+            ..TokenUsage::default()
         };
         let rates = ElementTier::Hydrogen.default_rates();
         // 100k uncached * $0.25/M = $0.025
@@ -1036,6 +1112,45 @@ mod tests {
         let cost = usage.cost_usd(rates);
         assert!((cost - 0.03625).abs() < 1e-9);
         assert!((usage.cache_hit_ratio() - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn anthropic_1h_and_5m_cache_writes_are_priced_accurately() {
+        let rates = rates_for_model("claude-sonnet-4-6", ElementTier::Carbon);
+        assert!((rates.input_per_million - 3.0).abs() < 1e-9);
+        assert!((rates.cached_input_per_million - 0.30).abs() < 1e-9);
+        assert!((rates.cache_write_5m_per_million - 3.75).abs() < 1e-9);
+        assert!((rates.cache_write_1h_per_million - 6.0).abs() < 1e-9);
+        assert!((rates.output_per_million - 15.0).abs() < 1e-9);
+
+        let usage = TokenUsage {
+            input_tokens: 2_000_000,
+            cached_input_tokens: 500_000,
+            cache_write_5m_tokens: 400_000,
+            cache_write_1h_tokens: 1_000_000,
+            output_tokens: 100_000,
+            thinking_tokens: 0,
+        };
+        // 100k uncached ($0.30) + 500k read ($0.15) + 400k 5m write ($1.50)
+        // + 1M 1h write ($6.00) + 100k output ($1.50) = $9.45
+        let cost = usage.cost_usd(rates);
+        assert!((cost - 9.45).abs() < 1e-9, "got {cost}");
+
+        // Subscription CLI returns $0.00 in rates_for_model, API rates in api_equivalent_rates.
+        let cli_rates = rates_for_model("claude-code:claude-opus-4-6", ElementTier::Neon);
+        assert_eq!(cli_rates.cache_write_1h_per_million, 0.0);
+        let api_eq = api_equivalent_rates("claude-code:claude-opus-4-6", ElementTier::Neon);
+        assert!((api_eq.cache_write_1h_per_million - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn strip_utf8_bom_removes_single_leading_bom_only() {
+        assert_eq!(strip_utf8_bom("\u{feff}{\"ok\":true}"), "{\"ok\":true}");
+        assert_eq!(strip_utf8_bom("{\"ok\":true}"), "{\"ok\":true}");
+        assert_eq!(
+            strip_utf8_bom("\u{feff}---\nname: x\n---"),
+            "---\nname: x\n---"
+        );
     }
 
     #[test]

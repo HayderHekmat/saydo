@@ -398,7 +398,9 @@ async fn run_os_sandboxed(
                 };
                 // Cargo/rustc/rustup proxies in `CARGO_HOME\bin` read toolchain config and
                 // binaries from `RUSTUP_HOME` (default `%USERPROFILE%\.rustup`).
-                if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+                if dir
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
                     && let Some(parent) = dir.parent()
                 {
                     let is_cargo_home = parent
@@ -567,8 +569,8 @@ fn split_command_args(input: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use saydo_sentinel::CapabilityGrant;
+    use tempfile::tempdir;
 
     #[tokio::test]
     async fn shell_tool_rejects_ungranted_commands_and_runs_allowlisted() {
@@ -760,7 +762,10 @@ mod tests {
             }));
 
         let out = tool
-            .execute(json!({"action": "exec", "command": "cargo --version"}), &sentinel)
+            .execute(
+                json!({"action": "exec", "command": "cargo --version"}),
+                &sentinel,
+            )
             .await
             .unwrap();
         assert!(out.ok);
@@ -769,7 +774,11 @@ mod tests {
         assert_eq!(recorded.first().map(|e| e.stream), Some("start"));
         assert_eq!(recorded.last().map(|e| e.stream), Some("exit"));
         assert_eq!(recorded.last().and_then(|e| e.exit_code), Some(0));
-        assert!(recorded.iter().any(|e| e.stream == "stdout" && !e.chunk.is_empty()));
+        assert!(
+            recorded
+                .iter()
+                .any(|e| e.stream == "stdout" && !e.chunk.is_empty())
+        );
         assert!(recorded.iter().all(|e| !e.chunk.contains("cargo")));
     }
 
@@ -783,7 +792,10 @@ mod tests {
 
         let tool = ShellTool::default().with_os_sandbox(true);
         let out = tool
-            .execute(json!({"action": "exec", "command": "cargo --version"}), &sentinel)
+            .execute(
+                json!({"action": "exec", "command": "cargo --version"}),
+                &sentinel,
+            )
             .await
             .unwrap();
         assert!(
