@@ -304,21 +304,22 @@ struct LibraryFile {
 }
 
 /// Resolves the library JSON path:
-/// 1. `SAYDO_LIBRARY_PATH` when set and non-empty.
-/// 2. `<initial_cell>/.saydo/library.json` during tests (keeps parallel tests isolated).
+/// 1. `<initial_cell>/.saydo/library.json` during tests (keeps parallel tests isolated even if
+///    `SAYDO_LIBRARY_PATH` is set in the shell).
+/// 2. `SAYDO_LIBRARY_PATH` when set and non-empty.
 /// 3. `%APPDATA%\saydo\library.json` (Windows) or `$XDG_CONFIG_HOME/saydo/library.json` /
 ///    `$HOME/.config/saydo/library.json` (Unix).
 /// 4. Fallback to `<initial_cell>/.saydo/library.json`.
 #[must_use]
 pub fn default_library_path(initial_cell: &Path) -> PathBuf {
+    if cfg!(test) {
+        return initial_cell.join(".saydo").join("library.json");
+    }
     if let Some(custom) = std::env::var_os("SAYDO_LIBRARY_PATH")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
     {
         return custom;
-    }
-    if cfg!(test) {
-        return initial_cell.join(".saydo").join("library.json");
     }
     let config_root = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -543,7 +544,13 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
         };
     }
 
-    let mut clean_skills = Vec::with_capacity(tpl.skills.len());
+    const MAX_SKILLS_PER_TEMPLATE: usize = 64;
+    if tpl.skills.len() > MAX_SKILLS_PER_TEMPLATE {
+        return Err(UiError::BadRequest(format!(
+            "template defines too many skills (max {MAX_SKILLS_PER_TEMPLATE})"
+        )));
+    }
+    let mut clean_skills = Vec::new();
     for raw in &tpl.skills {
         let slug = sanitize_identifier(raw)?;
         if skill_template(&slug).is_none() {
@@ -557,7 +564,13 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
     }
     tpl.skills = clean_skills;
 
-    let mut clean_custom = Vec::with_capacity(tpl.custom_skills.len());
+    const MAX_CUSTOM_SKILLS_PER_TEMPLATE: usize = 32;
+    if tpl.custom_skills.len() > MAX_CUSTOM_SKILLS_PER_TEMPLATE {
+        return Err(UiError::BadRequest(format!(
+            "template defines too many custom skills (max {MAX_CUSTOM_SKILLS_PER_TEMPLATE})"
+        )));
+    }
+    let mut clean_custom = Vec::new();
     for skill in &tpl.custom_skills {
         let name = slugify_template_id(&skill.name);
         let description = skill.description.trim().replace(['\r', '\n'], " ");
@@ -823,6 +836,9 @@ pub fn upsert_custom_template(
     Ok(raw)
 }
 
+/// Maximum number of templates accepted in a single import request.
+const MAX_IMPORT_TEMPLATES: usize = 128;
+
 /// Imports a single template JSON object, a JSON array, or `{ "templates": [...] }`.
 /// Every imported entry receives a non-colliding ID so existing templates are never overwritten.
 pub fn import_templates(
@@ -830,19 +846,58 @@ pub fn import_templates(
     body: Value,
     raw_secrets: &[String],
 ) -> Result<Vec<LibraryTemplate>, UiError> {
-    let items: Vec<LibraryTemplate> = if body.is_array() {
-        serde_json::from_value(body)?
+    let raw_items: Vec<Value> = if let Value::Array(arr) = body {
+        arr
     } else if let Some(list) = body.get("templates") {
-        serde_json::from_value(list.clone())?
+        list.as_array()
+            .cloned()
+            .ok_or_else(|| UiError::BadRequest("`templates` must be a JSON array".to_owned()))?
+    } else if body.is_object() {
+        vec![body]
     } else {
-        vec![serde_json::from_value(body)?]
+        return Err(UiError::BadRequest(
+            "expected a template object, array, or `{ \"templates\": [...] }`".to_owned(),
+        ));
     };
+    if raw_items.is_empty() {
+        return Err(UiError::BadRequest(
+            "no templates found in the imported JSON".to_owned(),
+        ));
+    }
+    if raw_items.len() > MAX_IMPORT_TEMPLATES {
+        return Err(UiError::BadRequest(format!(
+            "too many templates in one import (max {MAX_IMPORT_TEMPLATES})"
+        )));
+    }
+    let mut items = Vec::new();
+    for entry in raw_items {
+        if !entry.is_object() {
+            return Err(UiError::BadRequest(
+                "each imported template must be a JSON object".to_owned(),
+            ));
+        }
+        items.push(serde_json::from_value::<LibraryTemplate>(entry)?);
+    }
+    import_library_templates(library_path, items, raw_secrets)
+}
+
+/// Validates batch bounds and saves already-deserialized imported templates.
+pub(crate) fn import_library_templates(
+    library_path: &Path,
+    items: Vec<LibraryTemplate>,
+    raw_secrets: &[String],
+) -> Result<Vec<LibraryTemplate>, UiError> {
     if items.is_empty() {
         return Err(UiError::BadRequest(
             "no templates found in the imported JSON".to_owned(),
         ));
     }
-    let mut saved = Vec::with_capacity(items.len());
+    if items.len() > MAX_IMPORT_TEMPLATES {
+        return Err(UiError::BadRequest(format!(
+            "too many templates in one import (max {MAX_IMPORT_TEMPLATES})"
+        )));
+    }
+    let mut saved = Vec::new();
     for item in items {
         saved.push(upsert_custom_template(
             library_path,
