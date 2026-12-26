@@ -66,12 +66,24 @@ async fn post_library(
     save_and_list(&rt, &cell, req.template, req.update_id.as_deref()).await
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ImportLibraryReq {
+    Wrapped { templates: Vec<LibraryTemplate> },
+    List(Vec<LibraryTemplate>),
+    Single(Box<LibraryTemplate>),
+}
+
 async fn post_library_import(
     State(rt): State<CellRuntime>,
-    Json(body): Json<serde_json::Value>,
+    Json(req): Json<ImportLibraryReq>,
 ) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
+    let items = match req {
+        ImportLibraryReq::Wrapped { templates } | ImportLibraryReq::List(templates) => templates,
+        ImportLibraryReq::Single(template) => vec![*template],
+    };
     let raw_secrets = rt.raw_secret_values().await;
-    library::import_templates(rt.library_path(), body, &raw_secrets)?;
+    library::import_library_templates(rt.library_path(), items, &raw_secrets)?;
     let cell = rt.active_cell().await;
     Ok(Json(library::list_library_views(&cell, rt.library_path())?))
 }

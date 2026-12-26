@@ -564,7 +564,13 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
     }
     tpl.skills = clean_skills;
 
-    let mut clean_custom = Vec::with_capacity(tpl.custom_skills.len());
+    const MAX_CUSTOM_SKILLS_PER_TEMPLATE: usize = 32;
+    if tpl.custom_skills.len() > MAX_CUSTOM_SKILLS_PER_TEMPLATE {
+        return Err(UiError::BadRequest(format!(
+            "template defines too many custom skills (max {MAX_CUSTOM_SKILLS_PER_TEMPLATE})"
+        )));
+    }
+    let mut clean_custom = Vec::new();
     for skill in &tpl.custom_skills {
         let name = slugify_template_id(&skill.name);
         let description = skill.description.trim().replace(['\r', '\n'], " ");
@@ -863,7 +869,7 @@ pub fn import_templates(
             "too many templates in one import (max {MAX_IMPORT_TEMPLATES})"
         )));
     }
-    let mut items = Vec::with_capacity(raw_items.len());
+    let mut items = Vec::new();
     for entry in raw_items {
         if !entry.is_object() {
             return Err(UiError::BadRequest(
@@ -872,7 +878,26 @@ pub fn import_templates(
         }
         items.push(serde_json::from_value::<LibraryTemplate>(entry)?);
     }
-    let mut saved = Vec::with_capacity(items.len());
+    import_library_templates(library_path, items, raw_secrets)
+}
+
+/// Validates batch bounds and saves already-deserialized imported templates.
+pub(crate) fn import_library_templates(
+    library_path: &Path,
+    items: Vec<LibraryTemplate>,
+    raw_secrets: &[String],
+) -> Result<Vec<LibraryTemplate>, UiError> {
+    if items.is_empty() {
+        return Err(UiError::BadRequest(
+            "no templates found in the imported JSON".to_owned(),
+        ));
+    }
+    if items.len() > MAX_IMPORT_TEMPLATES {
+        return Err(UiError::BadRequest(format!(
+            "too many templates in one import (max {MAX_IMPORT_TEMPLATES})"
+        )));
+    }
+    let mut saved = Vec::new();
     for item in items {
         saved.push(upsert_custom_template(
             library_path,
