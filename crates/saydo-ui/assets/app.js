@@ -4329,15 +4329,57 @@ async function advanceWorkflow() {
   const actorPrefix = isTeam && step.actor ? `@${step.actor} ` : "";
   const prompt = `${actorPrefix}${step.title}: ${step.instruction}`;
   syncWorkflowBar();
-  await sendMessage(prompt, {
+  const sentMessages = await sendMessage(prompt, {
     plan: step.mode === "plan",
     review: Boolean(step.review),
     channel: wf.channel,
   });
   if (state.activeWorkflow !== wf) return;
-  const lastMsg = state.shownChannel === wf.channel ? state.shown[state.shown.length - 1] : null;
-  if (lastMsg?.mode === "stopped") {
+  const messages = Array.isArray(sentMessages)
+    ? sentMessages
+    : state.shownChannel === wf.channel
+      ? state.shown
+      : [];
+  const lastUserIdx = messages.map((m) => m.sender_kind).lastIndexOf("user");
+  const stepReplies = lastUserIdx >= 0 ? messages.slice(lastUserIdx + 1) : messages.slice(-1);
+  if (stepReplies.some((m) => m?.mode === "stopped")) {
     cancelWorkflow();
+    return;
+  }
+  const failWorkflowStep = (reason) => {
+    const title = wf.title;
+    const stepName = step.title || `Step ${wf.index + 1}`;
+    cancelWorkflow();
+    showToast(
+      `Workflow “${title}” failed at ${stepName}: ${reason}. Check the chat output and re-run the step or adjust its checks.`,
+      true
+    );
+  };
+  const agentReplies = stepReplies.filter((m) => m?.sender_kind === "agent" && m.mode !== "review");
+  if (!agentReplies.length) {
+    const lastNote = stepReplies[stepReplies.length - 1];
+    failWorkflowStep(lastNote?.text || "step produced no agent reply");
+    return;
+  }
+  const replyText = agentReplies
+    .map((m) => (m.text || "").trim())
+    .filter(Boolean)
+    .join("\n\n");
+  const expectedFiles = Array.isArray(step.expected_files) ? step.expected_files.filter(Boolean) : [];
+  const expectedPattern = (step.expected_pattern || "").trim();
+  try {
+    const check = await post("/api/workflow/verify-step", {
+      channel: wf.channel,
+      expected_files: expectedFiles,
+      expected_pattern: expectedPattern || null,
+      answer: replyText,
+    });
+    if (!check.ok) {
+      failWorkflowStep((check.reasons || ["verification failed"]).join("; "));
+      return;
+    }
+  } catch (err) {
+    failWorkflowStep(err.message || "verification request failed");
     return;
   }
   wf.index += 1;
@@ -4449,6 +4491,10 @@ function renderWorkflowStepRows(steps) {
           <input class="input" data-wf-actor type="text" placeholder="@agent id (optional)" value="${escapeHtml(s.actor || "")}" />
         </div>
         <textarea class="input" data-wf-instruction rows="2" placeholder="What should happen in this step?">${escapeHtml(s.instruction || "")}</textarea>
+        <div class="form-row">
+          <input class="input mono-input" data-wf-files type="text" placeholder="Required files (optional, e.g. RELEASE.md)" value="${escapeHtml((s.expected_files || []).join(", "))}" />
+          <input class="input" data-wf-pattern type="text" placeholder="Required verdict/text (optional, e.g. SHIP|HOLD)" value="${escapeHtml(s.expected_pattern || "")}" />
+        </div>
         <div class="lib-wf-step-opts">
           <label class="check-row"><input type="checkbox" data-wf-plan${s.mode === "plan" ? " checked" : ""} /><span>Plan first</span></label>
           <label class="check-row"><input type="checkbox" data-wf-review${s.review ? " checked" : ""} /><span>Second opinion</span></label>
@@ -4459,12 +4505,19 @@ function renderWorkflowStepRows(steps) {
 }
 
 function readWorkflowStepRows() {
-  return [...document.querySelectorAll("[data-wf-step]")].map((card, i) => ({
+  const host = document.getElementById("lib-wf-steps");
+  if (!host) return [];
+  return [...host.querySelectorAll("[data-wf-step]")].map((card, i) => ({
     title: card.querySelector("[data-wf-title]").value.trim() || `Step ${i + 1}`,
     actor: card.querySelector("[data-wf-actor]").value.trim().replace(/^@/, "") || null,
     instruction: card.querySelector("[data-wf-instruction]").value.trim(),
     mode: card.querySelector("[data-wf-plan]").checked ? "plan" : "",
     review: card.querySelector("[data-wf-review]").checked,
+    expected_files: (card.querySelector("[data-wf-files]")?.value || "")
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean),
+    expected_pattern: card.querySelector("[data-wf-pattern]")?.value.trim() || null,
   }));
 }
 
@@ -5241,6 +5294,7 @@ async function sendMessage(
   }
 
   let replyTextToSpeak = "";
+  let sentMessages = null;
   try {
     const backend = resolvedBackend();
     const body = {
@@ -5255,6 +5309,7 @@ async function sendMessage(
       body.voice_lang = voiceLang;
     }
     const sent = await post(`/api/chats/${encodeURIComponent(channel)}/send`, body);
+    sentMessages = Array.isArray(sent?.messages) ? sent.messages : null;
     const lastMsg = sent.messages[sent.messages.length - 1];
     const stopped = lastMsg?.mode === "stopped";
     if (!stopped && lastMsg?.sender_kind === "agent" && lastMsg.text) {
@@ -5297,18 +5352,21 @@ async function sendMessage(
     dispatchQueuedCommand(channel);
     scheduleStateRefresh();
   }
+  return sentMessages;
 }
 
 async function loadCanvas() {
   const mem = await api("/api/memory");
   if (!state.dirtyForms.has("memory")) {
     document.getElementById("soul-md").value = mem.soul_md || "";
+    const rulesBox = document.getElementById("rules-md");
+    if (rulesBox) rulesBox.value = mem.rules_md || "";
     document.getElementById("mem-md").value = mem.memory_md || "";
     document.getElementById("user-md").value = mem.user_md || "";
     // Grow each box to fit its text, so no line is cut off; the user can still drag it taller.
-    for (const id of ["soul-md", "mem-md", "user-md"]) {
+    for (const id of ["soul-md", "rules-md", "mem-md", "user-md"]) {
       const box = document.getElementById(id);
-      if (box.scrollHeight > box.clientHeight) box.style.height = `${box.scrollHeight + 2}px`;
+      if (box && box.scrollHeight > box.clientHeight) box.style.height = `${box.scrollHeight + 2}px`;
     }
   }
   const episodes = mem.episodes || [];
@@ -5857,6 +5915,12 @@ function openAgentDialog(agent = null, defaultParentId = null) {
     document.getElementById("agent-tier-input").value = agent.default_tier || "";
     document.getElementById("agent-provider-input").value = agent.provider || "";
     document.getElementById("agent-budget-input").value = agent.budget_usd;
+    const writePathsInput = document.getElementById("agent-write-paths-input");
+    if (writePathsInput) {
+      writePathsInput.value = Array.isArray(agent.allowed_write_paths)
+        ? agent.allowed_write_paths.join(", ")
+        : "";
+    }
     form.elements.agent_kind.value = agent.kind || "coworker";
     form.elements.agent_effort.value = agent.effort || "";
   }
@@ -5998,6 +6062,10 @@ function agentPayload() {
         icon: form.elements.agent_icon.value,
         parent_id: document.getElementById("agent-parent-input").value || null,
         skills,
+        allowed_write_paths: (document.getElementById("agent-write-paths-input")?.value || "")
+          .split(/[,\n]/)
+          .map((p) => p.trim())
+          .filter(Boolean),
 	};
 }
 
@@ -6072,6 +6140,12 @@ function openTeamDialog(team = null) {
   if (team) {
     document.getElementById("team-name-input").value = team.name;
     document.getElementById("team-desc-input").value = team.description || "";
+    const goalEl = document.getElementById("team-goal-input");
+    const soulEl = document.getElementById("team-soul-input");
+    const rulesEl = document.getElementById("team-rules-input");
+    if (goalEl) goalEl.value = team.goal || "";
+    if (soulEl) soulEl.value = team.soul || "";
+    if (rulesEl) rulesEl.value = team.rules || "";
   }
 	const folders = new Set([...(state.app?.known_cells || []), ...teams().map(teamFolder).filter(Boolean)]);
 	document.getElementById("team-folder-options").innerHTML = [...folders]
@@ -6219,6 +6293,9 @@ async function saveTeam() {
         id: state.editingTeamId,
         name,
         description: document.getElementById("team-desc-input").value.trim(),
+        goal: document.getElementById("team-goal-input")?.value.trim() || "",
+        soul: document.getElementById("team-soul-input")?.value.trim() || "",
+        rules: document.getElementById("team-rules-input")?.value.trim() || "",
         member_ids: memberIds,
 		folder: document.getElementById("team-folder-input").value.trim(),
 		own_worktree: document.getElementById("team-worktree-input").checked,
@@ -8373,7 +8450,7 @@ function wireEvents() {
     withBusyButton(e.currentTarget, "Checking…", loadActivity).catch((err) => showToast(err.message, true));
   });
 
-  ["soul-md", "mem-md", "user-md"].forEach((id) => on(id, "input", () => state.dirtyForms.add("memory")));
+  ["soul-md", "rules-md", "mem-md", "user-md"].forEach((id) => on(id, "input", () => state.dirtyForms.add("memory")));
 
   on("memory-form", "submit", async (e) => {
     e.preventDefault();
@@ -8381,6 +8458,7 @@ function wireEvents() {
       await withBusyButton(document.getElementById("memory-save-btn"), "Saving…", async () => {
         await post("/api/memory", {
           soul_md: document.getElementById("soul-md").value,
+          rules_md: document.getElementById("rules-md")?.value ?? "",
           memory_md: document.getElementById("mem-md").value,
           user_md: document.getElementById("user-md").value,
         });

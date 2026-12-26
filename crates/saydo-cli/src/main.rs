@@ -335,6 +335,11 @@ enum LedgerAction {
         #[arg(long, default_value = "trajectory.jsonl")]
         out: PathBuf,
     },
+    /// Clear the saved external ledger checkpoint for a folder after intentionally wiping or recreating `.saydo/`.
+    ResetCheckpoint {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1142,8 +1147,51 @@ async fn cmd_ui(host: &str, port: u16, dir: PathBuf, no_open: bool) -> Result<()
 /// opens the browser and returns, so the window this was started from can close.
 fn cmd_ui_background(host: &str, port: u16, dir: &Path, no_open: bool) -> Result<()> {
     if let Err(e) = start_in_background(host, port, dir, no_open) {
+        let msg = format!("{e:#}");
+        if msg.contains("external checkpoint") || msg.contains("external ledger checkpoint") {
+            eprintln!("Saydo could not start: {msg}");
+            eprintln!(
+                "\nThis usually happens if `.saydo/` was deleted or a fresh folder was created at the same path."
+            );
+            eprintln!(
+                "Type `reset` and press Enter to clear the saved checkpoint for this folder and start Saydo, or press Enter to close:"
+            );
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            if line.trim().eq_ignore_ascii_case("reset") {
+                let ledger_path = std::path::absolute(dir)
+                    .unwrap_or_else(|_| dir.to_path_buf())
+                    .join(".saydo")
+                    .join("ledger.jsonl");
+                match EventLedger::reset_checkpoint(&ledger_path) {
+                    Ok(Some(removed)) => {
+                        eprintln!("Cleared saved checkpoint: {}", removed.display());
+                    }
+                    Ok(None) => {
+                        eprintln!(
+                            "No saved checkpoint was found for {}.\nPress Enter to close.",
+                            dir.display()
+                        );
+                        let _ = std::io::stdin().read_line(&mut String::new());
+                        std::process::exit(1);
+                    }
+                    Err(reset_err) => {
+                        eprintln!("Could not reset checkpoint: {reset_err}\nPress Enter to close.");
+                        let _ = std::io::stdin().read_line(&mut String::new());
+                        std::process::exit(1);
+                    }
+                }
+                if let Err(retry_err) = start_in_background(host, port, dir, no_open) {
+                    eprintln!("Saydo could not start: {retry_err:#}\nPress Enter to close.");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            std::process::exit(1);
+        }
         // Started by a double-click, the window closes on exit: keep the error readable.
-        eprintln!("Saydo could not start: {e:#}\nPress Enter to close.");
+        eprintln!("Saydo could not start: {msg}\nPress Enter to close.");
         let _ = std::io::stdin().read_line(&mut String::new());
         std::process::exit(1);
     }
@@ -1625,6 +1673,20 @@ fn cmd_ledger(action: LedgerAction) -> Result<()> {
                 out.display()
             );
         }
+        LedgerAction::ResetCheckpoint { dir } => {
+            let ledger_path = dir.join(".saydo").join("ledger.jsonl");
+            match EventLedger::reset_checkpoint(&ledger_path)? {
+                Some(removed) => println!(
+                    "Cleared saved ledger checkpoint: {}\nYou can now start Saydo in {}.",
+                    removed.display(),
+                    dir.display()
+                ),
+                None => println!(
+                    "No saved external ledger checkpoint found for {}.",
+                    dir.display()
+                ),
+            }
+        }
     }
     Ok(())
 }
@@ -2008,5 +2070,17 @@ mod tests {
         assert!(rendered.contains(&format!("Saydo v{}", env!("CARGO_PKG_VERSION"))));
         assert!(rendered.contains(info.version_scheme));
         assert!(rendered.contains(info.version_summary));
+    }
+
+    #[test]
+    fn ledger_reset_checkpoint_cli_parses_dir() {
+        let cli = Cli::try_parse_from(["saydo", "ledger", "reset-checkpoint", "--dir", "./demo"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Ledger {
+                action: LedgerAction::ResetCheckpoint { dir }
+            }) if dir == Path::new("./demo")
+        ));
     }
 }

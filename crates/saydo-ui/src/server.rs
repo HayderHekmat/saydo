@@ -220,6 +220,7 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/plugins/{id}/files/{*path}", get(get_plugin_file))
         .route("/api/board", get(get_board).post(post_board))
         .route("/api/terminal/run", post(post_terminal_run))
+        .route("/api/workflow/verify-step", post(post_workflow_verify_step))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
@@ -2889,6 +2890,9 @@ struct UpsertAgentReq {
     /// Optional per-agent skill allowlist (`None` = all active skills, `Some([])` = no skills).
     #[serde(default)]
     skills: Option<Vec<String>>,
+    /// Optional workspace-relative paths or globs this agent is permitted to write.
+    #[serde(default)]
+    allowed_write_paths: Vec<String>,
 }
 
 async fn post_agent(
@@ -2961,6 +2965,12 @@ async fn post_agent(
         }
         clean
     });
+    let allowed_write_paths: Vec<String> = req
+        .allowed_write_paths
+        .into_iter()
+        .map(|p| p.trim().replace('\\', "/"))
+        .filter(|p| !p.is_empty())
+        .collect();
     let profile = AgentProfile {
         id: id.clone(),
         name: clean_name.to_owned(),
@@ -2974,6 +2984,7 @@ async fn post_agent(
         created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
         choice,
         skills,
+        allowed_write_paths,
     };
     // An edit keeps the agent's place in the list.
     match agents.iter_mut().find(|a| a.id == id) {
@@ -3010,37 +3021,47 @@ async fn delete_agent(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<AgentProfile>>, UiError> {
     let cell = state.active_cell().await;
-    let _roster = roster_writes();
-    let mut agents = load_agents(&cell)?;
-    let before = agents.len();
-    agents.retain(|a| a.id != id);
-    if agents.len() == before {
-        return Err(UiError::NotFound(format!("agent `{id}` not found")));
-    }
-    if agents.is_empty() {
-        return Err(UiError::BadRequest(
-            "the last agent cannot be removed".to_owned(),
-        ));
-    }
-    let mut teams = load_teams(&cell)?;
-    // A team without members means everyone: removing its last member would quietly send
-    // its messages to all agents.
-    if let Some(team) = teams.iter().find(|t| t.member_ids == [id.as_str()]) {
-        return Err(UiError::BadRequest(format!(
-            "`{id}` is the only member of the team `{}`; add another member or remove that team first",
-            team.name
-        )));
-    }
-    save_agents(&cell, &agents)?;
-    let mut teams_changed = false;
-    for team in &mut teams {
-        let before_members = team.member_ids.len();
-        team.member_ids.retain(|m| m != &id);
-        teams_changed |= team.member_ids.len() != before_members;
-    }
-    if teams_changed {
-        save_teams(&cell, &teams)?;
-    }
+    let agents = {
+        let _roster = roster_writes();
+        let mut agents = load_agents(&cell)?;
+        let before = agents.len();
+        agents.retain(|a| a.id != id);
+        if agents.len() == before {
+            return Err(UiError::NotFound(format!("agent `{id}` not found")));
+        }
+        if agents.is_empty() {
+            return Err(UiError::BadRequest(
+                "the last agent cannot be removed".to_owned(),
+            ));
+        }
+        for child in &mut agents {
+            if child.parent_id.as_deref() == Some(id.as_str()) {
+                child.parent_id = None;
+            }
+        }
+        let mut teams = load_teams(&cell)?;
+        // A team without members means everyone: removing its last member would quietly send
+        // its messages to all agents.
+        if let Some(team) = teams.iter().find(|t| t.member_ids == [id.as_str()]) {
+            return Err(UiError::BadRequest(format!(
+                "`{id}` is the only member of the team `{}`; add another member or remove that team first",
+                team.name
+            )));
+        }
+        save_agents(&cell, &agents)?;
+        let mut teams_changed = false;
+        for team in &mut teams {
+            let before_members = team.member_ids.len();
+            team.member_ids.retain(|m| m != &id);
+            teams_changed |= team.member_ids.len() != before_members;
+        }
+        if teams_changed {
+            save_teams(&cell, &teams)?;
+        }
+        agents
+    };
+    let _chat = state.chat_guard(&cell, &id).await;
+    clear_chat(&cell, &id)?;
     Ok(Json(agents))
 }
 
@@ -3056,6 +3077,12 @@ struct UpsertTeamReq {
     name: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    goal: String,
+    #[serde(default)]
+    soul: String,
+    #[serde(default)]
+    rules: String,
     #[serde(default)]
     member_ids: Vec<String>,
     /// Folder the team works in; empty or omitted is the folder that holds the team.
@@ -3261,6 +3288,9 @@ async fn post_team(
         id: id.clone(),
         name: clean_name.to_owned(),
         description: req.description.trim().to_owned(),
+        goal: req.goal.trim().to_owned(),
+        soul: req.soul.trim().to_owned(),
+        rules: req.rules.trim().to_owned(),
         member_ids,
         created_by: existing_created_by.or_else(|| Some("operator".to_owned())),
         folder,
@@ -3280,19 +3310,24 @@ async fn delete_team(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<TeamProfile>>, UiError> {
     let cell = state.active_cell().await;
-    let _roster = roster_writes();
-    let mut teams = load_teams(&cell)?;
-    let before = teams.len();
-    teams.retain(|t| t.id != id);
-    if teams.len() == before {
-        return Err(UiError::NotFound(format!("team `{id}` not found")));
-    }
-    if teams.is_empty() {
-        return Err(UiError::BadRequest(
-            "the last team cannot be removed".to_owned(),
-        ));
-    }
-    save_teams(&cell, &teams)?;
+    let teams = {
+        let _roster = roster_writes();
+        let mut teams = load_teams(&cell)?;
+        let before = teams.len();
+        teams.retain(|t| t.id != id);
+        if teams.len() == before {
+            return Err(UiError::NotFound(format!("team `{id}` not found")));
+        }
+        if teams.is_empty() {
+            return Err(UiError::BadRequest(
+                "the last team cannot be removed".to_owned(),
+            ));
+        }
+        save_teams(&cell, &teams)?;
+        teams
+    };
+    let _chat = state.chat_guard(&cell, &id).await;
+    clear_chat(&cell, &id)?;
     Ok(Json(teams))
 }
 
@@ -3813,6 +3848,17 @@ fn coding_mode(mode: &str) -> Option<(&'static str, bool)> {
     }
 }
 
+fn agent_write_scope_note(agent: &AgentProfile, prefix: &str) -> String {
+    if agent.allowed_write_paths.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{prefix}Allowed write paths (enforced by Sentinel): {}.",
+            agent.allowed_write_paths.join(", ")
+        )
+    }
+}
+
 /// Builds the task for a 1:1 chat message: chat memory as prior turns, the persona on the
 /// first turn of the window (a stable position, so the cached history is not rewritten), and
 /// the message itself as the prompt.
@@ -3844,8 +3890,9 @@ fn chat_task(
     } else {
         ""
     };
+    let write_scope_note = agent_write_scope_note(agent, " ");
     let persona = format!(
-        "[You are {}: {}. {}{advise_only}]\n\n",
+        "[You are {}: {}. {}{advise_only}{write_scope_note}]\n\n",
         agent.name, agent.role, agent.system_focus
     );
     match prior.first_mut() {
@@ -4326,6 +4373,10 @@ async fn send_to_agent(
     if !req.unattended {
         orch = orch.with_consent(turn_ctx.consent_sink());
     }
+    if !agent.allowed_write_paths.is_empty() {
+        orch.sentinel_mut()
+            .restrict_write_paths(agent.allowed_write_paths.clone());
+    }
     let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
 
     turn_ctx.store(&chat_reply(channel, agent, &turn.outcome, plan))?;
@@ -4385,10 +4436,52 @@ fn room_targets(text: &str, agents: &[AgentProfile], history: &[ChatMessage]) ->
     }
 }
 
+/// Renders a compact team context header (name, focus, goal, soul, rules) so every member of
+/// a named team receives the team's instructions in its prompt.
+fn team_context_block(team: &TeamProfile) -> String {
+    let mut lines = Vec::new();
+    let name = team.name.trim();
+    if !name.is_empty() {
+        lines.push(format!("[Team: {name}]"));
+    }
+    if !team.description.trim().is_empty() {
+        lines.push(format!("Focus: {}", team.description.trim()));
+    }
+    if !team.goal.trim().is_empty() {
+        lines.push(format!("Goal: {}", team.goal.trim()));
+    }
+    if !team.soul.trim().is_empty() {
+        lines.push(format!("Team Soul:\n{}", team.soul.trim()));
+    }
+    if !team.rules.trim().is_empty() {
+        lines.push(format!("Team Rules:\n{}", team.rules.trim()));
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", lines.join("\n"))
+    }
+}
+
 /// One task per room agent. All of them get the same earlier room turns (shared cache); the
 /// persona sits in the new message, after them.
+#[cfg(test)]
 fn room_tasks(
     team_id: &str,
+    targets: &[AgentProfile],
+    history: &[ChatMessage],
+    text: &str,
+    plan: bool,
+) -> Vec<TaskSpec> {
+    let team = TeamProfile {
+        id: team_id.to_owned(),
+        ..TeamProfile::default()
+    };
+    room_tasks_for_team(&team, targets, history, text, plan)
+}
+
+fn room_tasks_for_team(
+    team: &TeamProfile,
     targets: &[AgentProfile],
     history: &[ChatMessage],
     text: &str,
@@ -4407,6 +4500,7 @@ fn room_tasks(
     } else {
         ""
     };
+    let team_header = team_context_block(team);
     targets
         .iter()
         .map(|agent| {
@@ -4415,10 +4509,11 @@ fn room_tasks(
             } else {
                 ""
             };
+            let write_scope_note = agent_write_scope_note(agent, "\n");
             let mut spec = TaskSpec::new(
-                format!("{team_id}-{}-{}", agent.id, Uuid::new_v4()),
+                format!("{}-{}-{}", team.id, agent.id, Uuid::new_v4()),
                 format!(
-                    "[Agent Role: {name} ({})]\nYou are {name}. {}{advise_only}\nYour earlier replies in this room are marked [{name}]. Do not start your reply with [{name}]: the room already shows who wrote it.\n\nShared room request: {request}{plan_only}",
+                    "{team_header}[Agent Role: {name} ({})]\nYou are {name}. {}{advise_only}{write_scope_note}\nYour earlier replies in this room are marked [{name}]. Do not start your reply with [{name}]: the room already shows who wrote it.\n\nShared room request: {request}{plan_only}",
                     agent.role,
                     agent.system_focus,
                     name = agent.name
@@ -4464,7 +4559,7 @@ async fn send_to_team(
     };
     let plan = req.mode == "plan";
     let targets = room_targets(text, roster, history);
-    let mut subtasks = room_tasks(&team.id, &targets, history, text, plan);
+    let mut subtasks = room_tasks_for_team(team, &targets, history, text, plan);
     let backend = effective_backend(req.backend, req.simulate);
     let answering: Vec<&AgentProfile> = targets.iter().collect();
     let Some(extras) = prompt_extras(
@@ -4523,12 +4618,18 @@ async fn send_to_team(
         .filter(|agent| plan || mode_ro || agent.kind == AgentKind::Advisor)
         .map(|agent| agent.id.clone())
         .collect();
+    let write_scopes: std::collections::HashMap<String, Vec<String>> = targets
+        .iter()
+        .filter(|agent| !agent.allowed_write_paths.is_empty())
+        .map(|agent| (agent.id.clone(), agent.allowed_write_paths.clone()))
+        .collect();
     let report = orch
-        .fork_named_workers(
+        .fork_named_workers_scoped(
             &format!("{}-dispatch", team.id),
             subtasks,
             &names,
             &read_only,
+            &write_scopes,
         )
         .await?;
 
@@ -4803,6 +4904,7 @@ struct MemoryResp {
     soul_md: String,
     memory_md: String,
     user_md: String,
+    rules_md: String,
     episodes: Vec<EpisodeRecord>,
 }
 
@@ -4812,6 +4914,9 @@ async fn get_memory(State(state): State<AppState>) -> Result<Json<MemoryResp>, U
     let soul_md = fs::read_to_string(saydo_dir.join("SOUL.md")).unwrap_or_default();
     let memory_md = fs::read_to_string(saydo_dir.join("MEMORY.md")).unwrap_or_default();
     let user_md = fs::read_to_string(saydo_dir.join("USER.md")).unwrap_or_default();
+    let rules_md = fs::read_to_string(saydo_dir.join("RULES.md"))
+        .or_else(|_| fs::read_to_string(cell.join("RULES.md")))
+        .unwrap_or_default();
     let episodes_path = saydo_dir.join("episodes.jsonl");
     let episodes = if episodes_path.exists() {
         fs::read_to_string(episodes_path)?
@@ -4826,6 +4931,7 @@ async fn get_memory(State(state): State<AppState>) -> Result<Json<MemoryResp>, U
         soul_md,
         memory_md,
         user_md,
+        rules_md,
         episodes,
     }))
 }
@@ -4835,6 +4941,7 @@ struct UpdateMemoryReq {
     soul_md: Option<String>,
     memory_md: Option<String>,
     user_md: Option<String>,
+    rules_md: Option<String>,
     add_topic: Option<String>,
     add_fact: Option<String>,
     /// Topic and fact of one agent note to forget (both, exactly as stored).
@@ -4858,6 +4965,9 @@ async fn post_memory(
     if let Some(u) = req.user_md {
         fs::write(saydo_dir.join("USER.md"), u)?;
     }
+    if let Some(r) = req.rules_md {
+        fs::write(saydo_dir.join("RULES.md"), r)?;
+    }
     if let Some(fact) = req.add_fact
         && !fact.trim().is_empty()
     {
@@ -4868,6 +4978,96 @@ async fn post_memory(
         MemoryTool::new(&cell).forget_note(&topic, &fact)?;
     }
     get_memory(State(state)).await
+}
+
+#[derive(Debug, Deserialize)]
+struct VerifyWorkflowStepReq {
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    expected_files: Vec<String>,
+    #[serde(default)]
+    expected_pattern: Option<String>,
+    #[serde(default)]
+    answer: String,
+}
+
+#[derive(Debug, Serialize)]
+struct VerifyWorkflowStepResp {
+    ok: bool,
+    reasons: Vec<String>,
+}
+
+/// Verifies that a finished workflow step actually produced a non-empty answer, any required
+/// output files (`expected_files`), and any required verdict/pattern (`expected_pattern`).
+async fn post_workflow_verify_step(
+    State(state): State<AppState>,
+    Json(req): Json<VerifyWorkflowStepReq>,
+) -> Result<Json<VerifyWorkflowStepResp>, UiError> {
+    let cell = state.active_cell().await;
+    let work_dir = match req.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ch) => load_teams(&cell)
+            .ok()
+            .and_then(|teams| teams.into_iter().find(|t| t.id == ch))
+            .map(|t| t.work_dir(&cell))
+            .unwrap_or_else(|| cell.clone()),
+        None => cell.clone(),
+    };
+
+    let mut reasons = Vec::new();
+    let trimmed = req.answer.trim();
+    if trimmed.is_empty()
+        || trimmed == "The model returned an empty answer."
+        || trimmed.starts_with("[model returned no content")
+    {
+        reasons.push("step returned no answer".to_owned());
+    }
+
+    if !req.expected_files.is_empty() {
+        let sentinel = saydo_sentinel::Sentinel::for_workspace(&work_dir)?;
+        for raw in &req.expected_files {
+            let rel = raw.trim();
+            if rel.is_empty() {
+                continue;
+            }
+            match sentinel.authorize_path_read(rel) {
+                Ok(abs) => match fs::metadata(&abs) {
+                    Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+                    Ok(_) => reasons.push(format!("expected file `{rel}` is empty")),
+                    Err(_) => reasons.push(format!("expected file `{rel}` was not created")),
+                },
+                Err(err) => reasons.push(format!("expected file `{rel}` is invalid: {err}")),
+            }
+        }
+    }
+
+    if let Some(pat) = req
+        .expected_pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lower_ans = trimmed.to_ascii_lowercase();
+        let alternatives: Vec<&str> = pat
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !alternatives.is_empty()
+            && !alternatives
+                .iter()
+                .any(|alt| lower_ans.contains(&alt.to_ascii_lowercase()))
+        {
+            reasons.push(format!(
+                "step answer did not contain expected result `{pat}`"
+            ));
+        }
+    }
+
+    Ok(Json(VerifyWorkflowStepResp {
+        ok: reasons.is_empty(),
+        reasons,
+    }))
 }
 
 async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, UiError> {
@@ -9622,5 +9822,252 @@ mod tests {
         assert_eq!(state_json["about"]["version"], env!("CARGO_PKG_VERSION"));
         assert!(INDEX_HTML.contains("id=\"stab-about\""));
         assert!(INDEX_HTML.contains("id=\"open-about-btn\""));
+    }
+
+    #[tokio::test]
+    async fn team_focus_goal_soul_rules_reach_room_tasks_and_rules_md_edits_via_memory_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let team = TeamProfile {
+            id: "game-squad".to_owned(),
+            name: "Game Squad".to_owned(),
+            description: "Build a crisp browser arcade game".to_owned(),
+            goal: "Ship a playable Snake game passing all 32 checks".to_owned(),
+            soul: "Favor small, verifiable commits.".to_owned(),
+            rules: "Never edit files owned by another role.".to_owned(),
+            ..TeamProfile::default()
+        };
+        let builder = AgentProfile {
+            id: "builder".to_owned(),
+            name: "Builder".to_owned(),
+            role: "Implements game logic".to_owned(),
+            allowed_write_paths: vec!["src/**".to_owned(), "index.html".to_owned()],
+            ..AgentProfile::default()
+        };
+
+        let tasks = room_tasks_for_team(&team, &[builder], &[], "Start step 1", false);
+        assert_eq!(tasks.len(), 1);
+        let p = &tasks[0].prompt;
+        assert!(p.contains("[Team: Game Squad]"));
+        assert!(p.contains("Focus: Build a crisp browser arcade game"));
+        assert!(p.contains("Goal: Ship a playable Snake game passing all 32 checks"));
+        assert!(p.contains("Favor small, verifiable commits."));
+        assert!(p.contains("Never edit files owned by another role."));
+        assert!(p.contains("Allowed write paths (enforced by Sentinel): src/**, index.html"));
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let saved: serde_json::Value = client
+            .post(format!("{base}/api/memory"))
+            .json(&json!({ "rules_md": "# Rules\n- Always run tests.\n" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved["rules_md"], "# Rules\n- Always run tests.\n");
+        let on_disk = fs::read_to_string(dir.path().join(".saydo").join("RULES.md")).unwrap();
+        assert_eq!(on_disk, "# Rules\n- Always run tests.\n");
+    }
+
+    #[tokio::test]
+    async fn deleting_an_agent_clears_its_chat_so_recreating_it_starts_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let create_body = json!({
+            "name": "Risk Owl",
+            "role": "Risk reviewer",
+            "system_focus": "List risks first.",
+            "kind": "advisor",
+            "budget_usd": 0.5
+        });
+        assert_eq!(
+            client
+                .post(format!("{base}/api/agents"))
+                .json(&create_body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/api/chats/risk-owl/send"))
+                .json(&json!({ "message": "Check risks", "simulate": true }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let before: Vec<ChatMessage> = client
+            .get(format!("{base}/api/chats/risk-owl"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!before.is_empty());
+
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/agents/risk-owl"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/api/agents"))
+                .json(&create_body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let after: Vec<ChatMessage> = client
+            .get(format!("{base}/api/chats/risk-owl"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(after.is_empty(), "recreated agent inherited stale chat");
+
+        // Deleting a parent agent reparents its direct sub-agent to top level.
+        assert_eq!(
+            client
+                .post(format!("{base}/api/agents"))
+                .json(&json!({
+                    "name": "Risk Chick",
+                    "role": "Sub-agent",
+                    "system_focus": "Assist Risk Owl.",
+                    "parent_id": "risk-owl"
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/agents/risk-owl"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let remaining: Vec<AgentProfile> = client
+            .get(format!("{base}/api/agents"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chick = remaining.iter().find(|a| a.id == "risk-chick").unwrap();
+        assert_eq!(chick.parent_id, None);
+
+        // Deleting a team also clears its chat history.
+        assert_eq!(
+            client
+                .post(format!("{base}/api/teams"))
+                .json(&json!({ "name": "Temp Squad", "description": "Temporary room" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/api/chats/temp-squad/send"))
+                .json(&json!({ "message": "Hello team", "simulate": true }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(!load_chat_messages(dir.path(), "temp-squad").unwrap().is_empty());
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/teams/temp-squad"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(load_chat_messages(dir.path(), "temp-squad").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn workflow_verify_step_catches_missing_file_and_missing_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let missing: serde_json::Value = client
+            .post(format!("{base}/api/workflow/verify-step"))
+            .json(&json!({
+                "expected_files": ["RELEASE.md"],
+                "expected_pattern": "SHIP|HOLD",
+                "answer": "Looks fine."
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(missing["ok"], false);
+        let reasons = missing["reasons"].as_array().unwrap();
+        assert_eq!(reasons.len(), 2);
+
+        fs::write(dir.path().join("RELEASE.md"), "# Release v1\nReady.\n").unwrap();
+        let passed: serde_json::Value = client
+            .post(format!("{base}/api/workflow/verify-step"))
+            .json(&json!({
+                "expected_files": ["RELEASE.md"],
+                "expected_pattern": "SHIP|HOLD",
+                "answer": "Verdict: SHIP — RELEASE.md written."
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(passed["ok"], true);
     }
 }

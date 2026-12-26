@@ -269,6 +269,15 @@ pub struct TeamProfile {
     pub name: String,
     /// Short summary of what this team works on.
     pub description: String,
+    /// Optional team goal injected into every member's room prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal: String,
+    /// Optional team-specific soul/persona instructions injected into every member's room prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub soul: String,
+    /// Optional team-specific rules injected into every member's room prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
     /// Specific member agent IDs (`empty` means all agents in the Cell).
     #[serde(default)]
     pub member_ids: Vec<String>,
@@ -439,6 +448,10 @@ pub struct AgentProfile {
     /// `Some(names)` limits this agent's prompt prefix and `skill` tool to only those skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
+    /// Optional workspace-relative paths or globs (`src/**`, `game.js`, `*.html`) that this
+    /// agent is permitted to write. Empty means any non-protected file in the workspace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_write_paths: Vec<String>,
 }
 
 impl Default for AgentProfile {
@@ -456,6 +469,7 @@ impl Default for AgentProfile {
             created_by: None,
             choice: ModelChoice::default(),
             skills: None,
+            allowed_write_paths: Vec::new(),
         }
     }
 }
@@ -1508,6 +1522,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             created_by: None,
             choice: ModelChoice::default(),
             skills: None,
+            allowed_write_paths: Vec::new(),
         },
         AgentProfile {
             id: "researcher".to_owned(),
@@ -1524,6 +1539,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             created_by: None,
             choice: ModelChoice::default(),
             skills: None,
+            allowed_write_paths: Vec::new(),
         },
         AgentProfile {
             id: "verifier".to_owned(),
@@ -1540,6 +1556,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             created_by: None,
             choice: ModelChoice::default(),
             skills: None,
+            allowed_write_paths: Vec::new(),
         },
         AgentProfile {
             id: "architect".to_owned(),
@@ -1556,6 +1573,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             created_by: None,
             choice: ModelChoice::default(),
             skills: None,
+            allowed_write_paths: Vec::new(),
         },
         AgentProfile {
             id: "advisor".to_owned(),
@@ -1571,6 +1589,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             created_by: None,
             choice: ModelChoice::default(),
             skills: None,
+            allowed_write_paths: Vec::new(),
         },
         coder_agent_profile(),
         saydoclaw_agent_profile(),
@@ -1594,6 +1613,7 @@ pub fn saydoclaw_agent_profile() -> AgentProfile {
         created_by: None,
         choice: ModelChoice::default(),
         skills: None,
+        allowed_write_paths: Vec::new(),
     }
 }
 
@@ -1620,6 +1640,7 @@ pub fn coder_agent_profile() -> AgentProfile {
         created_by: None,
         choice: ModelChoice::default(),
         skills: None,
+        allowed_write_paths: Vec::new(),
     }
 }
 

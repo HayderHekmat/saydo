@@ -16,7 +16,43 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
+/// Bounded prompt size for argv-passed local CLIs (keeps Windows `CreateProcess` under 32 KiB).
 const MAX_CLI_PROMPT_CHARS: usize = 28_000;
+/// Larger prompt ceiling for stdin-fed CLIs (`claude -p`), which do not hit argv length limits.
+const MAX_STDIN_CLI_PROMPT_CHARS: usize = 120_000;
+/// Maximum warm Claude Code `--resume` sessions cached across turns.
+const MAX_CLAUDE_SESSIONS: usize = 32;
+/// Idle TTL for warm Claude Code `--resume` sessions.
+const CLAUDE_SESSION_TTL: Duration = Duration::from_secs(20 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClaudeSessionKey {
+    exe: PathBuf,
+    model_id: String,
+    effort: Option<String>,
+    working_dir: Option<PathBuf>,
+    prefix_fingerprint: String,
+    first_msg_hash: u64,
+    agent_role_hash: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ClaudeSessionState {
+    session_id: String,
+    last_turn_count: usize,
+    last_steering_count: usize,
+    last_sent_hash: u64,
+    last_reply_hash: u64,
+    last_tool_calls_hash: u64,
+    last_used: Instant,
+}
+
+fn claude_session_pool() -> &'static tokio::sync::Mutex<HashMap<ClaudeSessionKey, ClaudeSessionState>>
+{
+    static POOL: OnceLock<tokio::sync::Mutex<HashMap<ClaudeSessionKey, ClaudeSessionState>>> =
+        OnceLock::new();
+    POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
 const MAX_STREAM_TURNS: usize = 20;
 // ponytail: global pool cap + 3-minute idle TTL keeps warm `agy.exe` RAM bounded.
 const MAX_AGY_POOL_TOTAL: usize = 3;
@@ -1184,37 +1220,7 @@ impl ByoaCliAdapter {
                 args.push(prompt.to_owned());
                 args
             }
-            ByoaPreset::ClaudeCode => {
-                // The prompt goes in on stdin. Saydo brings its own tools and instructions,
-                // so the CLI loads none of the user's settings, hooks, plugins, MCP servers,
-                // skills or CLAUDE.md, and keeps only `Read` for screenshots: about 700 input
-                // tokens and 2 s per call instead of 56 000 tokens and 10 s.
-                let mut args: Vec<String> = [
-                    "-p",
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                    "--include-partial-messages",
-                    "--setting-sources",
-                    "",
-                    "--strict-mcp-config",
-                    "--tools",
-                    "Read",
-                    "--disable-slash-commands",
-                    "--no-session-persistence",
-                    "--system-prompt",
-                    CLAUDE_CODE_SYSTEM,
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-                args.extend(model_flag());
-                if let Some(level) = effort {
-                    args.extend(["--effort".to_owned(), level.to_owned()]);
-                }
-                args.extend(self.config.extra_args.iter().cloned());
-                args
-            }
+            ByoaPreset::ClaudeCode => self.build_claude_session_args(request, None, false),
             ByoaPreset::CodexCli => {
                 let mut args = vec!["exec".to_owned(), prompt.to_owned()];
                 args.extend(model_flag());
@@ -1328,6 +1334,12 @@ impl ByoaCliAdapter {
                 }
             }
 
+            if self.config.preset == ByoaPreset::ClaudeCode {
+                return self
+                    .generate_claude_turn(&exe, &exe_label, &model_id, request)
+                    .await;
+            }
+
             let prompt = format_cli_prompt(request);
             let args = self.build_args(request, &prompt);
 
@@ -1338,12 +1350,6 @@ impl ByoaCliAdapter {
                 .stderr(Stdio::piped());
             if let Some(dir) = &self.config.working_dir {
                 cmd.current_dir(dir);
-            }
-
-            if self.config.preset == ByoaPreset::ClaudeCode {
-                return self
-                    .generate_claude_stream(cmd, &exe_label, &model_id, &prompt)
-                    .await;
             }
 
             let output = timeout(Duration::from_secs(self.config.timeout_secs), cmd.output())
@@ -1377,15 +1383,229 @@ impl ByoaCliAdapter {
         }
     }
 
+    /// Builds `claude -p` args for either a persistent/resumed multi-turn session (to preserve
+    /// Anthropic prompt caching across tool calls) or a one-shot call (`--no-session-persistence`).
+    fn build_claude_session_args(
+        &self,
+        request: &ModelRequest,
+        resume_session_id: Option<&str>,
+        persist_session: bool,
+    ) -> Vec<String> {
+        let model = self.cli_model(request);
+        let effort = request.choice.effort.map(ThinkingLevel::as_str);
+        let mut args: Vec<String> = [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--tools",
+            "Read",
+            "--disable-slash-commands",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        if let Some(sid) = resume_session_id {
+            args.extend(["--resume".to_owned(), sid.to_owned()]);
+        } else if !persist_session {
+            args.push("--no-session-persistence".to_owned());
+        }
+        args.extend(["--system-prompt".to_owned(), CLAUDE_CODE_SYSTEM.to_owned()]);
+        if let Some(m) = model {
+            args.extend(["--model".to_owned(), m]);
+        }
+        if let Some(level) = effort {
+            args.extend(["--effort".to_owned(), level.to_owned()]);
+        }
+        args.extend(self.config.extra_args.iter().cloned());
+        args
+    }
+
+    fn build_claude_command(
+        &self,
+        exe: &Path,
+        args: &[String],
+        disable_prompt_caching: bool,
+    ) -> Command {
+        let mut cmd = Command::new(exe);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if disable_prompt_caching {
+            // One-shot calls never hit a future cache read; disabling prompt caching avoids the
+            // 2x cache-write surcharge on Anthropic's API.
+            cmd.env("DISABLE_PROMPT_CACHING", "1");
+        }
+        if let Some(dir) = &self.config.working_dir {
+            cmd.current_dir(dir);
+        }
+        cmd
+    }
+
+    /// Runs a Claude Code turn, reusing a persisted CLI session via `--resume` across multi-turn
+    /// tool loops so prompt caching hits on the shared prefix. One-shot calls (e.g., Advisor,
+    /// peer review, or when `SAYDO_CLAUDE_NO_RESUME=1`) set `DISABLE_PROMPT_CACHING=1` so they
+    /// never pay the 2x cache-write surcharge.
+    async fn generate_claude_turn(
+        &self,
+        exe: &Path,
+        exe_label: &str,
+        model_id: &str,
+        request: &ModelRequest,
+    ) -> Result<ModelResponse, ProviderError> {
+        let no_resume = std::env::var_os("SAYDO_CLAUDE_NO_RESUME")
+            .is_some_and(|v| !v.is_empty() && v != "0");
+        let use_sessions = !no_resume && !request.hydrated_tools.is_empty();
+
+        let (turns, steering) = split_logical_turns(&request.messages);
+        let req_first_hash = hash_first_message(turns);
+        let req_role_hash = agent_role_hash(turns);
+        let last_user_hash = turns
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map_or(0, |m| hash_message_text(&m.text));
+        let effort = request
+            .choice
+            .effort
+            .map(|level| level.as_str().to_owned());
+        let key = ClaudeSessionKey {
+            exe: exe.to_path_buf(),
+            model_id: model_id.to_owned(),
+            effort,
+            working_dir: self.config.working_dir.clone(),
+            prefix_fingerprint: request.prefix_fingerprint.clone(),
+            first_msg_hash: req_first_hash,
+            agent_role_hash: req_role_hash,
+        };
+
+        // Try resuming an existing session with only the newly added delta turns.
+        if use_sessions {
+            let resume_candidate = {
+                let mut pool = claude_session_pool().lock().await;
+                pool.retain(|_, s| s.last_used.elapsed() < CLAUDE_SESSION_TTL);
+                pool.get(&key).and_then(|s| {
+                    let delta = find_delta_start(
+                        turns,
+                        s.last_sent_hash,
+                        s.last_reply_hash,
+                        s.last_turn_count,
+                        s.last_tool_calls_hash,
+                    )?;
+                    Some((s.session_id.clone(), delta, s.last_steering_count))
+                })
+            };
+
+            if let Some((session_id, delta_start, prev_steering)) = resume_candidate {
+                let new_steering = if steering.len() >= prev_steering {
+                    &steering[prev_steering..]
+                } else {
+                    steering
+                };
+                let raw_delta =
+                    format_cli_delta_prompt_slice(turns, delta_start, new_steering, request);
+                let delta_prompt = cap_delta_prompt(raw_delta, MAX_STDIN_CLI_PROMPT_CHARS);
+                let args = self.build_claude_session_args(request, Some(&session_id), true);
+                let cmd = self.build_claude_command(exe, &args, false);
+                match self
+                    .generate_claude_stream(cmd, exe_label, model_id, &delta_prompt)
+                    .await
+                {
+                    Ok((resp, returned_sid)) => {
+                        let sid = returned_sid.unwrap_or(session_id);
+                        self.store_claude_session(
+                            key,
+                            sid,
+                            turns.len(),
+                            steering.len(),
+                            last_user_hash,
+                            &resp,
+                        )
+                        .await;
+                        return Ok(resp);
+                    }
+                    Err(err @ ProviderError::CliTimeout { .. }) => return Err(err),
+                    Err(_) => {
+                        // Session expired or rejected by CLI: evict and retry fresh below.
+                        claude_session_pool().lock().await.remove(&key);
+                    }
+                }
+            }
+        }
+
+        let prompt = format_cli_prompt_with_cap(request, MAX_STDIN_CLI_PROMPT_CHARS);
+        let args = self.build_claude_session_args(request, None, use_sessions);
+        let cmd = self.build_claude_command(exe, &args, !use_sessions);
+        let (resp, returned_sid) = self
+            .generate_claude_stream(cmd, exe_label, model_id, &prompt)
+            .await?;
+        if use_sessions && let Some(sid) = returned_sid {
+            self.store_claude_session(
+                key,
+                sid,
+                turns.len(),
+                steering.len(),
+                last_user_hash,
+                &resp,
+            )
+            .await;
+        }
+        Ok(resp)
+    }
+
+    async fn store_claude_session(
+        &self,
+        key: ClaudeSessionKey,
+        session_id: String,
+        last_turn_count: usize,
+        last_steering_count: usize,
+        last_sent_hash: u64,
+        resp: &ModelResponse,
+    ) {
+        let mut pool = claude_session_pool().lock().await;
+        pool.retain(|_, s| s.last_used.elapsed() < CLAUDE_SESSION_TTL);
+        if pool.len() >= MAX_CLAUDE_SESSIONS
+            && !pool.contains_key(&key)
+            && let Some(oldest_key) = pool
+                .iter()
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            pool.remove(&oldest_key);
+        }
+        pool.insert(
+            key,
+            ClaudeSessionState {
+                session_id,
+                last_turn_count,
+                last_steering_count,
+                last_sent_hash,
+                last_reply_hash: if resp.text.trim().is_empty() {
+                    0
+                } else {
+                    hash_message_text(&resp.text)
+                },
+                last_tool_calls_hash: hash_tool_calls(&resp.tool_calls),
+                last_used: Instant::now(),
+            },
+        );
+    }
+
     /// Runs `claude -p` with the prompt on stdin and passes its text on as it is written
-    /// (`stream-json` with partial messages). The last `result` line is the answer.
+    /// (`stream-json` with partial messages). The last `result` line is the answer and optional
+    /// `session_id` for `--resume` continuity.
     async fn generate_claude_stream(
         &self,
         mut cmd: Command,
         exe_label: &str,
         model_id: &str,
         prompt: &str,
-    ) -> Result<ModelResponse, ProviderError> {
+    ) -> Result<(ModelResponse, Option<String>), ProviderError> {
         let fail = |reason: String| ProviderError::CliFailed {
             binary: exe_label.to_owned(),
             reason,
@@ -1460,7 +1680,14 @@ impl ByoaCliAdapter {
                     .map(|(id, _)| id.clone())
             })
             .unwrap_or_else(|| model_id.to_owned());
-        parse_byoa_output(self.config.preset, &answered_by, &result.to_string())
+        let session_id = result
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let parsed = parse_byoa_output(self.config.preset, &answered_by, &result.to_string())?;
+        Ok((parsed, session_id))
     }
 
     async fn generate_agy_stream(
@@ -1786,13 +2013,42 @@ fn neutralise_section_tags(text: &str) -> String {
 /// Formats `ModelRequest` into a single prompt bounded safely under Windows `CreateProcess` limits.
 #[must_use]
 pub fn format_cli_prompt(request: &ModelRequest) -> String {
+    format_cli_prompt_with_cap(request, MAX_CLI_PROMPT_CHARS)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryEntryKind {
+    PinnedUser,
+    ToolResult,
+    Other,
+}
+
+/// Formats `ModelRequest` into a single prompt bounded to `max_chars`.
+///
+/// Always pins `[SYSTEM]`, the first user message (agent role + initial task), the latest user
+/// message (current task/request), and the trailing `[SAYDO_TOOLS]` / `[CONSTRAINTS]` block.
+/// When over budget, oldest `[TOOL_RESULT ...]` bodies are trimmed first, then middle turns.
+#[must_use]
+pub fn format_cli_prompt_with_cap(request: &ModelRequest, max_chars: usize) -> String {
     let system_section = if request.system_prefix.trim().is_empty() {
         String::new()
     } else {
         format!("[SYSTEM]\n{}", request.system_prefix.trim())
     };
-    let mut history_sections = Vec::new();
-    for msg in &request.messages {
+
+    let first_user_idx = request
+        .messages
+        .iter()
+        .position(|m| m.role == Role::User && !is_runtime_tail(m) && !m.text.trim().is_empty());
+    let last_user_idx = request.messages.iter().rposition(|m| {
+        m.role == Role::User
+            && !is_runtime_tail(m)
+            && !is_system_steering(m)
+            && !m.text.trim().is_empty()
+    });
+
+    let mut history_entries: Vec<(HistoryEntryKind, String)> = Vec::new();
+    for (msg_idx, msg) in request.messages.iter().enumerate() {
         let role_tag = match msg.role {
             Role::System => "SYSTEM",
             Role::User => "USER",
@@ -1800,9 +2056,14 @@ pub fn format_cli_prompt(request: &ModelRequest) -> String {
             Role::Tool => "TOOL",
         };
         if !msg.text.trim().is_empty() {
-            history_sections.push(format!(
-                "[{role_tag}]\n{}",
-                neutralise_section_tags(msg.text.trim())
+            let kind = if Some(msg_idx) == first_user_idx || Some(msg_idx) == last_user_idx {
+                HistoryEntryKind::PinnedUser
+            } else {
+                HistoryEntryKind::Other
+            };
+            history_entries.push((
+                kind,
+                format!("[{role_tag}]\n{}", neutralise_section_tags(msg.text.trim())),
             ));
         }
         for call in &msg.tool_calls {
@@ -1812,17 +2073,23 @@ pub fn format_cli_prompt(request: &ModelRequest) -> String {
                 .filter(|c| !matches!(c, '\r' | '\n' | '[' | ']'))
                 .collect();
             let args_text = call.arguments.to_string();
-            history_sections.push(format!(
-                "[ASSISTANT_TOOL_CALL name={safe_name}]\n{}",
-                neutralise_section_tags(&args_text)
+            history_entries.push((
+                HistoryEntryKind::Other,
+                format!(
+                    "[ASSISTANT_TOOL_CALL name={safe_name}]\n{}",
+                    neutralise_section_tags(&args_text)
+                ),
             ));
         }
         for res in &msg.tool_results {
-            history_sections.push(format!(
-                "[TOOL_RESULT name={} ok={}]\n{}",
-                res.name,
-                res.ok,
-                neutralise_section_tags(&res.output)
+            history_entries.push((
+                HistoryEntryKind::ToolResult,
+                format!(
+                    "[TOOL_RESULT name={} ok={}]\n{}",
+                    res.name,
+                    res.ok,
+                    neutralise_section_tags(&res.output)
+                ),
             ));
         }
     }
@@ -1870,62 +2137,165 @@ pub fn format_cli_prompt(request: &ModelRequest) -> String {
         );
     }
 
-    let history = history_sections.join("\n\n");
     let tail = tail_sections.join("\n\n");
-    let mut parts = Vec::with_capacity(3);
-    if !system_section.is_empty() {
-        parts.push(system_section.as_str());
-    }
-    if !history.is_empty() {
-        parts.push(history.as_str());
-    }
-    if !tail.is_empty() {
-        parts.push(tail.as_str());
-    }
-    let combined = parts.join("\n\n");
-    if combined.chars().count() <= MAX_CLI_PROMPT_CHARS {
+    let join_all = |entries: &[(HistoryEntryKind, String)]| -> String {
+        let history = entries
+            .iter()
+            .map(|(_, s)| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut parts = Vec::with_capacity(3);
+        if !system_section.is_empty() {
+            parts.push(system_section.as_str());
+        }
+        if !history.is_empty() {
+            parts.push(history.as_str());
+        }
+        if !tail.is_empty() {
+            parts.push(tail.as_str());
+        }
+        parts.join("\n\n")
+    };
+
+    let combined = join_all(&history_entries);
+    if combined.chars().count() <= max_chars {
         return combined;
     }
 
-    // Always pin `[SYSTEM]` and `tail` (tools/protocol/constraints) so long histories never
-    // silently drop agent instructions.
     let system_chars = system_section.chars().count();
     let tail_chars = tail.chars().count();
     let reserved = system_chars + tail_chars + 64;
-    let history_budget = MAX_CLI_PROMPT_CHARS.saturating_sub(reserved);
+    let history_budget = max_chars.saturating_sub(reserved);
     if history_budget == 0 {
-        // Prefer keeping `tail` (tools/protocol/constraints) intact, trimming `system_section`
-        // to fit the remaining budget when `system_section + tail` exceeds the cap.
         if tail.is_empty() {
-            return system_section.chars().take(MAX_CLI_PROMPT_CHARS).collect();
+            return system_section.chars().take(max_chars).collect();
         }
-        if tail_chars >= MAX_CLI_PROMPT_CHARS {
-            return tail.chars().take(MAX_CLI_PROMPT_CHARS).collect();
+        if tail_chars >= max_chars {
+            return tail.chars().take(max_chars).collect();
         }
-        let sys_budget = MAX_CLI_PROMPT_CHARS.saturating_sub(tail_chars + 2);
+        let sys_budget = max_chars.saturating_sub(tail_chars + 2);
         if system_section.is_empty() || sys_budget == 0 {
             return tail;
         }
         let trimmed_sys: String = system_section.chars().take(sys_budget).collect();
         return format!("{trimmed_sys}\n\n{tail}");
     }
-    let truncated_history: String = history
-        .chars()
-        .rev()
-        .take(history_budget)
-        .collect::<Vec<_>>()
+
+    // Stage 1: trim oldest `[TOOL_RESULT ...]` bodies first so agent role and task stay intact.
+    let history_len = |entries: &[(HistoryEntryKind, String)]| -> usize {
+        let text_len: usize = entries.iter().map(|(_, s)| s.chars().count()).sum();
+        text_len + entries.len().saturating_sub(1) * 2
+    };
+    let last_tool_pos = history_entries
+        .iter()
+        .rposition(|(k, _)| *k == HistoryEntryKind::ToolResult);
+    let mut cur_history_len = history_len(&history_entries);
+    for (idx, (kind, text)) in history_entries.iter_mut().enumerate() {
+        if cur_history_len <= history_budget {
+            break;
+        }
+        if *kind == HistoryEntryKind::ToolResult && Some(idx) != last_tool_pos {
+            let header = text.lines().next().unwrap_or("[TOOL_RESULT]");
+            let dropped = text.chars().count();
+            let replacement = format!(
+                "{header}\n[... {dropped} chars of earlier tool output trimmed to fit CLI prompt limit ...]"
+            );
+            let repl_len = replacement.chars().count();
+            cur_history_len = cur_history_len
+                .saturating_sub(dropped)
+                .saturating_add(repl_len);
+            *text = replacement;
+        }
+    }
+    // If still over budget, trim even the newest tool result down to a compact head+tail.
+    if cur_history_len > history_budget
+        && let Some(idx) = last_tool_pos
+    {
+        let excess = cur_history_len.saturating_sub(history_budget);
+        if let Some((_, text)) = history_entries.get_mut(idx) {
+            let cur = text.chars().count();
+            let target = cur.saturating_sub(excess + 80).max(200);
+            if cur > target {
+                let head: String = text.chars().take(target * 2 / 3).collect();
+                let tail_part: String = text.chars().skip(cur - target / 3).collect();
+                *text = format!("{head}\n[... trimmed ...]\n{tail_part}");
+            }
+        }
+    }
+
+    // Stage 2: drop oldest non-pinned middle entries while preserving first & last user messages.
+    let mut keep = vec![true; history_entries.len()];
+    let mut kept_chars = history_len(&history_entries);
+    for (idx, (kind, text)) in history_entries.iter().enumerate() {
+        if kept_chars <= history_budget {
+            break;
+        }
+        if *kind != HistoryEntryKind::PinnedUser {
+            keep[idx] = false;
+            kept_chars = kept_chars.saturating_sub(text.chars().count() + 2);
+        }
+    }
+    let mut pruned: Vec<(HistoryEntryKind, String)> = history_entries
         .into_iter()
-        .rev()
+        .zip(keep)
+        .filter_map(|(entry, k)| k.then_some(entry))
         .collect();
+
+    // Stage 3: if pinned user messages alone still exceed `history_budget`, clip each pinned
+    // message proportionally without exceeding `history_budget`.
+    let final_len = history_len(&pruned);
+    if final_len > history_budget && !pruned.is_empty() {
+        let sep_overhead = pruned.len().saturating_sub(1) * 2;
+        let per_entry = history_budget.saturating_sub(sep_overhead) / pruned.len();
+        for (_, text) in &mut pruned {
+            if text.chars().count() > per_entry {
+                if per_entry > 24 {
+                    let clipped: String = text.chars().take(per_entry - 18).collect();
+                    *text = format!("{clipped}\n[... clipped ...]");
+                } else {
+                    *text = text.chars().take(per_entry).collect();
+                }
+            }
+        }
+    }
+
+    let history = pruned
+        .iter()
+        .map(|(_, s)| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let mut out = Vec::with_capacity(3);
     if !system_section.is_empty() {
         out.push(system_section);
     }
-    out.push(format!("[TRUNCATED_HISTORY]\n{truncated_history}"));
+    if !history.is_empty() {
+        out.push(format!("[TRUNCATED_HISTORY]\n{history}"));
+    }
     if !tail.is_empty() {
         out.push(tail);
     }
-    out.join("\n\n")
+    let assembled = out.join("\n\n");
+    if assembled.chars().count() <= max_chars {
+        assembled
+    } else {
+        assembled.chars().take(max_chars).collect()
+    }
+}
+
+/// Bounds a resumed CLI delta prompt to `max_chars` so a single huge `[TOOL_RESULT]` never
+/// overflows stdin or model context.
+fn cap_delta_prompt(delta: String, max_chars: usize) -> String {
+    let total = delta.chars().count();
+    if total <= max_chars {
+        return delta;
+    }
+    let marker = "\n[... tool output trimmed to fit CLI delta limit ...]\n";
+    let keep = max_chars.saturating_sub(marker.len());
+    let head_len = keep * 2 / 3;
+    let tail_len = keep.saturating_sub(head_len);
+    let head: String = delta.chars().take(head_len).collect();
+    let tail: String = delta.chars().skip(total.saturating_sub(tail_len)).collect();
+    format!("{head}{marker}{tail}")
 }
 
 /// Parses stdout from a BYOA CLI invocation into a normalized `ModelResponse`.
@@ -3177,5 +3547,78 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         let prompt = format_cli_prompt(&req);
         assert!(prompt.chars().count() <= MAX_CLI_PROMPT_CHARS);
         assert!(prompt.contains("[CONSTRAINTS]"));
+    }
+
+    #[test]
+    fn format_cli_prompt_preserves_role_and_current_task_by_trimming_old_tool_results_first() {
+        let mut messages = vec![Message::text(
+            Role::User,
+            "[Agent Role: Builder (Game builder)]\nYou are Builder. Build snake.js only.",
+        )];
+        for i in 0..8 {
+            messages.push(Message {
+                role: Role::Tool,
+                text: String::new(),
+                tool_calls: Vec::new(),
+                tool_results: vec![crate::types::ToolResult {
+                    call_id: format!("c{i}"),
+                    name: "shell".to_owned(),
+                    ok: true,
+                    output: format!("log-{i}-{}", "x".repeat(6_000)),
+                    images: Vec::new(),
+                }],
+            });
+        }
+        messages.push(Message::text(
+            Role::User,
+            "Current step: finalize collision handling and report verdict.",
+        ));
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "CONSTITUTION_MARKER".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages,
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice::default(),
+        };
+        let prompt = format_cli_prompt(&req);
+        assert!(prompt.chars().count() <= MAX_CLI_PROMPT_CHARS);
+        assert!(prompt.contains("CONSTITUTION_MARKER"));
+        assert!(prompt.contains("[Agent Role: Builder (Game builder)]"));
+        assert!(prompt.contains("Build snake.js only."));
+        assert!(prompt.contains("Current step: finalize collision handling and report verdict."));
+        assert!(prompt.contains("earlier tool output trimmed"));
+    }
+
+    #[test]
+    fn claude_session_args_switch_between_resume_and_no_persistence() {
+        let adapter = ByoaCliAdapter::new(ByoaConfig {
+            preset: ByoaPreset::ClaudeCode,
+            ..ByoaConfig::default()
+        });
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "hi")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice::default(),
+        };
+        let one_shot = adapter.build_claude_session_args(&req, None, false);
+        assert!(one_shot.iter().any(|a| a == "--no-session-persistence"));
+        assert!(!one_shot.iter().any(|a| a == "--resume"));
+
+        let initial_persisted = adapter.build_claude_session_args(&req, None, true);
+        assert!(!initial_persisted.iter().any(|a| a == "--no-session-persistence"));
+        assert!(!initial_persisted.iter().any(|a| a == "--resume"));
+
+        let resumed = adapter.build_claude_session_args(&req, Some("sess-123"), true);
+        assert!(!resumed.iter().any(|a| a == "--no-session-persistence"));
+        let pos = resumed.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(resumed[pos + 1], "sess-123");
     }
 }
