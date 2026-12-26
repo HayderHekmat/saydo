@@ -630,6 +630,8 @@ pub struct AppState {
     demo_delay_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Operator-owned template library JSON path (`library.json`).
     library_path: Arc<PathBuf>,
+    /// Optional host-only HMAC key path override for `LearningPipeline`.
+    dream_key_path: Option<Arc<PathBuf>>,
     /// Per-session random 32-byte capability token required by `POST /api/chats/{id}/consent`
     /// so unauthenticated local processes on `127.0.0.1` cannot approve destructive commands.
     consent_token: Arc<saydo_sentinel::SessionKey>,
@@ -811,8 +813,38 @@ impl AppState {
                     .into(),
             ),
             library_path,
+            dream_key_path: None,
             consent_token,
         })
+    }
+
+    /// Overrides the host-only HMAC signing key path used by `LearningPipeline`.
+    #[must_use]
+    pub fn with_dream_key_path(mut self, path: impl AsRef<Path>) -> Self {
+        self.dream_key_path = Some(Arc::new(path.as_ref().to_path_buf()));
+        self
+    }
+
+    /// Builds a `LearningPipeline` for `cell`, isolating the HMAC key in a temp directory
+    /// during `saydo-ui` tests so test runs never touch the user's profile directory.
+    #[must_use]
+    pub fn learning_pipeline(&self, cell: &Path) -> saydo_tools::LearningPipeline {
+        let pipeline = saydo_tools::LearningPipeline::new(cell);
+        if let Some(ref key) = self.dream_key_path {
+            return pipeline.with_key_path(key.as_ref());
+        }
+        #[cfg(test)]
+        {
+            let abs = std::path::absolute(cell).unwrap_or_else(|_| cell.to_path_buf());
+            let id = saydo_tools::sha256_hex(abs.to_string_lossy().as_bytes());
+            pipeline.with_key_path(
+                std::env::temp_dir()
+                    .join("saydo-test-dream-keys")
+                    .join(format!("{}.key", &id[..16])),
+            )
+        }
+        #[cfg(not(test))]
+        pipeline
     }
 
     /// Returns the hex-encoded per-session capability token required to answer consent cards.

@@ -147,7 +147,7 @@ async fn post_skill_promote(
         .ok_or_else(|| UiError::NotFound(format!("draft skill `{wanted}` not found")))?;
     let slug = sanitize_identifier(&skill_folder(&draft).unwrap_or(wanted))?;
 
-    let pipeline = saydo_tools::LearningPipeline::new(&cell);
+    let pipeline = rt.learning_pipeline(&cell);
     let outcome = pipeline.promote_draft(&draft.path, &slug, threshold, req.acknowledge_warn)?;
     let report = &outcome.verification.scan;
     let kind = if outcome.verdict == saydo_tools::PromotionVerdict::Promoted {
@@ -170,6 +170,7 @@ async fn post_skill_promote(
             "acknowledge_warn": req.acknowledge_warn,
             "candidate_id": outcome.verification.candidate_id,
             "provenance_verified": outcome.verification.provenance_verified,
+            "replay_evaluation": outcome.evaluation,
             "summary": report.summary(),
         }),
     );
@@ -187,6 +188,20 @@ async fn post_skill_promote(
             "skill `{}` failed provenance verification: {}. Tidy up notes again or delete the draft.",
             draft.name, outcome.verification.provenance_detail
         ))),
+        saydo_tools::PromotionVerdict::ReplayRegression => {
+            let detail = outcome.evaluation.as_ref().map_or_else(
+                || "it blocks tool calls that succeeded in the activity log".to_owned(),
+                |e| {
+                    let n = e.regressed_safe_calls;
+                    let calls = if n == 1 { "call" } else { "calls" };
+                    format!("it blocks {n} safe tool {calls} recorded in the activity log")
+                },
+            );
+            Err(UiError::Forbidden(format!(
+                "skill `{}` did not pass the replay check: {detail}. Edit or delete the draft.",
+                draft.name
+            )))
+        }
         saydo_tools::PromotionVerdict::NeedsWarningAck => Err(UiError::Forbidden(format!(
             "skill `{}` has security warnings: {}. Confirm warnings (acknowledge_warn=true) to activate.",
             draft.name,

@@ -46,6 +46,12 @@ impl CellRuntime {
             .unwrap_or(saydo_sentinel::DEFAULT_SKILL_BLOCK_THRESHOLD)
     }
 
+    /// Builds a `LearningPipeline` for `cell` (isolating the HMAC key during tests).
+    #[must_use]
+    pub(super) fn learning_pipeline(&self, cell: &Path) -> saydo_tools::LearningPipeline {
+        self.state.learning_pipeline(cell)
+    }
+
     /// Best-effort append of an audit event to `<cell>/.saydo/ledger.jsonl`.
     pub(super) fn append_ledger_event(
         &self,

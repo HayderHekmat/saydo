@@ -122,6 +122,9 @@ pub struct DreamReport {
     pub promoted_facts: Vec<String>,
     /// Paths of the quarantined candidate `SKILL.md` drafts written, one per recurring topic.
     pub drafted_skill_paths: Vec<PathBuf>,
+    /// Paths of the quarantined candidate `RULES.md` drafts written (never auto-applied).
+    #[serde(default)]
+    pub drafted_rule_paths: Vec<PathBuf>,
     /// Content-addressed `CandidateSpec` provenance proofs for each drafted skill.
     #[serde(default)]
     pub candidates: Vec<CandidateSpec>,
@@ -237,6 +240,15 @@ impl MemoryTool {
     /// 2. Promotes facts seen `>= 2` times into `.saydo/MEMORY.md`.
     /// 3. Synthesizes a quarantined draft `SKILL.md` into `skills/drafts/` for recurring topics.
     pub fn dream(&self) -> Result<DreamReport, ToolError> {
+        self.dream_with_key_path(None)
+    }
+
+    /// Runs `dream()` signing `.saydo/dream_candidates.json` with an explicit key path override
+    /// (used by `LearningPipeline` and isolated tests).
+    pub(crate) fn dream_with_key_path(
+        &self,
+        key_path: Option<&Path>,
+    ) -> Result<DreamReport, ToolError> {
         let _writing = memory_writes();
         fs::create_dir_all(&self.saydo_dir)?;
         let raw = self.read_episodes()?;
@@ -335,13 +347,14 @@ impl MemoryTool {
             drafted_skill_paths.push(draft_file);
             candidates.push(candidate);
         }
-        crate::learning_pipeline::save_dream_candidates(&self.saydo_dir, &candidates)?;
+        crate::learning_pipeline::save_dream_candidates(&self.saydo_dir, &candidates, key_path)?;
 
         Ok(DreamReport {
             scanned_episodes,
             unique_episodes,
             promoted_facts,
             drafted_skill_paths,
+            drafted_rule_paths: Vec::new(),
             candidates,
         })
     }
@@ -493,11 +506,11 @@ fn memory_writes() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn single_line(raw: &str) -> String {
+pub(crate) fn single_line(raw: &str) -> String {
     raw.replace(char::is_control, " ").trim().to_owned()
 }
 
-fn slugify(raw: &str) -> String {
+pub(crate) fn slugify(raw: &str) -> String {
     let mut slug = String::new();
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -744,7 +757,7 @@ mod tests {
         fs::create_dir_all(&saydo_dir).unwrap();
         fs::write(
             saydo_dir.join("ledger.jsonl"),
-            "{\"seq\":1,\"entry_hash\":\"abcdef1234567890\"}\n{\"seq\":2,\"entry_hash\":\"9988776655443322\"}\n",
+            "{\"seq\":1,\"hash\":\"abcdef1234567890\"}\n{\"seq\":2,\"hash\":\"9988776655443322\"}\n",
         )
         .unwrap();
 

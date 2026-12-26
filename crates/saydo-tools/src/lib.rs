@@ -34,7 +34,7 @@ pub use fast_command::{
 };
 pub use fs_tool::{FsTool, sha256_hex};
 pub use learning_pipeline::{
-    DraftVerification, LearningPipeline, PromotionOutcome, PromotionVerdict,
+    DraftVerification, LearningPipeline, PromotionOutcome, PromotionVerdict, ReplayEvaluation,
 };
 pub use mcp_server::{
     McpAuditPhase, McpClientSnippet, McpToolAudit, client_setup_snippets, handle_jsonrpc_line,

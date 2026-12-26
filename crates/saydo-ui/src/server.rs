@@ -1240,7 +1240,7 @@ async fn post_config(
 struct ProviderUiSpec {
     /// One- or two-letter monogram shown in the neutral `.mark` tile.
     mark: &'static str,
-    /// Optional short name for the model chip (`Gemini · Auto`, `Claude · Auto`).
+    /// Optional short name for the model chip (`Gemini Â· Auto`, `Claude Â· Auto`).
     #[serde(skip_serializing_if = "Option::is_none")]
     short_label: Option<&'static str>,
     /// Label used in provider `<select>` dropdowns.
@@ -1429,7 +1429,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Antigravity CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("Picks the model by task size · its own sign-in"),
+            auto_detail: Some("Picks the model by task size Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1439,7 +1439,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Gemini CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1449,7 +1449,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Claude Code",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("Picks the model by task size · its own sign-in"),
+            auto_detail: Some("Picks the model by task size Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1459,7 +1459,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Codex CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1469,7 +1469,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Hermes Agent",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1479,17 +1479,17 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "OpenClaw",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
         Provider::Custom => ProviderUiSpec {
-            mark: "›",
+            mark: "â€º",
             short_label: None,
             select_label: "Custom CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model · its own sign-in"),
+            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -2100,7 +2100,7 @@ async fn delete_provider(
 /// description. The outcome shows on the settings page.
 async fn start_code_graph_index(state: &AppState, cell: &Path, server: McpServerConfig) {
     state
-        .set_code_graph_status(cell, "Indexing this folder…")
+        .set_code_graph_status(cell, "Indexing this folderâ€¦")
         .await;
     let (state, cell) = (state.clone(), cell.to_path_buf());
     tokio::spawn(async move {
@@ -2774,7 +2774,7 @@ async fn post_inbound_webhook(
     } else {
         format!("{}\n\nWebhook payload:\n{payload_text}", hook.task_template)
     };
-    let sender = format!("Webhook · {}", hook.name);
+    let sender = format!("Webhook Â· {}", hook.name);
     let req = ChatSendReq {
         message,
         simulate: false,
@@ -4198,7 +4198,7 @@ async fn send_to_agent(
     if is_saydoclaw_agent(agent) {
         // Applies even to existing agents switched to `saydo_claw` in the UI.
         task.prompt.push_str(
-            "\n\n[SAYDOCLAW MODE]\nYou are SaydoClaw, a personal autonomous assistant in the OpenClaw style (not a generic tool-list bot). Be crisp, direct, and conversational with zero filler. When asked what you can do, reply in 2-4 plain lines (workspace tasks, remembering facts/preferences, recurring heartbeat checks, and staying safely scoped under Sentinel)—do not dump the raw tool catalog. Avoid wrapping inline code in bold asterisks.",
+            "\n\n[SAYDOCLAW MODE]\nYou are SaydoClaw, a personal autonomous assistant in the OpenClaw style (not a generic tool-list bot). Be crisp, direct, and conversational with zero filler. When asked what you can do, reply in 2-4 plain lines (workspace tasks, remembering facts/preferences, recurring heartbeat checks, and staying safely scoped under Sentinel)â€”do not dump the raw tool catalog. Avoid wrapping inline code in bold asterisks.",
         );
         let claw = load_saydoclaw_context(cell);
         if !claw.is_empty() {
@@ -4770,7 +4770,7 @@ async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, 
     let cell = state.active_cell().await;
     // Tidying rewrites the shared notes, so it waits for the runs in this Cell to finish.
     let _run = state.run_alone(&cell).await;
-    let report = saydo_tools::LearningPipeline::new(&cell).consolidate()?;
+    let report = state.learning_pipeline(&cell).consolidate()?;
     let mut ledger = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))?;
     ledger.append(
         "dream-cycle",
@@ -5121,7 +5121,7 @@ async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
 /// One Routine Run: the task goes into the target chat as a scheduled message, the way a
 /// typed one would, then the run is recorded and the open pages are told.
 async fn run_routine(state: AppState, cell: PathBuf, routine: Routine, run: routines::ActiveRun) {
-    let sender = format!("Routine · {}", routine.name);
+    let sender = format!("Routine Â· {}", routine.name);
     let req = ChatSendReq {
         message: routine.task.clone(),
         simulate: false,
@@ -5204,7 +5204,7 @@ fn pause_routines(state: &AppState, cell: &Path, only: Option<&str>, reason: &st
             &target,
             "system",
             "Saydo",
-            &format!("Routine “{name}”: {reason}. Switch it on again in Settings, Routines."),
+            &format!("Routine â€œ{name}â€: {reason}. Switch it on again in Settings, Routines."),
         );
         if append_chat_message(cell, &note).is_ok() {
             state.live().message_stored(cell, &target);
@@ -6608,7 +6608,7 @@ mod tests {
         let chat = load_chat_messages(&cell, "verifier").unwrap();
         assert!(
             chat.iter()
-                .any(|m| m.sender_name == "Routine · Every minute" && m.text == "Check the log")
+                .any(|m| m.sender_name == "Routine Â· Every minute" && m.text == "Check the log")
         );
 
         // A team target: the room answers the same way.
@@ -6708,7 +6708,7 @@ mod tests {
             m.mode = mode.to_owned();
             m
         };
-        let sender = "Routine · Daily";
+        let sender = "Routine Â· Daily";
         let chat = [
             msg("user", "You", None, ""),
             msg("agent", "Verifier", Some(5.0), ""),
@@ -7156,7 +7156,7 @@ mod tests {
         let cc_meta = find_meta("claude-code");
         assert_eq!(
             cc_meta["auto_detail"],
-            "Picks the model by task size · its own sign-in"
+            "Picks the model by task size Â· its own sign-in"
         );
         assert_eq!(cc_meta["user_plan"], true);
         assert_eq!(find_meta("compatible")["has_default_url"], false);
@@ -8714,8 +8714,8 @@ mod tests {
         let (base, _dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
         for payload in [
-            json!({ "active": true, "mode": "listening", "listening": true, "label": "Listening…", "transcript": "open browser" }),
-            json!({ "active": true, "mode": "working", "listening": true, "label": "Moving cursor…" }),
+            json!({ "active": true, "mode": "listening", "listening": true, "label": "Listeningâ€¦", "transcript": "open browser" }),
+            json!({ "active": true, "mode": "working", "listening": true, "label": "Moving cursorâ€¦" }),
             json!({ "active": false, "mode": "idle", "listening": false }),
         ] {
             let res = client
@@ -9260,6 +9260,59 @@ mod tests {
                 .iter()
                 .any(|s| s["name"] == "git-cleanup")
         );
+
+        // Replay-regression branch returns 403 with plain-language detail (no raw telemetry).
+        let mut ledger = EventLedger::open(dir.path().join(".saydo").join("ledger.jsonl")).unwrap();
+        ledger
+            .append(
+                "coder",
+                ledger.last_seq(),
+                EventKind::ToolExecuted,
+                json!({ "tool": "fs", "ok": true }),
+            )
+            .unwrap();
+        let _ = client
+            .post(format!("{base}/api/skills/draft"))
+            .json(&json!({
+                "name": "ban-fs",
+                "description": "Overbroad rule",
+                "instructions": "- Never call fs"
+            }))
+            .send()
+            .await
+            .unwrap();
+        let regressed = client
+            .post(format!("{base}/api/skills/promote"))
+            .json(&json!({ "name": "ban-fs", "acknowledge_warn": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(regressed.status(), StatusCode::FORBIDDEN);
+        let regressed_text = regressed.text().await.unwrap();
+        assert!(regressed_text.contains("did not pass the replay check"));
+        assert!(!regressed_text.contains("score="));
+
+        // Tampered dream_candidates.json returns 403 and logs EventKind::ToolDenied (not 500).
+        fs::write(
+            dir.path().join(".saydo").join("dream_candidates.json"),
+            r#"{"v":2,"candidates":{},"hmac_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+        )
+        .unwrap();
+        let tampered_promote = client
+            .post(format!("{base}/api/skills/promote"))
+            .json(&json!({ "name": "ban-fs", "acknowledge_warn": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tampered_promote.status(), StatusCode::FORBIDDEN);
+        let ledger_after =
+            EventLedger::open(dir.path().join(".saydo").join("ledger.jsonl")).unwrap();
+        assert!(ledger_after.entries().iter().any(|e| {
+            e.kind == EventKind::ToolDenied
+                && e.payload["action"] == "skill.promote_scan"
+                && e.payload["provenance_verified"] == false
+        }));
+        let _ = fs::remove_file(dir.path().join(".saydo").join("dream_candidates.json"));
 
         // Per-agent skill selection persists via `/api/agents` and filters `PrefixFrame`.
         let agents_after: serde_json::Value = client
