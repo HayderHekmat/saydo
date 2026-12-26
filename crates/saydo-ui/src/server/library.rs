@@ -8,6 +8,7 @@ use crate::state::{AppState, load_agents, load_cell_config, load_teams, sanitize
 use axum::extract::{Path as AxumPath, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use std::path::Path;
 
 pub(super) fn router() -> Router<AppState> {
@@ -49,17 +50,20 @@ async fn get_library(
     Ok(Json(library::list_library_views(&cell, rt.library_path())?))
 }
 
+#[derive(Debug, Deserialize)]
+struct SaveLibraryReq {
+    #[serde(default)]
+    update_id: Option<String>,
+    #[serde(flatten)]
+    template: LibraryTemplate,
+}
+
 async fn post_library(
     State(rt): State<CellRuntime>,
-    Json(mut body): Json<serde_json::Value>,
+    Json(req): Json<SaveLibraryReq>,
 ) -> Result<Json<Vec<LibraryTemplateView>>, UiError> {
-    let update_id = body
-        .as_object_mut()
-        .and_then(|map| map.remove("update_id"))
-        .and_then(|v| v.as_str().map(str::to_owned));
-    let template: LibraryTemplate = serde_json::from_value(body)?;
     let cell = rt.active_cell().await;
-    save_and_list(&rt, &cell, template, update_id.as_deref()).await
+    save_and_list(&rt, &cell, req.template, req.update_id.as_deref()).await
 }
 
 async fn post_library_import(

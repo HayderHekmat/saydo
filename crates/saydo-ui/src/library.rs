@@ -544,7 +544,13 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
         };
     }
 
-    let mut clean_skills = Vec::with_capacity(tpl.skills.len());
+    const MAX_SKILLS_PER_TEMPLATE: usize = 64;
+    if tpl.skills.len() > MAX_SKILLS_PER_TEMPLATE {
+        return Err(UiError::BadRequest(format!(
+            "template defines too many skills (max {MAX_SKILLS_PER_TEMPLATE})"
+        )));
+    }
+    let mut clean_skills = Vec::new();
     for raw in &tpl.skills {
         let slug = sanitize_identifier(raw)?;
         if skill_template(&slug).is_none() {
@@ -824,6 +830,9 @@ pub fn upsert_custom_template(
     Ok(raw)
 }
 
+/// Maximum number of templates accepted in a single import request.
+const MAX_IMPORT_TEMPLATES: usize = 128;
+
 /// Imports a single template JSON object, a JSON array, or `{ "templates": [...] }`.
 /// Every imported entry receives a non-colliding ID so existing templates are never overwritten.
 pub fn import_templates(
@@ -831,17 +840,37 @@ pub fn import_templates(
     body: Value,
     raw_secrets: &[String],
 ) -> Result<Vec<LibraryTemplate>, UiError> {
-    let items: Vec<LibraryTemplate> = if body.is_array() {
-        serde_json::from_value(body)?
+    let raw_items: Vec<Value> = if let Value::Array(arr) = body {
+        arr
     } else if let Some(list) = body.get("templates") {
-        serde_json::from_value(list.clone())?
+        list.as_array()
+            .cloned()
+            .ok_or_else(|| UiError::BadRequest("`templates` must be a JSON array".to_owned()))?
+    } else if body.is_object() {
+        vec![body]
     } else {
-        vec![serde_json::from_value(body)?]
+        return Err(UiError::BadRequest(
+            "expected a template object, array, or `{ \"templates\": [...] }`".to_owned(),
+        ));
     };
-    if items.is_empty() {
+    if raw_items.is_empty() {
         return Err(UiError::BadRequest(
             "no templates found in the imported JSON".to_owned(),
         ));
+    }
+    if raw_items.len() > MAX_IMPORT_TEMPLATES {
+        return Err(UiError::BadRequest(format!(
+            "too many templates in one import (max {MAX_IMPORT_TEMPLATES})"
+        )));
+    }
+    let mut items = Vec::with_capacity(raw_items.len());
+    for entry in raw_items {
+        if !entry.is_object() {
+            return Err(UiError::BadRequest(
+                "each imported template must be a JSON object".to_owned(),
+            ));
+        }
+        items.push(serde_json::from_value::<LibraryTemplate>(entry)?);
     }
     let mut saved = Vec::with_capacity(items.len());
     for item in items {
