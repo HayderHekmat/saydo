@@ -49,6 +49,18 @@ pub struct McpClientSnippet {
     pub snippet: String,
 }
 
+/// Target shell quoting syntax for CLI commands emitted by [`client_setup_snippets_for_shell`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnippetShell {
+    /// POSIX sh/bash/zsh double-quoted escaping.
+    #[default]
+    Posix,
+    /// Windows PowerShell / pwsh single-quoted literal escaping.
+    Powershell,
+    /// Windows Command Prompt (`cmd.exe`) double-quoted escaping.
+    Cmd,
+}
+
 fn escape_double_quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut pending_backslashes = 0usize;
@@ -79,15 +91,63 @@ fn escape_double_quoted(s: &str) -> String {
     out
 }
 
-/// Builds MCP client setup snippets pointing at `exe_path` serving workspace `cell_dir`.
-///
-/// CLI snippets use POSIX-style double-quote escaping (`\`); PowerShell users with literal
-/// `"` in a path should escape them with `` ` `` instead.
+fn quote_shell_arg(s: &str, shell: SnippetShell) -> String {
+    match shell {
+        SnippetShell::Posix => format!("\"{}\"", escape_double_quoted(s)),
+        SnippetShell::Powershell => {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('\'');
+            for ch in s.chars() {
+                match ch {
+                    '\r' | '\n' => {}
+                    // PowerShell treats curly single quotes as string delimiters too.
+                    '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => {
+                        out.push(ch);
+                        out.push(ch);
+                    }
+                    _ => out.push(ch),
+                }
+            }
+            out.push('\'');
+            out
+        }
+        SnippetShell::Cmd => {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    // cmd.exe toggles quote mode on every `"` (no backslash escape), so strip it.
+                    '\r' | '\n' | '"' => {}
+                    '%' => out.push_str("%%"),
+                    _ => out.push(ch),
+                }
+            }
+            let trailing_bs = out.len() - out.trim_end_matches('\\').len();
+            out.extend(std::iter::repeat_n('\\', trailing_bs));
+            out.push('"');
+            out
+        }
+    }
+}
+
+/// Builds MCP client setup snippets pointing at `exe_path` serving workspace `cell_dir`
+/// using POSIX double-quote escaping for CLI commands.
 #[must_use]
 pub fn client_setup_snippets(exe_path: &str, cell_dir: &str) -> Vec<McpClientSnippet> {
+    client_setup_snippets_for_shell(exe_path, cell_dir, SnippetShell::Posix)
+}
+
+/// Builds MCP client setup snippets pointing at `exe_path` serving workspace `cell_dir`
+/// with CLI commands quoted natively for `shell`.
+#[must_use]
+pub fn client_setup_snippets_for_shell(
+    exe_path: &str,
+    cell_dir: &str,
+    shell: SnippetShell,
+) -> Vec<McpClientSnippet> {
     let args = json!(["mcp", "serve", "--dir", cell_dir]);
-    let exe_q = escape_double_quoted(exe_path);
-    let cell_q = escape_double_quoted(cell_dir);
+    let exe_q = quote_shell_arg(exe_path, shell);
+    let cell_q = quote_shell_arg(cell_dir, shell);
     let stdio_entry = json!({
         "command": exe_path,
         "args": args,
@@ -108,21 +168,26 @@ pub fn client_setup_snippets(exe_path: &str, cell_dir: &str) -> Vec<McpClientSni
         }
     }))
     .unwrap_or_default();
+    let cli_hint = match shell {
+        SnippetShell::Posix => "Run in your terminal (POSIX shell)",
+        SnippetShell::Powershell => "Run in PowerShell",
+        SnippetShell::Cmd => "Run in cmd.exe (batch-safe %% for %)",
+    };
 
     vec![
         McpClientSnippet {
             id: "claude-code",
             name: "Claude Code",
-            instructions: "Run in your terminal to register Saydo for Claude Code:".to_owned(),
+            instructions: format!("{cli_hint} to register Saydo for Claude Code:"),
             snippet: format!(
-                "claude mcp add --scope user saydo -- \"{exe_q}\" mcp serve --dir \"{cell_q}\""
+                "claude mcp add --scope user saydo -- {exe_q} mcp serve --dir {cell_q}"
             ),
         },
         McpClientSnippet {
             id: "codex",
             name: "Codex",
-            instructions: "Run in your terminal to register Saydo for Codex:".to_owned(),
-            snippet: format!("codex mcp add saydo -- \"{exe_q}\" mcp serve --dir \"{cell_q}\""),
+            instructions: format!("{cli_hint} to register Saydo for Codex:"),
+            snippet: format!("codex mcp add saydo -- {exe_q} mcp serve --dir {cell_q}"),
         },
         McpClientSnippet {
             id: "cursor",
@@ -361,7 +426,12 @@ async fn handle_tools_call(
             saydo_sentinel::GateVerdict::Allow { .. } => {
                 match registry.dispatch(&call, sentinel).await {
                     Ok(result) => {
-                        gate.record_completed_call(&call.name, &call.arguments, result.ok);
+                        gate.record_completed_call_with_output(
+                            &call.name,
+                            &call.arguments,
+                            result.ok,
+                            &result.output,
+                        );
                         (
                             sentinel.scrub_observation(&result.output),
                             !result.ok,
@@ -612,6 +682,48 @@ mod tests {
         assert!(edge[0].snippet.contains(r#""foo\\\"\$(id)barbaz""#));
         assert!(!edge[0].snippet.contains('\n'));
         assert!(!edge[0].snippet.contains('\r'));
+    }
+
+    #[test]
+    fn client_setup_snippets_for_shell_handles_powershell_and_cmd() {
+        let exe = r"C:\Program Files\Saydo $1\saydo.exe";
+        let cell = "C:\\Users\\O'Brien\\my \"dir\" `x` %TMP%\\\nline2";
+
+        let ps = client_setup_snippets_for_shell(exe, cell, SnippetShell::Powershell);
+        assert!(ps[0].snippet.contains(&format!(
+            "-- '{exe}' mcp serve --dir 'C:\\Users\\O''Brien\\my \"dir\" `x` %TMP%\\line2'"
+        )));
+        assert!(ps[1].snippet.contains(&format!("-- '{exe}' mcp serve")));
+
+        // PowerShell Unicode curly single quotes are also doubled to prevent breakout.
+        let curly = "C:\\Users\\foo\u{2019}; calc; #";
+        let ps_curly = client_setup_snippets_for_shell(exe, curly, SnippetShell::Powershell);
+        assert!(
+            ps_curly[0]
+                .snippet
+                .contains("--dir 'C:\\Users\\foo\u{2019}\u{2019}; calc; #'")
+        );
+
+        let cmd = client_setup_snippets_for_shell(exe, cell, SnippetShell::Cmd);
+        assert!(cmd[0].snippet.contains(
+            r#"-- "C:\Program Files\Saydo $1\saydo.exe" mcp serve --dir "C:\Users\O'Brien\my dir `x` %%TMP%%\line2""#
+        ));
+        assert!(!cmd[0].snippet.contains('\n'));
+        // Embedded `"` cannot break out of cmd.exe quotes to execute `&calc`.
+        let injection =
+            client_setup_snippets_for_shell(exe, r#"C:\dir\a "b&calc" c"#, SnippetShell::Cmd);
+        assert!(
+            injection[0]
+                .snippet
+                .contains(r#"--dir "C:\dir\a b&calc c""#)
+        );
+        // True trailing backslash before closing quote is doubled for CRT argv parsing.
+        let trailing = client_setup_snippets_for_shell(exe, r"C:\dir\", SnippetShell::Cmd);
+        assert!(trailing[0].snippet.contains(r#"--dir "C:\dir\\""#));
+
+        // JSON snippets remain identical valid JSON regardless of shell.
+        let cursor: Value = serde_json::from_str(&ps[2].snippet).unwrap();
+        assert_eq!(cursor["mcpServers"]["saydo"]["command"], exe);
     }
 
     #[tokio::test]

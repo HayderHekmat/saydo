@@ -37,8 +37,8 @@ pub use learning_pipeline::{
     DraftVerification, LearningPipeline, PromotionOutcome, PromotionVerdict, ReplayEvaluation,
 };
 pub use mcp_server::{
-    McpAuditPhase, McpClientSnippet, McpToolAudit, client_setup_snippets, handle_jsonrpc_line,
-    serve_stdio, serve_stdio_with_gate,
+    McpAuditPhase, McpClientSnippet, McpToolAudit, SnippetShell, client_setup_snippets,
+    client_setup_snippets_for_shell, handle_jsonrpc_line, serve_stdio, serve_stdio_with_gate,
 };
 pub use mcp_tool::{
     CODE_GRAPH_SERVER, McpServerConfig, McpTool, McpToolInfo, close_mcp_sessions,

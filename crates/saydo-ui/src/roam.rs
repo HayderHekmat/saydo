@@ -1823,6 +1823,8 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
   let editMode = true;
   let selected = null;
   const edits = [];
+  const anchorSelectors = new Map();
+  let nextAnchorId = 1;
 
   function cssPath(el) {
     const parts = [];
@@ -1838,8 +1840,23 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
     return parts.join(' > ') || 'stage';
   }
 
+  function assignAnchors(root) {
+    const nodes = Array.from(root.querySelectorAll('*'));
+    const paths = nodes.map(el => cssPath(el));
+    nodes.forEach((el, i) => {
+      const aid = 'saydo-' + (nextAnchorId++);
+      el.setAttribute('data-saydo-id', aid);
+      anchorSelectors.set(aid, paths[i]);
+    });
+  }
+
+  function originalSelector(el) {
+    const aid = el && el.getAttribute && el.getAttribute('data-saydo-id');
+    return (aid && anchorSelectors.get(aid)) || cssPath(el);
+  }
+
   function record(action, el, before, after) {
-    edits.push({ selector: cssPath(el), action, before, after, ts: new Date().toISOString() });
+    edits.push({ selector: originalSelector(el), action, before, after, ts: new Date().toISOString() });
     editCountEl.textContent = String(edits.length);
     editLogEl.textContent = JSON.stringify(edits, null, 2);
   }
@@ -1849,11 +1866,13 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
     selected = el && el !== stage ? el : null;
     if (!selected) { selPath.value = ''; selText.value = ''; return; }
     selected.setAttribute('data-saydo-selected', '1');
-    selPath.value = cssPath(selected);
+    selPath.value = originalSelector(selected);
     selText.value = selected.textContent.trim();
     selColor.value = selected.style.color || '';
     selBg.value = selected.style.background || '';
   }
+
+  assignAnchors(stage);
 
   stage.addEventListener('click', (e) => {
     if (!editMode) return;
@@ -1930,6 +1949,23 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
     e.target.classList.toggle('active', editMode);
     if (!editMode) select(null);
   };
+  function decodeCssEscapes(css) {
+    // Strip real comments outside quoted strings before decoding escapes so `"/*"` / `"\2f*"` cannot hide CSS.
+    // Unescaped CSS strings terminate at \r, \n, or \f; keep escaped line continuations inside the string.
+    const noComments = css.replace(
+      /"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*(?:"|(?=[\r\n\f])|$)|'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*(?:'|(?=[\r\n\f])|$)|\/\*[\s\S]*?\*\//g,
+      (m) => (m.startsWith('/*') ? '' : m)
+    );
+    return noComments.replace(/\\(?:\r\n|[\r\n\f]|([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([\s\S]))/g, (_, hex, ch) => {
+      if (hex !== undefined) {
+        const code = parseInt(hex, 16);
+        return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
+          ? '\ufffd'
+          : String.fromCodePoint(code);
+      }
+      return ch !== undefined ? ch : '';
+    });
+  }
   function sanitizeHtml(raw) {
     const doc = new DOMParser().parseFromString(raw, 'text/html');
     const blocked = new Set(['script','iframe','object','embed','link','meta','base','style','noscript','svg','math','template']);
@@ -1940,10 +1976,10 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
           for (const attr of Array.from(child.attributes)) {
             const name = attr.name.toLowerCase();
             const val = attr.value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-            if (name.startsWith('on') || name === 'srcdoc' || name === 'srcset' || name === 'poster' || name === 'background') {
+            if (name.startsWith('on') || name === 'srcdoc' || name === 'srcset' || name === 'poster' || name === 'background' || name === 'data-saydo-id' || name === 'data-saydo-selected') {
               child.removeAttribute(attr.name);
             } else if (name === 'style') {
-              if (/url\s*\(|expression\s*\(|behavior\s*:|-moz-binding\s*:|position\s*:\s*(fixed|sticky)/i.test(attr.value)) {
+              if (/url\s*\(|expression\s*\(|behavior\s*:|-moz-binding\s*:|position\s*:\s*(fixed|sticky)/i.test(decodeCssEscapes(attr.value))) {
                 child.removeAttribute(attr.name);
               }
             } else if (['href','src','action','formaction','xlink:href'].includes(name) &&
@@ -1963,6 +1999,7 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
     if (!raw) return;
     select(null);
     stage.replaceChildren(...Array.from(sanitizeHtml(raw).childNodes).map(n => document.importNode(n, true)));
+    assignAnchors(stage);
   };
 
   function download(name, text, mime) {
@@ -1975,8 +2012,10 @@ pub(crate) const UI_CANVAS_PLUGIN_HTML: &str = r##"<!doctype html>
   }
   document.getElementById('btn-export-json').onclick = () => download('ui-canvas.edits.json', JSON.stringify({ edits }, null, 2), 'application/json');
   document.getElementById('btn-export-html').onclick = () => {
-    if (selected) selected.removeAttribute('data-saydo-selected');
-    download('ui-canvas.edited.html', stage.innerHTML, 'text/html');
+    const clone = stage.cloneNode(true);
+    clone.querySelectorAll('[data-saydo-selected]').forEach(n => n.removeAttribute('data-saydo-selected'));
+    clone.querySelectorAll('[data-saydo-id]').forEach(n => n.removeAttribute('data-saydo-id'));
+    download('ui-canvas.edited.html', clone.innerHTML, 'text/html');
   };
   document.getElementById('btn-copy-prompt').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -2082,6 +2121,95 @@ mod tests {
             read_approved_plugin_file(dir.path(), "ui-canvas", "index.html").unwrap();
         let canvas_text = String::from_utf8(canvas_html).unwrap();
         assert!(canvas_text.contains("edits.json"));
+        assert!(canvas_text.contains("data-saydo-id"));
+        assert!(canvas_text.contains("assignAnchors"));
+        assert!(canvas_text.contains("decodeCssEscapes"));
+    }
+
+    #[test]
+    fn ui_canvas_css_escape_sanitizer_and_anchors_behave_correctly() {
+        let mut child = match std::process::Command::new("node")
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => {
+                eprintln!("skipped: node is not installed");
+                return;
+            }
+        };
+        let script = format!(
+            r#"
+const html = {};
+const mDecode = html.match(/function decodeCssEscapes\(css\) \{{[\s\S]*?\n  \}}/);
+if (!mDecode) throw new Error("decodeCssEscapes missing");
+const decodeCssEscapes = new Function("css", mDecode[0].replace(/^function decodeCssEscapes\(css\) \{{/, "").replace(/\}}$/, ""));
+const mBlocked = html.match(/if \((\/[\s\S]*?\/i)\.test\(decodeCssEscapes\(attr\.value\)\)\)/);
+if (!mBlocked) throw new Error("blocked regex missing");
+const blocked = new Function(`return ${{mBlocked[1]}};`)();
+for (const s of [
+  "background: \\75 rl(https://evil.test/x)",
+  "background: \\000075\r\nrl(https://evil.test/x)",
+  "background: u/*x*/rl(https://evil.test/x)",
+  '--a:"/*";position:fixed;background:url(https://evil.test);--b:"*/"',
+  '--a:"\\2f*";position:fixed;background:url(https://evil.test);--b:"*\\2f"',
+  "content:'a\\'/*';position:fixed;--b:'*/'",
+  '--a:"\n;--b:"/*\n;position:fixed;background:url(https://evil.test/x);\n--c:"*/"',
+  "--a:'\n;--b:'/*\f;position:fixed;background:url(https://evil.test/x);\n--c:'*/'",
+]) {{
+  if (!blocked.test(decodeCssEscapes(s))) throw new Error("bypass: " + s);
+}}
+for (const s of ["color: #0f172a; background: #fff;", "margin: 12px 0 8px;"]) {{
+  if (blocked.test(decodeCssEscapes(s))) throw new Error("false positive: " + s);
+}}
+
+const mAnchor = html.match(/function cssPath\(el\) \{{[\s\S]*?function originalSelector\(el\) \{{[\s\S]*?\n  \}}/);
+if (!mAnchor) throw new Error("anchor helpers missing");
+const mkEl = (tag, parent) => {{
+  const attrs = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(), nodeType: 1, id: "", parentElement: parent, children: [],
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+    remove() {{ const i = this.parentElement.children.indexOf(this); if (i >= 0) this.parentElement.children.splice(i, 1); }},
+  }};
+  if (parent) parent.children.push(el);
+  return el;
+}};
+const stage = {{ nodeType: 1, children: [], querySelectorAll() {{ const o = []; const w = (n) => {{ for (const c of n.children) {{ o.push(c); w(c); }} }}; w(this); return o; }} }};
+const sec = mkEl("section", stage);
+const p1 = mkEl("p", sec);
+const p2 = mkEl("p", sec);
+const p3 = mkEl("p", sec);
+const api = new Function("stage", `const anchorSelectors = new Map(); let nextAnchorId = 1; ${{mAnchor[0]}} return {{ cssPath, assignAnchors, originalSelector }};`)(stage);
+api.assignAnchors(stage);
+p1.remove();
+if (api.cssPath(p2) !== "section > p:nth-of-type(1)") throw new Error("expected shift");
+if (api.originalSelector(p2) !== "section > p:nth-of-type(2)") throw new Error("p2 drifted");
+if (api.originalSelector(p3) !== "section > p:nth-of-type(3)") throw new Error("p3 drifted");
+if (!html.includes("clone.querySelectorAll('[data-saydo-id]').forEach")) throw new Error("export strip missing");
+"#,
+            serde_json::to_string(UI_CANVAS_PLUGIN_HTML).unwrap()
+        );
+        {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "JS check failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[tokio::test]

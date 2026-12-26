@@ -10,7 +10,7 @@ use crate::error::SentinelError;
 use crate::policy::SentinelPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Configuration governing `ExecutionGate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +181,8 @@ pub struct ExecutionGate {
     investigated_queries: Vec<String>,
     /// Queries/symbols inspected via Code Graph (`search_graph`, `trace_path`, `get_code_snippet`).
     graph_investigated_queries: Vec<String>,
+    /// Direct caller/callee neighbor file edges (undirected, normalized relative paths).
+    graph_neighbors: HashMap<String, HashSet<String>>,
     /// Total first-touch denials issued in this session.
     denials_issued: usize,
 }
@@ -196,8 +198,24 @@ impl ExecutionGate {
             investigated_scopes: HashSet::new(),
             investigated_queries: Vec::new(),
             graph_investigated_queries: Vec::new(),
+            graph_neighbors: HashMap::new(),
             denials_issued: 0,
         }
+    }
+
+    /// Registers a direct caller/callee neighbor edge between two file paths so
+    /// graph-scoped `batch-deny` (when `code_graph_active` is `true`) covers 1-hop neighbors.
+    pub fn record_graph_neighbors(&mut self, a: &str, b: &str) {
+        let na = normalize_rel_path(a);
+        let nb = normalize_rel_path(b);
+        if na.is_empty() || nb.is_empty() || na == nb {
+            return;
+        }
+        self.graph_neighbors
+            .entry(na.clone())
+            .or_default()
+            .insert(nb.clone());
+        self.graph_neighbors.entry(nb).or_default().insert(na);
     }
 
     /// Creates a stateless `ExecutionGate` (`gate_guard = false`) suitable for single-request
@@ -282,6 +300,22 @@ impl ExecutionGate {
                     "GateGuard batch-deny on `{norm}`: an earlier edit to this file in the same \
                      parallel batch was denied on first touch. Re-read the file and resend after \
                      investigating."
+                ),
+            };
+        }
+
+        // Graph-scoped batch-deny (A8): when Code Graph is active, extend batch-deny to direct
+        // (1-hop) caller/callee neighbors without adding the neighbor to `batch_denied_paths`.
+        if self.config.batch_deny
+            && self.config.code_graph_active
+            && let Some(denied_neighbor) = self.batch_denied_graph_neighbor(&norm)
+        {
+            return GateVerdict::Deny {
+                rule: "gateguard_batch_deny",
+                reason: format!(
+                    "GateGuard graph-scoped batch-deny on `{norm}`: direct caller/callee \
+                     neighbor `{denied_neighbor}` was denied earlier in the same parallel batch. \
+                     Re-check the call-graph boundary and resend after investigating."
                 ),
             };
         }
@@ -461,6 +495,117 @@ impl ExecutionGate {
             self.investigated_scopes.insert(".".to_owned());
             self.investigated_queries.push(cmd.to_ascii_lowercase());
         }
+    }
+
+    /// Records a completed tool call along with its output so `trace_path` calls populate
+    /// direct caller/callee neighbor edges for graph-scoped `batch-deny`.
+    pub fn record_completed_call_with_output(
+        &mut self,
+        tool_name: &str,
+        arguments: &Value,
+        ok: bool,
+        output: &str,
+    ) {
+        self.record_completed_call(tool_name, arguments, ok);
+        if !ok || output.trim().is_empty() {
+            return;
+        }
+        let lower = tool_name.trim().to_ascii_lowercase();
+        let inner = arguments
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or(&lower)
+            .to_ascii_lowercase();
+        if (lower == "mcp" || lower.contains("trace_path")) && inner.contains("trace_path") {
+            self.record_trace_path_neighbors(arguments, output);
+        }
+    }
+
+    fn record_trace_path_neighbors(&mut self, arguments: &Value, output: &str) {
+        let args_obj = arguments.get("arguments").unwrap_or(arguments);
+        let arg_anchor = extract_path_arg(args_obj).filter(|p| looks_like_source_path(p));
+
+        if let Ok(val) = serde_json::from_str::<Value>(output) {
+            // Explicit edge pairs avoid creating spurious cliques across 2-hop results.
+            let mut saw_edges = false;
+            if let Some(edges) = val.get("edges").and_then(Value::as_array) {
+                for edge in edges {
+                    let from = extract_node_file(edge, &["from", "source", "caller", "from_file"]);
+                    let to = extract_node_file(edge, &["to", "target", "callee", "to_file"]);
+                    if let (Some(a), Some(b)) = (from, to) {
+                        self.record_graph_neighbors(&a, &b);
+                        saw_edges = true;
+                    }
+                }
+            }
+
+            let root_anchor = arg_anchor
+                .clone()
+                .or_else(|| extract_entry_file(&val))
+                .or_else(|| {
+                    ["root", "node", "function", "target"]
+                        .into_iter()
+                        .find_map(|k| val.get(k).and_then(extract_entry_file))
+                });
+
+            if let Some(anchor) = root_anchor {
+                const ALL_KEYS: &[&str] = &[
+                    "callers",
+                    "callees",
+                    "inbound",
+                    "outbound",
+                    "neighbors",
+                    "results",
+                    "nodes",
+                ];
+                let keys = if saw_edges { &ALL_KEYS[..5] } else { ALL_KEYS };
+                for key in keys {
+                    if let Some(arr) = val.get(*key).and_then(Value::as_array) {
+                        for item in arr {
+                            // Only link direct (depth 1) neighbors when depth metadata is present.
+                            if let Some(depth) = item.get("depth").and_then(Value::as_u64)
+                                && depth > 1
+                            {
+                                continue;
+                            }
+                            if let Some(neighbor) = extract_entry_file(item) {
+                                self.record_graph_neighbors(&anchor, &neighbor);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // Plain-text fallback: collect distinct source-file paths in order.
+        let mut files: Vec<String> = Vec::new();
+        for tok in output.split(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')
+        }) {
+            let cleaned = strip_line_suffix(tok.trim_end_matches(':'));
+            if looks_like_source_path(cleaned) && !files.iter().any(|f| f == cleaned) {
+                files.push(cleaned.to_owned());
+            }
+        }
+        if let Some(anchor) = arg_anchor {
+            for f in &files {
+                self.record_graph_neighbors(&anchor, f);
+            }
+        } else if let Some((first, rest)) = files.split_first() {
+            for f in rest {
+                self.record_graph_neighbors(first, f);
+            }
+        }
+    }
+
+    fn batch_denied_graph_neighbor(&self, norm: &str) -> Option<&str> {
+        self.graph_neighbors
+            .get(norm)?
+            .iter()
+            .filter(|n| self.batch_denied_paths.contains(n.as_str()))
+            .min()
+            .map(String::as_str)
     }
 
     fn try_cap_allow(&mut self, norm: &str) -> Option<String> {
@@ -659,6 +804,96 @@ fn extract_command_arg(args: &Value) -> Option<String> {
             && !s.trim().is_empty()
         {
             return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+fn strip_line_suffix(token: &str) -> &str {
+    // Strip trailing `#L10` or `:10` / `:10:5` / `:10-25` while preserving Windows drive prefixes.
+    let base = token.split_once('#').map_or(token, |(p, _)| p);
+    let mut cur = base;
+    while let Some((head, tail)) = cur.rsplit_once(':') {
+        let is_range = tail.split_once('-').is_some_and(|(a, b)| {
+            !a.is_empty()
+                && !b.is_empty()
+                && a.bytes().all(|c| c.is_ascii_digit())
+                && b.bytes().all(|c| c.is_ascii_digit())
+        });
+        if !head.is_empty()
+            && !tail.is_empty()
+            && (tail.bytes().all(|c| c.is_ascii_digit()) || is_range)
+        {
+            cur = head;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn looks_like_source_path(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 260 {
+        return false;
+    }
+    if !(trimmed.contains('/') || trimmed.contains('\\')) {
+        return false;
+    }
+    if trimmed.contains("://") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.rsplit_once('.').map(|(_, ext)| ext),
+        Some(
+            "rs" | "ts"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "py"
+                | "go"
+                | "java"
+                | "kt"
+                | "c"
+                | "cc"
+                | "cpp"
+                | "h"
+                | "hpp"
+                | "cs"
+                | "rb"
+                | "php"
+                | "swift"
+        )
+    )
+}
+
+fn extract_entry_file(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let cleaned = strip_line_suffix(s.trim());
+        return looks_like_source_path(cleaned).then(|| cleaned.to_owned());
+    }
+    let obj = val.as_object()?;
+    for key in ["file_path", "file", "path", "source_file"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            let cleaned = strip_line_suffix(s.trim());
+            if !cleaned.is_empty() {
+                return Some(cleaned.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_node_file(val: &Value, keys: &[&str]) -> Option<String> {
+    let obj = val.as_object()?;
+    for key in keys {
+        if let Some(v) = obj.get(*key)
+            && let Some(p) = extract_entry_file(v)
+        {
+            return Some(p);
         }
     }
     None
@@ -1283,5 +1518,223 @@ mod tests {
             ),
             GateVerdict::Allow { .. }
         ));
+    }
+
+    #[test]
+    fn graph_scoped_batch_deny_blocks_direct_neighbors_only_when_code_graph_active() {
+        let json_output = json!({
+            "root": { "file_path": "src/core.rs" },
+            "callers": [
+                { "file_path": "src/caller.rs", "depth": 1 },
+                { "file_path": "src/transitive.rs", "depth": 2 }
+            ],
+            "callees": [
+                { "file_path": "src/callee.rs", "depth": 1 }
+            ]
+        })
+        .to_string();
+
+        // When `code_graph_active` is true, denying `src/core.rs` batch-denies direct neighbors
+        // (`caller.rs`, `callee.rs`) but NOT depth-2 (`transitive.rs`) or unrelated files.
+        let mut gate = ExecutionGate::new(GateConfig {
+            gate_guard: true,
+            batch_deny: true,
+            max_first_touch_denials: None,
+            code_graph_active: true,
+        });
+        gate.record_completed_call_with_output(
+            "mcp",
+            &json!({"tool": "trace_path", "arguments": {"function_name": "run"}}),
+            true,
+            &json_output,
+        );
+        // Mark caller & callee as previously checked so only graph-scoped batch-deny can block them.
+        gate.checked_paths
+            .insert(normalize_rel_path("src/caller.rs"));
+        gate.checked_paths
+            .insert(normalize_rel_path("src/callee.rs"));
+        gate.checked_paths
+            .insert(normalize_rel_path("src/transitive.rs"));
+        gate.checked_paths
+            .insert(normalize_rel_path("src/unrelated.rs"));
+
+        gate.begin_batch();
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/core.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Deny {
+                rule: "gateguard_first_touch",
+                ..
+            }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/caller.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Deny {
+                rule: "gateguard_batch_deny",
+                ref reason
+            } if reason.contains("graph-scoped batch-deny") && reason.contains("core.rs")
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/callee.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Deny { rule: "gateguard_batch_deny", .. }
+        ));
+        // Direct-only: depth-2 and unrelated stay allowed.
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/transitive.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Allow { .. }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/unrelated.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Allow { .. }
+        ));
+
+        // 1-hop non-transitive: A <-> B <-> C; denying A blocks B, NOT C.
+        gate.record_graph_neighbors("src/caller.rs", "src/grandcaller.rs");
+        gate.checked_paths
+            .insert(normalize_rel_path("src/grandcaller.rs"));
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/grandcaller.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Allow { .. }
+        ));
+
+        // Next batch clears batch-deny state.
+        gate.begin_batch();
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/caller.rs", "old_text": "a", "new_text": "b"}),
+                None
+            ),
+            GateVerdict::Allow { .. }
+        ));
+
+        // Plain-text trace_path output also populates direct edges, and `code_graph_active = false`
+        // disables graph-scoped batch-deny.
+        let mut gate_off = ExecutionGate::new(GateConfig {
+            gate_guard: true,
+            batch_deny: true,
+            max_first_touch_denials: None,
+            code_graph_active: false,
+        });
+        gate_off.record_completed_call_with_output(
+            "mcp",
+            &json!({"tool": "trace_path", "arguments": {"function_name": "foo"}}),
+            true,
+            "foo at src/a.rs:10\n  called by bar at src/b.rs:25\n",
+        );
+        gate_off
+            .checked_paths
+            .insert(normalize_rel_path("src/b.rs"));
+        gate_off.begin_batch();
+        assert!(matches!(
+            gate_off.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/a.rs", "old_text": "x", "new_text": "y"}),
+                None
+            ),
+            GateVerdict::Deny {
+                rule: "gateguard_first_touch",
+                ..
+            }
+        ));
+        assert!(matches!(
+            gate_off.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/b.rs", "old_text": "x", "new_text": "y"}),
+                None
+            ),
+            GateVerdict::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn trace_path_json_edges_nodes_and_line_ranges_stay_one_hop() {
+        let edges_payload = json!({
+            "root": { "file_path": "src/a.rs" },
+            "edges": [
+                { "from": "src/a.rs", "to": "src/b.rs" },
+                { "from": "src/b.rs", "to": "src/c.rs" }
+            ],
+            "nodes": [
+                { "file_path": "src/a.rs" },
+                { "file_path": "src/b.rs" },
+                { "file_path": "src/c.rs" }
+            ]
+        })
+        .to_string();
+
+        let mut gate = ExecutionGate::new(GateConfig {
+            gate_guard: true,
+            batch_deny: true,
+            max_first_touch_denials: None,
+            code_graph_active: true,
+        });
+        gate.record_completed_call_with_output(
+            "mcp",
+            &json!({"tool": "trace_path", "arguments": {"function_name": "a"}}),
+            true,
+            &edges_payload,
+        );
+        gate.checked_paths.insert(normalize_rel_path("src/b.rs"));
+        gate.checked_paths.insert(normalize_rel_path("src/c.rs"));
+
+        gate.begin_batch();
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/a.rs", "old_text": "x", "new_text": "y"}),
+                None
+            ),
+            GateVerdict::Deny {
+                rule: "gateguard_first_touch",
+                ..
+            }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/b.rs", "old_text": "x", "new_text": "y"}),
+                None
+            ),
+            GateVerdict::Deny {
+                rule: "gateguard_batch_deny",
+                ..
+            }
+        ));
+        // `saw_edges` suppresses the `nodes` fallback, so 2-hop `c.rs` stays allowed.
+        assert!(matches!(
+            gate.evaluate(
+                "fs",
+                &json!({"action": "edit", "path": "src/c.rs", "old_text": "x", "new_text": "y"}),
+                None
+            ),
+            GateVerdict::Allow { .. }
+        ));
+
+        // Plain-text line-range suffix (`src/range.rs:10-25`) is parsed cleanly.
+        assert_eq!(strip_line_suffix("src/range.rs:10-25"), "src/range.rs");
     }
 }

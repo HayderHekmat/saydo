@@ -297,7 +297,17 @@ enum McpAction {
         /// Cell directory to embed in generated snippets.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        /// Target shell syntax for CLI snippets (defaults to `powershell` on Windows, `posix` elsewhere).
+        #[arg(long, value_enum)]
+        shell: Option<ShellArg>,
     },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ShellArg {
+    Posix,
+    Powershell,
+    Cmd,
 }
 
 #[derive(Debug, Subcommand)]
@@ -610,7 +620,9 @@ async fn main() -> Result<()> {
                 desktop_control,
                 only_apps,
             } => cmd_mcp_serve(&dir, desktop_observe, desktop_control, &only_apps).await,
-            McpAction::Setup { client, dir } => cmd_mcp_setup(client.as_deref(), &dir),
+            McpAction::Setup { client, dir, shell } => {
+                cmd_mcp_setup(client.as_deref(), &dir, shell)
+            }
         },
         Some(Commands::PrivsepTools { dir, session_id }) => {
             cmd_privsep_tools(&dir, &session_id).await
@@ -748,7 +760,17 @@ async fn cmd_mcp_serve(
         .context("MCP stdio server error")
 }
 
-fn cmd_mcp_setup(client: Option<&str>, dir: &Path) -> Result<()> {
+fn resolve_snippet_shell(shell: Option<ShellArg>) -> saydo_tools::SnippetShell {
+    match shell {
+        Some(ShellArg::Posix) => saydo_tools::SnippetShell::Posix,
+        Some(ShellArg::Powershell) => saydo_tools::SnippetShell::Powershell,
+        Some(ShellArg::Cmd) => saydo_tools::SnippetShell::Cmd,
+        None if cfg!(windows) => saydo_tools::SnippetShell::Powershell,
+        None => saydo_tools::SnippetShell::Posix,
+    }
+}
+
+fn cmd_mcp_setup(client: Option<&str>, dir: &Path, shell: Option<ShellArg>) -> Result<()> {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "saydo".to_owned());
@@ -756,7 +778,8 @@ fn cmd_mcp_setup(client: Option<&str>, dir: &Path) -> Result<()> {
         .unwrap_or_else(|_| dir.to_path_buf())
         .display()
         .to_string();
-    let snippets = saydo_tools::client_setup_snippets(&exe, &cell);
+    let target_shell = resolve_snippet_shell(shell);
+    let snippets = saydo_tools::client_setup_snippets_for_shell(&exe, &cell, target_shell);
     let selected: Vec<&saydo_tools::McpClientSnippet> = if let Some(target) = client {
         let needle = target.trim().to_ascii_lowercase();
         let Some(found) = snippets.iter().find(|s| s.id == needle) else {
@@ -1903,5 +1926,37 @@ mod tests {
         // 3. Corrupt saydo.json fails explicitly instead of silently swallowing the parse error.
         fs::write(dir.path().join("saydo.json"), "{invalid json").unwrap();
         assert!(build_proxy_guard_policy(dir.path(), true).is_err());
+    }
+
+    #[test]
+    fn mcp_setup_shell_flag_parses_and_defaults_by_platform() {
+        for (arg, expected) in [
+            ("posix", saydo_tools::SnippetShell::Posix),
+            ("powershell", saydo_tools::SnippetShell::Powershell),
+            ("cmd", saydo_tools::SnippetShell::Cmd),
+        ] {
+            let cli = Cli::try_parse_from(["saydo", "mcp", "setup", "--shell", arg]).unwrap();
+            let Some(Commands::Mcp {
+                action: McpAction::Setup { shell, .. },
+            }) = cli.command
+            else {
+                panic!("expected mcp setup command");
+            };
+            assert_eq!(resolve_snippet_shell(shell), expected);
+        }
+
+        let cli_default = Cli::try_parse_from(["saydo", "mcp", "setup"]).unwrap();
+        let Some(Commands::Mcp {
+            action: McpAction::Setup { shell, .. },
+        }) = cli_default.command
+        else {
+            panic!("expected mcp setup command");
+        };
+        let expected_default = if cfg!(windows) {
+            saydo_tools::SnippetShell::Powershell
+        } else {
+            saydo_tools::SnippetShell::Posix
+        };
+        assert_eq!(resolve_snippet_shell(shell), expected_default);
     }
 }
