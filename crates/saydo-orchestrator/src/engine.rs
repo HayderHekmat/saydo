@@ -1312,8 +1312,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let (kind, ok, output, images) = match dispatched {
             Ok((result, made)) => {
                 receipt = made;
-                self.execution_gate
-                    .record_completed_call(&call.name, &call.arguments, result.ok);
+                self.execution_gate.record_completed_call_with_output(
+                    &call.name,
+                    &call.arguments,
+                    result.ok,
+                    &result.output,
+                );
                 self.ledger.append(
                     actor,
                     parent,

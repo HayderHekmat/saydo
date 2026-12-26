@@ -148,7 +148,7 @@ An append-only mid-run policy or escalation directive inserted after the convers
 The single pre-tool enforcement seam (`saydo_sentinel::ExecutionGate`) shared across the Orchestrator, MCP Server, and loopback proxy (`saydo proxy`). It combines `Sentinel Policy` checks (path jail, command allowlist, opt-in destructive-shell hard block) with `GateGuard` first-touch verification and parallel `batch-deny`.
 
 ### `GateGuard`
-An opt-in pre-edit check inside `Execution Gate` that requires completed search or `Code Graph` caller-impact inspection before modifying a file (or public symbol) for the first time, and blocks same-file siblings in the same parallel batch (`batch-deny`) after a first-touch denial.
+An opt-in pre-edit check inside `Execution Gate` that requires completed search or `Code Graph` caller-impact inspection before modifying a file (or public symbol) for the first time, and blocks same-file siblings—plus direct 1-hop `trace_path` neighbors when `Code Graph` is active—in the same parallel batch (`batch-deny`) after a first-touch denial.
 
 ### `Learning Pipeline`
 The deep module (`saydo_tools::LearningPipeline`) bridging offline `Dream Cycle` consolidation, `Event Ledger` trace hashes, host-owned `Candidate Spec` provenance (`.saydo/dream_candidates.json`), `skill_scan` security gating, and atomic skill draft promotion.
