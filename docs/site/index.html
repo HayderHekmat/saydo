@@ -6,8 +6,12 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Saydo: Safe Local AI Agent Harness for Windows, Linux &amp; macOS</title>
-	<meta name="description" content="Say it, approve it, done. Saydo is a safe, local-first Rust AI agent harness for Windows, Linux, and macOS with default-on OS sandboxing, Kani-verified policy core, built-in SKILL.md security scanner, plan-first human approval, SHA-256 receipts with one-click revert, embedded loopback safety/DLP/tool-call proxy, Roam shared whiteboard, live UI plugins, SaydoClaw, embedded Coder, Windows-only Saydo voice, and 23 model backends." />
-	<meta name="keywords" content="Saydo, safe local AI agent harness, local AI agent harness, cross-platform AI agent, Windows Linux macOS AI agent, safe AI coding agent, AI agent security, secure coding agent, skill security scanner, SKILL.md scanner, MCP tool poisoning defense, OS sandbox AI agent, AppContainer, Landlock, Seatbelt, Denial Canary, Kani Rust verifier, LLM safety proxy, tool-call firewall, outbound DLP secret scanner, credential exfiltration prevention, prompt injection defense, sandboxed AI workspace, least-privilege AI agent, human-in-the-loop approval, zero-trust AI proxy, tamper-evident audit log, local-first AI security, GDPR local AI, Rust coding agent, Windows voice AI agent, embedded coding agent, SaydoClaw, OpenClaw, Hermes Agent, Apify MCP, Zapier MCP, n8n MCP, Make webhooks, webhooks, SaydoN8n, SaydoZ, Lead Team, Roam shared whiteboard, live UI plugins, CodeBurn, ProxyWatch, reusable agent templates, plan first, SHA-256 receipts, one-click revert, hash-chained audit log, git agent, desktop computer use, MCP client, BYOK, Gemini, Claude, OpenAI, OpenRouter, Ollama, Claude Code, Codex CLI, Antigravity CLI" />
+	<meta name="description" content="Safe, local-first Rust AI agent harness for Windows, Linux, and macOS with OS sandboxing, plan-first approval, SHA-256 receipts, and a loopback safety proxy." />
+	<meta property="og:title" content="Saydo: Safe Local AI Agent Harness" />
+	<meta property="og:description" content="Say it, approve it, done. Sandboxed AI coding agents inside one folder with plan-first approval, SHA-256 receipts, and a loopback safety proxy." />
+	<meta property="og:type" content="website" />
+	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/team-room.png" />
+	<meta name="twitter:card" content="summary_large_image" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -26,14 +30,13 @@
 					<li><a href="guide.html">Getting started</a></li>
 					<li><a href="receipts.html">Plans &amp; receipts</a></li>
 					<li><a href="voice.html">Voice &amp; desktop</a></li>
-					<li><a href="imprint.html">Imprint</a></li>
 				</ul>
 			</nav>
 
 			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
 
 			<details class="nav-mobile">
-				<summary aria-label="Toggle navigation menu">Menu</summary>
+				<summary aria-label="Toggle navigation menu"><span class="nav-toggle-open">Menu</span><span class="nav-toggle-close">Close</span></summary>
 				<div class="nav-mobile-panel">
 					<a href="index.html" aria-current="page">Overview</a>
 					<a href="guide.html">Getting started</a>
@@ -58,11 +61,12 @@
 						<a class="button primary button-primary" href="https://github.com/HayderHekmat/saydo/releases/latest">Download Saydo</a>
 						<a class="button secondary button-secondary" href="https://github.com/HayderHekmat/saydo">Source on GitHub</a>
 					</div>
+					<p class="hero-release-meta">Latest: <code>v0.15.2</code> · Windows, Linux &amp; macOS · <a href="guide.html">SHA-256 checksums</a></p>
 
 					<div class="hero-meta" aria-label="Key facts">
-						<span>One zero-unsafe Rust binary</span>
-						<span>OS sandbox + Kani verified</span>
-						<span>Skill scanner &amp; DLP proxy</span>
+						<a href="https://github.com/HayderHekmat/saydo/blob/main/Cargo.toml#L19">Zero-unsafe Rust binary</a>
+						<a href="https://github.com/HayderHekmat/saydo/blob/main/crates/saydo-sentinel/src/proofs.rs">OS sandbox + Kani proofs</a>
+						<a href="https://github.com/HayderHekmat/saydo/blob/main/crates/saydo-ui/tests/proxy_benchmark.rs">32/32 proxy benchmark</a>
 					</div>
 				</div>
 
@@ -81,15 +85,14 @@
 
 		<section class="section">
 			<div class="wrap">
-				<figure style="margin: 0;">
+				<figure class="fig">
 					<div class="window-frame">
 						<div class="window-bar">
-							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-							<span class="window-address">saydo.localhost:8787</span>
+							<span class="window-address">http://saydo.localhost:8787</span>
 							<span class="window-badge">Demo mode</span>
 						</div>
 						<div class="window-body">
-							<img src="img/demo.gif" onerror="this.onerror=null;this.src='../img/demo.gif'" alt="Saydo in demo mode: two agents answer one request side by side, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" />
+							<img src="img/demo.gif" onerror="this.onerror=null;this.src='../img/demo.gif'" alt="Saydo in demo mode: two agents answer one request side by side, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" height="600" loading="lazy" decoding="async" />
 						</div>
 					</div>
 					<figcaption class="figure-caption">Two agents answer one request side by side in the team room; the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff.</figcaption>
@@ -97,139 +100,105 @@
 			</div>
 		</section>
 
-		<section class="section" aria-labelledby="coder-heading">
+		<section class="section" aria-labelledby="pillars-heading">
 			<div class="wrap">
 				<div class="section-header">
-					<h2 id="coder-heading">Embedded Coder agent &amp; chat Terminal</h2>
-					<p class="section-lead">Open <strong>Coder</strong> from the sidebar, left icon rail, or <code>Ctrl+Alt+C</code>. Switch between <strong>Code</strong>, <strong>Ask</strong> (read-only), <strong>Debug</strong>, and <strong>Review</strong> (read-only), inspect git diffs inline, apply CRLF-safe <code>fs.edit</code> changes with receipts, and click <strong>Terminal</strong> in the chat header to stream live shell output or run commands in the folder (1–60 min timeout) and send results to chat.</p>
+					<h2 id="pillars-heading">Built so you stay in control</h2>
+					<p class="section-lead">Every run stays inside one folder you choose, asks before modifying files or running commands, and records what happened.</p>
 				</div>
 
-				<figure style="margin: 0;">
-					<div class="window-frame">
-						<div class="window-bar">
-							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-							<span class="window-address">saydo.localhost:8787 · Coder</span>
-							<span class="window-badge">fs.edit · git</span>
+				<div class="grid grid-4">
+					<a class="card card-link" href="receipts.html">
+						<div class="card-head">
+							<svg class="card-inline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>
+							<h3>Plan first</h3>
 						</div>
-						<div class="window-body">
-							<img src="img/coder.jpg" onerror="this.onerror=null;this.src='../img/coder.jpg'" alt="The embedded Coder agent inside Saydo showing Code, Ask, Debug, and Review modes, git status pill, RULES.md pill, and inline diff preview" />
-						</div>
-					</div>
-					<figcaption class="figure-caption">The embedded Coder agent with compact coding modes, optional <code>RULES.md</code>, and an inline working-tree status and diff drawer.</figcaption>
-				</figure>
+						<p>The agent looks around read-only and proposes steps. Until you approve, it cannot write a file or run a command.</p>
+						<span class="card-more">How plans work &rarr;</span>
+					</a>
 
-				<div class="link-strip">
-					<a href="guide.html#coder">How to use Coder &rarr;</a>
+					<a class="card card-link" href="receipts.html#ledger">
+						<div class="card-head">
+							<svg class="card-inline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+							<h3>Receipts</h3>
+						</div>
+						<p>Every reply records the model, cost, command exit codes, and SHA-256 before/after diffs with one-click <strong>Revert</strong>, in a hash-chained log you can verify.</p>
+						<span class="card-more">Inspect receipts &rarr;</span>
+					</a>
+
+					<a class="card card-link" href="voice.html">
+						<div class="card-head">
+							<svg class="card-inline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+							<h3>Voice and desktop</h3>
+						</div>
+						<p>Talk instead of type on Windows: create agents, set goals, and control windows hands-free behind clear trust tiers.</p>
+						<span class="card-more">Voice &amp; desktop guide &rarr;</span>
+					</a>
+
+					<a class="card card-link" href="guide.html#models">
+						<div class="card-head">
+							<svg class="card-inline-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+							<h3>Your model, your keys</h3>
+						</div>
+						<p>23 backends: Gemini, Claude, OpenAI, ChatGPT plan, OpenRouter, Ollama, LM Studio, llama.cpp, or CLIs like Claude Code, Codex, Hermes, OpenClaw, and Antigravity.</p>
+						<span class="card-more">Getting started &rarr;</span>
+					</a>
 				</div>
 			</div>
 		</section>
 
 		<section class="section" id="roam" aria-labelledby="roam-heading">
-			<div class="wrap">
+			<div class="wrap" id="ecosystem">
 				<div class="section-header">
-					<h2 id="roam-heading">Roam: shared whiteboard, live call &amp; plugins</h2>
-					<p class="section-lead">Sketch diagrams live with your agents on a shared board, click <strong>Call Roam</strong> to talk instead of type, and let agents build real UI plugins gated by human approval—mounted as drawers, floating widgets, or transparent overlays over the live Saydo UI.</p>
+					<h2 id="roam-heading">Coder, Roam whiteboard, SaydoClaw &amp; Library</h2>
+					<p class="section-lead">Code inline with <strong>Coder</strong> (<code>Ctrl+Alt+C</code>), sketch diagrams together on <strong>Roam</strong>, run <strong>SaydoClaw</strong> with optional <code>HEARTBEAT.md</code> schedules, and install human-approved live UI plugins or connect <strong>23 model backends</strong> and <strong>MCP</strong> servers.</p>
 				</div>
 
-				<figure style="margin: 0 0 28px;">
-					<div class="window-frame">
-						<div class="window-bar">
-							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-							<span class="window-address">saydo.localhost:8787 · Roam</span>
-							<span class="window-badge">Board &amp; Plugins demo</span>
-						</div>
-						<div class="window-body">
-							<img src="img/roam-demo.gif" onerror="this.onerror=null;this.src='../img/roam-demo.gif'" alt="Animated demo of Roam inside Saydo: progressive multi-agent diagram drawing on the shared board, opening the Saydo Plugins drawer with CodeBurn, and enabling Snow Overlay over the live UI" />
-						</div>
-					</div>
-					<figcaption class="figure-caption">Multi-agent diagramming on the shared board (<code>.saydo/board.json</code>), opening the Plugins drawer with <strong>CodeBurn</strong>, and enabling <strong>Snow Overlay</strong> live over the workspace.</figcaption>
-				</figure>
-
-				<div class="grid grid-2">
-					<figure style="margin: 0;">
+				<div class="grid grid-2 grid-mb">
+					<figure class="fig">
 						<div class="window-frame">
 							<div class="window-bar">
-								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
 								<span class="window-address">Shared Board</span>
 								<span class="window-badge">Multi-agent sketch</span>
 							</div>
 							<div class="window-body">
-								<img src="img/roam-board.png" onerror="this.onerror=null;this.src='../img/roam-board.png'" alt="Roam Shared Board showing an architecture flow sketched collaboratively by human, planner, coder, and verifier with author labels and an Approve: Release Checklist badge" />
+								<img src="img/roam-board.png" onerror="this.onerror=null;this.src='../img/roam-board.png'" alt="Roam Shared Board showing an architecture flow sketched collaboratively by human, planner, coder, and verifier with author labels and an Approve: Release Checklist badge" width="1280" height="800" loading="lazy" decoding="async" />
 							</div>
 						</div>
-						<figcaption class="figure-caption">Color swatches, four brush thicknesses, shapes, undo/redo, PNG export, and <strong>Ask Team to Draw</strong> with per-agent author labels.</figcaption>
+						<figcaption class="figure-caption">Roam shared board (<code>.saydo/board.json</code>) with shapes, undo/redo, PNG export, and <strong>Ask Team to Draw</strong>.</figcaption>
 					</figure>
 
-					<figure style="margin: 0;">
+					<figure class="fig">
 						<div class="window-frame">
 							<div class="window-bar">
-								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
 								<span class="window-address">Live Extensions</span>
 								<span class="window-badge">CodeBurn · Snow Overlay</span>
 							</div>
 							<div class="window-body">
-								<img src="img/plugins-live.png" onerror="this.onerror=null;this.src='../img/plugins-live.png'" alt="Saydo Team Room UI with transparent Snow Overlay snowfall and the docked CodeBurn live AI bill tracker widget displaying sample ledger data" />
+								<img src="img/plugins-live.png" onerror="this.onerror=null;this.src='../img/plugins-live.png'" alt="Saydo Team Room UI with transparent Snow Overlay snowfall and the docked CodeBurn live AI bill tracker widget displaying sample ledger data" width="1280" height="800" loading="lazy" decoding="async" />
 							</div>
 						</div>
-						<figcaption class="figure-caption">Starter plugins <strong>CodeBurn</strong> (itemized AI bill from <code>/api/ledger</code>, sample data shown) and <strong>Snow Overlay</strong> running live over Saydo.</figcaption>
-					</figure>
-				</div>
-			</div>
-		</section>
-
-		<section class="section" id="ecosystem" aria-labelledby="ecosystem-heading">
-			<div class="wrap">
-				<div class="section-header">
-					<h2 id="ecosystem-heading">SaydoClaw, Library &amp; integrations</h2>
-					<p class="section-lead">Add an OpenClaw-style personal assistant, reuse agents, teams, goals, workflows, and plugins across folders, and connect <strong>23 model backends</strong> plus <strong>Apify, Zapier, n8n &amp; webhooks</strong>.</p>
-				</div>
-
-				<div class="grid grid-2" style="margin-bottom: 24px;">
-					<figure style="margin: 0;">
-						<div class="window-frame">
-							<div class="window-bar">
-								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-								<span class="window-address">saydo.localhost:8787 · SaydoClaw</span>
-								<span class="window-badge">Personal assistant</span>
-							</div>
-							<div class="window-body">
-								<img src="img/saydoclaw.png" onerror="this.onerror=null;this.src='../img/saydoclaw.png'" alt="SaydoClaw personal assistant inside Saydo showing concise workspace and heartbeat summary" />
-							</div>
-						</div>
-						<figcaption class="figure-caption"><strong>SaydoClaw</strong> loads optional <code>IDENTITY.md</code>, <code>USER.md</code>, and <code>HEARTBEAT.md</code> notes—turning <code>HEARTBEAT.md</code> into an automatic Sentinel-gated schedule. Sample output shown.</figcaption>
-					</figure>
-
-					<figure style="margin: 0;">
-						<div class="window-frame">
-							<div class="window-bar">
-								<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-								<span class="window-address">saydo.localhost:8787 · Library</span>
-								<span class="window-badge">Agents · Teams · Plugins</span>
-							</div>
-							<div class="window-body">
-								<img src="img/library-plugins.png" onerror="this.onerror=null;this.src='../img/library-plugins.png'" alt="Saydo Library modal showing the Plugins tab with CodeBurn and Snow Overlay extension templates" />
-							</div>
-						</div>
-						<figcaption class="figure-caption"><strong>Library</strong> templates for agents (including <code>SaydoN8n</code> and <code>SaydoZ</code>), teams (including <strong>Lead Team</strong>), goals (including <strong>Apify &amp; Scraping</strong> presets), workflows, and plugins with secret-scrubbed JSON import/export.</figcaption>
+						<figcaption class="figure-caption">Approval-gated plugins <strong>CodeBurn</strong> (sample data shown) and <strong>Snow Overlay</strong> mounted over Saydo.</figcaption>
 					</figure>
 				</div>
 
 				<div class="grid grid-3">
 					<div class="card">
-						<h3>23 model backends</h3>
-						<p>Includes <strong>Hermes Agent</strong> (<code>hermes</code>), <strong>OpenClaw</strong> (<code>openclaw</code>), <strong>ChatGPT plan</strong>, <strong>OpenCode</strong>, <strong>Kilo Code</strong>, <strong>DeepSeek</strong>, <strong>Mistral</strong>, <strong>xAI</strong>, <strong>Vercel AI Gateway</strong>, <strong>NVIDIA NIM</strong>, <strong>LM Studio</strong>, and <strong>llama.cpp</strong>.</p>
+						<h3>Embedded Coder &amp; Terminal</h3>
+						<p>Switch between <strong>Code</strong>, <strong>Ask</strong> (read-only), <strong>Debug</strong>, and <strong>Review</strong> (read-only), apply targeted line-ending-safe edits with receipts, inspect git diffs, and stream shell output inside the chat header.</p>
 					</div>
 					<div class="card">
-						<h3>MCP client &amp; server + webhooks</h3>
-						<p>Built-in <strong>Apify</strong>, <strong>Zapier</strong>, and <strong>n8n</strong> MCP presets plus Sentinel-gated webhooks. Saydo also serves its own gated tools over MCP (<code>saydo mcp serve</code> &amp; <code>saydo mcp setup</code>) for Claude Code, Codex, Cursor, Claude Desktop, and VS Code.</p>
+						<h3>SaydoClaw &amp; Library templates</h3>
+						<p>Reuse 31 built-in agents, teams, goals, workflows, and plugins across folders. <strong>SaydoClaw</strong> loads optional identity, user, and schedule notes behind safety gates.</p>
 					</div>
 					<div class="card">
-						<h3>Safety proxy, doctor &amp; desktop guard</h3>
-						<p>Run <code>saydo proxy</code> for outbound DLP &amp; tool-call blocking, <code>saydo doctor --privacy</code> to audit local files and remote endpoints, and faster tree-first desktop control with automatic sensitive-window redaction and <strong>Allow once</strong> holds.</p>
+						<h3>MCP client &amp; server + doctor</h3>
+						<p>Built-in <strong>Apify</strong>, <strong>Zapier</strong>, and <strong>n8n</strong> MCP presets, webhooks, and <code>saydo mcp serve</code> for Claude Code, Codex, Cursor, and VS Code, plus <code>saydo doctor --privacy</code>.</p>
 					</div>
 				</div>
 
 				<div class="link-strip">
+					<a href="guide.html#coder">Coder guide &rarr;</a>
 					<a href="guide.html#models">All 23 backends &rarr;</a>
 					<a href="guide.html#library">Library &amp; Roam guide &rarr;</a>
 				</div>
@@ -243,15 +212,14 @@
 					<p class="section-lead">Point Claude Code, Codex, OpenCode, Gemini CLI, or any custom agent at <code>saydo proxy</code> on <code>127.0.0.1:8788</code>. No root CA certificate or MITM setup: Saydo scans outbound requests for leaked secrets and intercepts unsafe inbound tool calls before the harness can execute them.</p>
 				</div>
 
-				<figure style="margin: 0 0 24px;">
+				<figure class="fig-mb">
 					<div class="window-frame">
 						<div class="window-bar">
-							<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-							<span class="window-address">saydo proxy · 127.0.0.1:8788</span>
+							<span class="window-address"><span class="win-host">saydo proxy · </span>127.0.0.1:8788</span>
 							<span class="window-badge">Zero-CA · DLP + Tool Firewall</span>
 						</div>
-						<div class="window-body" style="padding: 20px; background: #09090b;">
-							<svg viewBox="0 0 960 320" width="100%" role="img" aria-labelledby="proxy-diagram-title proxy-diagram-desc" style="display: block; max-width: 960px; margin: 0 auto;">
+						<div class="window-body proxy-visual">
+							<svg class="proxy-svg-desktop" viewBox="0 0 960 320" width="960" height="320" role="img" aria-labelledby="proxy-diagram-title proxy-diagram-desc">
 								<title id="proxy-diagram-title">Saydo Embedded Loopback Safety Proxy Architecture</title>
 								<desc id="proxy-diagram-desc">Diagram showing outbound requests flowing from an external coding agent through Saydo loopback proxy budget, circuit breaker, and DLP secret scanner to the upstream model API, and inbound JSON or SSE responses passing through the tool-call safety guard that rewrites unsafe tool calls into safe text notices while logging to the SHA-256 EventLedger.</desc>
 								<defs>
@@ -268,7 +236,7 @@
 
 								<!-- Outer Proxy Container -->
 								<rect x="245" y="14" width="470" height="236" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.5" />
-								<text x="265" y="38" fill="#ff2d38" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.08em">SAYDO LOOPBACK PROXY · 127.0.0.1:8788</text>
+								<text x="265" y="38" fill="#ff2d38" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.02em">Saydo loopback proxy · 127.0.0.1:8788</text>
 
 								<!-- External Agent Box -->
 								<rect x="16" y="76" width="184" height="114" rx="12" fill="#18181b" stroke="#3f3f46" stroke-width="1.5" />
@@ -286,19 +254,19 @@
 
 								<!-- Outbound Guard Box -->
 								<rect x="268" y="54" width="424" height="74" rx="10" fill="#18181b" stroke="#27272a" stroke-width="1.25" />
-								<text x="284" y="76" fill="#fb923c" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">OUTBOUND GUARD · REQUEST</text>
+								<text x="284" y="76" fill="#fb923c" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">Outbound guard · Request</text>
 								<text x="284" y="96" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="500">Budget + Circuit Breaker → DLP Secret &amp; Vault Leak Scanner</text>
 								<text x="284" y="114" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11">Blocks 403 on API keys, PEMs, Vault leaks, keywords · Injects {{SECRET:...}}</text>
 
 								<!-- Inbound Guard Box -->
 								<rect x="268" y="148" width="424" height="82" rx="10" fill="#18181b" stroke="#ff2d38" stroke-opacity="0.55" stroke-width="1.25" />
-								<text x="284" y="170" fill="#ff2d38" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">INBOUND GUARD · TOOL-CALL FIREWALL (JSON &amp; SSE)</text>
+								<text x="284" y="170" fill="#ff2d38" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">Inbound guard · Tool-call firewall (JSON &amp; SSE)</text>
 								<text x="284" y="190" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="500">RCE · Exfil · Sandbox Probe · Tamper · Persistence · SentinelPolicy</text>
 								<text x="284" y="210" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11">Rewrites blocked tool_use / tool_calls into safe text notices before execution</text>
 
 								<!-- Audit Ledger Bar -->
 								<rect x="268" y="266" width="424" height="40" rx="9" fill="#111114" stroke="#4ade80" stroke-opacity="0.45" stroke-width="1.25" />
-								<text x="480" y="291" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="11.5">Audit Trail · /events · JSONL · .saydo/ledger.jsonl (SHA-256)</text>
+								<text x="480" y="291" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="11.5">Audit trail · /events · JSONL · .saydo/ledger.jsonl (SHA-256)</text>
 
 								<!-- Flow Arrows -->
 								<line x1="200" y1="98" x2="262" y2="98" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#arrow-ink)" />
@@ -307,76 +275,36 @@
 								<line x1="268" y1="176" x2="206" y2="176" stroke="#ff2d38" stroke-width="1.75" marker-end="url(#arrow-brand)" />
 								<line x1="480" y1="230" x2="480" y2="262" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ok)" />
 							</svg>
+							<ol class="proxy-flow-mobile" aria-label="Loopback safety proxy request and response flow">
+								<li class="proxy-flow-node">
+									<strong>External agent</strong>
+									<span>Claude Code, Codex, OpenCode, or Gemini CLI pointed at <code>127.0.0.1:8788</code></span>
+								</li>
+								<li class="proxy-flow-node is-warn">
+									<strong>Outbound guard · Request</strong>
+									<span>Budget check and DLP secret scanner block <code>403</code> on API keys, PEMs, Vault leaks, and keywords.</span>
+								</li>
+								<li class="proxy-flow-node">
+									<strong>Upstream model API</strong>
+									<span>Anthropic, OpenAI, Gemini, or compatible (JSON &amp; SSE streams)</span>
+								</li>
+								<li class="proxy-flow-node is-brand">
+									<strong>Inbound guard · Tool-call firewall</strong>
+									<span>Rewrites RCE, exfiltration, sandbox probes, tampering, and persistence into safe text notices.</span>
+								</li>
+								<li class="proxy-flow-node is-ok">
+									<strong>Audit trail</strong>
+									<span>Logged to <code>/events</code>, JSONL, and <code>.saydo/ledger.jsonl</code> (SHA-256).</span>
+								</li>
+							</ol>
 						</div>
 					</div>
 					<figcaption class="figure-caption">Bidirectional loopback inspection: outbound DLP blocks secret leaks before they leave your machine, while the inbound tool-call firewall rewrites dangerous tool calls in JSON and SSE responses into safe text notices.</figcaption>
 				</figure>
 
-				<div class="grid grid-3">
-					<div class="card">
-						<h3>Outbound DLP guard</h3>
-						<p>Scans outgoing prompts for raw <code>SecretVault</code> leaks, PEM private keys, cloud/API tokens, and custom keywords—returning <code>403</code> in block mode or alerting in log-only mode.</p>
-					</div>
-					<div class="card">
-						<h3>Inbound tool-call firewall</h3>
-						<p>Catches pipe-to-shell RCE, credential exfiltration, container/cloud metadata probes, audit tampering, and detached persistence across Anthropic, OpenAI, and Gemini responses.</p>
-					</div>
-					<div class="card">
-						<h3>Tamper-evident audit</h3>
-						<p>Inspect live stats at <code>/health</code> and <code>/events</code>, write local JSONL logs, or chain every blocked finding into your workspace's SHA-256 <code>.saydo/ledger.jsonl</code>.</p>
-					</div>
-				</div>
-
 				<div class="link-strip">
 					<a href="receipts.html#proxy">Proxy rules &amp; CLI usage &rarr;</a>
 					<a href="receipts.html#ledger">Verify the hash-chained log &rarr;</a>
-				</div>
-			</div>
-		</section>
-
-		<section class="section" aria-labelledby="pillars-heading">
-			<div class="wrap">
-				<div class="section-header">
-					<h2 id="pillars-heading">Built so you stay in control</h2>
-					<p class="section-lead">Every run stays inside one folder you choose, asks before modifying files or running commands, and records what happened.</p>
-				</div>
-
-				<div class="grid grid-4">
-					<a class="card card-link" href="receipts.html">
-						<span class="card-icon" aria-hidden="true">
-							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>
-						</span>
-						<h3>Plan first</h3>
-						<p>The agent looks around read-only and proposes steps. Until you approve, it cannot write a file or run a command.</p>
-						<span class="card-more">How plans work &rarr;</span>
-					</a>
-
-					<a class="card card-link" href="receipts.html#ledger">
-						<span class="card-icon" aria-hidden="true">
-							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
-						</span>
-						<h3>Receipts</h3>
-						<p>Every reply records the model, cost, command exit codes, and SHA-256 before/after diffs with one-click <strong>Revert</strong>, in a hash-chained log you can verify.</p>
-						<span class="card-more">Inspect receipts &rarr;</span>
-					</a>
-
-					<a class="card card-link" href="voice.html">
-						<span class="card-icon" aria-hidden="true">
-							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-						</span>
-						<h3>Voice and desktop</h3>
-						<p>Talk instead of type: create agents, set goals and control windows on your desktop hands-free.</p>
-						<span class="card-more">Voice &amp; desktop guide &rarr;</span>
-					</a>
-
-					<a class="card card-link" href="guide.html#models">
-						<span class="card-icon" aria-hidden="true">
-							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-						</span>
-						<h3>Your model, your keys</h3>
-						<p>23 backends: Gemini, Claude, OpenAI, ChatGPT plan, OpenRouter, Ollama, LM Studio, llama.cpp, or CLIs like Claude Code, Codex, Hermes, OpenClaw, and Antigravity.</p>
-						<span class="card-more">Getting started &rarr;</span>
-					</a>
 				</div>
 			</div>
 		</section>
@@ -388,26 +316,28 @@
 					<p class="section-lead">Saydo is free under the Apache License 2.0, including plans, receipts, voice and every model provider. Local-first with no license keys, no account, and no telemetry.</p>
 				</div>
 
-				<div class="grid grid-4">
-					<div class="card">
-						<h3>Early Supporter (€19)</h3>
-						<p>Voluntary one-time support for Saydo's development. No license keys or paywalls.</p>
-						<p class="card-action"><a href="https://buy.polar.sh/polar_cl_jfhUNCulcH6whkwhsfKBCe7SjMmVl6sbYDfO81Pjz0l" target="_blank" rel="noopener noreferrer">€19 Early Supporter</a></p>
+				<div class="support-grid">
+					<div class="support-group">
+						<h3>Open-source support</h3>
+						<div class="support-item">
+							<a href="https://github.com/sponsors/HayderHekmat" target="_blank" rel="noopener noreferrer">GitHub Sponsors <span aria-hidden="true">↗</span><span class="sr-only"> (opens in a new tab)</span></a>
+							<p>Keep Saydo going with a monthly or one-time sponsorship.</p>
+						</div>
+						<div class="support-item">
+							<a href="https://buy.polar.sh/polar_cl_jfhUNCulcH6whkwhsfKBCe7SjMmVl6sbYDfO81Pjz0l" target="_blank" rel="noopener noreferrer">€19 Early Supporter <span aria-hidden="true">↗</span><span class="sr-only"> (opens in a new tab)</span></a>
+							<p>Voluntary one-time support for Saydo's development. No license keys or paywalls.</p>
+						</div>
 					</div>
-					<div class="card">
-						<h3>Sponsor</h3>
-						<p>Keep Saydo going with a monthly or one-time sponsorship.</p>
-						<p class="card-action"><a href="https://github.com/sponsors/HayderHekmat" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a></p>
-					</div>
-					<div class="card">
-						<h3>Work done for you</h3>
-						<p>A monthly retainer: a reserved number of hours in which your tasks are run with Saydo and delivered with their receipts.</p>
-						<p class="card-action"><a href="mailto:solutionssmart2026@gmail.com">Ask for a slot</a></p>
-					</div>
-					<div class="card">
-						<h3>Support for teams</h3>
-						<p>A yearly contract with a response time in working hours, for organisations that already run Saydo.</p>
-						<p class="card-action"><a href="mailto:solutionssmart2026@gmail.com">Ask about support</a></p>
+					<div class="support-group">
+						<h3>Team &amp; retainer services</h3>
+						<div class="support-item">
+							<a href="mailto:solutionssmart2026@gmail.com?subject=Saydo%20Retainer%20Inquiry">Ask for a retainer slot</a>
+							<p>Reserved monthly hours running your tasks with Saydo and delivering verifiable receipts.</p>
+						</div>
+						<div class="support-item">
+							<a href="mailto:solutionssmart2026@gmail.com?subject=Saydo%20Team%20Support%20Inquiry">Ask about team support</a>
+							<p>Yearly contract with working-hour response times for organizations already running Saydo.</p>
+						</div>
 					</div>
 				</div>
 
