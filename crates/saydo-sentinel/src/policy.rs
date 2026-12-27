@@ -116,6 +116,13 @@ impl SentinelPolicy {
             .collect();
     }
 
+    /// Returns the normalized workspace-relative write-path glob restrictions, if any.
+    /// Empty means any non-protected file in the workspace may be written.
+    #[must_use]
+    pub fn allowed_write_globs(&self) -> &[String] {
+        &self.allowed_write_globs
+    }
+
     /// Enables or disables the opt-in hard block for destructive shell commands.
     #[must_use]
     pub fn with_hard_block_destructive_shell(mut self, enabled: bool) -> Self {
@@ -317,30 +324,9 @@ impl SentinelPolicy {
     /// (`skills/*` except the quarantined `skills/drafts/`). The memory and skill tools write
     /// these themselves; a raw `fs write` would bypass quarantine and the audit trail.
     /// The workspace `.git` is protected too: its config and hooks run code on the host.
-    fn is_protected(&self, resolved: &Path) -> bool {
-        let Ok(rel) = resolved.strip_prefix(&self.workspace_root) else {
-            return false;
-        };
-        // Windows opens `name.`, `name ` and `name::$DATA` as `name`, and ignores case.
-        let mut parts = rel.components().filter_map(|c| match c {
-            Component::Normal(seg) => {
-                let text = seg.to_string_lossy().to_ascii_lowercase();
-                let base = text.split(':').next().unwrap_or_default();
-                Some(base.trim_end_matches(['.', ' ']).to_owned())
-            }
-            _ => None,
-        });
-        match (parts.next().as_deref(), parts.next().as_deref()) {
-            (Some(".saydo" | ".git"), _) => true,
-            (Some("saydo.json"), None) => true,
-            // The skill tool quarantines only the folder spelled exactly `drafts`, so any
-            // other spelling of it is a skill in use.
-            (Some("skills"), Some(_)) => rel
-                .components()
-                .nth(1)
-                .is_none_or(|second| second.as_os_str() != "drafts"),
-            _ => false,
-        }
+    #[must_use]
+    pub fn is_protected(&self, resolved: &Path) -> bool {
+        is_protected_workspace_path(&self.workspace_root, resolved)
     }
 
     /// Resolves `candidate` relative to `workspace_root`, rejecting `..` escapes and unauthorized roots.
@@ -938,10 +924,65 @@ fn normalize_write_pattern(raw: &str) -> String {
     s.to_owned()
 }
 
+/// Normalizes workspace-relative path components the way Windows resolves names (lowercase,
+/// stripping alternate data stream suffixes `::$DATA` and trailing dots/spaces).
+fn normalized_workspace_parts(workspace_root: &Path, resolved: &Path) -> Option<Vec<String>> {
+    let rel = resolved.strip_prefix(workspace_root).ok()?;
+    Some(
+        rel.components()
+            .filter_map(|c| match c {
+                Component::Normal(seg) => {
+                    let text = seg.to_string_lossy().to_ascii_lowercase();
+                    let base = text.split(':').next().unwrap_or_default();
+                    Some(base.trim_end_matches(['.', ' ']).to_owned())
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// Returns `true` when `resolved` is the top-level `skills` directory inside `workspace_root`
+/// (whose children, except `skills/drafts`, are host-protected active skills).
+#[must_use]
+pub fn is_skills_root_dir(workspace_root: &Path, resolved: &Path) -> bool {
+    let Some(parts) = normalized_workspace_parts(workspace_root, resolved) else {
+        return false;
+    };
+    matches!(parts.as_slice(), [first] if first == "skills")
+}
+
+/// Returns `true` when `resolved` (inside `workspace_root`) is a host-owned control path
+/// (`.saydo`, `.git`, `saydo.json`, or active `skills/*` outside `skills/drafts/`).
+#[must_use]
+pub fn is_protected_workspace_path(workspace_root: &Path, resolved: &Path) -> bool {
+    let Ok(rel) = resolved.strip_prefix(workspace_root) else {
+        return false;
+    };
+    let Some(parts) = normalized_workspace_parts(workspace_root, resolved) else {
+        return false;
+    };
+    match (
+        parts.first().map(String::as_str),
+        parts.get(1).map(String::as_str),
+    ) {
+        (Some(".saydo" | ".git"), _) => true,
+        (Some("saydo.json"), None) => true,
+        // The skill tool quarantines only the folder spelled exactly `drafts`, so any
+        // other spelling of it is a skill in use.
+        (Some("skills"), Some(_)) => rel
+            .components()
+            .nth(1)
+            .is_none_or(|second| second.as_os_str() != "drafts"),
+        _ => false,
+    }
+}
+
 /// Matches a normalized POSIX workspace-relative `path` against a pattern supporting exact
 /// names, directory prefixes (`src/` or `src`), `*` (within one path segment), and `**` (across
 /// segments).
-fn write_glob_matches(pattern: &str, path: &str) -> bool {
+#[must_use]
+pub fn write_glob_matches(pattern: &str, path: &str) -> bool {
     let fold = |s: &str| {
         let norm = normalize_write_pattern(s);
         if cfg!(windows) {

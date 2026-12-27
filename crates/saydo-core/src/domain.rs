@@ -596,18 +596,18 @@ pub fn env_flag(name: &str) -> bool {
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-/// Price of one call of `model_id`. Gemini tier models and models without a known price use
-/// the tier's rates, so the spending limit never runs blind. Local/LAN endpoints and local CLIs
-/// Per-million-token USD rates for billing / budget enforcement. Local servers, local CLIs,
-/// and flat-rate subscriptions (`chatgpt:...`, `agy:...`, `claude-code:...`) return `$0.00`
-/// so they never trip per-task API spending limits.
+/// Per-million-token USD rates for billing / budget enforcement. Local hardware servers and
+/// flat-rate CLIs other than `claude-code:` return `$0.00`. `claude-code:` is priced from token
+/// counts via [`api_equivalent_rates`] (never the CLI's cumulative `total_cost_usd`) so dollar
+/// budgets enforce limits and ledger totals reflect real spend per call.
 #[must_use]
 pub fn rates_for_model(model_id: &str, tier: ElementTier) -> CostRates {
     let free = model_id.split_once(':').is_some_and(|(owner, _)| {
         owner == "chatgpt"
-            || Provider::ALL.iter().any(|p| {
-                matches!(p.kind(), ProviderKind::Cli | ProviderKind::Local) && p.id() == owner
-            })
+            || (owner != "claude-code"
+                && Provider::ALL.iter().any(|p| {
+                    matches!(p.kind(), ProviderKind::Cli | ProviderKind::Local) && p.id() == owner
+                }))
     });
     if free {
         return CostRates::free();
@@ -1039,8 +1039,12 @@ mod tests {
     #[test]
     fn local_clis_and_ollama_are_free_and_claude_has_its_price() {
         let tier = ElementTier::Hydrogen;
+        // Claude Code is priced from token counts so dollar budgets enforce limits.
+        assert_eq!(
+            rates_for_model("claude-code:claude-haiku-5-5", tier).output_per_million,
+            0.50
+        );
         for free in [
-            "claude-code:claude-haiku-5-5",
             "agy:gemini-4-hydrogen-low",
             "ollama:qwen3:30b",
             "lmstudio:qwen3-coder",
@@ -1136,11 +1140,11 @@ mod tests {
         let cost = usage.cost_usd(rates);
         assert!((cost - 9.45).abs() < 1e-9, "got {cost}");
 
-        // Subscription CLI returns $0.00 in rates_for_model, API rates in api_equivalent_rates.
+        // `claude-code:` is priced from token counts so dollar budgets enforce limits.
         let cli_rates = rates_for_model("claude-code:claude-opus-4-6", ElementTier::Neon);
-        assert_eq!(cli_rates.cache_write_1h_per_million, 0.0);
         let api_eq = api_equivalent_rates("claude-code:claude-opus-4-6", ElementTier::Neon);
-        assert!((api_eq.cache_write_1h_per_million - 10.0).abs() < 1e-9);
+        assert!((cli_rates.cache_write_1h_per_million - 10.0).abs() < 1e-9);
+        assert_eq!(cli_rates, api_eq);
     }
 
     #[test]

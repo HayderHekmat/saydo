@@ -121,7 +121,7 @@
 				<div class="sb-seg" role="tablist" aria-label="Menu view">
 					<button type="button" class="sb-seg-tab is-active" role="tab" id="sbtab-chats" aria-selected="true" aria-controls="sb-chats" data-sb-panel="sb-chats">Chats</button>
 					<button type="button" class="sb-seg-tab" role="tab" id="sbtab-tools" aria-selected="false" aria-controls="sb-tools" data-sb-panel="sb-tools" tabindex="-1">Tools</button>
-					<button type="button" class="sb-seg-tab" role="tab" id="sbtab-cell" aria-selected="false" aria-controls="sb-cell" data-sb-panel="sb-cell" tabindex="-1">Cell</button>
+					<button type="button" class="sb-seg-tab" role="tab" id="sbtab-cell" aria-selected="false" aria-controls="sb-cell" data-sb-panel="sb-cell" tabindex="-1">Workspace</button>
 				</div>
 			</div>
 
@@ -167,30 +167,34 @@
         </button>
 			</div>
 
-			<!-- Cell: folder, safety, settings -->
+			<!-- Workspace: folder, safety, settings -->
 			<div class="sb-panel" id="sb-cell" role="tabpanel" aria-labelledby="sbtab-cell" hidden>
 				<button type="button" class="sb-card" id="open-folder-settings-btn" title="Switch or create the folder the agents work in">
 					<span class="foot-label">Folder</span>
 					<span class="foot-meta" id="stat-folder" translate="no">…</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 				</button>
 				<button type="button" class="sb-card" id="open-safety-btn">
-					<span class="foot-label">Allowed prefixes</span>
+					<span class="foot-label">Allowed commands</span>
 					<span class="foot-meta" id="stat-allowlist">0 rules</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 				</button>
 				<button type="button" class="sb-card" id="open-settings-btn">
 					<span class="foot-label">Agent settings</span>
 					<span class="foot-meta sb-meta-accent">Configure</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
 				<button type="button" class="sb-card" id="open-about-btn" title="About Saydo and version details">
 					<span class="foot-label">About Saydo</span>
 					<span class="foot-meta" id="stat-version" translate="no">…</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 				</button>
       </div>
 
 			<p class="sb-voice-hint" id="voice-hint"></p>
 			<footer class="sb-status">
 				<span class="sb-status-where">
-					<span class="sb-status-folder" id="stat-folder-path" translate="no">…</span>
+					<button type="button" class="sb-status-folder" id="stat-folder-path" translate="no" aria-label="Switch active folder">…</button>
 					<span class="sb-status-host" id="stat-host" translate="no"></span>
 				</span>
 				<span class="sb-status-pill" id="stat-api-key">Demo mode</span>
@@ -357,6 +361,10 @@
                 <input type="checkbox" id="opt-review" /><svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.6-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.6 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.5"/></svg>Second opinion
               </label>
               <button type="button" class="check-chip" id="attach-btn" title="Copies files into the uploads folder of the work folder. Agents read text files up to 1 MB with the file tool; images and PDFs are stored but agents cannot read them. Up to 8 files of 5 MB each; you can also drop or paste files here."><svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>Attach</button>
+              <button type="button" class="check-chip composer-expand-btn" id="composer-expand-btn" aria-pressed="false" title="Expand or collapse message box">
+                <svg class="chip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 3 6 0 0 6"/><path d="m9 21-6 0 0-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
+                <span class="composer-expand-label">Expand</span>
+              </button>
               <input type="file" id="attach-input" multiple hidden />
             </div>
             <!-- Model, voice and send stay together: when the row is too narrow they wrap as one group. -->
@@ -600,47 +608,55 @@
   </div>
 
   <!-- Folder -->
-  <dialog class="modal-dialog" id="folder-dialog" aria-labelledby="folder-title">
+  <dialog class="modal-dialog folder-dialog" id="folder-dialog" aria-labelledby="folder-title">
     <div class="dialog-head">
       <h2 id="folder-title">Folder</h2>
-      <button type="button" class="btn-ghost" id="folder-close-btn" aria-label="Close folder">Close</button>
+      <button type="button" class="btn-ghost" id="folder-close-btn" aria-label="Close folder dialog">Close</button>
     </div>
-    <div class="dialog-body">
-      <p class="muted-line">Agents read and write inside one folder. Each folder has its own chats, settings and memory.</p>
-      <div class="sub-block">
-        <label class="field-label" for="cell-select">Folder the agents work in</label>
-        <select id="cell-select" name="active_cell" class="input"></select>
-        <ul class="saved-cells-list" id="saved-cells-list" aria-label="Saved folders"></ul>
-        <p class="muted-line">Removing a folder only removes it from this list; files on disk are never deleted.</p>
-        <div class="cell-new-row">
-          <label class="sr-only" for="cell-path-input">Open or create a folder</label>
+    <div class="dialog-body folder-body">
+      <p class="muted-line folder-intro">Agents read and write inside one folder. Each folder has its own chats, settings and memory.</p>
+      <div class="folder-section">
+        <div class="saved-cells-head">
+          <p class="field-label" id="saved-cells-label">Saved folders</p>
+          <button type="button" class="btn-ghost btn-sm" id="cell-copy-path-btn" title="Copy active folder path">Copy path</button>
+        </div>
+        <ul class="saved-cells-list" id="saved-cells-list" aria-labelledby="saved-cells-label"></ul>
+        <p class="muted-line folder-hint" id="saved-cells-single-hint" hidden>At least one folder must remain in this list.</p>
+        <p class="muted-line folder-hint">Removing a folder only removes it from this list; files on disk are never deleted.</p>
+      </div>
+      <div class="folder-add-section">
+        <label class="field-label" for="cell-path-input">Open or create a folder</label>
+        <form class="cell-new-row" id="cell-open-form" novalidate>
           <input id="cell-path-input" name="cell_path" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Path to open or create…" />
           <button type="button" class="btn btn-secondary" id="cell-browse-btn">Browse…</button>
-          <button type="button" class="btn btn-primary" id="cell-open-btn">Save &amp; open</button>
-        </div>
+          <button type="submit" class="btn btn-primary" id="cell-open-btn">Save &amp; open</button>
+        </form>
         <p class="field-error" id="cell-error" role="alert" hidden></p>
       </div>
     </div>
   </dialog>
 
 	<!-- Folder picker, used by the Folder and team dialogs -->
-	<dialog class="modal-dialog" id="browse-dialog" aria-labelledby="browse-title">
+	<dialog class="modal-dialog browse-dialog" id="browse-dialog" aria-labelledby="browse-title">
 		<div class="dialog-head">
 			<h2 id="browse-title">Choose a folder</h2>
 			<button type="button" class="btn-ghost" id="browse-close-btn" aria-label="Close folder picker">Close</button>
 		</div>
-		<div class="dialog-body">
-			<p class="muted-line browse-path" id="browse-path"></p>
+		<div class="dialog-body browse-body">
+			<div class="browse-path-bar">
+				<svg class="browse-path-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+				<p class="browse-path" id="browse-path" aria-live="polite" translate="no"></p>
+			</div>
 			<ul class="browse-list" id="browse-list" aria-label="Folders"></ul>
-			<div class="cell-new-row">
+			<p class="field-error" id="browse-error" role="alert" hidden></p>
+			<div class="browse-new-row">
 				<label class="sr-only" for="browse-new-input">New folder name</label>
-				<input id="browse-new-input" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="New folder name…" />
+				<input id="browse-new-input" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Create a new subfolder…" />
 				<button type="button" class="btn btn-secondary" id="browse-new-btn">New folder</button>
 			</div>
-			<p class="field-error" id="browse-error" role="alert" hidden></p>
-			<div class="inline-actions confirm-actions">
-				<button type="button" class="btn btn-primary" id="browse-pick-btn">Select this folder</button>
-			</div>
+		</div>
+		<div class="browse-footer">
+			<button type="button" class="btn btn-primary" id="browse-pick-btn">Select this folder</button>
 		</div>
 	</dialog>
 
@@ -657,7 +673,7 @@
     <div class="dialog-head settings-head">
       <div class="head-text">
         <h2 id="settings-title">Settings</h2>
-        <p class="head-sub">Folder <span class="head-folder" id="settings-folder" translate="no">…</span></p>
+        <p class="head-sub">Folder <button type="button" class="head-folder head-folder-btn" id="settings-folder" translate="no" title="Switch folder">…</button></p>
       </div>
       <button type="button" class="icon-btn" id="settings-close-btn" aria-label="Close settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
@@ -1737,43 +1753,50 @@
   <dialog class="roam-dialog" id="roam-dialog" aria-labelledby="roam-title">
     <div class="roam-shell">
       <header class="roam-topbar">
-        <div class="roam-bar-group">
-          <span class="roam-brand" id="roam-title">ROAM</span>
-          <span class="roam-sub" id="roam-board-title">Shared Board</span>
-          <button type="button" class="roam-pill roam-call-btn" id="roam-call-btn" title="Talk live with the team instead of typing">Call Roam</button>
+        <div class="roam-topbar-main">
+          <div class="roam-bar-group roam-bar-brand">
+            <span class="roam-brand" id="roam-title">Roam</span>
+            <span class="roam-sub" id="roam-board-title">Shared Board</span>
+            <button type="button" class="roam-pill roam-call-btn" id="roam-call-btn" title="Talk live with the team instead of typing">Call Roam</button>
+          </div>
+          <div class="roam-bar-group roam-bar-actions">
+            <div class="roam-approvals" id="roam-approvals"></div>
+            <button type="button" class="roam-pill" id="roam-plugins-toggle" aria-expanded="false">Plugins</button>
+            <button type="button" class="roam-pill" id="roam-export-btn" title="Export board as PNG">Export</button>
+            <button type="button" class="roam-pill roam-close-pill" id="roam-close-btn" aria-label="Close Roam">Close</button>
+          </div>
         </div>
         <div class="roam-participants" id="roam-participants" aria-label="Team participants"></div>
-        <div class="roam-bar-group">
-          <div class="roam-approvals" id="roam-approvals"></div>
-          <button type="button" class="roam-pill" id="roam-plugins-toggle" aria-expanded="false">Plugins</button>
-          <button type="button" class="roam-pill" id="roam-export-btn" title="Export board as PNG">Export</button>
-          <button type="button" class="roam-pill" id="roam-close-btn" aria-label="Close Roam">Close</button>
-        </div>
       </header>
 
       <div class="roam-stage">
+        <canvas class="roam-canvas" id="roam-canvas"></canvas>
+
         <aside class="roam-palette" aria-label="Brush settings">
-          <div class="roam-palette-label">COLOR</div>
-          <div class="roam-swatches" id="roam-colors">
-            <button type="button" class="roam-swatch" data-color="#334155" style="background:#334155" aria-label="Slate"></button>
-            <button type="button" class="roam-swatch" data-color="#64748b" style="background:#64748b" aria-label="Gray"></button>
-            <button type="button" class="roam-swatch is-active" data-color="#ffffff" style="background:#ffffff" aria-label="White"></button>
-            <button type="button" class="roam-swatch" data-color="#60a5fa" style="background:#60a5fa" aria-label="Blue"></button>
-            <button type="button" class="roam-swatch" data-color="#ef4444" style="background:#ef4444" aria-label="Red"></button>
-            <button type="button" class="roam-swatch" data-color="#22c55e" style="background:#22c55e" aria-label="Green"></button>
-            <button type="button" class="roam-swatch" data-color="#f59e0b" style="background:#f59e0b" aria-label="Amber"></button>
-            <button type="button" class="roam-swatch" data-color="#a855f7" style="background:#a855f7" aria-label="Purple"></button>
+          <div class="roam-palette-group">
+            <span class="roam-palette-label">Color</span>
+            <div class="roam-swatches" id="roam-colors">
+              <button type="button" class="roam-swatch" data-color="#334155" style="background:#334155" aria-label="Slate"></button>
+              <button type="button" class="roam-swatch" data-color="#64748b" style="background:#64748b" aria-label="Gray"></button>
+              <button type="button" class="roam-swatch is-active" data-color="#ffffff" style="background:#ffffff" aria-label="White"></button>
+              <button type="button" class="roam-swatch" data-color="#60a5fa" style="background:#60a5fa" aria-label="Blue"></button>
+              <button type="button" class="roam-swatch" data-color="#ef4444" style="background:#ef4444" aria-label="Red"></button>
+              <button type="button" class="roam-swatch" data-color="#22c55e" style="background:#22c55e" aria-label="Green"></button>
+              <button type="button" class="roam-swatch" data-color="#f59e0b" style="background:#f59e0b" aria-label="Amber"></button>
+              <button type="button" class="roam-swatch" data-color="#a855f7" style="background:#a855f7" aria-label="Purple"></button>
+            </div>
           </div>
-          <div class="roam-palette-label">THICKNESS</div>
-          <div class="roam-widths" id="roam-widths">
-            <button type="button" class="roam-wbtn" data-width="2">Fine</button>
-            <button type="button" class="roam-wbtn is-active" data-width="4">Regular</button>
-            <button type="button" class="roam-wbtn" data-width="7">Medium</button>
-            <button type="button" class="roam-wbtn" data-width="12">Thick</button>
+          <span class="roam-sep" aria-hidden="true"></span>
+          <div class="roam-palette-group">
+            <span class="roam-palette-label">Size</span>
+            <div class="roam-widths" id="roam-widths">
+              <button type="button" class="roam-wbtn" data-width="2">Fine</button>
+              <button type="button" class="roam-wbtn is-active" data-width="4">Regular</button>
+              <button type="button" class="roam-wbtn" data-width="7">Medium</button>
+              <button type="button" class="roam-wbtn" data-width="12">Thick</button>
+            </div>
           </div>
         </aside>
-
-        <canvas class="roam-canvas" id="roam-canvas"></canvas>
 
         <aside class="roam-plugins-drawer" id="roam-plugins-drawer" hidden>
           <div class="roam-drawer-head">
@@ -1802,7 +1825,10 @@
             <iframe class="roam-plugin-frame" id="roam-plugin-frame" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="Saydo plugin"></iframe>
           </div>
         </aside>
+      </div>
 
+      <footer class="roam-bottom-bar">
+        <div class="roam-bottom-spacer" aria-hidden="true"></div>
         <div class="roam-toolbar" role="toolbar" aria-label="Board tools">
           <button type="button" class="roam-tbtn" data-roam-tool="select" title="Select, move, resize, or delete objects (V)">Select</button>
           <button type="button" class="roam-tbtn is-active" data-roam-tool="pen">Pen</button>
@@ -1815,15 +1841,15 @@
           <button type="button" class="roam-tbtn" id="roam-redo-btn">Redo</button>
           <button type="button" class="roam-tbtn" id="roam-clear-btn">Clear</button>
           <span class="roam-sep" aria-hidden="true"></span>
-          <button type="button" class="roam-tbtn roam-tbtn-accent" id="roam-team-draw-btn" title="Ask the active team to draw on the board together">Ask Team to Draw</button>
+          <button type="button" class="roam-tbtn roam-tbtn-accent" id="roam-team-draw-btn" title="Ask the active team to draw on the board together">Ask team to draw</button>
         </div>
 
         <div class="roam-zoom">
-          <button type="button" class="roam-tbtn" id="roam-zoom-out" aria-label="Zoom out">−</button>
+          <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-out" aria-label="Zoom out">−</button>
           <span id="roam-zoom-label">100%</span>
-          <button type="button" class="roam-tbtn" id="roam-zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-in" aria-label="Zoom in">+</button>
         </div>
-      </div>
+      </footer>
     </div>
   </dialog>
 
@@ -1841,5 +1867,8 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/assets/app.js"></script>
+<!-- impeccable-live-start -->
+<script src="http://localhost:8400/live.js?token=2211a195-5169-4327-b2b6-731bf1f11f59"></script>
+<!-- impeccable-live-end -->
 </body>
 </html>

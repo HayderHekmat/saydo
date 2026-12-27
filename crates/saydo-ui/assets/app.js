@@ -2352,9 +2352,12 @@ function shortenFolderName(fullPath) {
 }
 
 function shortenCellPath(fullPath) {
-  const parts = String(fullPath).split(/[\\/]+/).filter(Boolean);
-  if (parts.length <= 2) return fullPath;
-  return `${parts[parts.length - 1]} (${parts.slice(-2).join("/")})`;
+  const clean = plainPath(String(fullPath || ""));
+  const sep = clean.includes("\\") ? "\\" : "/";
+  const idx = clean.replace(/[\\/]+$/, "").lastIndexOf(sep);
+  if (idx <= 0) return clean;
+  const parent = clean.slice(0, idx);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 }
 
 // The pills above the chat show only what the server reports: plans waiting in any chat,
@@ -2434,22 +2437,16 @@ function renderAppState(data) {
     post("/api/voice/warm", {}).catch(() => {});
   }
 
-  const cellSel = document.getElementById("cell-select");
-  cellSel.title = data.active_cell;
-  cellSel.innerHTML = data.known_cells
-    .map(
-      (c) =>
-        `<option value="${escapeHtml(c)}" title="${escapeHtml(c)}" ${c === data.active_cell ? "selected" : ""}>${escapeHtml(shortenCellPath(c))}</option>`
-    )
-    .join("");
   const savedList = document.getElementById("saved-cells-list");
+  const singleHint = document.getElementById("saved-cells-single-hint");
+  const canRemove = data.known_cells.length > 1;
+  if (singleHint) singleHint.hidden = canRemove;
   if (savedList) {
-    const canRemove = data.known_cells.length > 1;
     savedList.innerHTML = data.known_cells
       .map((c) => {
         const active = c === data.active_cell;
         return `<li class="saved-cell-row${active ? " is-active" : ""}">
-          <button type="button" class="saved-cell-open" data-switch-cell="${escapeHtml(c)}" title="${escapeHtml(c)}">
+          <button type="button" class="saved-cell-open" data-switch-cell="${escapeHtml(c)}" title="${escapeHtml(plainPath(c))}"${active ? ' aria-current="true"' : ""}>
             <span class="saved-cell-name">${escapeHtml(shortenFolderName(c))}</span>
             <span class="saved-cell-path">${escapeHtml(shortenCellPath(c))}</span>
           </button>
@@ -4326,8 +4323,22 @@ async function advanceWorkflow() {
   }
   const step = wf.steps[wf.index];
   const isTeam = Boolean(teamById(wf.channel));
-  const actorPrefix = isTeam && step.actor ? `@${step.actor} ` : "";
-  const prompt = `${actorPrefix}${step.title}: ${step.instruction}`;
+  const stepTasks = Array.isArray(step.tasks)
+    ? step.tasks.filter((t) => t && t.actor && t.instruction)
+    : [];
+  let prompt;
+  if (stepTasks.length) {
+    const mentions = isTeam
+      ? stepTasks.map((t) => `@${String(t.actor).replace(/^@/, "")}`).join(" ") + "\n"
+      : "";
+    const lead = (step.instruction || "").trim();
+    const lines = stepTasks.map((t) => `For ${String(t.actor).replace(/^@/, "")}: ${t.instruction}`);
+    const body = lead ? `${lead}\n${lines.join("\n")}` : lines.join("\n");
+    prompt = `${mentions}${step.title}:\n${body}`;
+  } else {
+    const actorPrefix = isTeam && step.actor ? `@${step.actor} ` : "";
+    prompt = `${actorPrefix}${step.title}: ${step.instruction}`;
+  }
   syncWorkflowBar();
   const sentMessages = await sendMessage(prompt, {
     plan: step.mode === "plan",
@@ -4491,6 +4502,14 @@ function renderWorkflowStepRows(steps) {
           <input class="input" data-wf-actor type="text" placeholder="@agent id (optional)" value="${escapeHtml(s.actor || "")}" />
         </div>
         <textarea class="input" data-wf-instruction rows="2" placeholder="What should happen in this step?">${escapeHtml(s.instruction || "")}</textarea>
+        <textarea class="input mono-input" data-wf-tasks rows="2" placeholder="Parallel agent tasks (optional, one per line: @agent: instruction)">${escapeHtml(
+          typeof s._rawTasksText === "string"
+            ? s._rawTasksText
+            : (Array.isArray(s.tasks) ? s.tasks : [])
+                .filter((t) => t && t.actor && t.instruction)
+                .map((t) => `@${String(t.actor).replace(/^@/, "")}: ${t.instruction}`)
+                .join("\n")
+        )}</textarea>
         <div class="form-row">
           <input class="input mono-input" data-wf-files type="text" placeholder="Required files (optional, e.g. RELEASE.md)" value="${escapeHtml((s.expected_files || []).join(", "))}" />
           <input class="input" data-wf-pattern type="text" placeholder="Required verdict/text (optional, e.g. SHIP|HOLD)" value="${escapeHtml(s.expected_pattern || "")}" />
@@ -4507,18 +4526,38 @@ function renderWorkflowStepRows(steps) {
 function readWorkflowStepRows() {
   const host = document.getElementById("lib-wf-steps");
   if (!host) return [];
-  return [...host.querySelectorAll("[data-wf-step]")].map((card, i) => ({
-    title: card.querySelector("[data-wf-title]").value.trim() || `Step ${i + 1}`,
-    actor: card.querySelector("[data-wf-actor]").value.trim().replace(/^@/, "") || null,
-    instruction: card.querySelector("[data-wf-instruction]").value.trim(),
-    mode: card.querySelector("[data-wf-plan]").checked ? "plan" : "",
-    review: card.querySelector("[data-wf-review]").checked,
-    expected_files: (card.querySelector("[data-wf-files]")?.value || "")
-      .split(",")
-      .map((p) => p.trim())
-      .filter(Boolean),
-    expected_pattern: card.querySelector("[data-wf-pattern]")?.value.trim() || null,
-  }));
+  return [...host.querySelectorAll("[data-wf-step]")].map((card, i) => {
+    const rawText = card.querySelector("[data-wf-tasks]")?.value || "";
+    const rawTasks = [];
+    const invalidLines = [];
+    for (const rawLine of rawText.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const idx = line.indexOf(":");
+      const actor = idx > 0 ? line.slice(0, idx).trim().replace(/^@/, "") : "";
+      const instruction = idx > 0 ? line.slice(idx + 1).trim() : "";
+      if (actor && instruction) {
+        rawTasks.push({ actor, instruction });
+      } else {
+        invalidLines.push(line);
+      }
+    }
+    return {
+      title: card.querySelector("[data-wf-title]").value.trim() || `Step ${i + 1}`,
+      actor: card.querySelector("[data-wf-actor]").value.trim().replace(/^@/, "") || null,
+      instruction: card.querySelector("[data-wf-instruction]").value.trim(),
+      tasks: rawTasks,
+      mode: card.querySelector("[data-wf-plan]").checked ? "plan" : "",
+      review: card.querySelector("[data-wf-review]").checked,
+      expected_files: (card.querySelector("[data-wf-files]")?.value || "")
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean),
+      expected_pattern: card.querySelector("[data-wf-pattern]")?.value.trim() || null,
+      _rawTasksText: rawText,
+      _invalidTaskLines: invalidLines,
+    };
+  });
 }
 
 function openLibraryEditor(template = null, presetKind = "agent", isNew = false) {
@@ -4702,9 +4741,17 @@ async function saveLibraryEditor() {
       second_opinion: document.getElementById("lib-gl-review").checked,
     };
   } else if (kind === "workflow") {
-    const steps = readWorkflowStepRows();
-    if (!steps.length || steps.some((s) => !s.instruction)) {
-      return setFieldError("lib-editor-error", "Every workflow step needs an instruction.");
+    const draftSteps = readWorkflowStepRows();
+    const badIdx = draftSteps.findIndex((s) => s._invalidTaskLines && s._invalidTaskLines.length > 0);
+    if (badIdx >= 0) {
+      return setFieldError(
+        "lib-editor-error",
+        `Step ${badIdx + 1}: each parallel task line must use "@agent: instruction" (found "${draftSteps[badIdx]._invalidTaskLines[0]}").`
+      );
+    }
+    const steps = draftSteps.map(({ _rawTasksText, _invalidTaskLines, ...step }) => step);
+    if (!steps.length || steps.some((s) => !s.instruction && !(s.tasks && s.tasks.length))) {
+      return setFieldError("lib-editor-error", "Every workflow step needs an instruction or parallel tasks.");
     }
     spec = {
       target: document.getElementById("lib-wf-target").value || null,
@@ -5126,8 +5173,14 @@ function consentsHtml(channelId) {
   return (state.liveConsents.get(channelId) ?? [])
     .map((card) => {
       const actorName = agentById(card.actor)?.name || card.actor;
+      const detail =
+        card.tool === "agents"
+          ? `This will ${card.what || "widen an agent's write limits"}.`
+          : card.tool === "computer"
+            ? `This will ${card.what || "control the desktop"}.`
+            : "This can delete, replace, or stop something.";
       return `<div class="consent-card" data-consent="${card.id}">
-      <div class="muted-line"><b>${escapeHtml(actorName)}</b> wants to run <code>${escapeHtml(card.command)}</code>. This can delete, replace, or stop something.</div>
+      <div class="muted-line"><b>${escapeHtml(actorName)}</b> wants to run <code>${escapeHtml(card.command)}</code>. ${escapeHtml(detail)}</div>
       <div class="inline-actions">
         <button type="button" class="btn btn-danger btn-sm" data-consent-answer="allow">Allow once</button>
         <button type="button" class="btn-ghost btn-sm" data-consent-answer="decline">Decline</button>
@@ -6210,16 +6263,36 @@ async function showBrowseListing(data) {
 	document.getElementById("browse-pick-btn").disabled = !data.path;
 	setFieldError("browse-error", "");
 	const rows = [];
-	if (data.parent) rows.push({ label: "↑ Up", path: data.parent });
+	if (data.parent) rows.push({ label: "Up", kind: "up", path: data.parent });
 	for (const d of data.dirs) {
-		rows.push({ label: d, path: data.path ? `${data.path.replace(/[\\/]$/, "")}${data.path.includes("\\") ? "\\" : "/"}${d}` : d });
+		rows.push({ label: d, kind: "dir", path: data.path ? `${data.path.replace(/[\\/]$/, "")}${data.path.includes("\\") ? "\\" : "/"}${d}` : d });
 	}
 	const list = document.getElementById("browse-list");
+	const iconFor = (kind) =>
+		kind === "up"
+			? '<svg class="browse-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19V5"/><path d="m5 12 7-7 7 7"/></svg>'
+			: '<svg class="browse-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
+	const chevron = '<svg class="browse-row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
 	list.innerHTML = rows.length
-		? rows.map((r, i) => `<li><button type="button" data-i="${i}" translate="no">${escapeHtml(r.label)}</button></li>`).join("")
-		: `<li class="muted-line">No subfolders</li>`;
-	list.querySelectorAll("button").forEach((b) => {
+		? rows
+				.map(
+					(r, i) =>
+						`<li${r.kind === "up" ? ' class="is-up"' : ""}><button type="button" class="browse-row-btn" data-i="${i}" translate="no">${iconFor(r.kind)}<span>${escapeHtml(r.label)}</span>${r.kind === "dir" ? chevron : ""}</button></li>`
+				)
+				.join("")
+		: `<li class="browse-empty">No subfolders here</li>`;
+	const buttons = Array.from(list.querySelectorAll("button"));
+	buttons.forEach((b, idx) => {
 		b.addEventListener("click", () => browseTo(rows[Number(b.dataset.i)].path));
+		b.addEventListener("keydown", (e) => {
+			if (e.key === "ArrowDown" && buttons[idx + 1]) {
+				e.preventDefault();
+				buttons[idx + 1].focus();
+			} else if (e.key === "ArrowUp" && buttons[idx - 1]) {
+				e.preventDefault();
+				buttons[idx - 1].focus();
+			}
+		});
 	});
 }
 
@@ -6235,10 +6308,14 @@ async function openBrowser(start, onPick) {
 	browser.onPick = onPick;
 	document.getElementById("browse-new-input").value = "";
 	document.getElementById("browse-dialog").showModal();
+	const cleaned = plainPath(start || "");
 	try {
-		await showBrowseListing(await api(`/api/dirs?${new URLSearchParams({ path: plainPath(start || "") })}`));
+		await showBrowseListing(await api(`/api/dirs?${new URLSearchParams({ path: cleaned })}`));
 	} catch {
-		await browseTo(""); // A typed path that does not exist: start in the open folder.
+		await browseTo("");
+		if (cleaned) {
+			setFieldError("browse-error", `Folder not found: ${cleaned}. Showing top-level folders.`);
+		}
 	}
 }
 
@@ -6474,12 +6551,10 @@ function readAllowlist() {
     .filter(Boolean);
 }
 
-async function switchCell(path) {
-  const data = await post("/api/cell/select", { path });
-  // Another folder has its own settings and notes: unsaved edits belong to the old one.
+function resetFolderSessionState(data) {
+  // Another folder has its own settings, notes, and chat state: clear stale state from the old one.
   state.dirtyForms.clear();
   state.models = null;
-  // So does everything kept per chat: the same chat id in the new folder is another chat.
   for (const perChat of [state.busy, state.busySince, state.liveProgress, state.expandedLanes, state.stopping, state.remote, state.queuedCommands, state.attachments]) {
     perChat.clear();
   }
@@ -6487,8 +6562,12 @@ async function switchCell(path) {
   if (termOut) termOut.textContent = "";
   renderAttachments();
   renderAppState(data);
-  // The stream follows one folder: start it again for this one.
   connectLive();
+}
+
+async function performSwitchCell(path) {
+  const data = await post("/api/cell/select", { path });
+  resetFolderSessionState(data);
   await loadChat(state.activeChannel);
   await refreshActiveWorkspacePanel();
   setFieldError("cell-error", "");
@@ -6496,19 +6575,67 @@ async function switchCell(path) {
   showToast(`Now working in ${shortenFolderName(data.active_cell)}`);
 }
 
-async function removeCell(path) {
-  const prevActive = state.app?.active_cell;
-  const data = await post("/api/cell/remove", { path });
-  renderAppState(data);
-  if (data.active_cell !== prevActive) {
-    state.dirtyForms.clear();
-    state.models = null;
-    connectLive();
-    await loadChat(state.activeChannel);
-    await refreshActiveWorkspacePanel();
+async function switchCell(path) {
+  if (path === state.app?.active_cell) {
+    document.getElementById("folder-dialog").close();
+    return;
   }
-  setFieldError("cell-error", "");
-  showToast(`Removed ${shortenFolderName(path)} from saved folders`);
+  if (state.dirtyForms.size > 0) {
+    openConfirmDialog(
+      "Discard unsaved changes?",
+      `Switching to ${shortenFolderName(path)} will discard unsaved edits in the current folder.`,
+      "Discard & switch",
+      async () => {
+        try {
+          await performSwitchCell(path);
+        } catch (err) {
+          setFieldError("cell-error", err.message);
+        }
+      }
+    );
+    return;
+  }
+  await performSwitchCell(path);
+}
+
+async function performRemoveCell(path, btn) {
+  const run = async () => {
+    const prevActive = state.app?.active_cell;
+    const data = await post("/api/cell/remove", { path });
+    if (data.active_cell !== prevActive) {
+      resetFolderSessionState(data);
+      await loadChat(state.activeChannel);
+      await refreshActiveWorkspacePanel();
+    } else {
+      renderAppState(data);
+    }
+    setFieldError("cell-error", "");
+    showToast(`Removed ${shortenFolderName(path)} from saved folders`);
+  };
+  if (btn) {
+    await withBusyButton(btn, "Removing…", run);
+  } else {
+    await run();
+  }
+}
+
+function removeCell(path, btn) {
+  const isActive = path === state.app?.active_cell;
+  const dirtyNote = isActive && state.dirtyForms.size > 0 ? " Unsaved edits in this folder will be discarded." : "";
+  openConfirmDialog(
+    `Remove ${shortenFolderName(path)}?`,
+    isActive
+      ? `This is the active folder. Removing it switches Saydo to another saved folder; files on disk are never deleted.${dirtyNote}`
+      : `Removing ${shortenFolderName(path)} only removes it from this list; files on disk are never deleted.`,
+    "Remove",
+    async () => {
+      try {
+        await performRemoveCell(path, btn);
+      } catch (err) {
+        setFieldError("cell-error", err.message);
+      }
+    }
+  );
 }
 
 function wireEvents() {
@@ -7742,10 +7869,17 @@ function wireEvents() {
     const rec = recognition;
     recognition = null;
     if (rec) {
+      rec.onresult = null;
+      rec.onend = null;
+      rec.onerror = null;
       try {
-        rec.stop();
+        rec.abort();
       } catch {
-        // Already stopped.
+        try {
+          rec.stop();
+        } catch {
+          // Already stopped.
+        }
       }
     }
     if (window.speechSynthesis) {
@@ -7755,7 +7889,15 @@ function wireEvents() {
         // Ignore synthesis cancel errors.
       }
     }
-    syncVoiceBarState("Listening continuously… speak anytime");
+    voiceBar.classList.add("is-hidden");
+    voiceBar.classList.remove("is-listening", "is-working", "is-speaking");
+    voiceBtn.classList.remove("is-armed", "is-listening");
+    voiceLabel.textContent = "Voice";
+    try {
+      syncVoiceBarState("Listening continuously… speak anytime");
+    } catch {
+      // Keep UI stopped even if a secondary indicator update fails.
+    }
   };
 
   const cleanForSpeech = (rawText) =>
@@ -8523,23 +8665,60 @@ function wireEvents() {
     }
   });
 
-  on("cell-select", "change", (e) => {
-    switchCell(e.target.value).catch((err) => setFieldError("cell-error", err.message, "cell-select"));
+  on("stat-folder-path", "click", () => {
+    setFieldError("cell-error", "");
+    document.getElementById("folder-dialog").showModal();
+  });
+  on("settings-folder", "click", () => {
+    document.getElementById("settings-dialog").close();
+    setFieldError("cell-error", "");
+    document.getElementById("folder-dialog").showModal();
+  });
+  on("cell-copy-path-btn", "click", async () => {
+    const active = plainPath(state.app?.active_cell || "");
+    if (!active) return;
+    try {
+      await navigator.clipboard.writeText(active);
+      showToast("Folder path copied");
+    } catch {
+      showToast("Could not copy path", true);
+    }
   });
   on("saved-cells-list", "click", (e) => {
     const sw = e.target.closest("[data-switch-cell]");
     if (sw) {
       const target = sw.dataset.switchCell;
-      if (target && target !== state.app?.active_cell) {
-        switchCell(target).catch((err) => setFieldError("cell-error", err.message));
+      if (target) {
+        if (target === state.app?.active_cell) {
+          document.getElementById("folder-dialog").close();
+          return;
+        }
+        sw.disabled = true;
+        switchCell(target)
+          .catch((err) => setFieldError("cell-error", err.message))
+          .finally(() => {
+            sw.disabled = false;
+          });
       }
       return;
     }
     const rm = e.target.closest("[data-remove-cell]");
     if (rm && !rm.disabled) {
-      removeCell(rm.dataset.removeCell).catch((err) => setFieldError("cell-error", err.message));
+      removeCell(rm.dataset.removeCell, rm);
     }
   });
+  on("cell-path-input", "input", () => setFieldError("cell-error", ""));
+  const expandBtn = document.getElementById("composer-expand-btn");
+  if (expandBtn) {
+    expandBtn.addEventListener("click", () => {
+      const box = document.getElementById("chat-form");
+      const expanded = box.classList.toggle("is-expanded");
+      expandBtn.setAttribute("aria-pressed", String(expanded));
+      const label = expandBtn.querySelector(".composer-expand-label");
+      if (label) label.textContent = expanded ? "Collapse" : "Expand";
+      document.getElementById("chat-input")?.focus();
+    });
+  }
 	on("cell-browse-btn", "click", () => {
 		setFieldError("cell-error", "");
 		const typed = document.getElementById("cell-path-input").value.trim();
@@ -8548,21 +8727,41 @@ function wireEvents() {
 			document.getElementById("cell-path-input").value = "";
 		});
 	});
-  on("cell-open-btn", "click", async (e) => {
+  on("cell-open-form", "submit", async (e) => {
+    e.preventDefault();
     const input = document.getElementById("cell-path-input");
+    const btn = document.getElementById("cell-open-btn");
     const val = input.value.trim();
     if (!val) {
       setFieldError("cell-error", "Type the path of a folder to open or create.", "cell-path-input");
       return;
     }
+    let exists = true;
     try {
-      await withBusyButton(e.currentTarget, "Opening…", async () => {
-        await switchCell(val);
-        input.value = "";
-      });
-    } catch (err) {
-      setFieldError("cell-error", err.message, "cell-path-input");
+      await api(`/api/dirs?${new URLSearchParams({ path: plainPath(val) })}`);
+    } catch {
+      exists = false;
     }
+    const doOpen = async () => {
+      try {
+        await withBusyButton(btn, "Opening…", async () => {
+          await switchCell(val);
+          input.value = "";
+        });
+      } catch (err) {
+        setFieldError("cell-error", err.message, "cell-path-input");
+      }
+    };
+    if (!exists) {
+      openConfirmDialog(
+        "Create new folder?",
+        `${plainPath(val)} does not exist yet. Create it and open it as a Saydo folder?`,
+        "Create & open",
+        doOpen
+      );
+      return;
+    }
+    await doOpen();
   });
 
   const endpointSel = document.getElementById("cfg-api-endpoint");

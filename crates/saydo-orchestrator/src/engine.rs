@@ -25,8 +25,9 @@ You cannot run tools. Read the brief, then reply in at most 120 words: the most 
 risk, then the next concrete step. If the agent should stop and ask the human, start with ASK_HUMAN.";
 
 const REVIEWER_SYSTEM: &str = "You are a peer reviewer. The first line must be exactly APPROVE or \
-REVISE. Then at most five short bullets: errors, missing steps, unsupported claims. Do not rewrite \
-the answer.";
+REVISE. Then at most five short bullets: errors, missing steps, unsupported claims. When file \
+tools are available, open the changed files to verify the code itself before deciding. Do not \
+rewrite the answer.";
 
 /// Ledger copies of tool output are clipped to this many characters.
 const LEDGER_OUTPUT_CHARS: usize = 16_000;
@@ -313,6 +314,7 @@ pub struct Orchestrator<A: ModelAdapter> {
     command_authority: saydo_sentinel::CommandAuthority,
     command_verifier: saydo_sentinel::CommandVerifier,
     execution_gate: saydo_sentinel::ExecutionGate,
+    root_parent_seq: Option<u64>,
 }
 
 impl<A: ModelAdapter + 'static> Orchestrator<A> {
@@ -349,7 +351,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             command_authority,
             command_verifier,
             execution_gate,
+            root_parent_seq: None,
         }
+    }
+
+    fn with_root_parent_seq(mut self, seq: Option<u64>) -> Self {
+        self.root_parent_seq = seq;
+        self
     }
 
     /// Lets a person allow a destructive command once, while the turn waits. Without a sink
@@ -506,7 +514,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let actor = self.config.actor_name.clone();
         let start_entry = self.ledger.append(
             &actor,
-            None,
+            self.root_parent_seq,
             EventKind::TaskStarted,
             json!({
                 "task_id": task.id,
@@ -1182,10 +1190,10 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         what: String,
         command: String,
     ) -> Result<(ToolResult, Option<Value>), ToolError> {
-        let action_label = if call.name == "computer" {
-            "computer.control"
-        } else {
-            "shell.exec"
+        let action_label = match call.name.as_str() {
+            "computer" => "computer.control",
+            "agents" => "agents.update",
+            _ => "shell.exec",
         };
         let refused = |reason: String| {
             Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
@@ -1194,17 +1202,21 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             }))
         };
         let Some(consent) = &self.consent else {
-            return if call.name == "computer" {
-                refused(format!(
+            let reason = match call.name.as_str() {
+                "computer" => format!(
                     "`{what}` requires human confirmation, and nobody is here to allow \
                      it (`{command}`)"
-                ))
-            } else {
-                refused(format!(
+                ),
+                "agents" => format!(
+                    "`{what}` widens an agent's write limits, and nobody is here to allow \
+                     it (`{command}`)"
+                ),
+                _ => format!(
                     "`{what}` deletes, replaces or ends something, and nobody is here to allow \
                      it; allow `{command}` under Settings, Safety"
-                ))
+                ),
             };
+            return refused(reason);
         };
         self.emit_progress(
             "consent",
@@ -1230,33 +1242,44 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         }
         self.emit_progress("action", actor, describe_call_live(call), None);
         let mut once = self.sentinel.clone();
-        if call.name == "computer" {
-            once.grant(CapabilityGrant::ComputerActionOnce { deed: command });
-        } else {
-            once.grant(CapabilityGrant::ExecPrefix { prefix: command });
+        match call.name.as_str() {
+            "computer" => once.grant(CapabilityGrant::ComputerActionOnce { deed: command }),
+            "agents" => {}
+            _ => once.grant(CapabilityGrant::ExecPrefix { prefix: command }),
         }
+        let (result, receipt) =
+            saydo_tools::with_consent_approved(self.dispatch_signed_call(call, Some(&once)))
+                .await?;
+        // The receipt (and with it the ledger) says that a person allowed this one call.
+        let mut receipt = receipt.unwrap_or_else(|| json!({}));
+        receipt["consent"] = json!("allowed_once");
+        receipt["destructive_form"] = json!(what);
+        Ok((result, Some(receipt)))
+    }
+
+    async fn dispatch_signed_call(
+        &mut self,
+        call: &ToolCall,
+        sentinel_override: Option<&Sentinel>,
+    ) -> Result<(ToolResult, Option<Value>), ToolError> {
         let args_canonical =
-            serde_json::to_string(&call.arguments).map_err(|e| ToolError::InvalidArgs {
+            serde_json::to_string(&call.arguments).map_err(|err| ToolError::InvalidArgs {
                 tool: call.name.clone(),
-                reason: format!("failed to canonicalize tool arguments: {e}"),
+                reason: format!("failed to canonicalize tool arguments: {err}"),
             })?;
         let cap = self.command_authority.mint(&call.name, &args_canonical)?;
-        let (result, receipt) = saydo_tools::with_input_stop(
+        let sentinel = sentinel_override.unwrap_or(&self.sentinel);
+        saydo_tools::with_input_stop(
             self.stop.watch(),
             self.tools.dispatch_signed(
                 call,
                 &args_canonical,
                 &cap,
                 &mut self.command_verifier,
-                &once,
+                sentinel,
             ),
         )
-        .await?;
-        // The receipt (and with it the ledger) says that a person allowed this one call.
-        let mut receipt = receipt.unwrap_or_else(|| json!({}));
-        receipt["consent"] = json!("allowed_once");
-        receipt["destructive_form"] = json!(what);
-        Ok((result, Some(receipt)))
+        .await
     }
 
     async fn dispatch_logged(
@@ -1281,31 +1304,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 self.ask_consent(actor, call, what, command).await
             }
             saydo_sentinel::GateVerdict::Allow { .. } => {
-                let raw_dispatch = match serde_json::to_string(&call.arguments) {
-                    Ok(args_canonical) => {
-                        match self.command_authority.mint(&call.name, &args_canonical) {
-                            Ok(cap) => {
-                                saydo_tools::with_input_stop(
-                                    self.stop.watch(),
-                                    self.tools.dispatch_signed(
-                                        call,
-                                        &args_canonical,
-                                        &cap,
-                                        &mut self.command_verifier,
-                                        &self.sentinel,
-                                    ),
-                                )
-                                .await
-                            }
-                            Err(err) => Err(ToolError::Sentinel(err)),
-                        }
-                    }
-                    Err(err) => Err(ToolError::InvalidArgs {
-                        tool: call.name.clone(),
-                        reason: format!("failed to canonicalize tool arguments: {err}"),
-                    }),
-                };
-                match raw_dispatch {
+                match self.dispatch_signed_call(call, None).await {
                     Err(ToolError::Sentinel(SentinelError::NeedsConsent { what, command })) => {
                         self.ask_consent(actor, call, what, command).await
                     }
@@ -1482,6 +1481,56 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         Ok(shot)
     }
 
+    fn format_review_prompt(
+        reviewer_focus: &str,
+        task_prompt: &str,
+        answer: &str,
+        suffix: &str,
+    ) -> String {
+        format!(
+            "REVIEWER FOCUS: {}\n\nTASK:\n{}\n\nANSWER UNDER REVIEW:\n{}{suffix}",
+            clip_middle(reviewer_focus, 500).0,
+            clip_middle(task_prompt, 4_000).0,
+            clip_middle(answer, 8_000).0,
+        )
+    }
+
+    fn finish_review(
+        &mut self,
+        reviewer: &str,
+        notes: String,
+        model_id: &str,
+        usage: &TokenUsage,
+        cost_usd: f64,
+        with_tools: bool,
+    ) -> Result<ReviewOutcome, OrchestratorError> {
+        let verdict = notes
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .to_uppercase();
+        // An empty review asks for nothing, so it must not trigger a paid revision.
+        let approved =
+            verdict.is_empty() || (verdict.contains("APPROVE") && !verdict.contains("REVISE"));
+        let mut payload = json!({
+            "approved": approved,
+            "notes": notes,
+            "model_id": model_id,
+            "usage": usage,
+            "cost_usd": cost_usd,
+        });
+        if with_tools {
+            payload["with_tools"] = json!(true);
+        }
+        self.ledger
+            .append(reviewer, None, EventKind::PeerReviewed, payload)?;
+        Ok(ReviewOutcome {
+            approved,
+            notes,
+            cost_usd,
+        })
+    }
+
     /// Peer review: one Carbon call that reads a finished answer and replies APPROVE or REVISE
     /// with short notes. The reviewer sees the task and the answer only, never the work history.
     /// `choice` is the reviewer's own backend, model and effort.
@@ -1493,12 +1542,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         task_prompt: &str,
         answer: &str,
     ) -> Result<ReviewOutcome, OrchestratorError> {
-        let user_text = format!(
-            "REVIEWER FOCUS: {}\n\nTASK:\n{}\n\nANSWER UNDER REVIEW:\n{}",
-            clip_middle(reviewer_focus, 500).0,
-            clip_middle(task_prompt, 4_000).0,
-            clip_middle(answer, 8_000).0,
-        );
+        let user_text = Self::format_review_prompt(reviewer_focus, task_prompt, answer, "");
         self.emit_progress("thinking", reviewer, "Reviewing the answer…", None);
         let shot = self
             .one_shot(
@@ -1509,32 +1553,282 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 user_text,
             )
             .await?;
-        let verdict = shot
-            .text
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default()
-            .to_uppercase();
-        // An empty review asks for nothing, so it must not trigger a paid revision.
-        let approved =
-            verdict.is_empty() || (verdict.contains("APPROVE") && !verdict.contains("REVISE"));
-        self.ledger.append(
+        self.finish_review(
             reviewer,
+            shot.text,
+            &shot.model_id,
+            &shot.usage,
+            shot.cost_usd,
+            false,
+        )
+    }
+
+    /// Peer review with read-only workspace tools (`fs`, `vcs`) and a summary of changed files
+    /// from `receipts`, so the reviewer can inspect actual code rather than only the answer text.
+    pub async fn review_answer_with_tools(
+        &mut self,
+        reviewer: &str,
+        choice: &ModelChoice,
+        reviewer_focus: &str,
+        task_prompt: &str,
+        answer: &str,
+        receipts: &[Value],
+    ) -> Result<ReviewOutcome, OrchestratorError> {
+        let mut changed_lines = Vec::new();
+        for receipt in receipts.iter().take(24) {
+            let path = receipt
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(p) = path {
+                let mut line = format!("- {p}");
+                if let Some(diff) = receipt
+                    .get("diff")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let (snippet, _) = clip_middle(diff, 600);
+                    line.push_str(&format!("\n{snippet}"));
+                }
+                changed_lines.push(line);
+            }
+        }
+        let files_section = if changed_lines.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nFILES CHANGED:\n{}", changed_lines.join("\n"))
+        };
+        let suffix = format!(
+            "{files_section}\n\n\
+             Use read-only file tools (`fs` read/list/search, `vcs` diff/status) to inspect the \
+             actual files if needed. Start your final reply with APPROVE or REVISE on the first line."
+        );
+        let prompt = Self::format_review_prompt(reviewer_focus, task_prompt, answer, &suffix);
+
+        let read_only_sentinel = self.sentinel.read_only();
+        let all_schemas: Vec<ToolSchema> = self
+            .tools
+            .all_schemas()
+            .into_iter()
+            .filter(|s| matches!(s.name.as_str(), "fs" | "vcs"))
+            .collect();
+        if all_schemas.is_empty() {
+            return self
+                .review_answer(
+                    reviewer,
+                    choice,
+                    reviewer_focus,
+                    task_prompt,
+                    &format!("{answer}{files_section}"),
+                )
+                .await;
+        }
+
+        self.emit_progress(
+            "thinking",
+            reviewer,
+            "Reviewing the answer and files…",
             None,
-            EventKind::PeerReviewed,
-            json!({
-                "approved": approved,
-                "notes": shot.text,
-                "model_id": shot.model_id,
-                "usage": shot.usage,
-                "cost_usd": shot.cost_usd,
-            }),
-        )?;
-        Ok(ReviewOutcome {
-            approved,
-            notes: shot.text,
-            cost_usd: shot.cost_usd,
-        })
+        );
+        let frame = PrefixFrame::new(REVIEWER_SYSTEM, Vec::new(), Vec::new());
+        let mut messages = vec![Message::text(Role::User, prompt)];
+        let mut total_usage = TokenUsage::default();
+        let mut total_cost_usd = 0.0_f64;
+        let mut last_model_id = String::new();
+        let mut final_text = String::new();
+        const MAX_REVIEW_TURNS: usize = 6;
+
+        for turn in 0..MAX_REVIEW_TURNS {
+            if self.stop.is_stopped() {
+                break;
+            }
+            self.budget.check_can_proceed(&self.config.actor_name)?;
+            let last_turn = turn + 1 == MAX_REVIEW_TURNS;
+            let request = ModelRequest {
+                tier: ElementTier::Carbon,
+                thinking_level: choice.effort.unwrap_or(ThinkingLevel::Medium),
+                system_prefix: frame.render_system_prefix(),
+                prefix_fingerprint: frame.fingerprint.clone(),
+                messages: messages.clone(),
+                hydrated_tools: if last_turn {
+                    Vec::new()
+                } else {
+                    all_schemas.clone()
+                },
+                tools_disabled: last_turn,
+                choice: choice.clone(),
+            };
+            let response = tokio::select! {
+                res = self.adapter.generate(&request) => res?,
+                () = self.stop.stopped() => break,
+            };
+            let cost_usd = response
+                .usage
+                .cost_usd(rates_for_model(&response.model_id, ElementTier::Carbon));
+            total_usage.add_assign(&response.usage);
+            total_cost_usd += cost_usd;
+            last_model_id = response.model_id.clone();
+            self.budget
+                .record_cost(reviewer, cost_usd, response.usage.total_tokens())
+                .ok();
+
+            if response.tool_calls.is_empty() || last_turn {
+                final_text = response.text;
+                break;
+            }
+
+            messages.push(Message {
+                role: Role::Model,
+                text: response.text.clone(),
+                tool_calls: response.tool_calls.clone(),
+                tool_results: Vec::new(),
+            });
+            let mut results = Vec::with_capacity(response.tool_calls.len());
+            for call in &response.tool_calls {
+                if self.stop.is_stopped() {
+                    break;
+                }
+                if !matches!(call.name.as_str(), "fs" | "vcs") {
+                    let reason = format!(
+                        "reviewer is read-only: tool `{}` is not permitted",
+                        call.name
+                    );
+                    self.ledger.append(
+                        reviewer,
+                        None,
+                        EventKind::ToolDenied,
+                        json!({
+                            "tool": call.name,
+                            "call_id": call.id,
+                            "reason": reason,
+                            "review": true,
+                        }),
+                    )?;
+                    results.push(ToolResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        ok: false,
+                        output: reason,
+                        images: Vec::new(),
+                    });
+                    continue;
+                }
+                let dispatched = match self.execution_gate.evaluate(
+                    &call.name,
+                    &call.arguments,
+                    Some(read_only_sentinel.policy()),
+                ) {
+                    saydo_sentinel::GateVerdict::Deny { rule, reason } => {
+                        Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
+                            action: format!("{}:{rule}", call.name),
+                            reason,
+                        }))
+                    }
+                    saydo_sentinel::GateVerdict::NeedsConsent { what, command } => {
+                        Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
+                            action: call.name.clone(),
+                            reason: format!(
+                                "reviewer is read-only and cannot ask consent for `{command}` ({what})"
+                            ),
+                        }))
+                    }
+                    saydo_sentinel::GateVerdict::Allow { .. } => {
+                        self.dispatch_signed_call(call, Some(&read_only_sentinel))
+                            .await
+                    }
+                };
+                let (kind, ok, output, images) = match dispatched {
+                    Ok((res, _)) => {
+                        self.execution_gate.record_completed_call_with_output(
+                            &call.name,
+                            &call.arguments,
+                            res.ok,
+                            &res.output,
+                        );
+                        self.ledger.append(
+                            reviewer,
+                            None,
+                            EventKind::ToolAuthorized,
+                            json!({
+                                "tool": call.name,
+                                "call_id": call.id,
+                                "review": true,
+                            }),
+                        )?;
+                        (EventKind::ToolExecuted, res.ok, res.output, res.images)
+                    }
+                    Err(ToolError::Sentinel(err)) => (
+                        EventKind::ToolDenied,
+                        false,
+                        format!(
+                            "SENTINEL_DENIED: {}",
+                            read_only_sentinel.scrub_observation(&err.to_string())
+                        ),
+                        Vec::new(),
+                    ),
+                    Err(err) => (
+                        EventKind::ToolExecuted,
+                        false,
+                        format!(
+                            "TOOL_ERROR: {}",
+                            read_only_sentinel.scrub_observation(&err.to_string())
+                        ),
+                        Vec::new(),
+                    ),
+                };
+                let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
+                let payload = if matches!(kind, EventKind::ToolDenied) {
+                    json!({
+                        "tool": call.name,
+                        "call_id": call.id,
+                        "reason": logged,
+                        "review": true,
+                    })
+                } else {
+                    json!({
+                        "tool": call.name,
+                        "call_id": call.id,
+                        "ok": ok,
+                        "output": logged,
+                        "output_chars": output.chars().count(),
+                        "review": true,
+                    })
+                };
+                self.ledger.append(reviewer, None, kind, payload)?;
+                let (clipped_output, _) = clip_middle(&output, self.config.max_tool_output_chars);
+                results.push(ToolResult {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    ok,
+                    output: clipped_output,
+                    images,
+                });
+            }
+            messages.push(Message {
+                role: Role::Tool,
+                text: String::new(),
+                tool_calls: Vec::new(),
+                tool_results: results,
+            });
+        }
+
+        if self.stop.is_stopped() {
+            return Ok(ReviewOutcome {
+                approved: true,
+                notes: String::new(),
+                cost_usd: total_cost_usd,
+            });
+        }
+
+        self.finish_review(
+            reviewer,
+            final_text,
+            &last_model_id,
+            &total_usage,
+            total_cost_usd,
+            true,
+        )
     }
 
     /// Forks subagent tasks as `worker-1..n`. See `fork_named_workers`.
@@ -1606,6 +1900,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             .max_total_tokens
             .min(left.remaining_tokens / workers as u64);
 
+        let file_backed = self.ledger.path().is_some();
         let mut join_set = JoinSet::new();
         for (idx, mut subtask) in subtasks.into_iter().enumerate() {
             subtask.lineage.parent_task_id = Some(parent_task_id.to_owned());
@@ -1629,9 +1924,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let mut worker_cfg = self.config.clone();
             worker_cfg.actor_name = worker_actor.clone();
             worker_cfg.budget_limit = worker_limit;
+            let worker_ledger = self.ledger.fork_handle();
             let stop = self.stop.clone();
             let progress = self.progress.clone();
             let consent = self.consent.clone();
+            let fork_seq = fork_event.seq;
 
             join_set.spawn(async move {
                 let mut worker = Orchestrator::new(
@@ -1639,9 +1936,10 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     sentinel,
                     tools,
                     shared_frame,
-                    EventLedger::in_memory(),
+                    worker_ledger,
                     worker_cfg,
                 )
+                .with_root_parent_seq(Some(fork_seq))
                 .with_stop(stop);
                 if let Some(handle) = progress {
                     worker = worker.with_progress(handle.0);
@@ -1653,12 +1951,17 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     saydo_tools::with_tool_actor(worker_actor.clone(), worker.run_task(&subtask))
                         .await;
                 let spent = worker.budget().snapshot();
+                let entries = if file_backed {
+                    Vec::new()
+                } else {
+                    worker.ledger().entries().to_vec()
+                };
                 (
                     idx,
                     worker_actor,
                     subtask.id,
                     result,
-                    worker.ledger().entries().to_vec(),
+                    entries,
                     spent.total_usd,
                     spent.total_tokens,
                 )
@@ -1675,6 +1978,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             }
         }
         collected.sort_by_key(|item| item.0);
+        if file_backed {
+            self.ledger.sync()?;
+        }
 
         let mut worker_outcomes = Vec::with_capacity(collected.len());
         let mut combined_cost_usd = 0.0;
@@ -1691,14 +1997,17 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 budget_trip.get_or_insert(err);
             }
 
-            for entry in entries {
-                if !matches!(entry.kind, EventKind::TaskStarted) {
-                    self.ledger.append(
-                        &worker_actor,
-                        Some(fork_event.seq),
-                        entry.kind,
-                        entry.payload,
-                    )?;
+            if !file_backed {
+                for entry in entries {
+                    if !matches!(entry.kind, EventKind::TaskStarted) {
+                        self.ledger.append_at(
+                            &worker_actor,
+                            Some(fork_event.seq),
+                            entry.kind,
+                            entry.payload,
+                            entry.timestamp,
+                        )?;
+                    }
                 }
             }
 
@@ -4122,5 +4431,327 @@ mod tests {
             "export const ok = 1;",
             "tester must not overwrite builder's src/game.js"
         );
+    }
+
+    #[tokio::test]
+    async fn fork_named_workers_file_ledger_writes_immediately_with_valid_chain() {
+        let dir = tempdir().unwrap();
+        let ledger_path = dir.path().join(".saydo").join("ledger.jsonl");
+        let ledger = EventLedger::open(&ledger_path).unwrap();
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply(
+                "",
+                vec![call(
+                    "w1",
+                    "fs",
+                    json!({"action": "write", "path": "a.txt", "content": "alpha"}),
+                )],
+            ),
+            reply("alpha done", Vec::new()),
+            reply(
+                "",
+                vec![call(
+                    "w2",
+                    "fs",
+                    json!({"action": "write", "path": "b.txt", "content": "beta"}),
+                )],
+            ),
+            reply("beta done", Vec::new()),
+        ]));
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("system", Vec::new(), Vec::new());
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            ledger,
+            OrchestratorConfig::default(),
+        );
+
+        let report = orch
+            .fork_named_workers(
+                "parent-live",
+                vec![
+                    TaskSpec::new("t1", "Write a.txt"),
+                    TaskSpec::new("t2", "Write b.txt"),
+                ],
+                &["alice".to_owned(), "bob".to_owned()],
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.worker_outcomes.len(), 2);
+
+        // Reloading straight from disk must show all ToolExecuted events and pass verify_chain.
+        let reloaded = EventLedger::open(&ledger_path).unwrap();
+        assert!(reloaded.verify_chain().unwrap() > 1);
+        let executed: Vec<_> = reloaded
+            .entries()
+            .iter()
+            .filter(|e| e.kind == EventKind::ToolExecuted)
+            .collect();
+        assert_eq!(executed.len(), 2);
+        let actors: BTreeSet<_> = executed.iter().map(|e| e.actor.as_str()).collect();
+        assert!(actors.contains("alice"));
+        assert!(actors.contains("bob"));
+    }
+
+    #[tokio::test]
+    async fn review_answer_with_tools_inspects_files_read_only_and_refuses_writes() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("app.js"), "export const bug = true;").unwrap();
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply(
+                "",
+                vec![
+                    call("r1", "fs", json!({"action": "read", "path": "app.js"})),
+                    call(
+                        "r2",
+                        "fs",
+                        json!({"action": "write", "path": "app.js", "content": "hacked"}),
+                    ),
+                ],
+            ),
+            reply("REVISE\n- app.js still has bug = true", Vec::new()),
+        ]));
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("system", Vec::new(), Vec::new());
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+
+        let review = orch
+            .review_answer_with_tools(
+                "reviewer",
+                &ModelChoice::default(),
+                "check bugs",
+                "Fix app.js",
+                "I fixed it.",
+                &[json!({"path": "app.js", "diff": "+export const bug = true;"})],
+            )
+            .await
+            .unwrap();
+        assert!(!review.approved);
+        assert!(review.notes.contains("bug = true"));
+        // File must remain unchanged because the reviewer runs under a read-only Sentinel.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("app.js")).unwrap(),
+            "export const bug = true;"
+        );
+        // Reviewer's second request must have received the real file content in tool results.
+        let reqs = adapter.recorded_requests();
+        assert_eq!(reqs.len(), 2);
+        let saw_content = reqs[1].messages.iter().any(|m| {
+            m.tool_results
+                .iter()
+                .any(|tr| tr.ok && tr.output.contains("export const bug = true;"))
+        });
+        assert!(saw_content, "expected reviewer to see app.js contents");
+        let saw_denied = reqs[1]
+            .messages
+            .iter()
+            .any(|m| m.tool_results.iter().any(|tr| !tr.ok && tr.name == "fs"));
+        assert!(saw_denied, "expected reviewer fs.write to be denied");
+    }
+
+    #[tokio::test]
+    async fn review_answer_with_tools_logs_disallowed_tool_clips_output_and_honors_stop() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("big.txt"), "A".repeat(4_000)).unwrap();
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            reply(
+                "",
+                vec![
+                    call("r1", "fs", json!({"action": "read", "path": "big.txt"})),
+                    call("r2", "shell", json!({"command": "echo hi"})),
+                ],
+            ),
+            reply("APPROVE\nLooks fine.", Vec::new()),
+        ]));
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("system", Vec::new(), Vec::new());
+        let cfg = OrchestratorConfig {
+            max_tool_output_chars: 300,
+            ..OrchestratorConfig::default()
+        };
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            cfg,
+        );
+
+        let review = orch
+            .review_answer_with_tools(
+                "reviewer",
+                &ModelChoice::default(),
+                "check",
+                "task",
+                "answer",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(review.approved);
+
+        // Disallowed `shell` call must be recorded as `EventKind::ToolDenied` in the ledger.
+        let denied_shell = orch.ledger().entries().iter().any(|e| {
+            e.kind == EventKind::ToolDenied
+                && e.payload.get("tool").and_then(Value::as_str) == Some("shell")
+        });
+        assert!(denied_shell, "expected ToolDenied ledger entry for shell");
+
+        // `fs` read output passed to the reviewer must be clipped to `max_tool_output_chars`.
+        let reqs = adapter.recorded_requests();
+        let fs_result = reqs[1]
+            .messages
+            .iter()
+            .flat_map(|m| &m.tool_results)
+            .find(|tr| tr.name == "fs")
+            .unwrap();
+        assert!(
+            fs_result.output.chars().count() < 1_000,
+            "expected clipped output (<1000 chars for 4000-char file), got {} chars",
+            fs_result.output.chars().count()
+        );
+
+        // When stop is already triggered, review_answer_with_tools exits without calling the adapter.
+        let stop = StopSignal::default();
+        stop.stop();
+        let adapter2 = Arc::new(MockScriptedAdapter::new(vec![reply(
+            "REVISE\nShould not run",
+            Vec::new(),
+        )]));
+        let mut orch2 = Orchestrator::new(
+            Arc::clone(&adapter2),
+            Sentinel::for_workspace(dir.path()).unwrap(),
+            ToolRegistry::with_standard_tools(dir.path()),
+            PrefixFrame::new("system", Vec::new(), Vec::new()),
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_stop(stop);
+        let stopped_review = orch2
+            .review_answer_with_tools(
+                "reviewer",
+                &ModelChoice::default(),
+                "check",
+                "task",
+                "answer",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(adapter2.recorded_requests().is_empty());
+        assert!(stopped_review.notes.is_empty());
+        assert!(
+            !orch2
+                .ledger()
+                .entries()
+                .iter()
+                .any(|e| e.kind == EventKind::PeerReviewed),
+            "stopped review must not log a fake PeerReviewed entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_consent_handles_agents_update_deny_and_allow_without_exec_grant() {
+        struct MockAgentsTool;
+        impl saydo_tools::Tool for MockAgentsTool {
+            fn descriptor(&self) -> saydo_gemini::ToolDescriptor {
+                saydo_gemini::ToolDescriptor {
+                    name: "agents".to_owned(),
+                    summary: "mock agents tool".to_owned(),
+                    actions: vec!["update".to_owned()],
+                }
+            }
+            fn schema(&self) -> ToolSchema {
+                ToolSchema {
+                    name: "agents".to_owned(),
+                    description: "mock".to_owned(),
+                    parameters: json!({"type": "object"}),
+                }
+            }
+            fn execute<'a>(
+                &'a self,
+                _args: Value,
+                sentinel: &'a Sentinel,
+            ) -> saydo_tools::ToolFuture<'a> {
+                Box::pin(async move {
+                    if !saydo_tools::is_consent_approved() {
+                        return Err(ToolError::Sentinel(SentinelError::NeedsConsent {
+                            what: "widen agent write limits".to_owned(),
+                            command: "agents.update builder: [src/*] -> [src/**]".to_owned(),
+                        }));
+                    }
+                    // Verify ask_consent did NOT mint an unrelated ExecPrefix grant for `agents`.
+                    assert!(
+                        sentinel
+                            .authorize_and_resolve_exec(
+                                "agents.update builder: [src/*] -> [src/**]"
+                            )
+                            .is_err(),
+                        "agents consent must not mint an ExecPrefix grant"
+                    );
+                    Ok(saydo_tools::ToolOutput::ok("widened"))
+                })
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let make_orch = |allow: bool| {
+            let adapter = Arc::new(MockScriptedAdapter::new(vec![
+                reply("", vec![call("c1", "agents", json!({"action": "update"}))]),
+                reply("done", Vec::new()),
+            ]));
+            let mut tools = ToolRegistry::new();
+            tools.register(MockAgentsTool);
+            Orchestrator::new(
+                adapter,
+                Sentinel::for_workspace(dir.path()).unwrap(),
+                tools,
+                PrefixFrame::new("sys", Vec::new(), Vec::new()),
+                EventLedger::in_memory(),
+                OrchestratorConfig::default(),
+            )
+            .with_consent(Arc::new(move |req: ConsentRequest| {
+                assert_eq!(req.tool, "agents");
+                Box::pin(async move { allow })
+            }))
+        };
+
+        // 1) Declining consent denies the call and logs ToolDenied.
+        let mut denied_orch = make_orch(false);
+        denied_orch
+            .run_task(&TaskSpec::new("t-deny", "widen"))
+            .await
+            .unwrap();
+        assert!(denied_orch.ledger().entries().iter().any(|e| {
+            e.kind == EventKind::ToolDenied
+                && e.payload.get("tool").and_then(Value::as_str) == Some("agents")
+        }));
+
+        // 2) Approving consent retries under with_consent_approved without ExecPrefix grant.
+        let mut allowed_orch = make_orch(true);
+        allowed_orch
+            .run_task(&TaskSpec::new("t-allow", "widen"))
+            .await
+            .unwrap();
+        assert!(allowed_orch.ledger().entries().iter().any(|e| {
+            e.kind == EventKind::ToolExecuted
+                && e.payload.get("tool").and_then(Value::as_str) == Some("agents")
+                && e.payload.get("ok").and_then(Value::as_bool) == Some(true)
+        }));
     }
 }

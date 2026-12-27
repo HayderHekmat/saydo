@@ -28,10 +28,10 @@ pub use library::{
     AgentBlueprint, ApplyTemplateReq, ApplyTemplateResp, BundledSkill, ComposerPrefill,
     GoalBlueprint, LibraryTemplate, LibraryTemplateView, PluginBlueprint, RoutineBlueprint,
     SaveFromEntityReq, TeamBlueprint, TemplateKind, TemplateOrigin, TemplatePayload,
-    WorkflowBlueprint, WorkflowRunPlan, WorkflowStep, apply_template, builtin_templates,
-    default_library_path, delete_custom_template, import_templates, list_library_views,
-    load_all_templates, load_custom_templates, template_from_agent, template_from_plugin,
-    template_from_routine, template_from_team, upsert_custom_template,
+    WorkflowBlueprint, WorkflowRunPlan, WorkflowStep, WorkflowTask, apply_template,
+    builtin_templates, default_library_path, delete_custom_template, import_templates,
+    list_library_views, load_all_templates, load_custom_templates, template_from_agent,
+    template_from_plugin, template_from_routine, template_from_team, upsert_custom_template,
 };
 pub use proxy::{
     ImportProposal, ProxyAuditEvent, ProxyConfig, ProxyState, parse_import_link, proxy_router,

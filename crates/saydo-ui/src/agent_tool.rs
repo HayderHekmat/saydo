@@ -1,7 +1,7 @@
 use crate::library::{
     SaveFromEntityReq, TemplatePayload, agent_profile_from_blueprint, default_library_path,
-    install_template_skills, load_all_templates, slugify_template_id, template_from_agent,
-    template_from_team, upsert_custom_template,
+    install_template_skills, load_all_templates, sanitize_write_paths, slugify_template_id,
+    template_from_agent, template_from_team, upsert_custom_template,
 };
 use crate::state::{
     AgentKind, AgentProfile, TeamProfile, clear_chat, load_agents, load_teams, roster_writes,
@@ -178,14 +178,20 @@ impl AgentsTool {
             };
             // Only what is pinned is listed; an unpinned field follows the tier.
             let pins = serde_json::to_string(&a.choice).unwrap_or_default();
+            let writes = if a.allowed_write_paths.is_empty() {
+                "all".to_owned()
+            } else {
+                a.allowed_write_paths.join(", ")
+            };
             lines.push(format!(
-                "- {} (id={}, {}, {}, tier={}, budget=${:.2}, pinned={}): {}",
+                "- {} (id={}, {}, {}, tier={}, budget=${:.2}, writes=[{}], pinned={}): {}",
                 a.name,
                 a.id,
                 Self::kind_str(a.kind),
                 scope,
                 Self::tier_str(a.default_tier),
                 a.budget_usd,
+                writes,
                 pins,
                 a.role
             ));
@@ -431,6 +437,14 @@ impl AgentsTool {
             .as_deref()
             .and_then(|a| sanitize_identifier(a).ok());
 
+        let allowed_write_paths = match args.get("allowed_write_paths") {
+            Some(Value::Null) | None => tpl
+                .as_ref()
+                .map(|(bp, _, _)| bp.allowed_write_paths.clone())
+                .unwrap_or_default(),
+            Some(val) => parse_write_paths_arg(val)?,
+        };
+
         let profile = AgentProfile {
             id: id.clone(),
             name: name.to_owned(),
@@ -444,7 +458,7 @@ impl AgentsTool {
             created_by,
             choice,
             skills: None,
-            allowed_write_paths: Vec::new(),
+            allowed_write_paths,
         };
         agents.push(profile.clone());
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
@@ -471,6 +485,7 @@ impl AgentsTool {
             "name": profile.name,
             "agent_kind": Self::kind_str(profile.kind),
             "parent_id": profile.parent_id,
+            "allowed_write_paths": profile.allowed_write_paths,
         })))
     }
 
@@ -555,6 +570,29 @@ impl AgentsTool {
                 }
             }
         }
+        if let Some(paths_val) = args.get("allowed_write_paths") {
+            let new_paths = match paths_val {
+                Value::Null => Vec::new(),
+                val => parse_write_paths_arg(val)?,
+            };
+            if widens_write_paths(&slot.allowed_write_paths, &new_paths)
+                && !saydo_tools::is_consent_approved()
+            {
+                let old_desc = slot.allowed_write_paths.join(", ");
+                let new_desc = if new_paths.is_empty() {
+                    "unrestricted (all workspace files)".to_owned()
+                } else {
+                    new_paths.join(", ")
+                };
+                return Err(ToolError::Sentinel(
+                    saydo_sentinel::SentinelError::NeedsConsent {
+                        what: "widen agent write limits".to_owned(),
+                        command: format!("agents.update {id}: [{old_desc}] -> [{new_desc}]"),
+                    },
+                ));
+            }
+            slot.allowed_write_paths = new_paths;
+        }
         let updated = slot.clone();
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
         Ok(
@@ -566,6 +604,7 @@ impl AgentsTool {
                     "name": updated.name,
                     "agent_kind": Self::kind_str(updated.kind),
                     "parent_id": updated.parent_id,
+                    "allowed_write_paths": updated.allowed_write_paths,
                 }),
             ),
         )
@@ -666,6 +705,11 @@ impl Tool for AgentsTool {
                     "effort": { "type": "string", "enum": ["auto", "low", "medium", "high", "extra"], "description": "Fixed reasoning effort, or `auto` to follow the tier." },
                     "budget_usd": { "type": "number", "minimum": 0.05, "maximum": 5.0 },
                     "icon": { "type": "string" },
+                    "allowed_write_paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional workspace-relative paths or globs this agent may write (e.g. [\"src/**\", \"index.html\"]). Empty means unrestricted. Widening an existing limit asks the user to confirm."
+                    },
                     "as_subagent": { "type": "boolean", "description": "When true, links the new agent as a sub-agent under the current agent unless parent_id is given." },
                     "parent_id": { "type": "string", "description": "Optional parent agent id (makes this a nested sub-agent)." }
                 },
@@ -691,6 +735,61 @@ impl Tool for AgentsTool {
             }
         })
     }
+}
+
+/// Parses and sanitizes an `allowed_write_paths` JSON array argument.
+fn parse_write_paths_arg(val: &Value) -> Result<Vec<String>, ToolError> {
+    let Some(arr) = val.as_array() else {
+        return Err(AgentsTool::tool_err(
+            "allowed_write_paths must be an array of strings",
+        ));
+    };
+    let mut raw = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err(AgentsTool::tool_err(
+                "allowed_write_paths entries must be strings",
+            ));
+        };
+        raw.push(s.to_owned());
+    }
+    sanitize_write_paths(&raw).map_err(AgentsTool::map_ui_err)
+}
+
+/// Returns `true` when replacing `old_paths` with `new_paths` would widen an agent's write
+/// limits (either removing all restrictions, or adding a pattern not covered by `old_paths`).
+fn widens_write_paths(old_paths: &[String], new_paths: &[String]) -> bool {
+    if old_paths.is_empty() {
+        return false;
+    }
+    if new_paths.is_empty() {
+        return true;
+    }
+    new_paths.iter().any(|candidate| {
+        let exact = old_paths.iter().any(|existing| {
+            if cfg!(windows) {
+                existing.eq_ignore_ascii_case(candidate)
+            } else {
+                existing == candidate
+            }
+        });
+        if exact {
+            return false;
+        }
+        // In `write_glob_matches`, a wildcard-free pattern matches both the exact path and any
+        // descendant beneath it (`pat/...`). Only treat `candidate` as already covered when an
+        // existing pattern matches both `candidate` itself and a nested probe path under it.
+        let is_literal = !candidate.contains('*') && !candidate.contains('?');
+        if !is_literal {
+            return true;
+        }
+        let trimmed = candidate.trim_end_matches('/');
+        let probe = format!("{trimmed}/__probe__");
+        !old_paths.iter().any(|existing| {
+            saydo_sentinel::write_glob_matches(existing, candidate)
+                && saydo_sentinel::write_glob_matches(existing, &probe)
+        })
+    })
 }
 
 /// Unified action-dispatch tool allowing agents (when not read-only) to inspect, create,
@@ -773,8 +872,22 @@ impl TeamsTool {
             } else {
                 team.member_ids.join(", ")
             };
+            let extras = [
+                (!team.goal.is_empty()).then_some("goal"),
+                (!team.soul.is_empty()).then_some("soul"),
+                (!team.rules.is_empty()).then_some("rules"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+            let extra_tag = if extras.is_empty() {
+                String::new()
+            } else {
+                format!(", set=[{extras}]")
+            };
             lines.push(format!(
-                "- {} (id={}, members=[{}]): {}",
+                "- {} (id={}, members=[{}]{extra_tag}): {}",
                 team.name, team.id, members, team.description
             ));
         }
@@ -898,6 +1011,27 @@ impl TeamsTool {
             .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.description.as_str()))
             .unwrap_or("")
             .to_owned();
+        let goal = args
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.goal.as_str()))
+            .unwrap_or("")
+            .to_owned();
+        let soul = args
+            .get("soul")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.soul.as_str()))
+            .unwrap_or("")
+            .to_owned();
+        let rules = args
+            .get("rules")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .or_else(|| tpl.as_ref().map(|(bp, _, _)| bp.rules.as_str()))
+            .unwrap_or("")
+            .to_owned();
         let base_id = match args.get("id").and_then(Value::as_str) {
             Some(explicit) => AgentsTool::slugify_id(explicit)?,
             None => AgentsTool::slugify_id(name)?,
@@ -970,6 +1104,9 @@ impl TeamsTool {
             id: id.clone(),
             name: name.to_owned(),
             description,
+            goal,
+            soul,
+            rules,
             member_ids,
             created_by,
             // Only a person picks the folder a team works in: an agent cannot move its own jail.
@@ -1025,6 +1162,15 @@ impl TeamsTool {
         }
         if let Some(desc) = args.get("description").and_then(Value::as_str) {
             slot.description = desc.trim().to_owned();
+        }
+        if let Some(goal) = args.get("goal").and_then(Value::as_str) {
+            slot.goal = goal.trim().to_owned();
+        }
+        if let Some(soul) = args.get("soul").and_then(Value::as_str) {
+            slot.soul = soul.trim().to_owned();
+        }
+        if let Some(rules) = args.get("rules").and_then(Value::as_str) {
+            slot.rules = rules.trim().to_owned();
         }
         if let Some(members) = parsed_members {
             slot.member_ids = members;
@@ -1121,6 +1267,9 @@ impl Tool for TeamsTool {
                     "id": { "type": "string", "description": "Target team id (update/remove/save_template or explicit create id; `crew` is the default team)" },
                     "name": { "type": "string", "description": "Team display name, e.g. Security Squad" },
                     "description": { "type": "string", "description": "Short summary of the team's focus" },
+                    "goal": { "type": "string", "description": "Optional team goal injected into every member's prompt" },
+                    "soul": { "type": "string", "description": "Optional team-specific soul/persona instructions injected into every member's prompt" },
+                    "rules": { "type": "string", "description": "Optional team-specific rules injected into every member's prompt" },
                     "member_ids": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -1529,5 +1678,169 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn agents_and_teams_tools_set_write_limits_goal_soul_rules_and_confirm_widening() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let agents_tool = AgentsTool::new(dir.path(), Some("coordinator".to_owned()));
+        let teams_tool = TeamsTool::new(dir.path(), Some("coordinator".to_owned()));
+
+        // Create agent with restricted write paths.
+        agents_tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Builder",
+                    "role": "Writes src",
+                    "kind": "coder",
+                    "allowed_write_paths": ["src/**"]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        let created = load_agents(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "builder")
+            .unwrap();
+        assert_eq!(created.allowed_write_paths, vec!["src/**".to_owned()]);
+
+        // Narrowing needs no consent.
+        agents_tool
+            .execute(
+                json!({
+                    "action": "update",
+                    "id": "builder",
+                    "allowed_write_paths": ["src/index.js"]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+
+        // Widening without consent asks the human.
+        let widen_err = agents_tool
+            .execute(
+                json!({
+                    "action": "update",
+                    "id": "builder",
+                    "allowed_write_paths": ["src/index.js", "tests/**"]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                widen_err,
+                ToolError::Sentinel(saydo_sentinel::SentinelError::NeedsConsent { .. })
+            ),
+            "expected NeedsConsent, got {widen_err:?}"
+        );
+
+        // Clearing limits also asks the human.
+        let clear_err = agents_tool
+            .execute(
+                json!({
+                    "action": "update",
+                    "id": "builder",
+                    "allowed_write_paths": []
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            clear_err,
+            ToolError::Sentinel(saydo_sentinel::SentinelError::NeedsConsent { .. })
+        ));
+
+        // After human consent, widening succeeds.
+        saydo_tools::with_consent_approved(agents_tool.execute(
+            json!({
+                "action": "update",
+                "id": "builder",
+                "allowed_write_paths": ["src/**"]
+            }),
+            &sentinel,
+        ))
+        .await
+        .unwrap();
+        let updated = load_agents(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "builder")
+            .unwrap();
+        assert_eq!(updated.allowed_write_paths, vec!["src/**".to_owned()]);
+
+        // Teams tool sets and updates goal, soul, and rules.
+        teams_tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Plan Crew",
+                    "description": "Builds features",
+                    "goal": "Ship v1",
+                    "soul": "Calm and exact.",
+                    "rules": "Stay within assigned files.",
+                    "member_ids": ["builder"]
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        let team = load_teams(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == "plan-crew")
+            .unwrap();
+        assert_eq!(team.goal, "Ship v1");
+        assert_eq!(team.soul, "Calm and exact.");
+        assert_eq!(team.rules, "Stay within assigned files.");
+
+        teams_tool
+            .execute(
+                json!({
+                    "action": "update",
+                    "id": "plan-crew",
+                    "rules": "Stay within assigned files. Run node --test."
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        let team2 = load_teams(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == "plan-crew")
+            .unwrap();
+        assert_eq!(team2.rules, "Stay within assigned files. Run node --test.");
+        assert_eq!(team2.goal, "Ship v1");
+    }
+
+    #[test]
+    fn widens_write_paths_blocks_shallow_glob_to_recursive_prefix_escalation() {
+        // Shallow globs only match one segment; switching to a wildcard-free directory prefix
+        // would grant recursive writes under that folder and must require consent.
+        assert!(widens_write_paths(
+            &["src/*".to_owned()],
+            &["src/sub".to_owned()]
+        ));
+        assert!(widens_write_paths(
+            &["*.js".to_owned()],
+            &["dir.js".to_owned()]
+        ));
+        // Narrowing from a recursive glob or directory prefix does not widen.
+        assert!(!widens_write_paths(
+            &["src/**".to_owned()],
+            &["src/sub".to_owned()]
+        ));
+        assert!(!widens_write_paths(
+            &["src/".to_owned()],
+            &["src/sub".to_owned()]
+        ));
     }
 }

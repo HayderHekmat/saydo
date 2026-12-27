@@ -39,6 +39,7 @@ pub struct LiveStep {
 pub struct ConsentCard {
     pub id: u64,
     pub actor: String,
+    pub tool: String,
     pub what: String,
     pub command: String,
 }
@@ -216,6 +217,7 @@ impl LiveTurns {
         let card = ConsentCard {
             id: turn.next_seq,
             actor: request.actor,
+            tool: request.tool,
             what: request.what,
             command: request.command,
         };
