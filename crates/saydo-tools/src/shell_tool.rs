@@ -332,6 +332,7 @@ pub(crate) fn workspace_sandbox_policy(workspace_root: &Path) -> SandboxPolicy {
         .seccomp(rightkit_sandbox::SeccompMode::NetworkOnly)
         .exec_any(true);
 
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut env = EnvPolicy::default();
     #[cfg(windows)]
     {
@@ -434,9 +435,7 @@ async fn run_os_sandboxed(
         #[cfg(not(windows))]
         let child = {
             let mut policy = policy;
-            let resolved_exe = rightkit_sandbox::resolve_program(&program_owned)
-                .ok()
-                .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+            let resolved_exe = resolve_unix_program(&program_owned);
             if let Some(ref resolved) = resolved_exe {
                 for dir in extra_tool_sandbox_roots(resolved, &root) {
                     policy = policy.allow_read(&dir).allow_exec(&dir);
@@ -501,6 +500,51 @@ async fn run_os_sandboxed(
         ToolOutput::err(format!("exit code {code}:\n{combined}"))
     };
     Ok(out.with_receipt(receipt))
+}
+
+/// Resolves a Unix command name or path to its canonical executable path via `PATH`
+/// (`rightkit_sandbox::resolve_program` is Windows-only).
+#[cfg_attr(windows, allow(dead_code))]
+fn resolve_unix_program(program: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH");
+    resolve_unix_program_in_path(program, path_var.as_deref())
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn resolve_unix_program_in_path(
+    program: &str,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    let is_executable_file = |p: &Path| -> bool {
+        let Ok(meta) = std::fs::metadata(p) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            meta.is_file()
+        }
+    };
+    let direct = Path::new(program);
+    if program.contains('/') || direct.components().count() > 1 {
+        return is_executable_file(direct)
+            .then(|| std::fs::canonicalize(direct).unwrap_or_else(|_| direct.to_path_buf()));
+    }
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
+        let candidate = dir.join(program);
+        if is_executable_file(&candidate) {
+            return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+        }
+    }
+    None
 }
 
 /// Resolves extra read+exec directories needed by a tool installed outside `/usr` (such as
@@ -941,5 +985,28 @@ mod tests {
                 "must never expose ~/.local/share: {local_roots:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_unix_program_in_path_finds_direct_and_path_entries() {
+        let dir = tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("my-tool");
+        std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let path_env = std::env::join_paths([&bin]).unwrap();
+        let found = resolve_unix_program_in_path("my-tool", Some(path_env.as_os_str()));
+        assert!(found.is_some(), "expected my-tool to resolve from PATH");
+
+        let direct = resolve_unix_program_in_path(exe.to_str().unwrap(), None);
+        assert!(direct.is_some(), "expected direct path to resolve");
+
+        assert!(resolve_unix_program_in_path("nonexistent-tool-xyz", Some(path_env.as_os_str())).is_none());
     }
 }
