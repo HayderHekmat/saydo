@@ -3,7 +3,8 @@ name: Saydo
 description: Calm, plain, exact local-first workspace for directing a jailed team of AI coding agents.
 colors:
   signal-red: "#ff2d38"
-  signal-red-hover: "#dc2626"
+  accent-fill: "#dc2626"
+  accent-fill-hover: "#b91c1c"
   accent-text-light: "#b91c1c"
   accent-text-dark: "#ff5a63"
   obsidian-shell: "#09090b"
@@ -19,7 +20,7 @@ colors:
   ink-light: "#09090b"
   muted-light: "#52525b"
   ink-dark: "#ececef"
-  muted-dark: "#8a8a93"
+  muted-dark: "#94949e"
   muted-dim-dark: "#8e8e98"
   verified-emerald: "#16a34a"
   verified-text-light: "#15803d"
@@ -27,7 +28,7 @@ colors:
   caution-amber: "#f97316"
   caution-text-light: "#c2410c"
   caution-text-dark: "#fb923c"
-  danger-text-light: "#dc2626"
+  danger-text-light: "#b91c1c"
   danger-text-dark: "#f87171"
 typography:
   display:
@@ -70,13 +71,13 @@ spacing:
   xl: "24px"
 components:
   button-primary:
-    backgroundColor: "{colors.signal-red}"
+    backgroundColor: "{colors.accent-fill}"
     textColor: "{colors.shell-ink}"
     rounded: "{rounded.pill}"
     height: "32px"
     padding: "0 14px"
   button-primary-hover:
-    backgroundColor: "{colors.signal-red-hover}"
+    backgroundColor: "{colors.accent-fill-hover}"
   button-secondary:
     backgroundColor: "{colors.obsidian-elevated}"
     textColor: "{colors.ink-dark}"
