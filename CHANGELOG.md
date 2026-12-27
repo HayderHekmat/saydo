@@ -19,6 +19,20 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.15.3] - 2026-12-27
+
+### Fixed
+
+- **v0.15.2 issues in saydo-ui** (crates/saydo-ui): resolved remaining v0.15.2 issues across the web UI.
+- **v0.15.2 review, sandbox, streaming, ledger, workflow, and UI issues** (crates/saydo-ui, crates/saydo-tools, crates/saydo-core, crates/saydo-cli): resolved review, sandbox, streaming, ledger, workflow, and UI issues.
+- **Unix program resolution via PATH** (crates/saydo-tools/src/shell_tool.rs): resolve Unix programs via PATH instead of the Windows-only rightkit sandbox resolver.
+- **zbus upgrade** (Cargo.lock): upgraded zbus to 6.9.0 to resolve RUSTSEC-2026-0724.
+- **Static MSVC C runtime** (Cargo.toml): statically link the MSVC C runtime on Windows.
+
+### Changed
+
+- **Static site redesign** (docs/site): redesigned the static site and added DESIGN.md and PRODUCT.md.
+
 ## [0.15.2] - 2026-12-27
 
 ### Added
@@ -384,3 +398,5 @@ First release, with a prebuilt Windows program.
 
 ### UI
 - The Instrument design, with a menu split into Chats, Tools and Cell views, live steps, Stop, a message queue and an activity map.
+
+
