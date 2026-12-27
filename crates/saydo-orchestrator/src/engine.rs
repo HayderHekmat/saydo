@@ -484,6 +484,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         &self.sentinel
     }
 
+    /// Exposes the mutable `Sentinel` (for example to apply per-agent write path restrictions).
+    pub fn sentinel_mut(&mut self) -> &mut Sentinel {
+        &mut self.sentinel
+    }
+
     /// Exposes the `ToolRegistry`.
     #[must_use]
     pub const fn tools(&self) -> &ToolRegistry {
@@ -1557,6 +1562,26 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         names: &[String],
         read_only: &[String],
     ) -> Result<ForkReport, OrchestratorError> {
+        self.fork_named_workers_scoped(
+            parent_task_id,
+            subtasks,
+            names,
+            read_only,
+            &std::collections::HashMap::new(),
+        )
+        .await
+    }
+
+    /// Like [`Self::fork_named_workers`], additionally applying per-worker `allowed_write_paths`
+    /// restrictions on each worker's `Sentinel` so agents cannot overwrite files owned by peers.
+    pub async fn fork_named_workers_scoped(
+        &mut self,
+        parent_task_id: &str,
+        subtasks: Vec<TaskSpec>,
+        names: &[String],
+        read_only: &[String],
+        write_scopes: &std::collections::HashMap<String, Vec<String>>,
+    ) -> Result<ForkReport, OrchestratorError> {
         self.budget.check_can_proceed(&self.config.actor_name)?;
         let parent_fp = self.compiler.frame().fingerprint.clone();
         let fork_event = self.ledger.append(
@@ -1589,11 +1614,16 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 .cloned()
                 .unwrap_or_else(|| format!("worker-{}", idx + 1));
             let adapter = Arc::clone(&self.adapter);
-            let sentinel = if read_only.contains(&worker_actor) {
+            let mut sentinel = if read_only.contains(&worker_actor) {
                 self.sentinel.read_only()
             } else {
                 self.sentinel.clone()
             };
+            if let Some(paths) = write_scopes.get(&worker_actor)
+                && !paths.is_empty()
+            {
+                sentinel.restrict_write_paths(paths.clone());
+            }
             let tools = self.tools.clone();
             let shared_frame = self.compiler.frame().clone();
             let mut worker_cfg = self.config.clone();
@@ -3999,5 +4029,98 @@ mod tests {
         let final_src = std::fs::read_to_string(dir.path().join("app.rs")).unwrap();
         assert!(final_src.contains("let a = 10;"));
         assert!(final_src.contains("let b = 2;"));
+    }
+
+    #[tokio::test]
+    async fn fork_named_workers_scoped_enforces_per_worker_write_boundaries() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+
+        // Each worker attempts two writes in parallel: one inside its own scope and one owned by
+        // the other worker. `MockScriptedAdapter` serves calls in order, so run two sequential
+        // single-worker scoped forks to keep mock ordering deterministic while exercising
+        // `fork_named_workers_scoped`.
+        let mut scopes = std::collections::HashMap::new();
+        scopes.insert("builder".to_owned(), vec!["src/**".to_owned()]);
+        scopes.insert("tester".to_owned(), vec!["*.test.js".to_owned()]);
+
+        let (_, mut orch_builder) = mk_orch(
+            dir.path(),
+            vec![
+                reply(
+                    "",
+                    vec![
+                        call(
+                            "b1",
+                            "fs",
+                            json!({"action": "write", "path": "src/game.js", "content": "export const ok = 1;"}),
+                        ),
+                        call(
+                            "b2",
+                            "fs",
+                            json!({"action": "write", "path": "game.test.js", "content": "tampered"}),
+                        ),
+                    ],
+                ),
+                reply("Builder finished.", Vec::new()),
+            ],
+            OrchestratorConfig::default(),
+        );
+        let report_b = orch_builder
+            .fork_named_workers_scoped(
+                "parent-b",
+                vec![TaskSpec::new("t-b", "Build game")],
+                &["builder".to_owned()],
+                &[],
+                &scopes,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report_b.worker_outcomes[0].status, TaskStatus::Completed);
+        assert!(dir.path().join("src/game.js").exists());
+        assert!(
+            !dir.path().join("game.test.js").exists(),
+            "builder must not be able to write tester's game.test.js"
+        );
+
+        let (_, mut orch_tester) = mk_orch(
+            dir.path(),
+            vec![
+                reply(
+                    "",
+                    vec![
+                        call(
+                            "t1",
+                            "fs",
+                            json!({"action": "write", "path": "game.test.js", "content": "test('ok', () => {})"}),
+                        ),
+                        call(
+                            "t2",
+                            "fs",
+                            json!({"action": "write", "path": "src/game.js", "content": "overwritten"}),
+                        ),
+                    ],
+                ),
+                reply("Tester finished.", Vec::new()),
+            ],
+            OrchestratorConfig::default(),
+        );
+        let report_t = orch_tester
+            .fork_named_workers_scoped(
+                "parent-t",
+                vec![TaskSpec::new("t-t", "Write tests")],
+                &["tester".to_owned()],
+                &[],
+                &scopes,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report_t.worker_outcomes[0].status, TaskStatus::Completed);
+        assert!(dir.path().join("game.test.js").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("src/game.js")).unwrap(),
+            "export const ok = 1;",
+            "tester must not overwrite builder's src/game.js"
+        );
     }
 }

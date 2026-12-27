@@ -469,8 +469,12 @@
           <p class="muted-line">Every agent reads these before it starts.</p>
           <form id="memory-form" class="stack-form" novalidate>
             <div>
-              <label class="field-label" for="soul-md"><span translate="no">SOUL.md</span> — Style &amp; rules</label>
+              <label class="field-label" for="soul-md"><span translate="no">SOUL.md</span> — Style &amp; persona</label>
               <textarea class="input mono-input" id="soul-md" name="soul_md" rows="9" autocomplete="off" spellcheck="false"></textarea>
+            </div>
+            <div>
+              <label class="field-label" for="rules-md"><span translate="no">RULES.md</span> — Folder rules</label>
+              <textarea class="input mono-input" id="rules-md" name="rules_md" rows="6" autocomplete="off" spellcheck="false" placeholder="Repo-wide rules every agent must follow."></textarea>
             </div>
             <div>
               <label class="field-label" for="mem-md"><span translate="no">MEMORY.md</span> — Shared context</label>
@@ -1281,6 +1285,20 @@
         <label class="field-label" for="team-desc-input">Focus / description</label>
         <input class="input" id="team-desc-input" name="team_desc" type="text" autocomplete="off" placeholder="Reviews auth boundaries and tests" />
       </div>
+      <div>
+        <label class="field-label" for="team-goal-input">Team goal (optional)</label>
+        <input class="input" id="team-goal-input" name="team_goal" type="text" autocomplete="off" placeholder="Ship a verified release with all tests passing" />
+      </div>
+      <div class="form-row">
+        <div>
+          <label class="field-label" for="team-soul-input">Team soul (optional)</label>
+          <textarea class="input mono-input" id="team-soul-input" name="team_soul" rows="2" autocomplete="off" placeholder="Tone and working style shared by this team"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="team-rules-input">Team rules (optional)</label>
+          <textarea class="input mono-input" id="team-rules-input" name="team_rules" rows="2" autocomplete="off" placeholder="Hard constraints for every member of this team"></textarea>
+        </div>
+      </div>
 		<div>
 			<label class="field-label" for="team-folder-input">Works in</label>
 			<div class="cell-new-row">
@@ -1417,6 +1435,10 @@
 					<div>
 						<label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
 						<input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
+					</div>
+					<div>
+						<label class="field-label" for="agent-write-paths-input">Allowed write paths (optional — comma-separated file paths or patterns)</label>
+						<input class="input mono-input" id="agent-write-paths-input" name="agent_write_paths" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. src/**, index.html (empty = whole folder)" />
 					</div>
 				</section>
 				<section class="config-card">

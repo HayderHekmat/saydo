@@ -63,6 +63,10 @@ pub struct SentinelPolicy {
     /// destructive commands remain hard-blocked.
     #[serde(default)]
     allow_non_destructive_exec: bool,
+    /// Optional per-agent workspace-relative write path patterns (exact files, directory prefixes,
+    /// or `*` / `**` globs). Empty means any non-protected file in the workspace may be written.
+    #[serde(default)]
+    allowed_write_globs: Vec<String>,
 }
 
 impl SentinelPolicy {
@@ -82,6 +86,7 @@ impl SentinelPolicy {
             read_only: false,
             hard_block_destructive_shell: false,
             allow_non_destructive_exec: false,
+            allowed_write_globs: Vec::new(),
         })
     }
 
@@ -97,7 +102,18 @@ impl SentinelPolicy {
             read_only: false,
             hard_block_destructive_shell: false,
             allow_non_destructive_exec: false,
+            allowed_write_globs: Vec::new(),
         })
+    }
+
+    /// Restricts filesystem writes to workspace-relative paths or glob patterns (e.g. `src/**`,
+    /// `game.js`, `*.html`). Empty patterns leave workspace writes unrestricted.
+    pub fn restrict_write_paths(&mut self, patterns: Vec<String>) {
+        self.allowed_write_globs = patterns
+            .into_iter()
+            .map(|p| normalize_write_pattern(&p))
+            .filter(|p| !p.is_empty())
+            .collect();
     }
 
     /// Enables or disables the opt-in hard block for destructive shell commands.
@@ -174,6 +190,7 @@ impl SentinelPolicy {
             read_only: true,
             hard_block_destructive_shell: self.hard_block_destructive_shell,
             allow_non_destructive_exec: false,
+            allowed_write_globs: self.allowed_write_globs.clone(),
         }
     }
 
@@ -373,6 +390,34 @@ impl SentinelPolicy {
                     candidate.as_ref().display()
                 ),
             });
+        }
+        if !self.allowed_write_globs.is_empty() {
+            let rel_posix = resolved
+                .strip_prefix(&self.workspace_root)
+                .ok()
+                .map(|rel| {
+                    rel.components()
+                        .filter_map(|c| match c {
+                            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let matched = self
+                .allowed_write_globs
+                .iter()
+                .any(|pat| write_glob_matches(pat, &rel_posix));
+            if !matched {
+                return Err(SentinelError::CapabilityDenied {
+                    action: "fs.write".to_owned(),
+                    reason: format!(
+                        "`{rel_posix}` is outside this agent's allowed write paths ({})",
+                        self.allowed_write_globs.join(", ")
+                    ),
+                });
+            }
         }
         Ok(resolved)
     }
@@ -878,6 +923,88 @@ fn canonicalize_or_normalize(path: &Path) -> Result<PathBuf, SentinelError> {
     }
 }
 
+fn normalize_write_pattern(raw: &str) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    let mut s = trimmed.as_str();
+    loop {
+        if let Some(rest) = s.strip_prefix("./") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix('/') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s.to_owned()
+}
+
+/// Matches a normalized POSIX workspace-relative `path` against a pattern supporting exact
+/// names, directory prefixes (`src/` or `src`), `*` (within one path segment), and `**` (across
+/// segments).
+fn write_glob_matches(pattern: &str, path: &str) -> bool {
+    let fold = |s: &str| {
+        let norm = normalize_write_pattern(s);
+        if cfg!(windows) {
+            norm.to_ascii_lowercase()
+        } else {
+            norm
+        }
+    };
+    let pat = fold(pattern);
+    let target = fold(path);
+    if pat.is_empty() {
+        return false;
+    }
+    if let Some(prefix) = pat.strip_suffix('/') {
+        return target == prefix || target.starts_with(&format!("{prefix}/"));
+    }
+    if !pat.contains('*') && !pat.contains('?') {
+        return target == pat || target.starts_with(&format!("{pat}/"));
+    }
+    let pat_segs: Vec<&str> = pat.split('/').collect();
+    let path_segs: Vec<&str> = target.split('/').collect();
+    match_segments(&pat_segs, &path_segs)
+}
+
+fn match_segments(pat: &[&str], path: &[&str]) -> bool {
+    match (pat.first(), path.first()) {
+        (None, None) => true,
+        (Some(&"**"), _) => {
+            match_segments(&pat[1..], path) || (!path.is_empty() && match_segments(pat, &path[1..]))
+        }
+        (Some(p), Some(s)) => {
+            match_wildcard(p.as_bytes(), s.as_bytes()) && match_segments(&pat[1..], &path[1..])
+        }
+        _ => false,
+    }
+}
+
+fn match_wildcard(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,5 +1501,32 @@ mod tests {
                 .authorize_exec("git push --force origin main")
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn restrict_write_paths_enforces_per_agent_file_ownership() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path()).unwrap();
+        policy.restrict_write_paths(vec![
+            "/src/**".to_owned(),
+            "./index.html".to_owned(),
+            "docs/".to_owned(),
+        ]);
+
+        // Allowed paths succeed.
+        assert!(policy.authorize_write("src/game.js").is_ok());
+        assert!(policy.authorize_write("src/nested/render.js").is_ok());
+        assert!(policy.authorize_write("index.html").is_ok());
+        assert!(policy.authorize_write("docs/notes.md").is_ok());
+
+        // Peer-owned files are denied with an explanatory error.
+        for blocked in ["game.test.js", "style.css", "src-other/app.js"] {
+            let err = policy.authorize_write(blocked).unwrap_err();
+            assert!(
+                matches!(err, SentinelError::CapabilityDenied { ref action, ref reason }
+                    if action == "fs.write" && reason.contains("allowed write paths")),
+                "expected CapabilityDenied for `{blocked}`, got {err:?}"
+            );
+        }
     }
 }

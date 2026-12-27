@@ -139,7 +139,7 @@ const fn default_true() -> bool {
 }
 
 /// One ordered step in a [`WorkflowBlueprint`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowStep {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +149,13 @@ pub struct WorkflowStep {
     pub mode: String,
     #[serde(default)]
     pub review: bool,
+    /// Optional workspace-relative files that must exist and be non-empty after this step runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_files: Vec<String>,
+    /// Optional case-insensitive text (or `|`-separated alternatives) that must appear in the
+    /// step's reply for the step to count as passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_pattern: Option<String>,
 }
 
 /// Reusable multi-step workflow blueprint.
@@ -1142,6 +1149,7 @@ pub fn template_from_routine(routine: &Routine, req: &SaveFromEntityReq) -> Libr
                 instruction: routine.task.clone(),
                 mode: String::new(),
                 review: false,
+                ..WorkflowStep::default()
             }],
         }),
     }
@@ -1316,6 +1324,7 @@ pub fn agent_profile_from_blueprint(id: String, name: String, bp: &AgentBlueprin
             effort: bp.effort,
         },
         skills: None,
+        allowed_write_paths: Vec::new(),
     }
 }
 
@@ -1467,6 +1476,7 @@ pub fn apply_template(
                 folder: None,
                 worktree: None,
                 choice: ModelChoice::default(),
+                ..TeamProfile::default()
             });
             save_teams(cell, &teams)?;
 
@@ -2361,6 +2371,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Find the relevant files, types, and callers for the current task. Cite exact paths; change nothing.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Propose edit plan".to_owned(),
@@ -2368,6 +2379,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Using the findings above, propose a short numbered plan for the smallest safe edit and its tests.".to_owned(),
                         mode: "plan".to_owned(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Verify result".to_owned(),
@@ -2375,6 +2387,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Run the allowlisted checks and tests, then summarize what passed, failed, or could not run.".to_owned(),
                         mode: String::new(),
                         review: true,
+                        ..WorkflowStep::default()
                     },
                 ],
             }),
@@ -2399,6 +2412,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Use vcs status and diff to summarize what changed and which modules were touched. Do not edit files.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Check module seams".to_owned(),
@@ -2406,6 +2420,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Review the diff for coupling, missing boundaries, or simpler designs. Recommend concrete improvements.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Check tests and failure paths".to_owned(),
@@ -2413,6 +2428,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Look for untested edge cases, error paths, and regressions, and run any allowlisted tests.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                 ],
             }),
@@ -2442,6 +2458,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Summarize recent commits, uncommitted changes, waiting plans, and recent notes.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Rank next actions".to_owned(),
@@ -2449,6 +2466,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Based on the summary above, list the top three concrete next actions in priority order.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                 ],
             }),
@@ -2473,6 +2491,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Locate where the reported error originates and trace its callers with exact file lines.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Fix with regression test".to_owned(),
@@ -2480,6 +2499,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Add a focused failing test reproducing the root cause, then apply the smallest fix to make it pass.".to_owned(),
                         mode: String::new(),
                         review: false,
+                        ..WorkflowStep::default()
                     },
                     WorkflowStep {
                         title: "Verify fix and receipt".to_owned(),
@@ -2487,6 +2507,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                         instruction: "Run the relevant test suite and verify the fix with exact command output.".to_owned(),
                         mode: String::new(),
                         review: true,
+                        ..WorkflowStep::default()
                     },
                 ],
             }),
@@ -2737,6 +2758,7 @@ mod tests {
                 effort: Some(ThinkingLevel::High),
             },
             skills: None,
+            allowed_write_paths: Vec::new(),
         });
         save_agents(cell_a.path(), &agents_a).unwrap();
         let team_a = TeamProfile {
@@ -2748,6 +2770,7 @@ mod tests {
             folder: Some(cell_a.path().to_path_buf()),
             worktree: Some(cell_a.path().join("wt")),
             choice: ModelChoice::default(),
+            ..TeamProfile::default()
         };
         let saved_team = upsert_custom_template(
             &lib,
@@ -2821,6 +2844,7 @@ mod tests {
                         instruction: "Inspect folder".to_owned(),
                         mode: "plan".to_owned(),
                         review: false,
+                        ..WorkflowStep::default()
                     }],
                 }),
             },

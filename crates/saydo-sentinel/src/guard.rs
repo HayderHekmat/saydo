@@ -43,6 +43,11 @@ impl Sentinel {
         self.policy.add_grant(grant);
     }
 
+    /// Restricts filesystem writes to the given workspace-relative paths or glob patterns.
+    pub fn restrict_write_paths(&mut self, patterns: Vec<String>) {
+        self.policy.restrict_write_paths(patterns);
+    }
+
     /// Enables or disables the opt-in hard block for destructive shell commands even under
     /// allowlisted prefixes.
     pub fn set_hard_block_destructive_shell(&mut self, enabled: bool) {

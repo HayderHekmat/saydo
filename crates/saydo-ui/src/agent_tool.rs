@@ -4,7 +4,7 @@ use crate::library::{
     template_from_team, upsert_custom_template,
 };
 use crate::state::{
-    AgentKind, AgentProfile, TeamProfile, load_agents, load_teams, roster_writes,
+    AgentKind, AgentProfile, TeamProfile, clear_chat, load_agents, load_teams, roster_writes,
     sanitize_identifier, save_agents, save_teams,
 };
 use saydo_core::{ElementTier, ModelChoice};
@@ -444,6 +444,7 @@ impl AgentsTool {
             created_by,
             choice,
             skills: None,
+            allowed_write_paths: Vec::new(),
         };
         agents.push(profile.clone());
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
@@ -607,6 +608,7 @@ impl AgentsTool {
         if teams_changed {
             save_teams(&self.cell_dir, &teams).map_err(Self::map_ui_err)?;
         }
+        clear_chat(&self.cell_dir, &id).map_err(Self::map_ui_err)?;
         Ok(
             ToolOutput::ok(format!("Removed agent `{}` (id={id})", removed.name)).with_receipt(
                 json!({
@@ -1069,6 +1071,7 @@ impl TeamsTool {
         }
         teams.retain(|t| t.id != id);
         save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
+        clear_chat(&self.cell_dir, &id).map_err(Self::map_ui)?;
         Ok(
             ToolOutput::ok(format!("Removed team `{}` (id={id})", removed.name)).with_receipt(
                 json!({
@@ -1454,5 +1457,77 @@ mod tests {
             .unwrap();
         assert!(saved_tm.ok, "{}", saved_tm.content);
         assert!(saved_tm.content.contains("Saved Pod"));
+    }
+
+    #[tokio::test]
+    async fn removing_agent_or_team_via_tools_clears_stored_chat() {
+        let dir = tempdir().unwrap();
+        crate::state::ensure_cell_initialized(dir.path()).unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let agents_tool = AgentsTool::new(dir.path(), Some("coordinator".to_owned()));
+        let teams_tool = TeamsTool::new(dir.path(), Some("coordinator".to_owned()));
+
+        agents_tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Temp Agent",
+                    "role": "Helper",
+                    "system_focus": "Help out."
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        crate::state::append_chat_message(
+            dir.path(),
+            &crate::state::ChatMessage::new("temp-agent", "user", "You", "hi"),
+        )
+        .unwrap();
+        assert!(
+            !crate::state::load_chat_messages(dir.path(), "temp-agent")
+                .unwrap()
+                .is_empty()
+        );
+        agents_tool
+            .execute(json!({ "action": "remove", "id": "temp-agent" }), &sentinel)
+            .await
+            .unwrap();
+        assert!(
+            crate::state::load_chat_messages(dir.path(), "temp-agent")
+                .unwrap()
+                .is_empty()
+        );
+
+        teams_tool
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "Temp Team",
+                    "description": "Helper room"
+                }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        crate::state::append_chat_message(
+            dir.path(),
+            &crate::state::ChatMessage::new("temp-team", "user", "You", "hi team"),
+        )
+        .unwrap();
+        assert!(
+            !crate::state::load_chat_messages(dir.path(), "temp-team")
+                .unwrap()
+                .is_empty()
+        );
+        teams_tool
+            .execute(json!({ "action": "remove", "id": "temp-team" }), &sentinel)
+            .await
+            .unwrap();
+        assert!(
+            crate::state::load_chat_messages(dir.path(), "temp-team")
+                .unwrap()
+                .is_empty()
+        );
     }
 }

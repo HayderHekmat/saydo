@@ -120,6 +120,36 @@ struct LedgerCheckpoint {
     hash: String,
 }
 
+/// Resolves `path` to an absolute path and canonicalizes its nearest existing ancestor so that
+/// missing trailing segments (such as a deleted `.saydo/ledger.jsonl`) still carry the platform's
+/// canonical root prefix (`\\?\` on Windows, `/private/...` on macOS).
+fn canonicalize_nearest_ancestor(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut missing = Vec::new();
+    let mut cursor = abs.as_path();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cursor) {
+            let mut out = canon;
+            for part in missing.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let (Some(name), Some(parent)) = (cursor.file_name(), cursor.parent()) else {
+            return abs;
+        };
+        missing.push(name.to_os_string());
+        cursor = parent;
+    }
+}
+
+fn is_temp_path(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    let canon_temp = fs::canonicalize(&temp).unwrap_or(temp);
+    let key = canonicalize_nearest_ancestor(path);
+    key.starts_with(&canon_temp)
+}
+
 fn default_checkpoint_dir() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -132,13 +162,7 @@ fn default_checkpoint_dir() -> Option<PathBuf> {
 }
 
 fn checkpoint_file_for(ledger_path: &Path, checkpoint_dir: &Path) -> PathBuf {
-    let abs = std::path::absolute(ledger_path).unwrap_or_else(|_| ledger_path.to_path_buf());
-    let key_path = match (abs.parent(), abs.file_name()) {
-        (Some(parent), Some(name)) => fs::canonicalize(parent)
-            .map(|p| p.join(name))
-            .unwrap_or(abs),
-        _ => abs,
-    };
+    let key_path = canonicalize_nearest_ancestor(ledger_path);
     let mut hasher = Sha256::new();
     hasher.update(key_path.to_string_lossy().as_bytes());
     let digest = format!("{:x}", hasher.finalize());
@@ -169,7 +193,38 @@ impl EventLedger {
 
     /// Opens or initializes a JSONL-backed ledger at `path`, verifying existing entries if present.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
-        Self::open_inner(path.as_ref(), default_checkpoint_dir().as_deref())
+        let p = path.as_ref();
+        let cp_dir = if is_temp_path(p) {
+            None
+        } else {
+            default_checkpoint_dir()
+        };
+        Self::open_inner(p, cp_dir.as_deref())
+    }
+
+    /// Removes the external tip checkpoint for `ledger_path`, if one exists.
+    ///
+    /// Intended strictly for explicit operator recovery (e.g., `saydo ledger reset-checkpoint`)
+    /// after intentionally wiping `.saydo/` or recreating a fresh folder at the same path.
+    pub fn reset_checkpoint(ledger_path: impl AsRef<Path>) -> Result<Option<PathBuf>, CoreError> {
+        let Some(dir) = default_checkpoint_dir() else {
+            return Ok(None);
+        };
+        Self::reset_checkpoint_in(ledger_path, dir)
+    }
+
+    /// Removes the external tip checkpoint for `ledger_path` inside `checkpoint_dir`.
+    pub fn reset_checkpoint_in(
+        ledger_path: impl AsRef<Path>,
+        checkpoint_dir: impl AsRef<Path>,
+    ) -> Result<Option<PathBuf>, CoreError> {
+        let cp = checkpoint_file_for(ledger_path.as_ref(), checkpoint_dir.as_ref());
+        if cp.exists() {
+            fs::remove_file(&cp)?;
+            Ok(Some(cp))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Opens or initializes a JSONL-backed ledger using an explicit directory for external tip
@@ -374,7 +429,10 @@ impl EventLedger {
         let cp: LedgerCheckpoint =
             serde_json::from_slice(&bytes).map_err(|e| CoreError::LedgerIntegrity {
                 seq: self.entries.len() as u64,
-                reason: format!("corrupt external ledger checkpoint: {e}"),
+                reason: format!(
+                    "corrupt external ledger checkpoint ({}): {e}. Run `saydo ledger reset-checkpoint` to clear it.",
+                    cp_path.display()
+                ),
             })?;
         if cp.seq == 0 {
             return Ok(());
@@ -384,8 +442,10 @@ impl EventLedger {
             return Err(CoreError::LedgerIntegrity {
                 seq: cp.seq,
                 reason: format!(
-                    "ledger truncated: external checkpoint expects at least {} entries, found {}",
-                    cp.seq, found
+                    "ledger truncated: external checkpoint expects at least {} entries, found {} (checkpoint: {}). If you intentionally deleted or reset `.saydo/`, run `saydo ledger reset-checkpoint`.",
+                    cp.seq,
+                    found,
+                    cp_path.display()
                 ),
             });
         }
@@ -397,8 +457,9 @@ impl EventLedger {
             return Err(CoreError::LedgerIntegrity {
                 seq: cp.seq,
                 reason: format!(
-                    "ledger history rewritten: hash at seq {} does not match external checkpoint",
-                    cp.seq
+                    "ledger history rewritten: hash at seq {} does not match external checkpoint ({}). If you intentionally reset `.saydo/`, run `saydo ledger reset-checkpoint`.",
+                    cp.seq,
+                    cp_path.display()
                 ),
             });
         }
@@ -677,9 +738,46 @@ mod tests {
         }
         let err = EventLedger::open_with_checkpoint_dir(&ledger_path, cp_dir.path()).unwrap_err();
         assert!(
-            matches!(err, CoreError::LedgerIntegrity { seq: 5, ref reason } if reason.contains("rewritten")),
-            "expected rewrite error, got: {err:?}"
+            matches!(err, CoreError::LedgerIntegrity { seq: 5, ref reason } if reason.contains("rewritten") && reason.contains("reset-checkpoint")),
+            "expected rewrite error with recovery hint, got: {err:?}"
         );
+
+        // Explicit operator reset clears the stale checkpoint even after `.saydo/` is deleted.
+        let saydo_dir = dir.path().join(".saydo");
+        let nested_ledger = saydo_dir.join("ledger.jsonl");
+        {
+            let mut nested =
+                EventLedger::open_with_checkpoint_dir(&nested_ledger, cp_dir.path()).unwrap();
+            nested
+                .append("coder", None, EventKind::TaskStarted, json!({"n": 1}))
+                .unwrap();
+        }
+        fs::remove_dir_all(&saydo_dir).unwrap();
+        let removed_nested =
+            EventLedger::reset_checkpoint_in(&nested_ledger, cp_dir.path()).unwrap();
+        assert!(
+            removed_nested.is_some(),
+            "reset_checkpoint_in must still match after .saydo/ is deleted"
+        );
+        let fresh = EventLedger::open_with_checkpoint_dir(&nested_ledger, cp_dir.path()).unwrap();
+        assert!(fresh.entries().is_empty());
+
+        // `is_temp_path` detects non-existent nested temp paths and rejects non-temp paths.
+        assert!(is_temp_path(
+            &dir.path().join("not-created-yet").join(".saydo").join("ledger.jsonl")
+        ));
+        let non_temp = Path::new(if cfg!(windows) {
+            r"C:\saydo-non-temp-check\.saydo\ledger.jsonl"
+        } else {
+            "/var/saydo-non-temp-check/.saydo/ledger.jsonl"
+        });
+        assert!(!is_temp_path(non_temp));
+
+        // Explicit operator reset also clears the rewritten-ledger checkpoint above.
+        let removed = EventLedger::reset_checkpoint_in(&ledger_path, cp_dir.path()).unwrap();
+        assert!(removed.is_some());
+        let reopened = EventLedger::open_with_checkpoint_dir(&ledger_path, cp_dir.path()).unwrap();
+        assert_eq!(reopened.entries().len(), 5);
     }
 
     #[test]

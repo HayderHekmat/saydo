@@ -329,6 +329,7 @@ pub(crate) fn workspace_sandbox_policy(workspace_root: &Path) -> SandboxPolicy {
         .allow_write(workspace_root)
         .allow_exec(workspace_root)
         .network(NetworkPolicy::Deny)
+        .seccomp(rightkit_sandbox::SeccompMode::NetworkOnly)
         .exec_any(true);
 
     let mut env = EnvPolicy::default();
@@ -431,9 +432,24 @@ async fn run_os_sandboxed(
                 .map_err(|e| std::io::Error::other(format!("os sandbox spawn failed: {e}")))?
         };
         #[cfg(not(windows))]
-        let child = sandbox
-            .spawn(&policy, cmd)
-            .map_err(|e| std::io::Error::other(format!("os sandbox spawn failed: {e}")))?;
+        let child = {
+            let mut policy = policy;
+            let resolved_exe = rightkit_sandbox::resolve_program(&program_owned)
+                .ok()
+                .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+            if let Some(ref resolved) = resolved_exe {
+                for dir in extra_tool_sandbox_roots(resolved, &root) {
+                    policy = policy.allow_read(&dir).allow_exec(&dir);
+                }
+            }
+            sandbox.spawn(&policy, cmd).map_err(|e| {
+                let target = resolved_exe
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| program_owned.clone());
+                std::io::Error::other(format!("os sandbox spawn failed for `{target}`: {e}"))
+            })?
+        };
         child.wait_with_output(deadline)
     })
     .await
@@ -452,11 +468,23 @@ async fn run_os_sandboxed(
     } else {
         format!("{stdout}\n[stderr]\n{stderr}")
     };
+    let mut process_spawn_blocked = combined.contains("spawn EPERM");
     if let Some(denial) = &output.denial {
         if !combined.is_empty() {
             combined.push('\n');
         }
         combined.push_str(&format!("[os sandbox denied: {:?}]", denial.category));
+        if matches!(
+            denial.category,
+            rightkit_sandbox::DenialCategory::ProcessSpawn
+        ) {
+            process_spawn_blocked = true;
+        }
+    }
+    if process_spawn_blocked {
+        combined.push_str(
+            "\n[os sandbox note: child process spawning was blocked by the OS sandbox; do not retry the same command unchanged—run individual test files directly or disable the OS sandbox for this folder in Settings]",
+        );
     }
 
     let code = output.status.and_then(|s| s.code()).unwrap_or(-1);
@@ -473,6 +501,77 @@ async fn run_os_sandboxed(
         ToolOutput::err(format!("exit code {code}:\n{combined}"))
     };
     Ok(out.with_receipt(receipt))
+}
+
+/// Resolves extra read+exec directories needed by a tool installed outside `/usr` (such as
+/// `/opt/node22/bin/node`, nvm, pyenv, or `.cargo/bin`) without ever granting `/` or `$HOME`.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn extra_tool_sandbox_roots(
+    resolved_exe: &Path,
+    workspace_root: &Path,
+) -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    let is_too_broad = |dir: &Path| {
+        dir.parent().is_none()
+            || home.as_deref().is_some_and(|h| {
+                dir == h
+                    || dir == h.join(".local")
+                    || dir == h.join(".config")
+                    || dir == h.join(".cache")
+            })
+            || matches!(
+                dir.to_str(),
+                Some("/" | "/home" | "/Users" | "/opt" | "/var" | "/etc")
+            )
+    };
+    let mut push_if_valid = |dir: std::path::PathBuf| {
+        if !dir.starts_with(workspace_root)
+            && !is_too_broad(&dir)
+            && !roots.contains(&dir)
+        {
+            roots.push(dir);
+        }
+    };
+
+    let Some(exe_dir) = resolved_exe.parent() else {
+        return roots;
+    };
+    push_if_valid(exe_dir.to_path_buf());
+
+    // For `<prefix>/bin/<tool>` (e.g., `/opt/node22/bin/node`, `~/.nvm/versions/node/v22/bin/node`),
+    // also grant existing sibling runtime/library directories (`lib`, `lib64`, `libexec`, `share`).
+    if exe_dir
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && let Some(prefix) = exe_dir.parent()
+        && !is_too_broad(prefix)
+    {
+        for sub in ["lib", "lib64", "libexec", "share", "node_modules"] {
+            let candidate = prefix.join(sub);
+            if candidate.is_dir() {
+                push_if_valid(candidate);
+            }
+        }
+        // Cargo/rustc shims under `.cargo/bin` also read toolchains from `RUSTUP_HOME`.
+        let is_cargo = prefix
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(".cargo"))
+            || std::env::var_os("CARGO_HOME")
+                .map(std::path::PathBuf::from)
+                .is_some_and(|ch| ch == prefix);
+        if is_cargo
+            && let Some(rustup) = std::env::var_os("RUSTUP_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| home.as_deref().map(|h| h.join(".rustup")))
+            && rustup.is_dir()
+        {
+            push_if_valid(rustup);
+        }
+    }
+    roots
 }
 
 /// Removes all supported model provider API keys from a non-sandboxed child process environment.
@@ -808,5 +907,39 @@ mod tests {
             "expected cargo version output, got: {}",
             out.content
         );
+    }
+
+    #[test]
+    fn extra_tool_sandbox_roots_grants_bin_and_sibling_lib_for_opt_and_nvm_installs() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        let opt_node = dir.path().join("opt-node22");
+        let bin = opt_node.join("bin");
+        let lib = opt_node.join("lib");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let exe = bin.join("node");
+        std::fs::write(&exe, b"").unwrap();
+
+        let roots = extra_tool_sandbox_roots(&exe, &ws);
+        assert!(roots.contains(&bin), "expected bin dir in {roots:?}");
+        assert!(roots.contains(&lib), "expected sibling lib dir in {roots:?}");
+        assert!(!roots.contains(&ws));
+
+        // Tools under `$HOME/.local/bin` (like uv/pipx/ruff) must NOT expose `$HOME/.local/share`.
+        if let Some(home) = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+        {
+            let local_bin = home.join(".local").join("bin");
+            let local_share = home.join(".local").join("share");
+            let uv_exe = local_bin.join("uv");
+            let local_roots = extra_tool_sandbox_roots(&uv_exe, &ws);
+            assert!(
+                !local_roots.contains(&local_share),
+                "must never expose ~/.local/share: {local_roots:?}"
+            );
+        }
     }
 }
