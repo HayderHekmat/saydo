@@ -156,6 +156,7 @@ impl Tool for ShellTool {
                     rest,
                     raw_cmd,
                     sentinel.workspace_root(),
+                    sentinel.allowed_write_globs(),
                     self.timeout_secs,
                 )
                 .await?;
@@ -324,13 +325,29 @@ impl Tool for ShellTool {
 /// Builds the canonical workspace-jailed `SandboxPolicy` shared by `ShellTool` and the
 /// boot-time Denial Canary so both enforce the exact same filesystem, network, and env policy.
 pub(crate) fn workspace_sandbox_policy(workspace_root: &Path) -> SandboxPolicy {
+    workspace_sandbox_policy_with_writes(workspace_root, &[])
+}
+
+/// Builds a workspace-jailed `SandboxPolicy` that optionally restricts writes to concrete
+/// paths matching `allowed_write_globs` while keeping the rest of `workspace_root` read-only.
+pub(crate) fn workspace_sandbox_policy_with_writes(
+    workspace_root: &Path,
+    allowed_write_globs: &[String],
+) -> SandboxPolicy {
     let mut policy = SandboxPolicy::new()
         .allow_read(workspace_root)
-        .allow_write(workspace_root)
         .allow_exec(workspace_root)
         .network(NetworkPolicy::Deny)
         .seccomp(rightkit_sandbox::SeccompMode::NetworkOnly)
         .exec_any(true);
+
+    if allowed_write_globs.is_empty() {
+        policy = policy.allow_write(workspace_root);
+    } else {
+        for path in resolve_sandbox_write_paths(workspace_root, allowed_write_globs) {
+            policy = policy.allow_write(&path);
+        }
+    }
 
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut env = EnvPolicy::default();
@@ -356,6 +373,146 @@ pub(crate) fn workspace_sandbox_policy(workspace_root: &Path) -> SandboxPolicy {
     policy
 }
 
+const MAX_SANDBOX_WRITE_PATHS: usize = 1024;
+
+/// Resolves workspace-relative `allowed_write_globs` to existing files and subdirectories that
+/// the OS sandbox may mount writable while leaving the rest of `workspace_root` read-only.
+///
+/// Fails closed: when no concrete path exists yet or matches, returns an empty list so commands
+/// run with the entire workspace mounted read-only (never falling back to whole-folder write).
+pub(crate) fn resolve_sandbox_write_paths(
+    workspace_root: &Path,
+    allowed_write_globs: &[String],
+) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut needs_walk = false;
+    let canon_root =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let push_unique = |out: &mut Vec<std::path::PathBuf>, path: std::path::PathBuf| {
+        if out.len() >= MAX_SANDBOX_WRITE_PATHS {
+            return;
+        }
+        let Ok(canon) = std::fs::canonicalize(&path) else {
+            return;
+        };
+        if !canon.starts_with(&canon_root) || canon == canon_root {
+            return;
+        }
+        if saydo_sentinel::is_protected_workspace_path(&canon_root, &canon)
+            || saydo_sentinel::is_skills_root_dir(&canon_root, &canon)
+        {
+            return;
+        }
+        if !out.contains(&canon) {
+            out.push(canon);
+        }
+    };
+
+    for raw in allowed_write_globs {
+        let pat = raw.trim().replace('\\', "/");
+        let pat = pat.strip_prefix("./").unwrap_or(&pat);
+        if pat.is_empty() {
+            continue;
+        }
+        if pat == "**" {
+            return vec![canon_root];
+        }
+        if let Some(dir_prefix) = pat.strip_suffix("/**").or_else(|| pat.strip_suffix('/'))
+            && !dir_prefix.is_empty()
+            && !dir_prefix.contains('*')
+            && !dir_prefix.contains('?')
+            && !dir_prefix.split('/').any(|seg| seg == "..")
+        {
+            let dir_path = workspace_root.join(dir_prefix);
+            if dir_path.is_dir() {
+                if saydo_sentinel::is_skills_root_dir(workspace_root, &dir_path) {
+                    needs_walk = true;
+                } else {
+                    push_unique(&mut out, dir_path);
+                }
+                continue;
+            }
+        }
+        if !pat.contains('*') && !pat.contains('?') {
+            if !pat.split('/').any(|seg| seg == "..") {
+                let literal = workspace_root.join(pat);
+                if literal.exists() {
+                    if literal.is_dir()
+                        && saydo_sentinel::is_skills_root_dir(workspace_root, &literal)
+                    {
+                        needs_walk = true;
+                    } else {
+                        push_unique(&mut out, literal);
+                    }
+                }
+            }
+        } else {
+            needs_walk = true;
+        }
+    }
+
+    if needs_walk && out.len() < MAX_SANDBOX_WRITE_PATHS {
+        let mut stack = vec![workspace_root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            if out.len() >= MAX_SANDBOX_WRITE_PATHS {
+                break;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if out.len() >= MAX_SANDBOX_WRITE_PATHS {
+                    break;
+                }
+                let path = entry.path();
+                let Ok(rel) = path.strip_prefix(workspace_root) else {
+                    continue;
+                };
+                if saydo_sentinel::is_protected_workspace_path(workspace_root, &path) {
+                    continue;
+                }
+                // Never follow directory symlinks during workspace traversal (avoids symlink loops).
+                let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+                if let Some(first) = rel.components().next() {
+                    let top = first.as_os_str().to_string_lossy();
+                    if matches!(top.as_ref(), "node_modules" | "target")
+                        && !allowed_write_globs
+                            .iter()
+                            .any(|g| g.starts_with(top.as_ref()))
+                    {
+                        continue;
+                    }
+                }
+                if is_dir && saydo_sentinel::is_skills_root_dir(workspace_root, &path) {
+                    stack.push(path);
+                    continue;
+                }
+                let rel_posix = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if allowed_write_globs
+                    .iter()
+                    .any(|pat| saydo_sentinel::write_glob_matches(pat, &rel_posix))
+                {
+                    push_unique(&mut out, path.clone());
+                    if is_dir {
+                        continue;
+                    }
+                }
+                if is_dir {
+                    stack.push(path);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Runs an allowlisted command inside an OS sandbox (`rightkit-sandbox`):
 /// Windows AppContainer + kill-on-close Job Object, Linux Landlock + seccomp, macOS Seatbelt.
 async fn run_os_sandboxed(
@@ -363,15 +520,17 @@ async fn run_os_sandboxed(
     rest: &[String],
     raw_cmd: &str,
     workspace_root: &Path,
+    allowed_write_globs: &[String],
     timeout_secs: u64,
 ) -> Result<ToolOutput, ToolError> {
     let program_owned = program.to_owned();
     let args_owned = rest.to_vec();
     let root = workspace_root.to_path_buf();
+    let write_globs = allowed_write_globs.to_vec();
     let deadline = Duration::from_secs(timeout_secs);
 
     let output = tokio::task::spawn_blocking(move || {
-        let policy = workspace_sandbox_policy(&root);
+        let policy = workspace_sandbox_policy_with_writes(&root, &write_globs);
 
         let cmd = SandboxCommand::new(&program_owned)
             .args(&args_owned)
@@ -572,10 +731,7 @@ pub(crate) fn extra_tool_sandbox_roots(
             )
     };
     let mut push_if_valid = |dir: std::path::PathBuf| {
-        if !dir.starts_with(workspace_root)
-            && !is_too_broad(&dir)
-            && !roots.contains(&dir)
-        {
+        if !dir.starts_with(workspace_root) && !is_too_broad(&dir) && !roots.contains(&dir) {
             roots.push(dir);
         }
     };
@@ -968,7 +1124,10 @@ mod tests {
 
         let roots = extra_tool_sandbox_roots(&exe, &ws);
         assert!(roots.contains(&bin), "expected bin dir in {roots:?}");
-        assert!(roots.contains(&lib), "expected sibling lib dir in {roots:?}");
+        assert!(
+            roots.contains(&lib),
+            "expected sibling lib dir in {roots:?}"
+        );
         assert!(!roots.contains(&ws));
 
         // Tools under `$HOME/.local/bin` (like uv/pipx/ruff) must NOT expose `$HOME/.local/share`.
@@ -1007,6 +1166,67 @@ mod tests {
         let direct = resolve_unix_program_in_path(exe.to_str().unwrap(), None);
         assert!(direct.is_some(), "expected direct path to resolve");
 
-        assert!(resolve_unix_program_in_path("nonexistent-tool-xyz", Some(path_env.as_os_str())).is_none());
+        assert!(
+            resolve_unix_program_in_path("nonexistent-tool-xyz", Some(path_env.as_os_str()))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn workspace_sandbox_policy_with_writes_mounts_only_allowed_paths_writable() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::create_dir_all(ws.join("data")).unwrap();
+        std::fs::write(ws.join("t.test.js"), "console.log('ok');").unwrap();
+        std::fs::write(ws.join("data/keep.txt"), "safe").unwrap();
+        std::fs::write(ws.join("src/app.js"), "export const x = 1;").unwrap();
+
+        let canon_ws = std::fs::canonicalize(ws).unwrap();
+        let canon_test = std::fs::canonicalize(ws.join("t.test.js")).unwrap();
+        let canon_src = std::fs::canonicalize(ws.join("src")).unwrap();
+        let canon_keep = std::fs::canonicalize(ws.join("data/keep.txt")).unwrap();
+
+        // Single allowed file: workspace itself and data/keep.txt must NOT be writable.
+        let single = workspace_sandbox_policy_with_writes(ws, &["t.test.js".to_owned()]);
+        assert_eq!(single.write_paths, vec![canon_test.clone()]);
+        assert!(!single.write_paths.contains(&canon_ws));
+        assert!(!single.write_paths.contains(&canon_keep));
+        assert!(single.read_paths.iter().any(|p| p == ws));
+
+        // Directory glob `src/**` grants the subdir without exposing data/keep.txt.
+        let subdir = workspace_sandbox_policy_with_writes(ws, &["src/**".to_owned()]);
+        assert_eq!(subdir.write_paths, vec![canon_src]);
+        assert!(!subdir.write_paths.contains(&canon_ws));
+        assert!(!subdir.write_paths.contains(&canon_keep));
+
+        // Nonexistent target fails closed (whole workspace stays read-only).
+        let missing = workspace_sandbox_policy_with_writes(ws, &["future.js".to_owned()]);
+        assert!(
+            missing.write_paths.is_empty(),
+            "expected fail-closed read-only policy"
+        );
+
+        // Protected control paths (`saydo.json`, `.git`, `.saydo`, active `skills/*`) are never
+        // mounted writable even when matched by a glob, while quarantined `skills/drafts` is allowed.
+        std::fs::write(ws.join("saydo.json"), "{}").unwrap();
+        std::fs::write(ws.join("ok.json"), "{}").unwrap();
+        std::fs::create_dir_all(ws.join("skills/drafts")).unwrap();
+        std::fs::write(ws.join("skills/active.md"), "# active").unwrap();
+        std::fs::write(ws.join("skills/drafts/new.md"), "# draft").unwrap();
+
+        let json_policy = workspace_sandbox_policy_with_writes(ws, &["*.json".to_owned()]);
+        let canon_saydo = std::fs::canonicalize(ws.join("saydo.json")).unwrap();
+        let canon_ok = std::fs::canonicalize(ws.join("ok.json")).unwrap();
+        assert!(json_policy.write_paths.contains(&canon_ok));
+        assert!(!json_policy.write_paths.contains(&canon_saydo));
+
+        let skills_policy = workspace_sandbox_policy_with_writes(ws, &["skills/**".to_owned()]);
+        let canon_skills = std::fs::canonicalize(ws.join("skills")).unwrap();
+        let canon_active = std::fs::canonicalize(ws.join("skills/active.md")).unwrap();
+        let canon_drafts = std::fs::canonicalize(ws.join("skills/drafts")).unwrap();
+        assert!(!skills_policy.write_paths.contains(&canon_skills));
+        assert!(!skills_policy.write_paths.contains(&canon_active));
+        assert!(skills_policy.write_paths.contains(&canon_drafts));
     }
 }

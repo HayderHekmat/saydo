@@ -48,6 +48,13 @@ impl Sentinel {
         self.policy.restrict_write_paths(patterns);
     }
 
+    /// Returns the normalized workspace-relative write-path glob restrictions, if any.
+    /// Empty means any non-protected file in the workspace may be written.
+    #[must_use]
+    pub fn allowed_write_globs(&self) -> &[String] {
+        self.policy.allowed_write_globs()
+    }
+
     /// Enables or disables the opt-in hard block for destructive shell commands even under
     /// allowlisted prefixes.
     pub fn set_hard_block_destructive_shell(&mut self, enabled: bool) {

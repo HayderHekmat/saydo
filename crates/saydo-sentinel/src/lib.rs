@@ -27,7 +27,10 @@ pub use desktop_guard::{
 pub use error::SentinelError;
 pub use execution_gate::{ExecutionGate, GateConfig, GateVerdict, TargetClass};
 pub use guard::Sentinel;
-pub use policy::{ActionRequest, CapabilityGrant, SentinelPolicy};
+pub use policy::{
+    ActionRequest, CapabilityGrant, SentinelPolicy, is_protected_workspace_path,
+    is_skills_root_dir, write_glob_matches,
+};
 pub use skill_scan::{
     DEFAULT_SKILL_BLOCK_THRESHOLD, SkillFinding, SkillRiskSeverity, SkillScanReport,
     SkillScanVerdict, scan_skill_file, scan_skill_file_with_threshold, scan_skill_markdown,

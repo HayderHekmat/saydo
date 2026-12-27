@@ -4,7 +4,11 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Voice &amp; desktop — Saydo</title>
-	<meta name="description" content="Windows-only Saydo voice mode via your browser's speech API, floating Cursor Companion orb, and Windows desktop computer use with explicit trust levels and double-Esc disarm." />
+	<meta name="description" content="Windows-only Saydo voice mode via browser speech APIs, floating Cursor Companion orb, and desktop control with explicit trust tiers and double-Esc disarm." />
+	<meta property="og:title" content="Voice &amp; desktop — Saydo" />
+	<meta property="og:description" content="Hands-free Saydo voice and Windows desktop control behind Off, Observe, Dry run, and Live control trust tiers." />
+	<meta property="og:type" content="website" />
+	<meta name="twitter:card" content="summary" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -23,14 +27,13 @@
 					<li><a href="guide.html">Getting started</a></li>
 					<li><a href="receipts.html">Plans &amp; receipts</a></li>
 					<li><a href="voice.html" aria-current="page">Voice &amp; desktop</a></li>
-					<li><a href="imprint.html">Imprint</a></li>
 				</ul>
 			</nav>
 
 			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
 
 			<details class="nav-mobile">
-				<summary aria-label="Toggle navigation menu">Menu</summary>
+				<summary aria-label="Toggle navigation menu"><span class="nav-toggle-open">Menu</span><span class="nav-toggle-close">Close</span></summary>
 				<div class="nav-mobile-panel">
 					<a href="index.html">Overview</a>
 					<a href="guide.html">Getting started</a>
@@ -48,17 +51,53 @@
 			<div class="wrap page-header-row page-header-row-wide">
 				<div>
 					<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Hands-free · Windows only</p>
-					<h1>Voice &amp; desktop (Windows only)</h1>
+					<h1>Voice &amp; desktop</h1>
 					<p>Saydo's core safe agent harness runs on Windows, Linux, and macOS; <strong>Saydo voice</strong> and the floating desktop Cursor Companion orb are Windows-only. Talk instead of type and let agents observe or control Windows desktop windows behind clear trust tiers.</p>
 				</div>
-				<div class="page-header-media">
-					<img
-						src="assets/saydo-desktop-cursor.gif"
-						onerror="this.onerror=null;this.src='../assets/saydo-desktop-cursor.gif'"
-						alt="Saydo agents controlling the Windows desktop and moving a glowing red cursor across windows"
-						width="640"
-						height="360"
-					/>
+				<div class="voice-panel" role="img" aria-label="Saydo Windows Voice and Desktop control summary: wake word saydo, floating Cursor Companion orb sizes Small, Medium, and Large, four trust tiers from Off to Live control, and double-press Esc emergency disarm">
+					<div class="voice-panel-head">
+						<span class="voice-panel-mark" aria-hidden="true">
+							<svg width="20" height="20" viewBox="0 0 32 32" fill="none">
+								<rect x="7" y="9" width="3" height="7" rx="1.5" fill="#ff2d38"/>
+								<rect x="12.5" y="6" width="3" height="11" rx="1.5" fill="#ff2d38"/>
+								<rect x="18" y="8" width="3" height="8" rx="1.5" fill="#ff2d38"/>
+								<path d="M5.5 13C5.5 17.5 9.2 19.5 14 19.5" stroke="#ff2d38" stroke-width="2.6" stroke-linecap="round"/>
+								<path d="M7.5 23.5L13 27.5L24.5 16" stroke="#ff2d38" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+							</svg>
+						</span>
+						<div class="voice-panel-title">
+							<strong>Cursor Companion</strong>
+							<span>Windows 11 · Wake word: <code>saydo</code></span>
+						</div>
+						<span class="badge-ok">Esc ×2 disarm</span>
+					</div>
+					<div class="voice-panel-sizes">
+						<span class="voice-panel-label">Orb size</span>
+						<div class="voice-panel-chips">
+							<span class="pill">Small</span>
+							<span class="pill is-active">Medium</span>
+							<span class="pill">Large</span>
+						</div>
+					</div>
+					<div class="voice-panel-tiers">
+						<div class="voice-tier">
+							<span class="voice-tier-name">Off</span>
+							<span class="voice-tier-note">Default</span>
+						</div>
+						<div class="voice-tier">
+							<span class="voice-tier-name">Observe only</span>
+							<span class="voice-tier-note">Read-only map</span>
+						</div>
+						<div class="voice-tier">
+							<span class="voice-tier-name">Dry run</span>
+							<span class="voice-tier-note">Simulated</span>
+						</div>
+						<div class="voice-tier is-live">
+							<span class="voice-tier-name">Live control</span>
+							<span class="voice-tier-note">Allow once holds</span>
+						</div>
+					</div>
+					<p class="voice-panel-foot">No live video stream · Redacts password managers &amp; OS prompts</p>
 				</div>
 			</div>
 		</header>
@@ -90,7 +129,7 @@
 					<p>Voice mode uses your browser's built-in speech recognition and speech output. Chrome and Edge may send the microphone audio to Google's or Microsoft's speech service. See the <a href="imprint.html#privacy">Privacy statement</a> for details.</p>
 				</div>
 
-				<p style="color: var(--muted); font-size: 0.95rem; max-width: 68ch;">A spoken request goes to the same agents and tools as a typed message—you can create agents and teams, change an agent's model or effort, set goals with <strong>Plan first</strong> on, issue desktop window commands, or click <strong>Call Roam</strong> while sketching together on the shared whiteboard.</p>
+				<p class="prose-note">A spoken request goes to the same agents and tools as a typed message: you can create agents and teams, change an agent's model or effort, set goals with <strong>Plan first</strong> on, issue desktop window commands, or click <strong>Call Roam</strong> while sketching together on the shared whiteboard.</p>
 			</div>
 		</section>
 
@@ -135,7 +174,7 @@
 					</table>
 				</div>
 
-				<div class="grid grid-2" style="margin-top: 24px;">
+				<div class="grid grid-2 mt-lg">
 					<div class="card">
 						<h3>Fast tree-first control &amp; spatial mapping</h3>
 						<p>Instead of taking a full screenshot on every step, Saydo maps active UI controls into a compact spatial layout so agents can target elements directly—falling back to compressed screenshots only when pixels are needed, and waiting adaptively for screens to settle.</p>

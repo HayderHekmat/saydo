@@ -2965,12 +2965,7 @@ async fn post_agent(
         }
         clean
     });
-    let allowed_write_paths: Vec<String> = req
-        .allowed_write_paths
-        .into_iter()
-        .map(|p| p.trim().replace('\\', "/"))
-        .filter(|p| !p.is_empty())
-        .collect();
+    let allowed_write_paths = crate::library::sanitize_write_paths(&req.allowed_write_paths)?;
     let profile = AgentProfile {
         id: id.clone(),
         name: clean_name.to_owned(),
@@ -3772,12 +3767,13 @@ async fn run_agent_turn<A: ModelAdapter + 'static>(
         return Ok(turn);
     }
     let review = match orch
-        .review_answer(
+        .review_answer_with_tools(
             &reviewer.id,
             &reviewer.choice,
             &reviewer.system_focus,
             &task.prompt,
             &turn.outcome.answer,
+            &turn.outcome.receipts,
         )
         .await
     {
@@ -4382,10 +4378,12 @@ async fn send_to_agent(
     turn_ctx.store(&chat_reply(channel, agent, &turn.outcome, plan))?;
     let mut cost_usd = turn.outcome.total_cost_usd;
     if let (Some(review), Some(reviewer)) = (&turn.review, reviewer) {
-        let mut note = ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
-        note.mode = "review".to_owned();
-        note.cost_usd = Some(review.cost_usd);
-        turn_ctx.store(&note)?;
+        if !review.notes.trim().is_empty() {
+            let mut note = ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
+            note.mode = "review".to_owned();
+            note.cost_usd = Some(review.cost_usd);
+            turn_ctx.store(&note)?;
+        }
         cost_usd += review.cost_usd;
     }
     if let Some(revised) = &turn.revised {
@@ -4653,26 +4651,35 @@ async fn send_to_team(
             .filter(|(_, outcome)| outcome.status == TaskStatus::Completed)
             .map(|(agent, outcome)| format!("[{}]\n{}", agent.name, outcome.answer))
             .collect();
+        let review_receipts: Vec<serde_json::Value> = report
+            .worker_outcomes
+            .iter()
+            .filter(|outcome| outcome.status == TaskStatus::Completed)
+            .flat_map(|outcome| outcome.receipts.iter().cloned())
+            .collect();
         let skipped = match reviewer {
             None => Some("nobody is left to give one.".to_owned()),
             Some(_) if answers.is_empty() => Some("no answer is complete.".to_owned()),
             Some(reviewer) => {
                 let reviewed = orch
-                    .review_answer(
+                    .review_answer_with_tools(
                         &reviewer.id,
                         &reviewer.choice,
                         &reviewer.system_focus,
                         text,
                         &answers.join("\n\n"),
+                        &review_receipts,
                     )
                     .await;
                 match reviewed {
                     Ok(review) => {
-                        let mut note =
-                            ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
-                        note.mode = "review".to_owned();
-                        note.cost_usd = Some(review.cost_usd);
-                        turn.store(&note)?;
+                        if !review.notes.trim().is_empty() {
+                            let mut note =
+                                ChatMessage::new(channel, "agent", &reviewer.name, &review.notes);
+                            note.mode = "review".to_owned();
+                            note.cost_usd = Some(review.cost_usd);
+                            turn.store(&note)?;
+                        }
                         review_cost_usd = review.cost_usd;
                         None
                     }
@@ -5005,7 +5012,12 @@ async fn post_workflow_verify_step(
     Json(req): Json<VerifyWorkflowStepReq>,
 ) -> Result<Json<VerifyWorkflowStepResp>, UiError> {
     let cell = state.active_cell().await;
-    let work_dir = match req.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let work_dir = match req
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(ch) => load_teams(&cell)
             .ok()
             .and_then(|teams| teams.into_iter().find(|t| t.id == ch))
@@ -10012,7 +10024,11 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        assert!(!load_chat_messages(dir.path(), "temp-squad").unwrap().is_empty());
+        assert!(
+            !load_chat_messages(dir.path(), "temp-squad")
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             client
                 .delete(format!("{base}/api/teams/temp-squad"))
@@ -10022,7 +10038,11 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        assert!(load_chat_messages(dir.path(), "temp-squad").unwrap().is_empty());
+        assert!(
+            load_chat_messages(dir.path(), "temp-squad")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

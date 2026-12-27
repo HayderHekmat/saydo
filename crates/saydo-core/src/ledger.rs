@@ -175,8 +175,15 @@ pub struct EventLedger {
     path: Option<PathBuf>,
     checkpoint_path: Option<PathBuf>,
     entries: Vec<LedgerEntry>,
-    /// Bytes of the file already read into `entries`.
+    /// Bytes of the file already read into `entries` (or verified past when `append_only`).
     synced_len: u64,
+    /// Sequence number of the last entry on the chain (0 when empty).
+    tip_seq: u64,
+    /// Hash of the last entry on the chain (`GENESIS_HASH` when empty).
+    tip_hash: String,
+    /// Lightweight writer handle created by [`Self::fork_handle`]: appends directly to the shared
+    /// file without keeping historical `LedgerEntry` payloads in memory.
+    append_only: bool,
 }
 
 impl EventLedger {
@@ -188,6 +195,9 @@ impl EventLedger {
             checkpoint_path: None,
             entries: Vec::new(),
             synced_len: 0,
+            tip_seq: 0,
+            tip_hash: GENESIS_HASH.to_owned(),
+            append_only: false,
         }
     }
 
@@ -279,11 +289,18 @@ impl EventLedger {
             }
         }
 
+        let tip_seq = entries.last().map_or(0, |e| e.seq);
+        let tip_hash = entries
+            .last()
+            .map_or_else(|| GENESIS_HASH.to_owned(), |e| e.hash.clone());
         let mut ledger = Self {
             path: Some(path_buf),
             checkpoint_path,
             entries,
             synced_len: 0,
+            tip_seq,
+            tip_hash,
+            append_only: false,
         };
         ledger.verify_chain()?;
         if let Some(path) = &ledger.path {
@@ -322,7 +339,7 @@ impl EventLedger {
         }
         if len < self.synced_len {
             return Err(CoreError::LedgerIntegrity {
-                seq: self.entries.len() as u64,
+                seq: self.tip_seq,
                 reason: "the ledger file became shorter while it was open".to_owned(),
             });
         }
@@ -334,23 +351,61 @@ impl EventLedger {
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            let seq = self.entries.len() as u64 + 1;
+            let seq = self.tip_seq.saturating_add(1);
             let entry: LedgerEntry =
                 serde_json::from_slice(line).map_err(|e| CoreError::LedgerIntegrity {
                     seq,
                     reason: format!("corrupt JSONL record: {e}"),
                 })?;
-            let prev_hash = self.entries.last().map_or(GENESIS_HASH, |e| &e.hash);
-            if entry.seq != seq || entry.prev_hash != prev_hash {
+            if entry.seq != seq || entry.prev_hash != self.tip_hash {
                 return Err(CoreError::LedgerIntegrity {
                     seq: entry.seq,
                     reason: "a record from another writer does not continue the chain".to_owned(),
                 });
             }
-            self.entries.push(entry);
+            self.tip_seq = entry.seq;
+            self.tip_hash = entry.hash.clone();
+            if !self.append_only {
+                self.entries.push(entry);
+            }
         }
         self.synced_len += bytes.len() as u64;
         Ok(())
+    }
+
+    /// Returns the backing JSONL file path, or `None` for in-memory ledgers.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Returns a lightweight append-only handle sharing the same backing file (if file-backed) so
+    /// parallel workers append directly to disk without cloning historical entries in memory. For
+    /// in-memory ledgers, returns a fresh in-memory ledger whose entries are merged afterwards.
+    #[must_use]
+    pub fn fork_handle(&self) -> Self {
+        if self.path.is_some() {
+            Self {
+                path: self.path.clone(),
+                checkpoint_path: self.checkpoint_path.clone(),
+                entries: Vec::new(),
+                synced_len: self.synced_len,
+                tip_seq: self.tip_seq,
+                tip_hash: self.tip_hash.clone(),
+                append_only: true,
+            }
+        } else {
+            Self::in_memory()
+        }
+    }
+
+    /// Pulls any records appended by other handles sharing this ledger file.
+    pub fn sync(&mut self) -> Result<(), CoreError> {
+        if self.path.is_none() {
+            return Ok(());
+        }
+        let _files = lock_file_writes();
+        self.catch_up()
     }
 
     /// Appends a new event to the chain and flushes to disk when file-backed.
@@ -361,15 +416,24 @@ impl EventLedger {
         kind: EventKind,
         payload: serde_json::Value,
     ) -> Result<LedgerEntry, CoreError> {
+        self.append_at(actor, parent_seq, kind, payload, Utc::now())
+    }
+
+    /// Appends an event preserving an explicit UTC timestamp (used when merging entries from
+    /// isolated in-memory worker ledgers so audit timestamps match when work actually happened).
+    pub fn append_at(
+        &mut self,
+        actor: impl Into<String>,
+        parent_seq: Option<u64>,
+        kind: EventKind,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    ) -> Result<LedgerEntry, CoreError> {
         let payload = canonicalize_json_value(payload)?;
         let _files = self.path.is_some().then(lock_file_writes);
         self.catch_up()?;
-        let seq = (self.entries.len() as u64).saturating_add(1);
-        let prev_hash = self
-            .entries
-            .last()
-            .map_or_else(|| GENESIS_HASH.to_owned(), |e| e.hash.clone());
-        let timestamp = Utc::now();
+        let seq = self.tip_seq.saturating_add(1);
+        let prev_hash = self.tip_hash.clone();
         let actor_str = actor.into();
         let hash = LedgerEntry::compute_hash(
             seq, &timestamp, &prev_hash, &actor_str, parent_seq, kind, &payload,
@@ -396,7 +460,11 @@ impl EventLedger {
             self.save_checkpoint(entry.seq, &entry.hash);
         }
 
-        self.entries.push(entry.clone());
+        self.tip_seq = entry.seq;
+        self.tip_hash = entry.hash.clone();
+        if !self.append_only {
+            self.entries.push(entry.clone());
+        }
         Ok(entry)
     }
 
@@ -517,7 +585,7 @@ impl EventLedger {
     /// Returns the most recent sequence number, if any.
     #[must_use]
     pub fn last_seq(&self) -> Option<u64> {
-        self.entries.last().map(|e| e.seq)
+        (self.tip_seq > 0).then_some(self.tip_seq)
     }
 
     /// Exports task episodes into ShareGPT JSONL format (`{"conversations": [{"from", "value"}]}`)
@@ -764,7 +832,10 @@ mod tests {
 
         // `is_temp_path` detects non-existent nested temp paths and rejects non-temp paths.
         assert!(is_temp_path(
-            &dir.path().join("not-created-yet").join(".saydo").join("ledger.jsonl")
+            &dir.path()
+                .join("not-created-yet")
+                .join(".saydo")
+                .join("ledger.jsonl")
         ));
         let non_temp = Path::new(if cfg!(windows) {
             r"C:\saydo-non-temp-check\.saydo\ledger.jsonl"

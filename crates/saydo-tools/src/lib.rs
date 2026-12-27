@@ -46,7 +46,8 @@ pub use mcp_tool::{
 };
 pub use memory_tool::{CandidateSpec, DreamReport, EpisodeRecord, MemoryTool};
 pub use registry::{
-    Tool, ToolFuture, ToolOutput, ToolRegistry, current_tool_actor, with_tool_actor,
+    Tool, ToolFuture, ToolOutput, ToolRegistry, current_tool_actor, is_consent_approved,
+    with_consent_approved, with_tool_actor,
 };
 pub use shell_tool::{ShellOutputSink, ShellStreamEvent, ShellTool};
 pub use skill_tool::{SkillCapsule, SkillTool};

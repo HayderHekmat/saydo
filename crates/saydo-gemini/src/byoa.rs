@@ -47,8 +47,8 @@ struct ClaudeSessionState {
     last_used: Instant,
 }
 
-fn claude_session_pool() -> &'static tokio::sync::Mutex<HashMap<ClaudeSessionKey, ClaudeSessionState>>
-{
+fn claude_session_pool()
+-> &'static tokio::sync::Mutex<HashMap<ClaudeSessionKey, ClaudeSessionState>> {
     static POOL: OnceLock<tokio::sync::Mutex<HashMap<ClaudeSessionKey, ClaudeSessionState>>> =
         OnceLock::new();
     POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
@@ -661,7 +661,8 @@ pub struct ByoaConfig {
     pub extra_args: Vec<String>,
     /// Optional working directory for the CLI subprocess.
     pub working_dir: Option<PathBuf>,
-    /// Hard per-invocation timeout in seconds.
+    /// Per-invocation idle timeout in seconds for streaming CLI calls (or total timeout for
+    /// non-streaming CLI calls). Streaming calls reset the timer whenever output arrives.
     pub timeout_secs: u64,
 }
 
@@ -1089,6 +1090,29 @@ pub struct ByoaCliAdapter {
     config: ByoaConfig,
 }
 
+/// Awaits an async CLI I/O future with an idle timeout, mapping timeouts to `CliTimeout` and
+/// I/O errors to `CliFailed`.
+async fn with_idle_timeout<T, F>(
+    idle_timeout: Duration,
+    exe_label: &str,
+    timeout_secs: u64,
+    fut: F,
+) -> Result<T, ProviderError>
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    timeout(idle_timeout, fut)
+        .await
+        .map_err(|_| ProviderError::CliTimeout {
+            binary: exe_label.to_owned(),
+            timeout_secs,
+        })?
+        .map_err(|e| ProviderError::CliFailed {
+            binary: exe_label.to_owned(),
+            reason: e.to_string(),
+        })
+}
+
 impl ByoaCliAdapter {
     /// Creates a new `ByoaCliAdapter` from configuration.
     #[must_use]
@@ -1403,7 +1427,7 @@ impl ByoaCliAdapter {
             "",
             "--strict-mcp-config",
             "--tools",
-            "Read",
+            "",
             "--disable-slash-commands",
         ]
         .into_iter()
@@ -1458,8 +1482,8 @@ impl ByoaCliAdapter {
         model_id: &str,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ProviderError> {
-        let no_resume = std::env::var_os("SAYDO_CLAUDE_NO_RESUME")
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let no_resume =
+            std::env::var_os("SAYDO_CLAUDE_NO_RESUME").is_some_and(|v| !v.is_empty() && v != "0");
         let use_sessions = !no_resume && !request.hydrated_tools.is_empty();
 
         let (turns, steering) = split_logical_turns(&request.messages);
@@ -1470,10 +1494,7 @@ impl ByoaCliAdapter {
             .rev()
             .find(|m| m.role == Role::User)
             .map_or(0, |m| hash_message_text(&m.text));
-        let effort = request
-            .choice
-            .effort
-            .map(|level| level.as_str().to_owned());
+        let effort = request.choice.effort.map(|level| level.as_str().to_owned());
         let key = ClaudeSessionKey {
             exe: exe.to_path_buf(),
             model_id: model_id.to_owned(),
@@ -1545,15 +1566,8 @@ impl ByoaCliAdapter {
             .generate_claude_stream(cmd, exe_label, model_id, &prompt)
             .await?;
         if use_sessions && let Some(sid) = returned_sid {
-            self.store_claude_session(
-                key,
-                sid,
-                turns.len(),
-                steering.len(),
-                last_user_hash,
-                &resp,
-            )
-            .await;
+            self.store_claude_session(key, sid, turns.len(), steering.len(), last_user_hash, &resp)
+                .await;
         }
         Ok(resp)
     }
@@ -1623,16 +1637,33 @@ impl ByoaCliAdapter {
             let _ = stderr.read_to_string(&mut text).await;
             text
         });
+        let idle_timeout = Duration::from_secs(self.config.timeout_secs);
+        // Generous safety cap so a talkative hung loop cannot run forever while steady multi-file
+        // streaming turns finish cleanly.
+        let hard_cap = Duration::from_secs(self.config.timeout_secs.saturating_mul(10).max(900));
         let run = async {
-            stdin
-                .write_all(prompt.as_bytes())
-                .await
-                .map_err(|e| fail(e.to_string()))?;
+            with_idle_timeout(
+                idle_timeout,
+                exe_label,
+                self.config.timeout_secs,
+                stdin.write_all(prompt.as_bytes()),
+            )
+            .await?;
             drop(stdin);
             let mut lines = BufReader::new(stdout).lines();
             let mut draft = DraftWriter::current();
             let mut result = None;
-            while let Some(line) = lines.next_line().await.map_err(|e| fail(e.to_string()))? {
+            loop {
+                let next = with_idle_timeout(
+                    idle_timeout,
+                    exe_label,
+                    self.config.timeout_secs,
+                    lines.next_line(),
+                )
+                .await?;
+                let Some(line) = next else {
+                    break;
+                };
                 let Ok(event) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -1651,15 +1682,22 @@ impl ByoaCliAdapter {
                     _ => {}
                 }
             }
-            let status = child.wait().await.map_err(|e| fail(e.to_string()))?;
+            let status = with_idle_timeout(
+                idle_timeout,
+                exe_label,
+                self.config.timeout_secs,
+                child.wait(),
+            )
+            .await?;
             Ok::<_, ProviderError>((status, result))
         };
-        let (status, result) = timeout(Duration::from_secs(self.config.timeout_secs), run)
-            .await
-            .map_err(|_| ProviderError::CliTimeout {
-                binary: exe_label.to_owned(),
-                timeout_secs: self.config.timeout_secs,
-            })??;
+        let (status, result) =
+            timeout(hard_cap, run)
+                .await
+                .map_err(|_| ProviderError::CliTimeout {
+                    binary: exe_label.to_owned(),
+                    timeout_secs: hard_cap.as_secs(),
+                })??;
         let stderr_text = stderr_task.await.unwrap_or_default();
         let Some(result) = result.filter(|_| status.success()) else {
             let code = status.code().unwrap_or(-1);
@@ -2662,10 +2700,10 @@ mod tests {
         };
         let auto = ModelChoice::default;
 
-        // Claude Code: prompt on stdin, none of the user's settings, only `Read`; the tier
-        // picks the model unless one is pinned.
+        // Claude Code: prompt on stdin, none of the user's settings, no built-in tools (so all
+        // file reads go through Saydo's audited `fs` tool); the tier picks the model unless pinned.
         let lean = "-p --output-format stream-json --verbose --include-partial-messages \
-                    --setting-sources  --strict-mcp-config --tools Read --disable-slash-commands \
+                    --setting-sources  --strict-mcp-config --tools  --disable-slash-commands \
                     --no-session-persistence --system-prompt";
         let claude_auto = args(ByoaPreset::ClaudeCode, auto());
         assert!(claude_auto.starts_with(lean), "{claude_auto}");
@@ -3613,12 +3651,98 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         assert!(!one_shot.iter().any(|a| a == "--resume"));
 
         let initial_persisted = adapter.build_claude_session_args(&req, None, true);
-        assert!(!initial_persisted.iter().any(|a| a == "--no-session-persistence"));
+        assert!(
+            !initial_persisted
+                .iter()
+                .any(|a| a == "--no-session-persistence")
+        );
         assert!(!initial_persisted.iter().any(|a| a == "--resume"));
 
         let resumed = adapter.build_claude_session_args(&req, Some("sess-123"), true);
         assert!(!resumed.iter().any(|a| a == "--no-session-persistence"));
         let pos = resumed.iter().position(|a| a == "--resume").unwrap();
         assert_eq!(resumed[pos + 1], "sess-123");
+    }
+
+    #[tokio::test]
+    async fn claude_stream_idle_timeout_resets_on_output_and_expires_on_silence() {
+        // 1) Process emits lines spaced ~1s apart (total > 2s idle timeout): must succeed.
+        let adapter_ok = ByoaCliAdapter::new(ByoaConfig {
+            preset: ByoaPreset::ClaudeCode,
+            timeout_secs: 2,
+            ..ByoaConfig::default()
+        });
+        #[cfg(windows)]
+        let (mut cmd_ok, script_guard) = {
+            let script = std::env::temp_dir().join(format!(
+                "saydo-claude-stream-test-{}.cmd",
+                std::process::id()
+            ));
+            std::fs::write(
+                &script,
+                "@echo off\r\n\
+                 echo {\"type\":\"stream_event\",\"event\":{\"delta\":{\"type\":\"text_delta\",\"text\":\"hi \"}}}\r\n\
+                 ping -n 2 127.0.0.1 >nul\r\n\
+                 echo {\"type\":\"stream_event\",\"event\":{\"delta\":{\"type\":\"text_delta\",\"text\":\"there\"}}}\r\n\
+                 ping -n 2 127.0.0.1 >nul\r\n\
+                 echo {\"type\":\"result\",\"result\":\"hi there\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\r\n",
+            )
+            .unwrap();
+            let mut c = Command::new("cmd");
+            c.args(["/C", script.to_str().unwrap()]);
+            (c, Some(script))
+        };
+        #[cfg(not(windows))]
+        let (mut cmd_ok, script_guard): (Command, Option<std::path::PathBuf>) = {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"delta\":{\"type\":\"text_delta\",\"text\":\"hi \"}}}'; sleep 1.1; printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"delta\":{\"type\":\"text_delta\",\"text\":\"there\"}}}'; sleep 1.1; printf '%s\\n' '{\"type\":\"result\",\"result\":\"hi there\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}'",
+            ]);
+            (c, None)
+        };
+        cmd_ok.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let res = adapter_ok
+            .generate_claude_stream(cmd_ok, "fake-claude", "claude-sonnet-4-6", "hello")
+            .await;
+        if let Some(script) = script_guard {
+            let _ = std::fs::remove_file(script);
+        }
+        let (resp, _) = res.expect("streaming output spaced under idle_timeout should succeed");
+        assert_eq!(resp.text, "hi there");
+
+        // 2) Process stays silent past 1s idle timeout: must fail with CliTimeout.
+        let adapter_timeout = ByoaCliAdapter::new(ByoaConfig {
+            preset: ByoaPreset::ClaudeCode,
+            timeout_secs: 1,
+            ..ByoaConfig::default()
+        });
+        #[cfg(windows)]
+        let mut cmd_hang = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 5 127.0.0.1 >nul"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd_hang = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 5"]);
+            c
+        };
+        cmd_hang.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let err = adapter_timeout
+            .generate_claude_stream(cmd_hang, "fake-claude", "claude-sonnet-4-6", "hello")
+            .await
+            .expect_err("silent process must hit idle timeout");
+        assert!(
+            matches!(
+                err,
+                ProviderError::CliTimeout {
+                    timeout_secs: 1,
+                    ..
+                }
+            ),
+            "expected CliTimeout(1s), got {err:?}"
+        );
     }
 }

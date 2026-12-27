@@ -104,18 +104,27 @@ pub struct AgentBlueprint {
     pub budget_usd: f64,
     #[serde(default)]
     pub icon: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_write_paths: Vec<String>,
 }
 
 const fn default_agent_budget() -> f64 {
     0.75
 }
 
-/// Portable team specification carrying full member blueprints (never stores paths or overrides).
+/// Portable team specification carrying full member blueprints and team guidance
+/// (never stores paths or model overrides).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeamBlueprint {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub soul: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
     #[serde(default)]
     pub members: Vec<AgentBlueprint>,
 }
@@ -138,13 +147,25 @@ const fn default_true() -> bool {
     true
 }
 
+/// One per-agent assignment inside a multi-agent [`WorkflowStep`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowTask {
+    pub actor: String,
+    pub instruction: String,
+}
+
 /// One ordered step in a [`WorkflowBlueprint`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowStep {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    #[serde(default)]
     pub instruction: String,
+    /// Optional list of parallel per-agent assignments. When non-empty, each named agent runs
+    /// its own instruction side by side in this step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<WorkflowTask>,
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
@@ -417,6 +438,9 @@ fn scrub_agent(bp: &mut AgentBlueprint, secrets: &[String]) {
     scrub_string(&mut bp.system_focus, secrets);
     scrub_opt(&mut bp.model, secrets);
     scrub_string(&mut bp.icon, secrets);
+    for path in &mut bp.allowed_write_paths {
+        scrub_string(path, secrets);
+    }
 }
 
 pub(crate) fn scrub_template(tpl: &mut LibraryTemplate, raw_secrets: &[String]) {
@@ -458,6 +482,9 @@ pub(crate) fn scrub_template(tpl: &mut LibraryTemplate, raw_secrets: &[String]) 
         TemplatePayload::Team(bp) => {
             scrub_string(&mut bp.name, &secrets);
             scrub_string(&mut bp.description, &secrets);
+            scrub_string(&mut bp.goal, &secrets);
+            scrub_string(&mut bp.soul, &secrets);
+            scrub_string(&mut bp.rules, &secrets);
             for member in &mut bp.members {
                 scrub_agent(member, &secrets);
             }
@@ -475,6 +502,10 @@ pub(crate) fn scrub_template(tpl: &mut LibraryTemplate, raw_secrets: &[String]) 
                 scrub_string(&mut step.title, &secrets);
                 scrub_opt(&mut step.actor, &secrets);
                 scrub_string(&mut step.instruction, &secrets);
+                for task in &mut step.tasks {
+                    scrub_string(&mut task.actor, &secrets);
+                    scrub_string(&mut task.instruction, &secrets);
+                }
                 scrub_string(&mut step.mode, &secrets);
             }
         }
@@ -529,7 +560,33 @@ fn validate_agent_bp(bp: &mut AgentBlueprint) -> Result<(), UiError> {
     .map_err(UiError::BadRequest)?;
     bp.model = validated.model;
     bp.effort = validated.effort;
+    bp.allowed_write_paths = sanitize_write_paths(&bp.allowed_write_paths)?;
     Ok(())
+}
+
+/// Trims, normalizes to POSIX slashes, deduplicates, and rejects absolute or `..` traversal
+/// write-path entries.
+pub(crate) fn sanitize_write_paths(raw: &[String]) -> Result<Vec<String>, UiError> {
+    let mut out = Vec::new();
+    for entry in raw {
+        let p = entry.trim().replace('\\', "/");
+        let p = p.strip_prefix("./").unwrap_or(&p).trim();
+        if p.is_empty() {
+            continue;
+        }
+        if p.starts_with('/')
+            || p.split('/').any(|seg| seg == "..")
+            || (p.len() >= 2 && p.as_bytes()[1] == b':' && p.as_bytes()[0].is_ascii_alphabetic())
+        {
+            return Err(UiError::BadRequest(format!(
+                "invalid allowed_write_paths entry `{entry}`: must be workspace-relative without `..`"
+            )));
+        }
+        if !out.iter().any(|existing: &String| existing == p) {
+            out.push(p.to_owned());
+        }
+    }
+    Ok(out)
 }
 
 fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
@@ -633,6 +690,9 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
         TemplatePayload::Team(bp) => {
             bp.name = bp.name.trim().to_owned();
             bp.description = bp.description.trim().to_owned();
+            bp.goal = bp.goal.trim().to_owned();
+            bp.soul = bp.soul.trim().to_owned();
+            bp.rules = bp.rules.trim().to_owned();
             if bp.name.is_empty() {
                 return Err(UiError::BadRequest("team name cannot be empty".to_owned()));
             }
@@ -680,9 +740,27 @@ fn validate_template(tpl: &mut LibraryTemplate) -> Result<(), UiError> {
                     step.title = format!("Step {}", idx + 1);
                 }
                 step.instruction = step.instruction.trim().to_owned();
-                if step.instruction.is_empty() {
+                let mut clean_tasks = Vec::with_capacity(step.tasks.len());
+                for task in &step.tasks {
+                    let raw_actor = task.actor.trim();
+                    let raw_actor = raw_actor.strip_prefix('@').unwrap_or(raw_actor);
+                    if raw_actor.is_empty() && task.instruction.trim().is_empty() {
+                        continue;
+                    }
+                    let actor = sanitize_identifier(raw_actor)?;
+                    let instruction = task.instruction.trim().to_owned();
+                    if instruction.is_empty() {
+                        return Err(UiError::BadRequest(format!(
+                            "workflow step `{}` task for `@{actor}` needs an instruction",
+                            step.title
+                        )));
+                    }
+                    clean_tasks.push(WorkflowTask { actor, instruction });
+                }
+                step.tasks = clean_tasks;
+                if step.instruction.is_empty() && step.tasks.is_empty() {
                     return Err(UiError::BadRequest(format!(
-                        "workflow step `{}` needs an instruction",
+                        "workflow step `{}` needs an instruction or at least one task",
                         step.title
                     )));
                 }
@@ -1001,6 +1079,7 @@ fn agent_blueprint_from_profile(agent: &AgentProfile) -> AgentBlueprint {
         effort: agent.choice.effort,
         budget_usd: agent.budget_usd,
         icon: agent.icon.clone(),
+        allowed_write_paths: agent.allowed_write_paths.clone(),
     }
 }
 
@@ -1097,6 +1176,9 @@ pub fn template_from_team(
         payload: TemplatePayload::Team(TeamBlueprint {
             name: team.name.clone(),
             description: team.description.clone(),
+            goal: team.goal.clone(),
+            soul: team.soul.clone(),
+            rules: team.rules.clone(),
             members,
         }),
     }
@@ -1282,24 +1364,50 @@ pub fn extract_placeholders(text: &str) -> Vec<String> {
 pub fn compile_workflow_prompt(title: &str, bp: &WorkflowBlueprint) -> String {
     let mut lines = vec![format!("Workflow: {title}")];
     for (idx, step) in bp.steps.iter().enumerate() {
-        let actor_tag = step
-            .actor
-            .as_deref()
-            .map(|a| format!(" @{a}"))
-            .unwrap_or_default();
         let mode_tag = if step.mode == "plan" {
             " [plan first]"
         } else {
             ""
         };
-        lines.push(format!(
-            "{}. {}{}{}: {}",
-            idx + 1,
-            step.title,
-            actor_tag,
-            mode_tag,
-            step.instruction
-        ));
+        if !step.tasks.is_empty() {
+            let mentions = step
+                .tasks
+                .iter()
+                .map(|t| format!("@{}", t.actor))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let body = step
+                .tasks
+                .iter()
+                .map(|t| format!("For @{}: {}", t.actor, t.instruction))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let lead = step.instruction.trim();
+            let full_body = if lead.is_empty() {
+                body
+            } else {
+                format!("{lead} | {body}")
+            };
+            lines.push(format!(
+                "{}. {} {mentions}{mode_tag}: {full_body}",
+                idx + 1,
+                step.title
+            ));
+        } else {
+            let actor_tag = step
+                .actor
+                .as_deref()
+                .map(|a| format!(" @{a}"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{}. {}{}{}: {}",
+                idx + 1,
+                step.title,
+                actor_tag,
+                mode_tag,
+                step.instruction
+            ));
+        }
     }
     lines.join("\n")
 }
@@ -1324,7 +1432,7 @@ pub fn agent_profile_from_blueprint(id: String, name: String, bp: &AgentBlueprin
             effort: bp.effort,
         },
         skills: None,
-        allowed_write_paths: Vec::new(),
+        allowed_write_paths: bp.allowed_write_paths.clone(),
     }
 }
 
@@ -1471,12 +1579,14 @@ pub fn apply_template(
                 id: team_id.clone(),
                 name: clean_name.clone(),
                 description: bp.description.clone(),
+                goal: bp.goal.clone(),
+                soul: bp.soul.clone(),
+                rules: bp.rules.clone(),
                 member_ids,
                 created_by: Some("library".to_owned()),
                 folder: None,
                 worktree: None,
                 choice: ModelChoice::default(),
-                ..TeamProfile::default()
             });
             save_teams(cell, &teams)?;
 
@@ -1665,6 +1775,7 @@ fn agent_bp(
         effort: None,
         budget_usd,
         icon: icon.to_owned(),
+        allowed_write_paths: Vec::new(),
     }
 }
 
@@ -2005,6 +2116,9 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 name: "Red & Blue Review".to_owned(),
                 description: "Security review paired with targeted fixes and verification"
                     .to_owned(),
+                goal: String::new(),
+                soul: String::new(),
+                rules: String::new(),
                 members: vec![security_auditor, coder_bp.clone(), verifier_bp.clone()],
             }),
         },
@@ -2022,6 +2136,9 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
             payload: TemplatePayload::Team(TeamBlueprint {
                 name: "Feature Delivery Pod".to_owned(),
                 description: "Designs, tests, builds, and verifies one feature together".to_owned(),
+                goal: String::new(),
+                soul: String::new(),
+                rules: String::new(),
                 members: vec![
                     architect_bp.clone(),
                     test_engineer,
@@ -2045,6 +2162,9 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 name: "Design & Domain Council".to_owned(),
                 description: "Sharpens architecture, terminology, and edge cases before coding"
                     .to_owned(),
+                goal: String::new(),
+                soul: String::new(),
+                rules: String::new(),
                 members: vec![
                     researcher_bp.clone(),
                     architect_bp,
@@ -2102,6 +2222,9 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 name: "Lead Team".to_owned(),
                 description: "Qualify leads, draft outreach, and route updates via n8n or Zapier."
                     .to_owned(),
+                goal: String::new(),
+                soul: String::new(),
+                rules: String::new(),
                 members: vec![coordinator_bp, researcher_bp, saydo_n8n, advisor_bp],
             }),
         },
@@ -2120,6 +2243,9 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 name: "Incident Response".to_owned(),
                 description: "Finds root cause, applies the smallest fix, and verifies it"
                     .to_owned(),
+                goal: String::new(),
+                soul: String::new(),
+                rules: String::new(),
                 members: vec![bug_hunter, coder_bp, verifier_bp],
             }),
         },
@@ -2983,5 +3109,115 @@ mod tests {
             TemplatePayload::Plugin(bp) => assert_eq!(bp.files["index.html"], "<h1>v2</h1>"),
             other => panic!("expected plugin payload, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn team_and_agent_templates_preserve_write_limits_goal_soul_and_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let cell_a = dir.path().join("cell-a");
+        let cell_b = dir.path().join("cell-b");
+        std::fs::create_dir_all(&cell_a).unwrap();
+        std::fs::create_dir_all(&cell_b).unwrap();
+        let lib = dir.path().join("library.json");
+
+        let coder = AgentProfile {
+            id: "scoped-coder".to_owned(),
+            name: "Scoped Coder".to_owned(),
+            role: "Builds src only".to_owned(),
+            system_focus: "Stay in src/.".to_owned(),
+            kind: AgentKind::Coder,
+            allowed_write_paths: vec!["src/**".to_owned(), "index.html".to_owned()],
+            ..AgentProfile::default()
+        };
+        let team = TeamProfile {
+            id: "guarded-team".to_owned(),
+            name: "Guarded Team".to_owned(),
+            description: "Ships safely".to_owned(),
+            goal: "Ship clean code".to_owned(),
+            soul: "Be direct and honest.".to_owned(),
+            rules: "Never touch .env.".to_owned(),
+            member_ids: vec!["scoped-coder".to_owned()],
+            ..TeamProfile::default()
+        };
+
+        let saved = upsert_custom_template(
+            &lib,
+            template_from_team(&team, &[coder], &SaveFromEntityReq::default()),
+            None,
+            &[],
+        )
+        .unwrap();
+
+        apply_template(&cell_b, &lib, &saved.id, ApplyTemplateReq::default()).unwrap();
+        let loaded_teams = load_teams(&cell_b).unwrap();
+        let loaded_team = loaded_teams
+            .iter()
+            .find(|t| t.id == "guarded-team")
+            .unwrap();
+        assert_eq!(loaded_team.goal, "Ship clean code");
+        assert_eq!(loaded_team.soul, "Be direct and honest.");
+        assert_eq!(loaded_team.rules, "Never touch .env.");
+
+        let loaded_agents = load_agents(&cell_b).unwrap();
+        let loaded_coder = loaded_agents
+            .iter()
+            .find(|a| a.id == "scoped-coder")
+            .unwrap();
+        assert_eq!(
+            loaded_coder.allowed_write_paths,
+            vec!["src/**".to_owned(), "index.html".to_owned()]
+        );
+
+        // Path traversal / absolute write paths are rejected by validation.
+        assert!(sanitize_write_paths(&["../escape".to_owned()]).is_err());
+        assert!(sanitize_write_paths(&["/etc/passwd".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn workflow_step_supports_multiple_parallel_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("library.json");
+        let tpl = LibraryTemplate {
+            id: "parallel-wf".to_owned(),
+            title: "Parallel Build".to_owned(),
+            summary: "Two builders run side by side.".to_owned(),
+            category: "Engineering".to_owned(),
+            origin: TemplateOrigin::Custom,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                target: Some("crew".to_owned()),
+                steps: vec![WorkflowStep {
+                    title: "Build modules".to_owned(),
+                    actor: None,
+                    instruction: "Keep exports ESM-compatible.".to_owned(),
+                    tasks: vec![
+                        WorkflowTask {
+                            actor: "@builder-a".to_owned(),
+                            instruction: "Write a.js".to_owned(),
+                        },
+                        WorkflowTask {
+                            actor: "builder-b".to_owned(),
+                            instruction: "Write b.js".to_owned(),
+                        },
+                    ],
+                    ..WorkflowStep::default()
+                }],
+            }),
+        };
+        let saved = upsert_custom_template(&lib, tpl, None, &[]).unwrap();
+        let TemplatePayload::Workflow(bp) = saved.payload else {
+            panic!("expected workflow");
+        };
+        assert_eq!(bp.steps[0].tasks.len(), 2);
+        assert_eq!(bp.steps[0].tasks[0].actor, "builder-a");
+        let compiled = compile_workflow_prompt("Parallel Build", &bp);
+        assert!(compiled.contains("Keep exports ESM-compatible."));
+        assert!(compiled.contains("@builder-a"));
+        assert!(compiled.contains("@builder-b"));
+        assert!(compiled.contains("Write a.js"));
+        assert!(compiled.contains("Write b.js"));
     }
 }

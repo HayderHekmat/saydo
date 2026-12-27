@@ -17,6 +17,7 @@ pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolErr
 
 tokio::task_local! {
     static CURRENT_TOOL_ACTOR: String;
+    static CONSENT_APPROVED: bool;
 }
 
 /// Runs `fut` with `actor` bound as the active tool actor (used by forked Team Room workers
@@ -29,6 +30,17 @@ pub async fn with_tool_actor<F: Future>(actor: impl Into<String>, fut: F) -> F::
 #[must_use]
 pub fn current_tool_actor() -> Option<String> {
     CURRENT_TOOL_ACTOR.try_with(Clone::clone).ok()
+}
+
+/// Runs `fut` with one-time operator consent granted for the single tool call inside it.
+pub async fn with_consent_approved<F: Future>(fut: F) -> F::Output {
+    CONSENT_APPROVED.scope(true, fut).await
+}
+
+/// Returns `true` when executing a single tool call that the operator just approved.
+#[must_use]
+pub fn is_consent_approved() -> bool {
+    CONSENT_APPROVED.try_with(|v| *v).unwrap_or(false)
 }
 
 /// Raw execution output returned by a tool implementation before `Sentinel` scrubbing.
