@@ -193,6 +193,21 @@ pub struct CellConfig {
     /// eager kernel capped at 8,000 tokens with trigger-routed deferred skills).
     #[serde(default)]
     pub context_profile: ContextProfile,
+    /// Route model calls through the UTP v0.1 proxy (Pass-by-Reference compression,
+    /// Base-60 token quota partitioning, and STS-360 hash-chain sealing).
+    #[serde(default)]
+    pub utp_proxy_enabled: bool,
+    /// Optional external `utp-proxy` base URL (e.g. `http://127.0.0.1:8060`).
+    /// When omitted, Saydo runs the built-in in-process UTP v0.1 proxy engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utp_proxy_url: Option<String>,
+    /// Session token pool used for Base-60 quota partitioning `(pool * Q) / 60`.
+    #[serde(default = "default_utp_token_pool")]
+    pub utp_token_pool: u32,
+}
+
+const fn default_utp_token_pool() -> u32 {
+    12_000
 }
 
 const fn default_skill_block_threshold() -> u8 {
@@ -240,6 +255,9 @@ impl Default for CellConfig {
             notify_desktop: NotifyMode::default(),
             skill_block_threshold: default_skill_block_threshold(),
             context_profile: ContextProfile::Full,
+            utp_proxy_enabled: false,
+            utp_proxy_url: None,
+            utp_token_pool: default_utp_token_pool(),
         }
     }
 }
@@ -520,6 +538,30 @@ pub struct ChatMessage {
     /// Models that answered this turn (`TaskOutcome::models`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// Total prompt tokens evaluated during this turn (including cached reads).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub input_tokens: u64,
+    /// Prompt tokens served from provider KV cache during this turn.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cached_input_tokens: u64,
+    /// Number of turns whose leading prefix drifted mid-task (0 means cache stayed pinned).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub prefix_drift_count: u64,
+    /// Number of oversized tool outputs spilled to `.saydo/dumps/` during this turn.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub spilled_outputs: usize,
+    /// Hidden Turn-1 workspace memory snapshot pinned on the first user message of a session
+    /// so mid-session edits to `MEMORY.md` / `USER.md` / `IDENTITY.md` never bust the KV cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_anchor: Option<String>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 impl ChatMessage {
@@ -543,6 +585,11 @@ impl ChatMessage {
             saved_prompt_chars: 0,
             advisor_calls: 0,
             models: Vec::new(),
+            input_tokens: 0,
+            cached_input_tokens: 0,
+            prefix_drift_count: 0,
+            spilled_outputs: 0,
+            memory_anchor: None,
         }
     }
 
@@ -559,6 +606,10 @@ impl ChatMessage {
             saved_prompt_chars: outcome.saved_prompt_chars,
             advisor_calls: outcome.advisor_calls,
             models: outcome.models.clone(),
+            input_tokens: outcome.total_usage.input_tokens,
+            cached_input_tokens: outcome.total_usage.cached_input_tokens,
+            prefix_drift_count: outcome.prefix_drift_count,
+            spilled_outputs: outcome.spilled_outputs,
             // A stopped turn is never a plan or an answer; the UI shows it as a note.
             mode: if outcome.status == TaskStatus::Stopped {
                 "stopped".to_owned()
@@ -655,6 +706,11 @@ pub struct AppState {
     /// Per-session random 32-byte capability token required by `POST /api/chats/{id}/consent`
     /// so unauthenticated local processes on `127.0.0.1` cannot approve destructive commands.
     consent_token: Arc<saydo_sentinel::SessionKey>,
+    /// Per-chat prompt-prefix drift guard keyed by `<cell>:<channel>` so edits to `RULES.md`
+    /// or active skills between messages surface in the receipt.
+    prefix_drift: Arc<saydo_gemini::PrefixDriftGuard>,
+    /// In-process UTP v0.1 proxy bridge, STS-360 hash-chain ledger, and A/B telemetry store.
+    utp_bridge: crate::utp_bridge::UtpBridge,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -677,6 +733,9 @@ pub struct BackendRouter {
     fallback: Option<Provider>,
     /// Built once per run so thought signatures are replayed across its turns.
     gemini: Option<Gemini4Adapter>,
+    /// Cached per-provider OpenAI-compatible adapters so signed reasoning blocks replay across
+    /// tool turns and HTTP/TLS clients are reused.
+    openai_compat: std::sync::Mutex<HashMap<Provider, OpenAiCompatAdapter>>,
     /// Keys of the other hosted providers.
     keys: HashMap<Provider, String>,
     cell: PathBuf,
@@ -694,6 +753,7 @@ impl BackendRouter {
                 byoa.binary_override.clone_from(&self.config.byoa_binary);
             }
             byoa.working_dir = Some(self.cell.clone());
+            byoa.session_refs = self.config.utp_proxy_enabled;
             return Ok(Box::new(ByoaCliAdapter::new(byoa)));
         }
         let key = self.keys.get(&provider).cloned();
@@ -709,6 +769,15 @@ impl BackendRouter {
             // It reads (and refreshes) the signed-in session's token on each call.
             Provider::ChatGpt => Ok(Box::new(ChatGptAdapter::new()?)),
             _ => {
+                if let Some(cached) = self
+                    .openai_compat
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&provider)
+                    .cloned()
+                {
+                    return Ok(Box::new(cached));
+                }
                 if provider.needs_key() && key.is_none() {
                     return Err(ProviderError::MissingApiKey);
                 }
@@ -719,7 +788,12 @@ impl BackendRouter {
                     .map(String::as_str)
                     .or(provider.default_base_url())
                     .ok_or_else(|| ProviderError::NoModel(provider.label().to_owned()))?;
-                Ok(Box::new(OpenAiCompatAdapter::new(provider, base, key)?))
+                let adapter = OpenAiCompatAdapter::new(provider, base, key)?;
+                self.openai_compat
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(provider, adapter.clone());
+                Ok(Box::new(adapter))
             }
         }
     }
@@ -768,6 +842,8 @@ pub enum AnyAdapter {
     Routed(RoutedMockAdapter),
     /// A simulation that waits before each answer.
     Slow(std::time::Duration, Box<AnyAdapter>),
+    /// Transparent UTP v0.1 proxy & A/B telemetry wrapper.
+    Utp(Box<crate::utp_bridge::UtpProxyAdapter<AnyAdapter>>),
 }
 
 impl ModelAdapter for AnyAdapter {
@@ -780,6 +856,7 @@ impl ModelAdapter for AnyAdapter {
                 tokio::time::sleep(*delay).await;
                 adapter.generate(request).await
             }),
+            Self::Utp(adapter) => adapter.generate(request),
         }
     }
 }
@@ -814,6 +891,7 @@ impl AppState {
         raw_token[..16].copy_from_slice(Uuid::new_v4().as_bytes());
         raw_token[16..].copy_from_slice(Uuid::new_v4().as_bytes());
         let consent_token = Arc::new(saydo_sentinel::SessionKey::from_bytes(raw_token));
+        let utp_ledger_path = canonical.join(".saydo").join("utp-ledger.jsonl");
         Ok(Self {
             inner: Arc::new(RwLock::new(RuntimeState {
                 known_cells,
@@ -835,7 +913,15 @@ impl AppState {
             library_path,
             dream_key_path: None,
             consent_token,
+            prefix_drift: Arc::new(saydo_gemini::PrefixDriftGuard::new()),
+            utp_bridge: crate::utp_bridge::UtpBridge::open(utp_ledger_path),
         })
+    }
+
+    /// Returns the shared UTP v0.1 proxy bridge and A/B telemetry store.
+    #[must_use]
+    pub fn utp_bridge(&self) -> &crate::utp_bridge::UtpBridge {
+        &self.utp_bridge
     }
 
     /// Overrides the host-only HMAC signing key path used by `LearningPipeline`.
@@ -953,6 +1039,59 @@ impl AppState {
         lock.lock_owned().await
     }
 
+    /// Builds the underlying `AnyAdapter` without the `UtpProxyAdapter` wrapper.
+    /// Used by `POST /api/utp/compare` to run the same live backend once without UTP and once with UTP.
+    pub async fn resolve_raw_adapter(
+        &self,
+        cell: &Path,
+        backend: ExecutionBackend,
+        mode: GeminiApiMode,
+    ) -> Result<AnyAdapter, UiError> {
+        let keys = self.inner.read().await.provider_keys.clone();
+        let gemini = keys
+            .get(&Provider::GeminiApi)
+            .cloned()
+            .map(|key| Gemini4Adapter::new(key, mode))
+            .transpose()?;
+        let config = load_cell_config(cell)?;
+        let cell_cli = config.byoa_preset.provider();
+        let no_backend = || UiError::Provider(ProviderError::MissingApiKey);
+        let fallback = match backend {
+            ExecutionBackend::GeminiApi if gemini.is_none() => return Err(no_backend()),
+            ExecutionBackend::GeminiApi => Some(Provider::GeminiApi),
+            ExecutionBackend::Byoa => Some(cell_cli),
+            ExecutionBackend::Auto if gemini.is_some() => Some(Provider::GeminiApi),
+            ExecutionBackend::Auto
+                if resolve_binary(config.byoa_preset, config.byoa_binary.as_deref()).is_some() =>
+            {
+                Some(cell_cli)
+            }
+            ExecutionBackend::Auto => {
+                if config.main_model.provider.is_none()
+                    && !load_agents(cell)?
+                        .iter()
+                        .any(|a| a.choice.provider.is_some())
+                {
+                    return Err(no_backend());
+                }
+                None
+            }
+            ExecutionBackend::Simulate => return Err(no_backend()),
+        };
+        let mut config = config;
+        if backend != ExecutionBackend::Auto {
+            config.main_model = ModelChoice::default();
+        }
+        Ok(AnyAdapter::Backends(Box::new(BackendRouter {
+            fallback,
+            gemini,
+            openai_compat: std::sync::Mutex::new(HashMap::new()),
+            keys,
+            cell: cell.to_path_buf(),
+            config,
+        })))
+    }
+
     /// Resolves a model adapter according to `backend`.
     pub async fn resolve_adapter(
         &self,
@@ -961,6 +1100,13 @@ impl AppState {
         simulated: Option<AnyAdapter>,
         mode: GeminiApiMode,
     ) -> Result<Arc<AnyAdapter>, UiError> {
+        self.utp_bridge
+            .switch_ledger_path(cell.join(".saydo").join("utp-ledger.jsonl"));
+        let cell_cfg = load_cell_config(cell)?;
+        let utp_enabled = cell_cfg.utp_proxy_enabled;
+        let utp_pool = cell_cfg.utp_token_pool.max(60);
+        let utp_url = cell_cfg.utp_proxy_url.clone();
+
         if backend == ExecutionBackend::Simulate {
             let adapter = simulated.ok_or_else(|| {
                 UiError::BadRequest("simulation requested without a simulated adapter".to_owned())
@@ -968,11 +1114,21 @@ impl AppState {
             let delay = self
                 .demo_delay_ms
                 .load(std::sync::atomic::Ordering::Relaxed);
-            return Ok(Arc::new(if delay == 0 {
+            let inner = if delay == 0 {
                 adapter
             } else {
                 AnyAdapter::Slow(std::time::Duration::from_millis(delay), Box::new(adapter))
-            }));
+            };
+            return Ok(Arc::new(AnyAdapter::Utp(Box::new(
+                crate::utp_bridge::UtpProxyAdapter::new(
+                    inner,
+                    self.utp_bridge.clone(),
+                    utp_enabled,
+                    utp_pool,
+                    utp_url,
+                    "task",
+                ),
+            ))));
         }
 
         let keys = self.inner.read().await.provider_keys.clone();
@@ -981,7 +1137,7 @@ impl AppState {
             .cloned()
             .map(|key| Gemini4Adapter::new(key, mode))
             .transpose()?;
-        let config = load_cell_config(cell)?;
+        let config = cell_cfg;
         let cell_cli = config.byoa_preset.provider();
         let no_backend = || UiError::Provider(ProviderError::MissingApiKey);
         // `backend` picks where unpinned agents go. An agent's own provider wins over it.
@@ -1014,13 +1170,24 @@ impl AppState {
         if backend != ExecutionBackend::Auto {
             config.main_model = ModelChoice::default();
         }
-        Ok(Arc::new(AnyAdapter::Backends(Box::new(BackendRouter {
+        let inner = AnyAdapter::Backends(Box::new(BackendRouter {
             fallback,
             gemini,
+            openai_compat: std::sync::Mutex::new(HashMap::new()),
             keys,
             cell: cell.to_path_buf(),
             config,
-        }))))
+        }));
+        Ok(Arc::new(AnyAdapter::Utp(Box::new(
+            crate::utp_bridge::UtpProxyAdapter::new(
+                inner,
+                self.utp_bridge.clone(),
+                utp_enabled,
+                utp_pool,
+                utp_url,
+                "task",
+            ),
+        ))))
     }
 
     /// Returns the simulation adapter when one is given, else a live or BYOA adapter.
@@ -1389,6 +1556,7 @@ impl AppState {
             Some(self.live().clone()),
         ));
         let ledger = EventLedger::open(cell_dir.join(".saydo").join("ledger.jsonl"))?;
+        let drift_key = format!("{}:{actor}", cell_dir.display());
         let config = OrchestratorConfig {
             advisor: cell_cfg.advisor,
             actor_name: actor,
@@ -1404,9 +1572,10 @@ impl AppState {
             ..Default::default()
         };
 
-        Ok(Orchestrator::new(
-            adapter, sentinel, tools, frame, ledger, config,
-        ))
+        Ok(
+            Orchestrator::new(adapter, sentinel, tools, frame, ledger, config)
+                .with_drift_guard(Arc::clone(&self.prefix_drift), drift_key),
+        )
     }
 }
 
@@ -1663,6 +1832,28 @@ fn load_rules_md(cell_dir: &Path) -> String {
     load_optional_md(cell_dir, "RULES.md")
 }
 
+const MD_SECTION_LIMIT: usize = 1_200;
+
+fn append_md_section(
+    out: &mut String,
+    cell_dir: &Path,
+    filename: &str,
+    label: &str,
+    leading: &str,
+    trailing: &str,
+) {
+    let raw = load_optional_md(cell_dir, filename);
+    let body: String = raw.trim().chars().take(MD_SECTION_LIMIT).collect();
+    if !body.is_empty() {
+        out.push_str(leading);
+        out.push('[');
+        out.push_str(label);
+        out.push_str("]\n");
+        out.push_str(&body);
+        out.push_str(trailing);
+    }
+}
+
 /// OpenClaw-style workspace identity files loaded on demand only for `SaydoClaw` turns.
 /// `SOUL.md` and `RULES.md` are already in the cached prefix frame.
 // ponytail: fixed 1,200-char cap per file, read on demand; cache if workspace files grow hot.
@@ -1674,16 +1865,48 @@ pub fn load_saydoclaw_context(cell_dir: &Path) -> String {
         ("USER.md", "USER"),
         ("HEARTBEAT.md", "HEARTBEAT"),
     ] {
-        let raw = load_optional_md(cell_dir, name);
-        let body: String = raw.trim().chars().take(1_200).collect();
-        if !body.is_empty() {
-            out.push_str("\n\n[");
-            out.push_str(label);
-            out.push_str("]\n");
-            out.push_str(&body);
-        }
+        append_md_section(&mut out, cell_dir, name, label, "\n\n", "");
     }
     out
+}
+
+/// Builds a Turn-1 workspace memory snapshot (`MEMORY.md`, `USER.md`, plus SaydoClaw's
+/// `IDENTITY.md` and `HEARTBEAT.md`) anchored once at session start so mid-session file edits
+/// never mutate `PrefixFrame` or earlier turns and never bust the provider KV cache.
+///
+/// Agents read live mid-session updates anytime through the `memory` tool.
+#[must_use]
+pub fn load_workspace_memory_anchor(cell_dir: &Path, is_saydoclaw: bool) -> String {
+    let mut sections = String::new();
+    let memory_raw = load_optional_md(cell_dir, "MEMORY.md");
+    let memory_trimmed = memory_raw.trim();
+    // Skip untouched default stub so empty cells pay zero extra tokens.
+    if !memory_trimmed.is_empty() && memory_trimmed != "# Shared context" {
+        let body: String = memory_trimmed.chars().take(1_600).collect();
+        sections.push_str("\n[MEMORY]\n");
+        sections.push_str(&body);
+        sections.push('\n');
+    }
+    append_md_section(&mut sections, cell_dir, "USER.md", "USER", "\n", "\n");
+    if is_saydoclaw {
+        for (name, label) in [("IDENTITY.md", "IDENTITY"), ("HEARTBEAT.md", "HEARTBEAT")] {
+            append_md_section(&mut sections, cell_dir, name, label, "\n", "\n");
+        }
+    }
+    if sections.is_empty() {
+        return String::new();
+    }
+    format!(
+        "[WORKSPACE_MEMORY_ANCHOR — captured once at session start for KV-cache stability; use `memory` for live updates]{sections}"
+    )
+}
+
+/// Returns the Turn-1 memory anchor pinned on an existing chat session, if any.
+#[must_use]
+pub fn pinned_memory_anchor(history: &[ChatMessage]) -> Option<&str> {
+    history
+        .iter()
+        .find_map(|m| m.memory_anchor.as_deref().filter(|s| !s.trim().is_empty()))
 }
 
 /// Turns an optional `HEARTBEAT.md` (`.saydo/HEARTBEAT.md` or root `HEARTBEAT.md`) into a
@@ -2793,5 +3016,236 @@ mod tests {
         assert!(hint.contains("[ROUTED_SKILLS]"));
         assert!(hint.contains("rust-checks"));
         assert!(routed_skills_hint(dir.path(), &cfg, "Write a haiku", None).is_empty());
+    }
+
+    #[test]
+    fn memory_anchor_excludes_memory_from_prefix_frame_and_stays_pinned_after_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let tools = cell_tools(dir.path(), &CellConfig::default());
+        let fp_before = compute_prefix_frame(dir.path(), &tools)
+            .unwrap()
+            .fingerprint;
+
+        fs::write(
+            dir.path().join(".saydo").join("MEMORY.md"),
+            "# Shared context\n- Repo uses Rust 2024.\n",
+        )
+        .unwrap();
+        let fp_after = compute_prefix_frame(dir.path(), &tools)
+            .unwrap()
+            .fingerprint;
+        assert_eq!(
+            fp_before, fp_after,
+            "editing MEMORY.md must never mutate PrefixFrame fingerprint"
+        );
+
+        let anchor = load_workspace_memory_anchor(dir.path(), false);
+        assert!(anchor.contains("WORKSPACE_MEMORY_ANCHOR"));
+        assert!(anchor.contains("Repo uses Rust 2024."));
+
+        let mut turn1 = ChatMessage::new("coordinator", "user", "You", "Hello");
+        turn1.memory_anchor = Some(anchor.clone());
+        let history = vec![
+            turn1,
+            ChatMessage::new("coordinator", "agent", "Coordinator", "Hi"),
+        ];
+
+        // Mid-session edit to MEMORY.md does not alter the pinned session anchor.
+        fs::write(
+            dir.path().join(".saydo").join("MEMORY.md"),
+            "# Shared context\n- Mutated mid-session fact.\n",
+        )
+        .unwrap();
+        assert_eq!(pinned_memory_anchor(&history), Some(anchor.as_str()));
+    }
+
+    #[test]
+    fn saydoclaw_memory_anchor_includes_identity_and_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("IDENTITY.md"),
+            "Name: SaydoClaw\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("HEARTBEAT.md"),
+            "Check CI status hourly.\n",
+        )
+        .unwrap();
+
+        let normal = load_workspace_memory_anchor(dir.path(), false);
+        assert!(!normal.contains("[IDENTITY]"));
+        assert!(!normal.contains("[HEARTBEAT]"));
+
+        let claw = load_workspace_memory_anchor(dir.path(), true);
+        assert!(claw.contains("[IDENTITY]"));
+        assert!(claw.contains("Name: SaydoClaw"));
+        assert!(claw.contains("[HEARTBEAT]"));
+        assert!(claw.contains("Check CI status hourly."));
+    }
+
+    #[tokio::test]
+    async fn backend_router_reuses_openai_compat_adapter_for_two_turn_reasoning_replay() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_bodies: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen_bodies);
+
+        let server = tokio::spawn(async move {
+            for turn in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                let mut content_len = None;
+                let mut header_end = None;
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        content_len = headers.lines().find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        });
+                    }
+                    if let (Some(hend), Some(clen)) = (header_end, content_len)
+                        && raw.len() >= hend + clen
+                    {
+                        break;
+                    }
+                }
+                let body = header_end
+                    .map(|hend| String::from_utf8_lossy(&raw[hend..]).into_owned())
+                    .unwrap_or_default();
+                seen_bg.lock().unwrap().push(body);
+
+                let resp_body = if turn == 0 {
+                    serde_json::json!({
+                        "model": "anthropic/claude-sonnet-5-5",
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "reasoning_details": [{
+                                    "type": "reasoning.text",
+                                    "text": "Turn-1 signed thought",
+                                    "signature": "sig_router_1"
+                                }],
+                                "tool_calls": [{
+                                    "id": "call_router_1",
+                                    "type": "function",
+                                    "function": {"name": "fs", "arguments": "{\"action\":\"list\"}"}
+                                }]
+                            }
+                        }]
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "model": "anthropic/claude-sonnet-5-5",
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "Done."
+                            }
+                        }]
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = CellConfig::default();
+        config
+            .base_urls
+            .insert(Provider::OpenRouter, format!("http://{addr}/v1"));
+        let mut keys = HashMap::new();
+        keys.insert(Provider::OpenRouter, "test-key".to_owned());
+
+        let router = BackendRouter {
+            fallback: Some(Provider::OpenRouter),
+            gemini: None,
+            openai_compat: std::sync::Mutex::new(HashMap::new()),
+            keys,
+            cell: dir.path().to_path_buf(),
+            config,
+        };
+
+        let turn1_req = saydo_gemini::ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: saydo_gemini::ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![saydo_gemini::Message::text(
+                saydo_gemini::Role::User,
+                "List files",
+            )],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::OpenRouter),
+                model: Some("anthropic/claude-sonnet-5-5".to_owned()),
+                effort: None,
+            },
+        };
+        let turn1_resp = router.generate(&turn1_req).await.unwrap();
+        assert_eq!(turn1_resp.tool_calls.len(), 1);
+
+        let turn2_req = saydo_gemini::ModelRequest {
+            messages: vec![
+                saydo_gemini::Message::text(saydo_gemini::Role::User, "List files"),
+                saydo_gemini::Message {
+                    role: saydo_gemini::Role::Model,
+                    text: String::new(),
+                    tool_calls: turn1_resp.tool_calls,
+                    tool_results: Vec::new(),
+                },
+                saydo_gemini::Message {
+                    role: saydo_gemini::Role::Tool,
+                    text: String::new(),
+                    tool_calls: Vec::new(),
+                    tool_results: vec![saydo_gemini::ToolResult {
+                        call_id: "call_router_1".to_owned(),
+                        name: "fs".to_owned(),
+                        output: "Cargo.toml".to_owned(),
+                        ok: true,
+                        images: Vec::new(),
+                    }],
+                },
+            ],
+            ..turn1_req
+        };
+        let turn2_resp = router.generate(&turn2_req).await.unwrap();
+        assert_eq!(turn2_resp.text, "Done.");
+        server.await.unwrap();
+
+        let bodies = seen_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        let turn2_json: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+        let assistant_msg = &turn2_json["messages"][2];
+        assert_eq!(
+            assistant_msg["reasoning_details"][0]["signature"], "sig_router_1",
+            "BackendRouter must reuse OpenAiCompatAdapter so turn-1 signed reasoning replays on turn 2"
+        );
     }
 }
