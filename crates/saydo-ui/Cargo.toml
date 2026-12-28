@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -24,6 +25,9 @@ saydo-orchestrator = { path = "../saydo-orchestrator" }
 saydo-sentinel = { path = "../saydo-sentinel" }
 saydo-tools = { path = "../saydo-tools" }
 utp-core = { path = "../../utp-workspace/utp-core" }
+
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 reqwest.workspace = true
