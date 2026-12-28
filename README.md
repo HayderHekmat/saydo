@@ -27,7 +27,7 @@ Saydo is a <b>safe, local-first AI agent harness written in Rust</b> for <b>Wind
 <h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#saydo-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
 
 <p align="center">
-<img src="docs/img/demo.gif" alt="Saydo in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
+<img src="docs/img/demo.gif" alt="Saydo in demo mode: the menu switches between Chats, Tools and Workspace, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
 </p>
 
 ## What Saydo is
@@ -44,10 +44,10 @@ The agents work in one folder that you choose, for example a code repository. Ev
 
 Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download a single binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (Windows x64, Windows ARM64, Linux x64, or macOS Apple Silicon—or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
-The menu on the left has an icon rail with nine views and, at its foot, **Settings**, **Restart** and **Quit**. The views are **Team Room**, **Roam** (shared whiteboard &amp; live call), **Plugins &amp; Extensions** (with a count of plugins waiting for approval), **Coder**, **Plans &amp; Approvals** (with a count of plans waiting for you), **Audit Log**, **Vault** (secrets), **MCP Servers** and **Routing &amp; Costs**. Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens `saydo.exe`. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
+The menu on the left has an icon rail with top-level views and, at its foot, **Settings**, **Restart** and **Quit**. Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens Saydo. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens library, plugins, routines, MCP servers, the agent hierarchy and the activity map, and **Workspace** holds the work folder, allowed commands, models &amp; settings, and keyboard shortcuts. The strip at the bottom shows the folder, the server address and the model in use.
 
 <p align="center">
-<img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
+<img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Workspace switcher, the list of agents with animated Saydo bots, the room's opening question and the message box" width="960" />
 </p>
 
 ## Features
@@ -58,13 +58,13 @@ The menu on the left has an icon rail with nine views and, at its foot, **Settin
 
 ### Plan first: nothing changes before you agree
 
-With **Plan first** the agent looks around read-only and proposes steps. You approve, edit or decline the plan. Until then it cannot write a file or run a command.
+With **Plan first** the agent looks around read-only and proposes steps. You approve, edit or reject the plan. Until then it cannot write a file or run a command.
 
 [How plans work →](#what-you-can-do)
 
 </td>
 <td width="50%">
-<img src="docs/img/plan.png" alt="A Saydo plan card waiting for approval, with the buttons Approve and run, Edit plan and Decline" width="100%" />
+<img src="docs/img/plan.png" alt="A Saydo plan card waiting for approval, with the buttons Approve and run, Edit plan and Reject" width="100%" />
 </td>
 </tr>
 <tr>
@@ -181,6 +181,7 @@ Agents see the screen and can click, type and press hotkeys, in three steps of t
 
 **Also in the box:**
 
+- **Brand styles, theme palettes &amp; animated avatars**: switch between **Obsidian Workbench** and **Studio** (tactile cards), pick from five high-contrast theme palettes (**Obsidian**, **Orange**, **Emerald**, **Cobalt**, **Amber**), and choose between **Saydo Bot (Animated SVG)** (default, with blinking/floating eyes, gaze wandering, 360° hop-spin, and customizable eye styles), **Saydo Clay (3D matte)** (9 sculpted clay bots), or **Plush (classic)**—all offline with `prefers-reduced-motion` support.
 - **[A small, bounded bill](#how-saydo-keeps-the-bill-down)**: a task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
 - **[Safe defaults](#safety)**: agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up [remote access](#use-it-from-another-machine).
 - **[Live view and Stop](#what-you-can-do)**: each step an agent takes shows up the moment it happens: what it is thinking about, each tool call and whether it worked, and its answer as soon as it has one. **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run, and the reloaded page shows the steps taken so far.
@@ -233,7 +234,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 - **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
 - **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
 
-**Footprint.** One 10.9 MB binary (release build, Windows 11, `11,403,264` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+**Footprint.** One 5.4 MB binary (release build, Windows 11, `5,707,264` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
 
 ---
 
@@ -508,7 +509,7 @@ Saydo is designed to support technical and organizational measures under the EU 
 <table>
 <tr>
 <td width="96" align="center" valign="middle">
-<img src="docs/assets/s-shield.webp" alt="Saydo Shield safety proxy avatar" width="84" height="84" />
+<img src="docs/assets/clay-shield.webp" alt="Saydo Shield safety proxy clay-bot avatar" width="84" height="84" />
 </td>
 <td valign="middle">
 Protect <b>any</b> external coding agent (Claude Code, Codex, OpenCode, Gemini CLI, or custom harnesses) without installing a root CA certificate or MITM proxy. <code>saydo proxy</code> runs a tiny <b>local-only loopback</b> reverse proxy (<code>127.0.0.1:8788</code>) between your agent and the model API, combining <b>outbound DLP secret scanning</b>, <b>inbound tool-call interception</b> (JSON and SSE streams), <b>budget &amp; circuit-breaker protection</b>, and <b>tamper-evident audit logging</b>.
