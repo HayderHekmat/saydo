@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#09090b" id="theme-color-meta" />
   <title>Saydo</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -32,7 +32,7 @@
 
       <div class="topbar-right">
         <button type="button" class="btn-ghost computer-pill" id="computer-status-btn" hidden title="Desktop computer-use mode (double-press Esc to stop and disarm)">Screen: Off</button>
-        <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel" title="Side panel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg></button>
+        <button type="button" class="btn btn-secondary" id="workspace-toggle-btn" aria-expanded="false" aria-controls="workspace-drawer" aria-label="Side panel" title="Side panel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg><span class="topbar-btn-label">Panel</span></button>
         <button type="button" class="btn-ghost" id="theme-toggle-btn" aria-label="Switch to dark mode" title="Dark mode"></button>
       </div>
     </header>
@@ -49,50 +49,29 @@
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
 						<span class="sr-only">Team room</span>
 					</button>
-					<button type="button" class="nav-item" data-nav="roam" title="Roam — shared board &amp; call">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 11 2.5-2.5L13 11l3-3"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>
-						<span class="sr-only">Roam</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="plugins" title="Plugins">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
-						<span class="sr-only">Plugins</span>
-						<span class="nav-count" id="nav-plugins-count" hidden></span>
-					</button>
 					<button type="button" class="nav-item" data-nav="coder" title="Coder (Ctrl+Alt+C)">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>
 						<span class="sr-only">Coder</span>
+					</button>
+					<button type="button" class="nav-item" data-nav="roam" title="Roam — shared board &amp; call">
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="m9.5 13.5 5-5 1.8 1.8-5 5H9.5v-1.8z"/></svg>
+						<span class="sr-only">Roam — shared board &amp; call</span>
 					</button>
 					<button type="button" class="nav-item" data-nav="plans" title="Plans &amp; approvals">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
 						<span class="sr-only">Plans &amp; approvals</span>
 						<span class="nav-count" id="nav-plans-count" hidden></span>
 					</button>
-					<span class="rail-sep" aria-hidden="true"></span>
-					<button type="button" class="nav-item" data-nav="library" title="Library">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8"/><path d="M8 11h5"/></svg>
-						<span class="sr-only">Library</span>
-					</button>
 					<button type="button" class="nav-item" data-nav="audit" title="Activity log">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
 						<span class="sr-only">Activity log</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="mcp" title="MCP servers">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-						<span class="sr-only">MCP servers</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="routing" title="Activity map">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
-						<span class="sr-only">Activity map</span>
-					</button>
-					<button type="button" class="nav-item" data-nav="vault" title="Vault">
-						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8"/><path d="m16 7 3 3"/><path d="m18.5 4.5 2 2"/></svg>
-						<span class="sr-only">Vault</span>
 					</button>
 					<span class="rail-sep" aria-hidden="true"></span>
 					<button type="button" class="nav-item rail-settings" data-nav="settings" title="Settings">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
 						<span class="sr-only">Settings</span>
 					</button>
+					<span class="rail-power-gap" aria-hidden="true"></span>
 					<button type="button" class="nav-item" id="restart-btn" title="Restart Saydo">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
 						<span class="sr-only">Restart Saydo</span>
@@ -115,7 +94,7 @@
 				<!-- Voice agent state; the bars move only while voice mode is on. -->
 				<button type="button" class="voice-row" id="voice-row" data-voice="off" title="Start or stop voice mode">
 					<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
-					<span class="voice-row-label">Voice agent</span>
+					<span class="voice-row-label">Voice mode</span>
 					<span class="voice-row-state" id="voice-row-state">Off</span>
 					<span class="wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
 				</button>
@@ -192,6 +171,11 @@
 					<span class="foot-meta sb-meta-accent">Configure</span>
 					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
+				<button type="button" class="sb-card" id="open-shortcuts-btn" title="View keyboard shortcuts (?)">
+					<span class="foot-label">Keyboard shortcuts</span>
+					<span class="foot-meta">?</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+				</button>
 				<button type="button" class="sb-card" id="open-about-btn" title="About Saydo and version details">
 					<span class="foot-label">About Saydo</span>
 					<span class="foot-meta" id="stat-version" translate="no">…</span>
@@ -214,15 +198,16 @@
     <!-- Center: the conversation -->
     <div class="center-stage">
       <div class="stage-card">
+      <h1 class="sr-only" id="page-heading">Team Room — Saydo</h1>
       <div class="stage-head">
         <div class="stage-title-row">
-          <button type="button" class="bot-pill" id="bot-pill-btn" aria-label="Edit this agent" title="Edit agent settings">
+          <button type="button" class="bot-pill" id="bot-pill-btn" aria-label="Edit current room" title="Edit room or agent settings">
             <span id="bot-pill-avatar"></span>
             <span class="bot-pill-text">
               <strong id="active-channel-title" translate="no">Team Room</strong>
               <span class="bot-pill-role" id="active-channel-subtitle"></span>
             </span>
-            <svg class="bot-pill-edit" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            <svg class="bot-pill-edit" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
           </button>
           <div class="summary-strip" id="summary-strip" role="status"></div>
           <button type="button" class="btn-ghost btn-sm term-toggle-btn" id="term-toggle-btn" aria-expanded="false" aria-controls="chat-terminal" title="Toggle terminal">
@@ -230,7 +215,7 @@
             <span>Terminal</span>
           </button>
           <span class="stage-date" id="stage-date"></span>
-          <button type="button" class="btn-ghost clear-chat" id="clear-chat-btn" aria-label="Clear chat" title="Clear chat"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+          <button type="button" class="btn-ghost btn-sm clear-chat" id="clear-chat-btn" aria-label="Clear chat messages" title="Clear messages in this chat"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>Clear</span></button>
         </div>
       </div>
 
@@ -240,7 +225,7 @@
       </div>
 
       <div class="setup-bar offline-bar is-hidden" id="offline-banner" role="alert">
-        <p class="setup-text">Not connected to Saydo right now. Live updates paused.</p>
+        <p class="setup-text">Not connected to Saydo right now. Live updates are paused—any draft you typed is still safe here.</p>
         <button type="button" class="btn btn-secondary btn-sm" id="offline-reconnect-btn">Reconnect now</button>
       </div>
 
@@ -254,8 +239,12 @@
       </details>
 
       <div class="chat-scroll-wrap">
-        <main class="chat-scroll" id="main-content" tabindex="-1">
-          <div class="chat-column" id="chat-messages"></div>
+        <main class="chat-scroll" id="main-content" tabindex="-1" aria-busy="true">
+          <div class="chat-column" id="chat-messages">
+            <div class="boot-loading" id="boot-loading" role="status">
+              <p class="muted-line">Loading workspace…</p>
+            </div>
+          </div>
         </main>
         <button type="button" class="jump-latest" id="jump-latest-btn" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
@@ -295,7 +284,7 @@
         <form class="composer-box" id="chat-form" novalidate>
           <div class="coder-bar" id="coder-bar" hidden>
             <div class="coder-modes" role="radiogroup" aria-label="Coding mode">
-              <button type="button" class="coder-mode-btn is-active" data-coder-mode="code" role="radio" aria-checked="true" title="Targeted edits with fs.edit and verification">Code</button>
+              <button type="button" class="coder-mode-btn is-active" data-coder-mode="code" role="radio" aria-checked="true" title="Targeted file edits and verification">Code</button>
               <button type="button" class="coder-mode-btn" data-coder-mode="ask" role="radio" aria-checked="false" title="Read-only: explain and answer without changing files">Ask</button>
               <button type="button" class="coder-mode-btn" data-coder-mode="debug" role="radio" aria-checked="false" title="Find root cause first, smallest fix, verify">Debug</button>
               <button type="button" class="coder-mode-btn" data-coder-mode="review" role="radio" aria-checked="false" title="Read-only: review code or diffs for bugs and risks">Review</button>
@@ -413,7 +402,7 @@
                 <span id="chat-stop-label">Stop</span>
               </button>
               <button type="button" class="btn btn-send-now" id="chat-send-now-btn" title="Stop the running turn and send this message now (Ctrl+Enter)" hidden>Send now</button>
-              <button type="submit" class="btn btn-primary" id="chat-send-btn">
+              <button type="submit" class="btn btn-primary is-empty" id="chat-send-btn" aria-disabled="true" title="Type a message to send">
                 <span id="chat-send-label">Send</span>
                 <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
               </button>
@@ -427,9 +416,9 @@
 
     <!-- Right side panel: Agents | Notes | Map | Activity -->
     <aside class="workspace-drawer" id="workspace-drawer" aria-label="Side panel" hidden>
-      <div class="inspector-voice" id="inspector-voice" data-voice="off">
+      <div class="inspector-voice" id="inspector-voice" data-voice="off" hidden>
         <span class="wave-bars wave-bars-lg" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-        <span class="inspector-voice-text" id="inspector-voice-text">Voice off</span>
+        <span class="inspector-voice-text" id="inspector-voice-text">Voice mode off</span>
       </div>
       <div class="drawer-head">
         <div class="segmented" role="tablist" aria-label="Side panel sections">
@@ -439,9 +428,6 @@
           <button type="button" class="seg-btn" role="tab" id="tab-activity" aria-selected="false" aria-controls="panel-activity" data-panel="activity">Activity</button>
         </div>
         <div class="drawer-window-actions">
-          <button type="button" class="drawer-win-btn" id="workspace-minimize-btn" title="Minimize panel" aria-label="Minimize panel">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
-          </button>
           <button type="button" class="drawer-win-btn" id="workspace-maximize-btn" title="Maximize panel" aria-label="Maximize panel" aria-pressed="false">
             <svg class="icon-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
             <svg class="icon-restore" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
@@ -594,7 +580,7 @@
             </div>
           </div>
 
-          <h3 class="timeline-title">Activity log</h3>
+          <h3 class="timeline-title">Recent events</h3>
           <ol class="audit-timeline" id="audit-timeline"></ol>
 
           <div class="swimlanes" id="viz-swimlanes"></div>
@@ -697,6 +683,7 @@
 
     <div class="settings-layout">
       <div class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+        <span class="settings-nav-group" role="presentation">Workspace</span>
         <button type="button" class="nav-tab is-active" role="tab" id="stabbtn-models" aria-selected="true" aria-controls="stab-models" data-stab="models">
           <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5"/><circle class="nucleus" cx="12" cy="12" r="2.2"/></svg>
           <span>Models</span>
@@ -705,6 +692,15 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4"/></svg>
           <span>Integrations</span>
         </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-skills" aria-selected="false" aria-controls="stab-skills" data-stab="skills" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3.5 20.5,8.5 12,13.5 3.5,8.5"/><path d="M3.5 13l8.5 5 8.5-5"/></svg>
+          <span>Skills</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="stabbtn-routines" aria-selected="false" aria-controls="stab-routines" data-stab="routines" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+          <span>Routines</span>
+        </button>
+        <span class="settings-nav-group" role="presentation">Safety &amp; control</span>
         <button type="button" class="nav-tab" role="tab" id="stabbtn-behaviour" aria-selected="false" aria-controls="stab-behaviour" data-stab="behaviour" tabindex="-1">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
           <span>Behavior</span>
@@ -721,14 +717,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8"/><path d="m16 7 3 3"/><path d="m18.5 4.5 2 2"/></svg>
           <span>Vault</span>
         </button>
-        <button type="button" class="nav-tab" role="tab" id="stabbtn-skills" aria-selected="false" aria-controls="stab-skills" data-stab="skills" tabindex="-1">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3.5 20.5,8.5 12,13.5 3.5,8.5"/><path d="M3.5 13l8.5 5 8.5-5"/></svg>
-          <span>Skills</span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" id="stabbtn-routines" aria-selected="false" aria-controls="stab-routines" data-stab="routines" tabindex="-1">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
-          <span>Routines</span>
-        </button>
+        <span class="settings-nav-group" role="presentation">App</span>
         <button type="button" class="nav-tab" role="tab" id="stabbtn-about" aria-selected="false" aria-controls="stab-about" data-stab="about" tabindex="-1">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8" r="0.5" fill="currentColor"/></svg>
           <span>About</span>
@@ -903,7 +892,7 @@
           </div>
           <form class="provider-form" id="inhook-form" novalidate hidden>
             <div>
-              <label class="field-label" for="inh-id">Webhook ID (path slug)</label>
+              <label class="field-label" for="inh-id">Webhook ID (URL name)</label>
               <input class="input" id="inh-id" name="inh_id" type="text" autocomplete="off" spellcheck="false" placeholder="zapier-lead" required />
             </div>
             <div>
@@ -1006,6 +995,72 @@
             </div>
             <input type="range" class="orb-size-slider" id="cfg-cursor-orb-size" name="cursor_orb_size" min="1" max="3" step="1" value="2" aria-valuetext="Medium" />
           </div>
+
+          <details class="advanced-disclosure" id="utp-advanced-details">
+            <summary>Advanced: output deduplication &amp; benchmarks</summary>
+            <div class="advanced-disclosure-body">
+              <div class="setting-row">
+                <div class="setting-text">
+                  <label class="setting-label" for="cfg-utp-proxy">Output deduplication proxy</label>
+                  <p class="setting-hint">Deduplicate repeated or lightly edited tool outputs across turns and resumed sessions without changing your prompts or prompt caches. Verifies stored content digests on disk.</p>
+                </div>
+                <input type="checkbox" class="switch" id="cfg-utp-proxy" name="utp_proxy_enabled" role="switch" />
+              </div>
+              <div class="setting-row">
+                <div class="setting-text">
+                  <label class="setting-label" for="cfg-utp-url">External deduplication proxy URL (localhost only)</label>
+                  <p class="setting-hint">Optional local proxy address (for example <code translate="no">http://127.0.0.1:8060</code>). Mirrors sealed metadata only. Leave blank to use the built-in log.</p>
+                </div>
+                <input class="input" id="cfg-utp-url" name="utp_proxy_url" type="url" autocomplete="off" spellcheck="false" placeholder="Built-in log" />
+              </div>
+              <div class="utp-metrics-box" id="utp-metrics-box">
+                <div class="inline-actions utp-metrics-head">
+                  <span class="setting-hint" id="utp-audit-status" role="status">Integrity chain: not yet measured</span>
+                  <div class="inline-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="cfg-utp-compare-btn">Run A/B comparison</button>
+                    <button type="button" class="btn-ghost btn-sm" id="cfg-utp-reset-btn">Clear measurements</button>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table" aria-label="Task performance with and without output deduplication">
+                    <thead>
+                      <tr>
+                        <th>Mode</th>
+                        <th>Runs</th>
+                        <th>Avg cost</th>
+                        <th>Avg input tokens</th>
+                        <th>Avg cache read</th>
+                        <th>Avg latency</th>
+                        <th>Parse &amp; seal</th>
+                      </tr>
+                    </thead>
+                    <tbody id="utp-metrics-body">
+                      <tr>
+                        <td>Standard</td>
+                        <td id="utp-off-runs">0</td>
+                        <td id="utp-off-cost">—</td>
+                        <td id="utp-off-tokens">—</td>
+                        <td id="utp-off-cache">—</td>
+                        <td id="utp-off-ms">—</td>
+                        <td>—</td>
+                      </tr>
+                      <tr>
+                        <td>Deduplicated</td>
+                        <td id="utp-on-runs">0</td>
+                        <td id="utp-on-cost">—</td>
+                        <td id="utp-on-tokens">—</td>
+                        <td id="utp-on-cache">—</td>
+                        <td id="utp-on-ms">—</td>
+                        <td id="utp-on-seal">—</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="setting-hint utp-delta-summary" id="utp-delta-summary" role="status">Run tasks with deduplication off and on, or run an A/B comparison to measure real cost and latency differences.</p>
+                <p class="field-error" id="utp-mirror-error" role="alert" hidden></p>
+              </div>
+            </div>
+          </details>
           <p class="field-error" id="config-error" role="alert" hidden></p>
         </section>
 
@@ -1035,7 +1090,7 @@
           </div>
           <div class="setting-row">
             <div class="setting-text">
-              <label class="setting-label" for="cfg-fast-decision">Quick commands</label>
+              <label class="setting-label" for="cfg-fast-decision">Instant desktop shortcuts</label>
               <p class="setting-hint">Simple commands such as “open the browser” run at once, without a model call.</p>
             </div>
             <input type="checkbox" class="switch" id="cfg-fast-decision" name="fast_decision" role="switch" checked />
@@ -1056,17 +1111,17 @@
             <button type="button" class="btn-ghost btn-sm" data-allowlist-preset="git">+ Git read-only</button>
           </div>
           <textarea class="input mono-input" id="cfg-allowlist" name="exec_allowlist" rows="4" autocomplete="off" spellcheck="false" placeholder="cargo test"></textarea>
-          <label class="check-row" style="margin-top:4px;">
+          <label class="check-row safety-sandbox-row">
             <input type="checkbox" id="cfg-os-sandbox" name="os_sandbox" />
             <span><strong>OS sandbox for shell commands</strong> (default on) — confines allowed commands to this folder with network denied (Windows AppContainer + Job Object, Linux Landlock/seccomp, macOS Seatbelt).</span>
           </label>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
+          <div class="safety-actions-row">
             <button type="submit" class="btn btn-secondary" id="allowlist-save-btn">Save commands</button>
             <button type="button" class="btn-ghost btn-sm" id="canary-run-btn" title="Run a safe check confirming agents cannot escape the folder">Test sandbox</button>
             <button type="button" class="btn-ghost btn-sm" id="doctor-run-btn">Check setup and privacy</button>
             <span id="canary-status-badge" class="muted-line" aria-live="polite"></span>
           </div>
-          <pre id="doctor-report-box" class="input mono-input" hidden style="margin-top:8px;white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto;"></pre>
+          <pre id="doctor-report-box" class="input mono-input doctor-report-box" hidden></pre>
         </form>
       </section>
 
@@ -1370,6 +1425,7 @@
       <p class="field-error" id="team-error" role="alert" hidden></p>
       <div class="inline-actions confirm-actions">
         <button type="button" class="btn btn-danger" id="team-delete-btn" hidden>Remove team</button>
+        <button type="button" class="btn btn-secondary" id="team-footer-cancel-btn">Cancel</button>
         <button type="button" class="btn btn-secondary" id="team-save-template-btn">Save to library</button>
         <button type="submit" class="btn btn-primary" id="team-save-btn">Save team</button>
       </div>
@@ -1408,22 +1464,13 @@
 							<input class="input" id="agent-role-input" name="agent_role" type="text" autocomplete="off" placeholder="Reviews diffs and tests" required />
 						</div>
 					</div>
-					<div>
-						<label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
-						<select class="input" id="agent-parent-input" name="agent_parent">
-							<option value="">None (top-level Team agent)</option>
-						</select>
-					</div>
 					<fieldset class="choice-set">
 						<legend class="field-label">Avatar</legend>
 						<div class="icon-picker" id="agent-icon-picker"></div>
 					</fieldset>
 				</section>
 				<section class="config-card">
-					<div>
-						<h3 class="config-card-title">Model &amp; tier ladder</h3>
-						<p class="muted-line">Start on the cheapest tier and step up only when stuck. A model set here stays when the task gets harder.</p>
-					</div>
+					<h3 class="config-card-title">Model &amp; role</h3>
 					<div class="form-row">
 						<div>
 							<label class="field-label" for="agent-provider-input">Provider</label>
@@ -1436,69 +1483,75 @@
 						</div>
 					</div>
 					<fieldset class="choice-set">
-						<legend class="field-label">Reasoning effort</legend>
-						<div class="segmented effort-segmented" id="agent-effort-group">
-							<label class="seg-choice"><input type="radio" name="agent_effort" value="" checked /><span>Default</span></label>
-							<label class="seg-choice"><input type="radio" name="agent_effort" value="low" /><span>Low</span></label>
-							<label class="seg-choice"><input type="radio" name="agent_effort" value="medium" /><span>Med</span></label>
-							<label class="seg-choice"><input type="radio" name="agent_effort" value="high" /><span>High</span></label>
-							<label class="seg-choice"><input type="radio" name="agent_effort" value="extra" /><span>Extra</span></label>
-						</div>
-					</fieldset>
-					<div>
-						<label class="field-label" for="agent-tier-input">Tier</label>
-						<select class="input" id="agent-tier-input" name="agent_tier">
-							<option value="">Automatic (starts fast, steps up when stuck)</option>
-							<option value="hydrogen">Hydrogen: fast and cheap</option>
-							<option value="carbon">Carbon: careful</option>
-							<option value="neon">Neon: strongest</option>
-						</select>
-					</div>
-				</section>
-				<section class="config-card">
-					<div>
-						<h3 class="config-card-title">Access &amp; spending limit</h3>
-						<p class="muted-line">Enforced by Saydo before every tool call and model request. The commands agents may run are set for the whole folder in Settings.</p>
-					</div>
-					<fieldset class="choice-set">
 						<legend class="field-label">Type</legend>
 						<label class="choice"><input type="radio" name="agent_kind" value="coworker" checked />
 							<span><strong>Co-worker</strong> does the work: reads, writes and runs allowed commands.</span></label>
 						<label class="choice"><input type="radio" name="agent_kind" value="coder" />
 							<span><strong>Coder</strong> embedded coding agent: targeted edits, git, and verify nudge.</span></label>
 						<label class="choice"><input type="radio" name="agent_kind" value="saydo_claw" />
-							<span><strong>SaydoClaw</strong> OpenClaw-style assistant: identity/heartbeat notes, memory, routines, Sentinel.</span></label>
+							<span><strong>SaydoClaw</strong> persistent assistant: memory, scheduled routines, and safety checks.</span></label>
 						<label class="choice"><input type="radio" name="agent_kind" value="advisor" />
 							<span><strong>Advisor</strong> gives a second opinion: reads only, never changes anything.</span></label>
 					</fieldset>
-					<div>
-						<label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
-						<input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
-					</div>
-					<div>
-						<label class="field-label" for="agent-write-paths-input">Allowed write paths (optional — comma-separated file paths or patterns)</label>
-						<input class="input mono-input" id="agent-write-paths-input" name="agent_write_paths" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. src/**, index.html (empty = whole folder)" />
-					</div>
-				</section>
-				<section class="config-card">
-					<div>
-						<h3 class="config-card-title">Skills</h3>
-						<p class="muted-line">Choose which active folder skills this agent sees in its prompt and can load.</p>
-					</div>
-					<fieldset class="choice-set">
-						<legend class="sr-only">Skill access mode</legend>
-						<div class="segmented" id="agent-skills-mode-group">
-							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="all" checked /><span>All active</span></label>
-							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="selected" /><span>Selected only</span></label>
-							<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="none" /><span>None</span></label>
-						</div>
-					</fieldset>
-					<div class="agent-skills-list" id="agent-skills-list" hidden></div>
 				</section>
 				<section class="config-card">
 					<h3 class="config-card-title"><label for="agent-focus-input">System rules &amp; instructions</label></h3>
 					<textarea class="input mono-input" id="agent-focus-input" name="agent_focus" rows="3" autocomplete="off" placeholder="Check edge cases first. Be brief." required></textarea>
 				</section>
+				<details class="advanced-disclosure agent-advanced" id="agent-advanced-disclosure">
+					<summary>Routing, permissions &amp; skills</summary>
+					<div class="agent-advanced-body stack-form">
+						<div>
+							<label class="field-label" for="agent-parent-input">Parent agent (optional — nests this as a sub-agent)</label>
+							<select class="input" id="agent-parent-input" name="agent_parent">
+								<option value="">None (top-level Team agent)</option>
+							</select>
+						</div>
+						<fieldset class="choice-set">
+							<legend class="field-label">Reasoning effort</legend>
+							<div class="segmented effort-segmented" id="agent-effort-group">
+								<label class="seg-choice"><input type="radio" name="agent_effort" value="" checked /><span>Default</span></label>
+								<label class="seg-choice"><input type="radio" name="agent_effort" value="low" /><span>Low</span></label>
+								<label class="seg-choice"><input type="radio" name="agent_effort" value="medium" /><span>Med</span></label>
+								<label class="seg-choice"><input type="radio" name="agent_effort" value="high" /><span>High</span></label>
+								<label class="seg-choice"><input type="radio" name="agent_effort" value="extra" /><span>Extra</span></label>
+							</div>
+						</fieldset>
+						<div>
+							<label class="field-label" for="agent-tier-input">Tier ladder</label>
+							<p class="muted-line">Start on the cheapest tier and step up only when stuck. A model set above stays when the task gets harder.</p>
+							<select class="input" id="agent-tier-input" name="agent_tier">
+								<option value="">Automatic (starts fast, steps up when stuck)</option>
+								<option value="hydrogen">Fast tier (Hydrogen): quick and low-cost</option>
+								<option value="carbon">Balanced tier (Carbon): careful</option>
+								<option value="neon">Strongest tier (Neon): deepest reasoning</option>
+							</select>
+						</div>
+						<div class="form-row">
+							<div>
+								<label class="field-label" for="agent-budget-input">Spending limit per message (USD)</label>
+								<input class="input" id="agent-budget-input" name="agent_budget" type="number" inputmode="decimal" step="0.05" min="0.05" value="0.75" autocomplete="off" />
+							</div>
+							<div>
+								<label class="field-label" for="agent-write-paths-input">Allowed write paths (optional)</label>
+								<input class="input mono-input" id="agent-write-paths-input" name="agent_write_paths" type="text" autocomplete="off" spellcheck="false" placeholder="src/**, index.html (empty = whole folder)" />
+							</div>
+						</div>
+						<div>
+							<label class="field-label">Skills</label>
+							<p class="muted-line">Choose which active folder skills this agent sees in its prompt and can load.</p>
+							<fieldset class="choice-set">
+								<legend class="sr-only">Skill access mode</legend>
+								<div class="segmented" id="agent-skills-mode-group">
+									<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="all" checked /><span>All active</span></label>
+									<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="selected" /><span>Selected only</span></label>
+									<label class="seg-choice"><input type="radio" name="agent_skills_mode" value="none" /><span>None</span></label>
+								</div>
+							</fieldset>
+							<div class="agent-skills-list" id="agent-skills-list" hidden></div>
+						</div>
+					</div>
+				</details>
 			</div>
 			<aside class="agent-config-side" aria-label="Effective config">
 				<div class="config-side-head">
@@ -1512,6 +1565,7 @@
 				<p class="field-error" id="agent-error" role="alert" hidden></p>
 				<div class="inline-actions confirm-actions">
 					<button type="button" class="btn btn-danger" id="agent-delete-btn" hidden>Remove agent</button>
+					<button type="button" class="btn btn-secondary" id="agent-footer-cancel-btn">Cancel</button>
 					<button type="button" class="btn btn-secondary" id="agent-save-template-btn">Save to library</button>
 					<button type="submit" class="btn btn-primary" id="agent-save-btn">Save agent</button>
 				</div>
@@ -1621,9 +1675,9 @@
             <label class="field-label" for="lib-ag-tier">Tier</label>
             <select class="input" id="lib-ag-tier">
               <option value="">Automatic</option>
-              <option value="hydrogen">Hydrogen</option>
-              <option value="carbon">Carbon</option>
-              <option value="neon">Neon</option>
+              <option value="hydrogen">Fast (Hydrogen)</option>
+              <option value="carbon">Balanced (Carbon)</option>
+              <option value="neon">Strongest (Neon)</option>
             </select>
           </div>
         </div>
@@ -1873,15 +1927,15 @@
         <div class="roam-bottom-spacer" aria-hidden="true"></div>
         <div class="roam-toolbar" role="toolbar" aria-label="Board tools">
           <button type="button" class="roam-tbtn" data-roam-tool="select" aria-pressed="false" title="Select, move, resize, or delete objects (V)">Select</button>
-          <button type="button" class="roam-tbtn is-active" data-roam-tool="pen" aria-pressed="true">Pen</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="circle" aria-pressed="false">Circle</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="arrow" aria-pressed="false">Arrow</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="text" aria-pressed="false">Text</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="eraser" aria-pressed="false">Eraser</button>
+          <button type="button" class="roam-tbtn is-active" data-roam-tool="pen" aria-pressed="true" title="Freehand pen">Pen</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="circle" aria-pressed="false" title="Draw circle (C)">Circle</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="arrow" aria-pressed="false" title="Draw arrow">Arrow</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="text" aria-pressed="false" title="Add text note (T)">Text</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="eraser" aria-pressed="false" title="Erase strokes">Eraser</button>
           <span class="roam-sep" aria-hidden="true"></span>
-          <button type="button" class="roam-tbtn" id="roam-undo-btn">Undo</button>
-          <button type="button" class="roam-tbtn" id="roam-redo-btn">Redo</button>
-          <button type="button" class="roam-tbtn" id="roam-clear-btn">Clear</button>
+          <button type="button" class="roam-tbtn" id="roam-undo-btn" title="Undo (Ctrl+Z)">Undo</button>
+          <button type="button" class="roam-tbtn" id="roam-redo-btn" title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button type="button" class="roam-tbtn" id="roam-clear-btn" title="Clear board">Clear</button>
           <span class="roam-sep" aria-hidden="true"></span>
           <button type="button" class="roam-tbtn roam-tbtn-accent" id="roam-team-draw-btn" title="Ask the active team to draw on the board together">Ask team to draw</button>
         </div>
@@ -1892,6 +1946,34 @@
           <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-in" aria-label="Zoom in">+</button>
         </div>
       </footer>
+    </div>
+  </dialog>
+
+  <!-- Keyboard shortcuts -->
+  <dialog class="modal-dialog shortcuts-dialog" id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <div class="dialog-head">
+      <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+      <button type="button" class="btn-ghost" id="shortcuts-close-btn" aria-label="Close keyboard shortcuts">Close</button>
+    </div>
+    <div class="dialog-body shortcuts-body">
+      <h3 class="shortcuts-group">Workspace</h3>
+      <dl class="shortcuts-list">
+        <div><dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Open quick commands</dd></div>
+        <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd></dt><dd>Switch model</dd></div>
+        <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></dt><dd>Cycle reasoning effort</dd></div>
+        <div><dt><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>C</kbd></dt><dd>Open Coder</dd></div>
+        <div><dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>Interrupt and send message now</dd></div>
+        <div><dt><kbd>Esc</kbd> <kbd>Esc</kbd></dt><dd>Stop all runs and disarm desktop control</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>Show this keyboard shortcuts list</dd></div>
+      </dl>
+      <h3 class="shortcuts-group">Roam whiteboard</h3>
+      <dl class="shortcuts-list">
+        <div><dt><kbd>V</kbd> / <kbd>C</kbd> / <kbd>T</kbd></dt><dd>Select, Circle, or Text tool</dd></div>
+        <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Cycle board objects</dd></div>
+        <div><dt><kbd>Arrow</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Nudge selected object</dd></div>
+        <div><dt><kbd>Delete</kbd></dt><dd>Delete selected object</dd></div>
+        <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Undo / Redo</dd></div>
+      </dl>
     </div>
   </dialog>
 

@@ -314,10 +314,15 @@ function initTheme() {
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+  } catch {
+    throw new Error("Could not reach the local Saydo server. Check that Saydo is running on this computer and try again.");
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -326,11 +331,23 @@ async function api(url, opts = {}) {
     data = text;
   }
   if (!res.ok) {
-    const rawMsg = data && data.error ? String(data.error) : `HTTP ${res.status}`;
+    const rawMsg = data && data.error ? String(data.error) : "";
     if (rawMsg.includes("GEMINI_API_KEY")) {
       throw new Error("No API key yet. Add one in Settings, or choose Demo (offline) in the model menu.");
     }
-    throw new Error(rawMsg);
+    if (rawMsg) {
+      throw new Error(rawMsg);
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("Saydo refused this request. Reload the page to refresh your local session.");
+    }
+    if (res.status === 404) {
+      throw new Error("Saydo could not reach its local API endpoint. Check that Saydo is running and reload the page.");
+    }
+    if (res.status === 429) {
+      throw new Error("Too many requests at once. Wait a moment and try again.");
+    }
+    throw new Error("Saydo could not complete that request right now. Try again in a moment, or check the terminal where Saydo is running.");
   }
   return data;
 }
@@ -831,6 +848,7 @@ function updateModeIndicators() {
   const apiPill = document.getElementById("stat-api-key");
   apiPill.textContent = folder.demo ? "Demo mode" : selectionLabel(folder);
   apiPill.dataset.mode = folder.demo ? "demo" : "live";
+  apiPill.hidden = !folder.demo;
   apiPill.title = folder.model ? `${providerLabel(folder.provider)} · ${folder.model}` : "";
   const anything = hasLiveModel() || ((state.app && state.app.keyed_providers) || []).length > 0;
   document.getElementById("setup-banner").classList.toggle("is-hidden", anything);
@@ -2218,6 +2236,78 @@ async function saveConfig(patch, done = "Saved") {
   }
 }
 
+async function refreshUtpMetrics() {
+  const res = await fetch("/api/utp/metrics");
+  if (!res.ok) return;
+  const snap = await res.json();
+  renderUtpMetrics(snap);
+}
+
+function renderUtpMetrics(snap) {
+  if (!snap) return;
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  const fmtUsd = (v) => `$${Number(v || 0).toFixed(4)}`;
+  const off = snap.without_utp || { runs: 0 };
+  const on = snap.with_utp || { runs: 0 };
+
+  setText("utp-off-runs", String(off.runs || 0));
+  setText("utp-off-cost", off.runs ? fmtUsd(off.avg_cost_usd) : "—");
+  setText("utp-off-tokens", off.runs ? fmtInt.format(Math.round(off.avg_input_tokens)) : "—");
+  setText("utp-off-cache", off.runs ? fmtInt.format(Math.round(off.avg_cached_input_tokens || 0)) : "—");
+  setText("utp-off-ms", off.runs ? `${off.avg_wall_clock_ms.toFixed(1)} ms` : "—");
+
+  setText("utp-on-runs", String(on.runs || 0));
+  setText("utp-on-cost", on.runs ? fmtUsd(on.avg_cost_usd) : "—");
+  setText("utp-on-tokens", on.runs ? fmtInt.format(Math.round(on.avg_input_tokens)) : "—");
+  setText("utp-on-cache", on.runs ? fmtInt.format(Math.round(on.avg_cached_input_tokens || 0)) : "—");
+  setText("utp-on-ms", on.runs ? `${on.avg_wall_clock_ms.toFixed(1)} ms` : "—");
+  setText("utp-on-seal", on.runs ? `${on.avg_parse_seal_us.toFixed(1)} µs` : "—");
+
+  const audit = snap.audit || { valid: true, checked_entries: 0 };
+  setText(
+    "utp-audit-status",
+    audit.valid
+      ? `STS-360 chain: verified (${audit.checked_entries} sealed on disk)`
+      : `STS-360 chain: broken at entry #${audit.broken_at_seq}`
+  );
+
+  const errEl = document.getElementById("utp-mirror-error");
+  if (errEl) {
+    if (snap.last_mirror_error) {
+      errEl.textContent = snap.last_mirror_error;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = "";
+      errEl.hidden = true;
+    }
+  }
+
+  if (off.runs > 0 && on.runs > 0) {
+    const latSign = snap.latency_delta_ms >= 0 ? "+" : "";
+    const costLabel =
+      snap.cost_reduction_pct >= 0
+        ? `${snap.cost_reduction_pct.toFixed(1)}% cheaper`
+        : `${Math.abs(snap.cost_reduction_pct).toFixed(1)}% costlier`;
+    setText(
+      "utp-delta-summary",
+      `Measured delta: ${costLabel} (real USD) · ${snap.wire_reduction_pct.toFixed(1)}% tool-output wire reduction · ${latSign}${snap.latency_delta_ms.toFixed(1)} ms latency.`
+    );
+  } else if (on.runs > 0) {
+    setText(
+      "utp-delta-summary",
+      `With output deduplication active: ${fmtUsd(on.avg_cost_usd)} avg cost across ${on.runs} measured run(s). Run tasks with it off or click Run A/B comparison for a baseline.`
+    );
+  } else {
+    setText(
+      "utp-delta-summary",
+      "Run tasks with output deduplication off and on, or click Run A/B comparison to measure real cost and latency differences."
+    );
+  }
+}
+
 function syncUrl(push = false) {
   const params = new URLSearchParams();
   params.set("channel", state.activeChannel);
@@ -2254,7 +2344,10 @@ function setDesktopSidebarCollapsed(collapsed) {
   document.getElementById("app-shell").classList.toggle("is-sidebar-collapsed", collapsed);
   localStorage.setItem("saydo_sidebar_collapsed", collapsed ? "1" : "0");
   if (!isCompactViewport()) {
-    document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", String(!collapsed));
+    const btn = document.getElementById("mobile-menu-btn");
+    btn.setAttribute("aria-expanded", String(!collapsed));
+    btn.setAttribute("aria-label", collapsed ? "Show team menu" : "Hide team menu");
+    btn.title = collapsed ? "Show menu" : "Hide menu";
   }
 }
 
@@ -2314,6 +2407,7 @@ function setWorkspaceDrawer(open, panel = state.activePanel, { pushHistory = tru
   });
 
   syncUrl(pushHistory);
+  renderSummary();
   if (open) {
     refreshActiveWorkspacePanel().catch((e) => showToast(e.message, true));
   }
@@ -2425,8 +2519,8 @@ function renderSummary() {
   }
   pills.push(
     data.ledger_verified
-      ? `<button type="button" class="pill pill-ok" data-nav="audit">Audit log intact · ${fmtInt.format(data.ledger_entries)} events</button>`
-      : `<button type="button" class="pill pill-danger" data-nav="audit">Audit log check failed</button>`
+      ? `<button type="button" class="pill pill-ok" data-nav="audit">Activity log intact · ${fmtInt.format(data.ledger_entries)} events</button>`
+      : `<button type="button" class="pill pill-danger" data-nav="audit">Activity log check failed</button>`
   );
   for (const r of routinesData.routines || []) {
     if (r.enabled && /audit/i.test(r.name || "")) {
@@ -2451,10 +2545,8 @@ function renderSummary() {
   const coderActive = isCoderAgent(agentById(state.activeChannel));
   setRailActive('[data-nav="coder"]', coderActive);
   setRailActive('[data-nav="roam"]', Boolean(document.getElementById("roam-dialog")?.open));
-  setRailActive('[data-nav="plans"]', state.workspaceOpen && state.activePanel === "plans");
-  setRailActive('[data-nav="audit"]', state.workspaceOpen && state.activePanel === "audit");
-  setRailActive('[data-nav="routing"]', state.workspaceOpen && state.activePanel === "map");
-  setRailActive('[data-nav="library"]', Boolean(document.getElementById("library-dialog")?.open));
+  setRailActive('[data-nav="plans"]', waiting > 0 && (data.plans_waiting || []).includes(state.activeChannel));
+  setRailActive('[data-nav="audit"]', state.workspaceOpen && state.activePanel === "activity");
   setRailActive('[data-nav="settings"]', Boolean(document.getElementById("settings-dialog")?.open));
 }
 
@@ -2470,11 +2562,19 @@ const VOICE_STATE_TEXT = {
 };
 
 function setVoiceIndicator(mode, detail = "") {
-  document.getElementById("voice-row").dataset.voice = mode;
-  document.getElementById("inspector-voice").dataset.voice = mode;
-  document.getElementById("voice-row-state").textContent = VOICE_STATE_TEXT[mode];
-  document.getElementById("inspector-voice-text").textContent =
-    mode === "off" ? "Voice off" : detail || VOICE_STATE_TEXT[mode];
+  const row = document.getElementById("voice-row");
+  const inspector = document.getElementById("inspector-voice");
+  if (row) row.dataset.voice = mode;
+  if (inspector) {
+    inspector.dataset.voice = mode;
+    inspector.hidden = mode === "off";
+  }
+  const rowState = document.getElementById("voice-row-state");
+  if (rowState) rowState.textContent = VOICE_STATE_TEXT[mode];
+  const inspText = document.getElementById("inspector-voice-text");
+  if (inspText) {
+    inspText.textContent = mode === "off" ? "Voice mode off" : detail || VOICE_STATE_TEXT[mode];
+  }
 }
 
 // The hint under the menu names the real trigger: the wake word when it is on, else the mic.
@@ -2565,6 +2665,9 @@ ${location.host}`;
   setField("cfg-fast-decision", "checked", data.config.fast_decision !== false);
   setField("cfg-notify-sound", "value", data.config.notify_sound || "when_hidden");
   setField("cfg-notify-desktop", "value", data.config.notify_desktop || "when_hidden");
+  setField("cfg-utp-proxy", "checked", Boolean(data.config.utp_proxy_enabled));
+  setField("cfg-utp-url", "value", data.config.utp_proxy_url || "");
+  refreshUtpMetrics().catch(() => {});
   updateNotifyPermissionHint();
   const graphBox = document.getElementById("cfg-codegraph");
   graphBox.disabled = !data.code_graph_available;
@@ -2673,13 +2776,17 @@ function syncSendButton() {
     text = "Queue";
     title = "Queue this message to run next as soon as the current turn finishes";
   }
+  const hasAttachments = attached().length > 0;
+  const emptyIdle = !hasDraft && !hasAttachments && !(busy && hasQueued);
   btn.disabled = disabled;
+  btn.classList.toggle("is-empty", emptyIdle);
+  btn.setAttribute("aria-disabled", String(disabled || emptyIdle));
   if (label) {
     label.textContent = text;
   } else {
     btn.textContent = text;
   }
-  btn.title = title;
+  btn.title = title || (emptyIdle ? "Type a message to send" : "");
   document.getElementById("chat-messages").setAttribute("aria-busy", String(busy));
 }
 
@@ -2897,9 +3004,9 @@ function applyLiveUpdate(update) {
     // A card waits as long as the turn: say so where the person is, not only in the chat.
     const actorName = agentById(update.actor)?.name || update.actor;
     if (channel !== state.activeChannel) {
-      showToast(`${chatName(channel)} is waiting for your OK to run ${update.command}`);
+      showToast(`${chatName(channel)} is waiting for your approval to run ${update.command}`);
     } else if (!state.remote.has(channel)) {
-      state.voiceSpeakFn?.(`${actorName} asks to run ${update.command}. Allow once, or decline.`, { isThought: true });
+      state.voiceSpeakFn?.(`${actorName} asks to run ${update.command}. Allow once, or reject.`, { isThought: true });
     }
     notifyAgentEvent(
       "consent",
@@ -3621,6 +3728,7 @@ function selectChannel(channelId, pushHistory = true) {
   updateModeIndicators();
   syncUrl(pushHistory);
   setFieldError("chat-error", "");
+  restoreComposerDraft(state.activeChannel);
   syncSendButton();
   syncQueuedBar();
   renderAttachments();
@@ -3632,7 +3740,10 @@ function updateChannelHeader() {
   const team = agent ? null : teamById(state.activeChannel) || teams()[0];
   const pill = document.getElementById("bot-pill-btn");
   document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent, "", team);
-  document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team Room";
+  const titleText = agent ? agent.name : team?.name || "Team Room";
+  document.getElementById("active-channel-title").textContent = titleText;
+  const pageHeading = document.getElementById("page-heading");
+  if (pageHeading) pageHeading.textContent = `${titleText} — Saydo`;
   // "Advisor · …" under a heading that already says Advisor repeats itself.
   document.getElementById("active-channel-subtitle").textContent = agent
     ? agent.name.toLowerCase() === kindLabel(agent).toLowerCase()
@@ -3650,7 +3761,7 @@ function updateChannelHeader() {
     ? isCoderAgent(agent)
       ? (CODER_MODE_META[state.coderMode] || CODER_MODE_META.code).placeholder
       : `Message ${agent.name}…`
-    : `Message ${team?.name || "the team"}. Use @name to pick who answers…`;
+    : `Message ${team?.name || "Team Room"} (@name)…`;
 
   const strip = document.getElementById("crew-mentions");
   strip.classList.toggle("is-hidden", Boolean(agent));
@@ -3675,13 +3786,13 @@ function emptyStateHtml(agent, team = null) {
     .join(" ");
   const starters = agent
     ? isCoderAgent(agent)
-      ? ["Find where a symbol is defined and explain it.", "Make a targeted edit with fs.edit and run a check."]
+      ? ["Find where a symbol is defined and explain it.", "Make a targeted file edit and run a check."]
       : agent.kind === "advisor"
         ? ["Review my plan before I start: ", "What are the risks of this approach: "]
         : ["Look around this folder and summarize what is here.", "What do you remember about this project?"]
     : [
         "@all introduce yourselves in one line each",
-        sampleTwo ? `${sampleTwo} check this folder together` : "Summarise what is in this folder",
+        sampleTwo ? `${sampleTwo} check this folder together` : "Summarize what is in this folder",
       ];
   const title = agent ? `What should ${agent.name} work on?` : `What should ${team?.name || "the team"} work on?`;
   const faces = agent
@@ -3691,7 +3802,7 @@ function emptyStateHtml(agent, team = null) {
     ? agent.kind === "advisor"
       ? `${agent.name} is an advisor: it reads and gives a second opinion, and never changes files.`
       : `${agent.name} is a co-worker: it reads, writes and runs the commands you allow. Tick "Plan first" to approve its plan before anything changes.`
-    : `${team?.description || "Shared room"}. Mention agents with @name (or @all for ${roster.map((a) => a.name).join(", ")}).`;
+    : `${team?.description || "Shared room"}. Mention an agent with @name or @all.`;
   return `
     <div class="empty-stage">
       <div class="hero-card">
@@ -3787,6 +3898,15 @@ function receiptHtml(m, plan) {
   if (m.advisor_calls) {
     summary.push("advisor");
   }
+  if (m.cached_input_tokens > 0 && typeof m.cache_hit_ratio === "number") {
+    summary.push(`${fmtPct.format(m.cache_hit_ratio)} cached`);
+  }
+  if (m.spilled_outputs > 0) {
+    summary.push(`${m.spilled_outputs} saved to file`);
+  }
+  if (m.prefix_drift_count > 0) {
+    summary.push(`${m.prefix_drift_count} ${m.prefix_drift_count === 1 ? "prompt reset" : "prompt resets"}`);
+  }
   if (!summary.length) return "";
 
   const details = (m.tool_events || []).map((ev) => `<li>${escapeHtml(ev)}</li>`);
@@ -3829,7 +3949,19 @@ function receiptHtml(m, plan) {
     return "";
   });
   if (typeof m.cache_hit_ratio === "number") {
-    details.push(`<li>${fmtPct.format(m.cache_hit_ratio)} of the prompt came from cache</li>`);
+    if (m.input_tokens > 0) {
+      details.push(`<li>${fmtInt.format(m.cached_input_tokens || 0)} / ${fmtInt.format(m.input_tokens)} prompt tokens from cache (${fmtPct.format(m.cache_hit_ratio)})</li>`);
+    } else {
+      details.push(`<li>${fmtPct.format(m.cache_hit_ratio)} of the prompt came from cache</li>`);
+    }
+  }
+  if (m.prefix_drift_count > 0) {
+    const n = m.prefix_drift_count;
+    details.push(`<li>Prompt prefix changed ${fmtInt.format(n)} ${n === 1 ? "time" : "times"} during this turn</li>`);
+  }
+  if (m.spilled_outputs > 0) {
+    const n = m.spilled_outputs;
+    details.push(`<li>${fmtInt.format(n)} large ${n === 1 ? "output" : "outputs"} saved to <code>.saydo/dumps/</code></li>`);
   }
   if (m.saved_prompt_chars) {
     details.push(`<li>${fmtInt.format(m.saved_prompt_chars)} characters kept out of the prompt</li>`);
@@ -3954,7 +4086,8 @@ function messageHtml(m, isLastAgentMessage, plan, canSave, sameSender = false) {
         <div class="msg-actions">
           <button type="button" class="btn btn-primary" data-approve-plan>Approve &amp; run</button>
           <button type="button" class="btn btn-secondary" data-edit-plan>Edit plan</button>
-          <button type="button" class="btn btn-danger" data-decline-plan>Decline</button>
+          <button type="button" class="btn btn-danger" data-decline-plan>Reject</button>
+          <span class="plan-scope-note">Nothing changes until you approve</span>
         </div>`;
     }
   } else if (m.mode === "review") {
@@ -4017,9 +4150,39 @@ function chatAtEnd() {
   return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 96;
 }
 
-// "Jump to latest" shows only while the person reads further up.
+// "Jump to latest" shows only while the person reads further up in a non-empty chat.
 function syncJumpLatest() {
-  document.getElementById("jump-latest-btn").hidden = chatAtEnd();
+  document.getElementById("jump-latest-btn").hidden = !state.shown.length || chatAtEnd();
+}
+
+function draftStorageKey(channelId) {
+  return `saydo_draft_${channelId || "default"}`;
+}
+
+function saveComposerDraft(channelId, value) {
+  try {
+    const key = draftStorageKey(channelId);
+    if (value && value.trim()) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function restoreComposerDraft(channelId) {
+  const input = document.getElementById("chat-input");
+  if (!input) return;
+  try {
+    const saved = localStorage.getItem(draftStorageKey(channelId)) || "";
+    if (input.value !== saved) {
+      input.value = saved;
+      input.style.height = "auto";
+      if (saved) input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  syncSendButton();
 }
 
 async function loadChat(channelId) {
@@ -6516,6 +6679,7 @@ function buildCommandItems() {
     { label: "Vault: secrets", hint: "Settings", run: () => openSettings("vault") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
     { label: "Settings: routines", hint: "Settings", run: () => openSettings("routines") },
+    { label: "Keyboard shortcuts", hint: "?", run: () => openShortcutsDialog() },
     { label: "About Saydo (version & info)", hint: "About", run: () => openSettings("about") },
     {
       label: state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
@@ -6571,6 +6735,11 @@ function renderCommandPalette(query) {
   list.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
 }
 
+function openShortcutsDialog() {
+  const dlg = document.getElementById("shortcuts-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
 function wireTablistKeyboard(tablist) {
   const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
   const vertical = tablist.getAttribute("aria-orientation") === "vertical";
@@ -6583,6 +6752,15 @@ function wireTablistKeyboard(tablist) {
         const next = tabs[(idx + dir + tabs.length) % tabs.length];
         next.focus();
         next.click();
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        tabs[0].focus();
+        tabs[0].click();
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        const last = tabs[tabs.length - 1];
+        last.focus();
+        last.click();
       }
     });
   });
@@ -6735,7 +6913,11 @@ function removeCell(path, btn) {
 }
 
 function wireEvents() {
-  const on = (id, event, handler) => document.getElementById(id).addEventListener(event, handler);
+  const on = (id, event, handler) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener(event, handler);
+  };
 
   window.addEventListener("popstate", applyRouteFromUrl);
   window.addEventListener("beforeunload", (ev) => {
@@ -6748,6 +6930,10 @@ function wireEvents() {
   on("theme-toggle-btn", "click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   on("cmdk-open-btn", "click", openCommandPalette);
   on("cmdk-close-btn", "click", () => document.getElementById("cmdk-dialog").close());
+  on("shortcuts-close-btn", "click", () => document.getElementById("shortcuts-dialog")?.close());
+  for (const dlgId of ["settings-dialog", "library-dialog", "roam-dialog"]) {
+    document.getElementById(dlgId)?.addEventListener("close", () => renderSummary());
+  }
 
   const cmdkInput = document.getElementById("cmdk-input");
   cmdkInput.addEventListener("input", () => {
@@ -6783,6 +6969,12 @@ function wireEvents() {
     } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e" && !document.querySelector("dialog[open]")) {
       ev.preventDefault();
       cycleEffort();
+    } else if (ev.key === "?" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !document.querySelector("dialog[open]")) {
+      const tag = ev.target && ev.target.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !ev.target?.isContentEditable) {
+        ev.preventDefault();
+        openShortcutsDialog();
+      }
     } else if (ev.key === "Escape" && modelMenuOpen()) {
       // Closing the model menu is not a press toward the double-Esc stop.
       ev.preventDefault();
@@ -6805,8 +6997,12 @@ function wireEvents() {
   });
 
   on("mobile-menu-btn", "click", () => {
-    if (isCompactViewport()) setMobileSidebar(true);
-    else setDesktopSidebarCollapsed(false);
+    if (isCompactViewport()) {
+      setMobileSidebar(true);
+    } else {
+      const collapsed = document.getElementById("app-shell").classList.contains("is-sidebar-collapsed");
+      setDesktopSidebarCollapsed(!collapsed);
+    }
   });
   on("sidebar-close-btn", "click", () => {
     if (isCompactViewport()) setMobileSidebar(false);
@@ -6866,7 +7062,6 @@ function wireEvents() {
   on("voice-row", "click", () => document.getElementById("voice-btn").click());
   syncVoiceHint();
   loadRoutines().catch(() => {});
-  on("workspace-minimize-btn", "click", () => setWorkspaceDrawer(false));
   on("workspace-maximize-btn", "click", () => setWorkspaceMaximized(!state.workspaceMaximized));
   on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
   document.addEventListener("keydown", (ev) => {
@@ -6907,6 +7102,10 @@ function wireEvents() {
 			openSettings(tab);
 		});
 	}
+	on("open-shortcuts-btn", "click", () => {
+		setMobileSidebar(false);
+		openShortcutsDialog();
+	});
 	on("about-copy-version-btn", "click", async () => {
 		const about = state.app && state.app.about;
 		if (!about) return;
@@ -6930,15 +7129,8 @@ function wireEvents() {
 			document.getElementById(t.dataset.sbPanel).hidden = !active;
 		}
 	};
-	sbTabs.forEach((tab, i) => {
+	sbTabs.forEach((tab) => {
 		tab.addEventListener("click", () => showSbPanel(tab));
-		tab.addEventListener("keydown", (e) => {
-			const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-			if (!step) return;
-			const next = sbTabs[(i + step + sbTabs.length) % sbTabs.length];
-			showSbPanel(next);
-			next.focus();
-		});
 	});
   on("setup-connect-btn", "click", () => openSettings("models"));
   on("settings-close-btn", "click", () => {
@@ -7172,9 +7364,25 @@ function wireEvents() {
   document.getElementById("confirm-dialog")?.addEventListener("cancel", () => {
     state.pendingConfirm = null;
   });
-  on("offline-reconnect-btn", "click", () => {
-    connectLive();
-    showToast("Reconnecting to Saydo…");
+  on("offline-reconnect-btn", "click", async () => {
+    const btn = document.getElementById("offline-reconnect-btn");
+    const prev = btn ? btn.textContent : "Reconnect now";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Reconnecting…";
+    }
+    try {
+      connectLive();
+      await refreshState();
+      showToast("Reconnected to Saydo.");
+    } catch {
+      showToast("Still unable to reach Saydo. Your draft is safe here.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    }
   });
   on("confirm-ok-btn", "click", async () => {
     const fn = state.pendingConfirm;
@@ -7289,7 +7497,9 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     setMobileSidebar(false);
     openTeamDialog();
   });
-  on("team-cancel-btn", "click", () => confirmCloseDirtyDialog(document.getElementById("team-dialog"), "team"));
+  const closeTeamDialog = () => confirmCloseDirtyDialog(document.getElementById("team-dialog"), "team");
+  on("team-cancel-btn", "click", closeTeamDialog);
+  on("team-footer-cancel-btn", "click", closeTeamDialog);
   document.getElementById("team-form")?.addEventListener("input", () => state.dirtyForms.add("team"));
   document.getElementById("team-form")?.addEventListener("change", () => state.dirtyForms.add("team"));
   document.getElementById("team-dialog")?.addEventListener("cancel", (ev) => {
@@ -7406,7 +7616,9 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     const team = teamById(state.activeChannel);
     if (team) openTeamDialog(team);
   });
-  on("agent-cancel-btn", "click", () => confirmCloseDirtyDialog(document.getElementById("agent-dialog"), "agent"));
+  const closeAgentDialog = () => confirmCloseDirtyDialog(document.getElementById("agent-dialog"), "agent");
+  on("agent-cancel-btn", "click", closeAgentDialog);
+  on("agent-footer-cancel-btn", "click", closeAgentDialog);
   document.getElementById("agent-form")?.addEventListener("input", () => state.dirtyForms.add("agent"));
   document.getElementById("agent-form")?.addEventListener("change", () => state.dirtyForms.add("agent"));
   document.getElementById("agent-dialog")?.addEventListener("cancel", (ev) => {
@@ -7523,6 +7735,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     if (chatInput.value.trim()) {
       setFieldError("chat-error", "");
     }
+    saveComposerDraft(state.activeChannel, chatInput.value);
     syncSendButton();
     if (ev.isTrusted) {
       state.voiceManualEditFn?.(chatInput.value);
@@ -8795,7 +9008,12 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
           runRevert
         );
       } else {
-        runRevert();
+        openConfirmDialog(
+          "Revert file?",
+          `Restore ${path} to its pre-edit snapshot? Any changes made to this file after that step will be overwritten.`,
+          "Revert file",
+          runRevert
+        );
       }
       return;
     }
@@ -8852,6 +9070,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     }
     state.voiceClearDraftFn?.();
     chatInput.value = "";
+    saveComposerDraft(state.activeChannel, "");
     chatInput.style.height = "auto";
     // "Plan a goal" changes the placeholder; put the usual one back.
     updateChannelHeader();
@@ -9130,6 +9349,44 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     saveConfig({ desktop_only_apps: apps }, apps.length ? `Confined desktop to ${apps.join(", ")}` : "Desktop app confinement cleared");
   });
   on("cfg-fast-decision", "change", (e) => saveConfig({ fast_decision: e.currentTarget.checked }));
+  on("cfg-utp-proxy", "change", (e) => {
+    const enabled = e.currentTarget.checked;
+    saveConfig({ utp_proxy_enabled: enabled }, enabled ? "Output deduplication enabled" : "Output deduplication disabled");
+  });
+  on("cfg-utp-url", "change", (e) => {
+    const url = String(e.currentTarget.value || "").trim();
+    saveConfig({ utp_proxy_url: url }, url ? "External UTP proxy URL saved" : "Using built-in UTP proxy");
+  });
+  on("cfg-utp-compare-btn", "click", async () => {
+    const btn = document.getElementById("cfg-utp-compare-btn");
+    const prevLabel = btn ? btn.textContent : "Run A/B comparison";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Running A/B…";
+    }
+    try {
+      const res = await post("/api/utp/compare", {});
+      renderUtpMetrics(res.metrics);
+      const modeNote = res.used_simulation ? " (demo adapter)" : " (live model)";
+      showToast(`A/B comparison complete${modeNote}: ${res.wire_reduction_pct.toFixed(1)}% wire reduction`);
+    } catch (err) {
+      showToast(err.message || "UTP comparison failed", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevLabel;
+      }
+    }
+  });
+  on("cfg-utp-reset-btn", "click", async () => {
+    try {
+      const snap = await post("/api/utp/reset", {});
+      renderUtpMetrics(snap);
+      showToast("UTP measurements cleared");
+    } catch (err) {
+      showToast(err.message || "Failed to clear measurements", true);
+    }
+  });
   on("cfg-notify-sound", "change", (e) => {
     const mode = e.currentTarget.value;
     saveConfig({ notify_sound: mode }, "Sound setting saved");
@@ -9286,7 +9543,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
         showToast(
           report.passed
             ? `Sandbox verified: ${denied}/${total} escape probes denied`
-            : "Sandbox canary FAILED — check audit log",
+            : "Sandbox check failed. Open the activity log to see which rule blocked or escaped.",
           !report.passed
         );
       });
@@ -9664,6 +9921,7 @@ const roamState = {
   draft: null,
   selectedIds: [],
   drag: null,
+  activePointerId: null,
   targets: null, // null = all members in the current room; otherwise string[] of selected agent IDs
   activeRunner: null,
   activeSidebarPluginId: null,
@@ -9837,12 +10095,6 @@ async function loadRoamPlugins() {
       return;
     }
     roamState.plugins = await res.json();
-    const pendingCount = roamState.plugins.filter((p) => !p.approved).length;
-    const railBadge = document.getElementById("nav-plugins-count");
-    if (railBadge) {
-      railBadge.hidden = pendingCount === 0;
-      railBadge.textContent = pendingCount ? String(pendingCount) : "";
-    }
     const statPlugins = document.getElementById("stat-plugins");
     if (statPlugins) {
       const onCount = roamState.plugins.filter((p) => p.approved && p.enabled).length;
@@ -10893,7 +11145,40 @@ function initRoam(on) {
     const r = canvas.getBoundingClientRect();
     return [(ev.clientX - r.left) / roamState.zoom, (ev.clientY - r.top) / roamState.zoom];
   };
+  const releaseRoamPointer = (pointerId) => {
+    if (pointerId == null) return;
+    try {
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+    } catch {
+      // Ignore if pointer capture was already released by the browser.
+    }
+  };
+  const cancelRoamGesture = (pointerId = null) => {
+    if (pointerId !== null && roamState.activePointerId !== pointerId) return;
+    const activeId = roamState.activePointerId;
+    roamState.activePointerId = null;
+    releaseRoamPointer(activeId);
+    let changed = false;
+    if (roamState.drag) {
+      if (roamState.drag.beforeItems) {
+        roamState.board.items = roamState.drag.beforeItems;
+      }
+      roamState.drag = null;
+      changed = true;
+    }
+    if (roamState.draft) {
+      roamState.draft = null;
+      changed = true;
+    }
+    if (changed) {
+      renderRoamBoard();
+      flushPendingRoamReload();
+    }
+  };
   canvas.addEventListener("pointerdown", async (ev) => {
+    if (roamState.activePointerId !== null && roamState.activePointerId !== ev.pointerId) {
+      return;
+    }
     const [x, y] = pt(ev);
     const items = roamState.board.items || [];
     if (roamState.tool === "select") {
@@ -10903,6 +11188,7 @@ function initRoam(on) {
         if (sel && (sel.kind === "rect" || sel.kind === "circle")) {
           const b = roamItemBounds(sel);
           if (b && Math.hypot(x - (b.x + b.w + 4), y - (b.y + b.h + 4)) <= 12 / roamState.zoom) {
+            roamState.activePointerId = ev.pointerId;
             canvas.setPointerCapture(ev.pointerId);
             roamState.drag = { mode: "resize", id: sel.id, lastX: x, lastY: y, moved: false, beforeItems: cloneRoamItems(items) };
             return;
@@ -10937,6 +11223,7 @@ function initRoam(on) {
         }
         roamState.selectedIds = group;
       }
+      roamState.activePointerId = ev.pointerId;
       canvas.setPointerCapture(ev.pointerId);
       roamState.drag = { mode: "move", ids: [...roamState.selectedIds], lastX: x, lastY: y, moved: false, beforeItems: cloneRoamItems(items) };
       renderRoamBoard();
@@ -10971,6 +11258,7 @@ function initRoam(on) {
       }
       return;
     }
+    roamState.activePointerId = ev.pointerId;
     canvas.setPointerCapture(ev.pointerId);
     if (roamState.tool === "pen") {
       roamState.draft = { kind: "stroke", color: roamState.color, width: roamState.width, points: [[x, y]] };
@@ -11005,6 +11293,7 @@ function initRoam(on) {
     });
   });
   canvas.addEventListener("pointermove", (ev) => {
+    if (roamState.activePointerId !== ev.pointerId) return;
     const [x, y] = pt(ev);
     if (roamState.drag) {
       const items = roamState.board.items || [];
@@ -11040,7 +11329,10 @@ function initRoam(on) {
     }
     renderRoamBoard();
   });
-  canvas.addEventListener("pointerup", async () => {
+  canvas.addEventListener("pointerup", async (ev) => {
+    if (roamState.activePointerId !== ev.pointerId) return;
+    roamState.activePointerId = null;
+    releaseRoamPointer(ev.pointerId);
     if (roamState.drag) {
       const { moved: wasMoved, beforeItems } = roamState.drag;
       roamState.drag = null;
@@ -11068,6 +11360,9 @@ function initRoam(on) {
       { before, errorMsg: "Could not save stroke" }
     );
   });
+  canvas.addEventListener("pointercancel", (ev) => cancelRoamGesture(ev.pointerId));
+  canvas.addEventListener("lostpointercapture", (ev) => cancelRoamGesture(ev.pointerId));
+  window.addEventListener("blur", () => cancelRoamGesture());
   dlg.addEventListener("cancel", (ev) => {
     const drawer = document.getElementById("roam-plugins-drawer");
     if (drawer && !drawer.hidden) {
@@ -11201,16 +11496,52 @@ function applyRouteFromUrl() {
   }
 }
 
+function setComposerBootDisconnected(disconnected) {
+  const dock = document.querySelector(".composer-dock");
+  const sendBtn = document.getElementById("chat-send-btn");
+  if (dock) {
+    dock.classList.toggle("is-disconnected", disconnected);
+    dock.inert = disconnected;
+    dock.setAttribute("aria-disabled", String(disconnected));
+  }
+  if (sendBtn && disconnected) {
+    sendBtn.disabled = true;
+    sendBtn.classList.add("is-empty");
+    sendBtn.setAttribute("aria-disabled", "true");
+  }
+}
+
+async function bootWorkspace() {
+  const mainEl = document.getElementById("main-content");
+  if (mainEl) mainEl.setAttribute("aria-busy", "true");
+  setComposerBootDisconnected(false);
+  try {
+    await refreshState();
+    applyRouteFromUrl();
+    if (mainEl) mainEl.setAttribute("aria-busy", "false");
+    loadRoamPlugins().catch(() => {});
+    connectLive();
+  } catch (err) {
+    if (mainEl) mainEl.setAttribute("aria-busy", "false");
+    setComposerBootDisconnected(true);
+    const chatEl = document.getElementById("chat-messages");
+    if (chatEl) {
+      chatEl.innerHTML = `<div class="boot-loading" role="alert">
+        <p><strong>Could not load your workspace.</strong></p>
+        <p class="muted-line">${escapeHtml(err.message || "Check that Saydo is running on this computer and try again.")}</p>
+        <button type="button" class="btn btn-primary" id="boot-retry-btn">Retry connection</button>
+      </div>`;
+      document.getElementById("boot-retry-btn")?.addEventListener("click", () => {
+        chatEl.innerHTML = `<div class="boot-loading" role="status"><p class="muted-line">Loading workspace…</p></div>`;
+        bootWorkspace();
+      });
+    }
+  }
+}
+
 (async function init() {
   initTheme();
   setDesktopSidebarCollapsed(localStorage.getItem("saydo_sidebar_collapsed") === "1");
   wireEvents();
-  try {
-    await refreshState();
-    applyRouteFromUrl();
-    loadRoamPlugins().catch(() => {});
-    connectLive();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await bootWorkspace();
 })();
