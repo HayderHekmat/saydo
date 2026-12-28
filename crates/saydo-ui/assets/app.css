@@ -8157,14 +8157,28 @@ button.roam-chip.is-selected:hover { border-color: var(--muted); box-shadow: non
 .side-rail {
   position: relative;
   z-index: 60;
+  width: 60px;
+  padding: 14px 5px 12px;
+  gap: 8px;
 }
 .side-rail .nav-item {
   width: 48px;
   height: auto;
-  min-height: 40px;
-  padding: 5px 2px;
+  min-height: 44px;
+  padding: 6px 2px;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  border-radius: 9px;
+}
+.side-rail .rail-settings {
+  margin-top: auto;
+}
+.side-rail .rail-power-gap {
+  height: 4px;
+}
+.side-rail .rail-power-btn {
+  min-height: 36px;
+  padding: 6px;
 }
 .side-rail .rail-label {
   font-size: 11px;
@@ -10329,10 +10343,10 @@ button.head-folder-btn:hover {
 }
 
 .rail-sep {
-  width: 24px;
+  width: 28px;
   height: 1px;
   background: var(--shell-line);
-  margin: 4px 0;
+  margin: 6px 0;
   flex-shrink: 0;
 }
 .rail-quit:hover,
@@ -10341,13 +10355,22 @@ button.head-folder-btn:hover {
   background: var(--danger-tint);
 }
 @media (max-height: 700px) {
+  .side-rail {
+    gap: 5px;
+    padding: 10px 5px 8px;
+  }
   .side-rail .nav-item {
-    width: 32px;
-    height: 30px;
-    min-height: 30px;
+    width: 48px;
+    height: auto;
+    min-height: 38px;
+    padding: 4px 2px;
+  }
+  .side-rail .rail-power-btn {
+    min-height: 32px;
+    padding: 4px;
   }
   .rail-sep {
-    margin: 2px 0;
+    margin: 3px 0;
   }
 }
 .int-subtabs {
@@ -10615,6 +10638,249 @@ button.head-folder-btn:hover {
 /* Compact @mention "+N more" trigger */
 .mention-more-btn {
   color: var(--muted);
+}
+
+/* Side-panel header with Pin toggle & collapsible Agents collector (baked from Live) */
+.sb-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0;
+}
+
+.sb-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--shell-card);
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease), transform 120ms var(--ease);
+}
+
+.sb-pin-pill {
+  gap: 5px;
+  width: auto;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sb-pin-btn:hover {
+  background: #27272a;
+  color: var(--shell-ink);
+}
+
+.sb-pin-btn.is-pinned {
+  color: var(--shell-ink);
+  background: #27272a;
+}
+
+.sb-pin-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sb-pin-btn:not(.is-pinned) svg {
+  transform: rotate(35deg);
+}
+
+/* Unpinned desktop side menu: keeps the 60px rail docked, reveals side-panel on hover/focus */
+@media (min-width: 961px) {
+  .app-shell.is-sidebar-unpinned:not(.is-sidebar-collapsed) .workspace {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
+
+  .app-shell.is-sidebar-unpinned.has-workspace:not(.is-sidebar-collapsed) .workspace {
+    grid-template-columns: 60px minmax(0, 1fr) 380px;
+  }
+
+  .app-shell.is-sidebar-unpinned:not(.is-sidebar-collapsed) .sidebar {
+    position: relative;
+    z-index: 65;
+    width: 60px;
+    overflow: visible;
+  }
+
+  .app-shell.is-sidebar-unpinned:not(.is-sidebar-collapsed) .side-panel {
+    position: absolute;
+    left: 60px;
+    top: 0;
+    bottom: 0;
+    width: 244px;
+    background: var(--shell);
+    border-right: 1px solid var(--shell-line);
+    box-shadow: 12px 0 28px rgba(0, 0, 0, 0.42);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateX(-8px);
+    transition: opacity 150ms var(--ease), transform 150ms var(--ease), visibility 0s linear 150ms;
+  }
+
+  .app-shell.is-sidebar-unpinned:not(.is-sidebar-collapsed) .sidebar:hover .side-panel,
+  .app-shell.is-sidebar-unpinned:not(.is-sidebar-collapsed) .sidebar:focus-within .side-panel {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateX(0);
+    transition: opacity 150ms var(--ease), transform 150ms var(--ease), visibility 0s;
+  }
+}
+
+/* Agents collector bar inside #channel-list */
+.agents-collector-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.agents-collector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--shell-card);
+  color: var(--shell-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.agents-collector-head:hover {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
+.collector-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.collector-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #27272a;
+  color: var(--shell-ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.collector-chev {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 140ms var(--ease);
+}
+
+.agents-collector-wrap.is-collected .collector-chev {
+  transform: rotate(-90deg);
+}
+
+.collector-dots {
+  display: none;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  padding: 6px 10px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--shell-card);
+  color: var(--shell-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.collector-dots:hover {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
+.collector-dots .collector-avatar,
+.collector-dots .collector-avatar.has-img {
+  width: 22px;
+  height: 22px;
+  margin-left: -4px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.collector-dots .collector-avatar:first-child {
+  margin-left: 0;
+}
+
+.collector-dots-note {
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.agents-collector-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agents-collector-wrap.is-collected .agents-collector-items {
+  display: none;
+}
+
+.agents-collector-wrap.is-collected .collector-dots {
+  display: flex;
+}
+
+/* High-contrast recessed dark-mode editor inputs & legible placeholders (baked from Live) */
+.input::placeholder,
+textarea.input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+:root[data-theme="dark"] .input::placeholder,
+:root[data-theme="dark"] textarea.input::placeholder {
+  color: #b4b4be;
+  opacity: 1;
+}
+
+:root[data-theme="dark"] #memory-form .mono-input,
+:root[data-theme="dark"] #rules-md {
+  background: #0c0c0e;
+  color: var(--shell-ink);
+  border-color: rgba(255, 255, 255, 0.16);
+  caret-color: var(--shell-ink);
+}
+
+:root[data-theme="dark"] #memory-form .mono-input:focus,
+:root[data-theme="dark"] #rules-md:focus {
+  border-color: var(--shell-ink);
+  outline: none;
 }
 
 .btn-voice.is-error,
