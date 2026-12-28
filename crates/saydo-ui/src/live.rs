@@ -93,6 +93,8 @@ pub enum LiveUpdate {
     Board { version: u64, author: String },
     /// A Saydo plugin was created, updated, approved, or deleted.
     Plugins { id: String },
+    /// Agents, teams, config, or connected providers changed; refresh state (and models if true).
+    State { models: bool },
     /// Live stdout/stderr/exit update from an agent `shell.exec` or the UI Terminal panel.
     Terminal {
         source: String,
@@ -359,6 +361,16 @@ impl LiveTurns {
         self.publish(cell, LiveUpdate::Plugins { id: id.to_owned() });
     }
 
+    /// Tells the open pages that agents, teams, or config changed.
+    pub fn state_updated(&self, cell: &Path) {
+        self.publish(cell, LiveUpdate::State { models: false });
+    }
+
+    /// Tells the open pages that providers, sign-ins, or model config changed.
+    pub fn models_updated(&self, cell: &Path) {
+        self.publish(cell, LiveUpdate::State { models: true });
+    }
+
     /// The chats of `cell` working now, sorted, each with its steps so far, and the feed of
     /// everything after that. The feed carries every Cell: keep the updates of `cell`.
     #[must_use]
@@ -574,5 +586,28 @@ mod tests {
         sink(progress("too late"));
         assert!(live.working(cell).is_empty());
         assert!(feed.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn state_and_models_updated_broadcast_flags_to_watchers() {
+        let live = LiveTurns::default();
+        let cell = Path::new("cell");
+        let (_working, mut feed) = live.watch(cell);
+
+        live.state_updated(cell);
+        let (seen_cell, event) = feed.recv().await.unwrap();
+        assert_eq!(seen_cell, cell);
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({ "type": "state", "models": false })
+        );
+
+        live.models_updated(cell);
+        let (seen_cell, event) = feed.recv().await.unwrap();
+        assert_eq!(seen_cell, cell);
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({ "type": "state", "models": true })
+        );
     }
 }

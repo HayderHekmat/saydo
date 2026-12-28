@@ -9865,12 +9865,31 @@ button.head-folder-btn:hover {
 :root[data-brand="studio"]:not([data-theme="dark"]) .cmdk-trigger,
 :root[data-brand="studio"]:not([data-theme="dark"]) .roster-search,
 :root[data-brand="studio"]:not([data-theme="dark"]) .roster-add,
+:root[data-brand="studio"]:not([data-theme="dark"]) .voice-row,
 :root[data-brand="studio"]:not([data-theme="dark"]) .sb-seg,
 :root[data-brand="studio"]:not([data-theme="dark"]) .sb-card {
   background: var(--shell-card);
   color: var(--shell-ink);
   border-color: var(--shell-line);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .voice-row {
+  border: 1px solid var(--shell-line);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .voice-row:hover {
+  background: var(--shell-hover);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-search:hover,
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-search:focus-within {
+  background: var(--shell-card);
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-search:focus-within {
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.22);
 }
 
 :root[data-brand="studio"]:not([data-theme="dark"]) .roster-filter {
@@ -9880,9 +9899,110 @@ button.head-folder-btn:hover {
   box-shadow: none;
 }
 
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-filter::placeholder {
+  color: var(--shell-muted);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-filter::-webkit-search-cancel-button {
+  filter: none;
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-add {
+  color: var(--shell-muted);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .roster-add:hover {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-seg-tab:hover {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
 :root[data-brand="studio"]:not([data-theme="dark"]) .sb-seg-tab.is-active {
   background: var(--shell-hover);
   color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-pin-btn {
+  border: 1px solid var(--shell-line);
+  background: var(--shell-card);
+  color: var(--shell-muted);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-pin-btn:hover {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-pin-btn.is-pinned {
+  background: var(--shell-card);
+  color: var(--shell-ink);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .agents-collector-head,
+:root[data-brand="studio"]:not([data-theme="dark"]) .collector-dots {
+  background: var(--shell-card);
+  color: var(--shell-muted);
+  border: 1px solid var(--shell-line);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .agents-collector-head:hover,
+:root[data-brand="studio"]:not([data-theme="dark"]) .collector-dots:hover {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .collector-count {
+  background: var(--shell-hover);
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .channel-btn:hover {
+  background: var(--shell-hover);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .channel-btn:hover .channel-name {
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .channel-btn.is-active {
+  background: var(--shell-card);
+  box-shadow: inset 0 0 0 1px var(--shell-line), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .channel-btn.is-active .channel-name {
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .channel-btn .badge:not(.badge-plan) {
+  background: var(--shell-hover);
+  color: var(--shell-muted);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .channel-where {
+  color: var(--shell-muted);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-status {
+  border-top-color: var(--shell-line);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-folder-icon,
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-status-folder {
+  color: var(--shell-muted);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .sb-status-folder:hover {
+  color: var(--shell-ink);
+}
+
+:root[data-brand="studio"]:not([data-theme="dark"]) .side-panel {
+  box-shadow: 12px 0 28px rgba(15, 23, 42, 0.12);
 }
 
 :root[data-brand="studio"]:not([data-theme="dark"]) .cmdk-trigger kbd {
@@ -10008,20 +10128,26 @@ button.head-folder-btn:hover {
 /* Active-work motion only (no idle 3D spin loops; honors reduced-motion). */
 :root[data-avatar-motion="on"] .msg-row.is-pending .avatar,
 :root[data-avatar-motion="on"] .channel-btn.is-busy .avatar,
-:root[data-avatar-motion="on"] .member-chip.is-working .avatar {
+:root[data-avatar-motion="on"] .activity-row.is-busy .avatar,
+:root[data-avatar-motion="on"] .member-chip.is-working .avatar,
+:root[data-avatar-motion="on"] .avatar.is-working {
   transform-origin: 50% 100%;
   animation: avatar-working 1.3s ease-in-out infinite;
 }
 
 :root[data-avatar-motion="on"] .msg-row.is-pending .avatar-bot-gaze,
 :root[data-avatar-motion="on"] .channel-btn.is-busy .avatar-bot-gaze,
-:root[data-avatar-motion="on"] .member-chip.is-working .avatar-bot-gaze {
+:root[data-avatar-motion="on"] .activity-row.is-busy .avatar-bot-gaze,
+:root[data-avatar-motion="on"] .member-chip.is-working .avatar-bot-gaze,
+:root[data-avatar-motion="on"] .avatar.is-working .avatar-bot-gaze {
   animation: avatar-eye-scan 1.4s ease-in-out infinite;
 }
 
 :root[data-avatar-motion="on"] .msg-row.is-pending .avatar-bot-crest rect,
 :root[data-avatar-motion="on"] .channel-btn.is-busy .avatar-bot-crest rect,
-:root[data-avatar-motion="on"] .member-chip.is-working .avatar-bot-crest rect {
+:root[data-avatar-motion="on"] .activity-row.is-busy .avatar-bot-crest rect,
+:root[data-avatar-motion="on"] .member-chip.is-working .avatar-bot-crest rect,
+:root[data-avatar-motion="on"] .avatar.is-working .avatar-bot-crest rect {
   transform-box: fill-box;
   transform-origin: bottom center;
   animation: avatar-crest-pulse 0.9s ease-in-out infinite;

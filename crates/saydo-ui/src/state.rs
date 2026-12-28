@@ -1539,11 +1539,13 @@ impl AppState {
         );
         tools.register(
             crate::agent_tool::AgentsTool::new(roster_dir, Some(actor.clone()))
-                .with_library_path(self.library_path()),
+                .with_library_path(self.library_path())
+                .with_live(self.live().clone()),
         );
         tools.register(
             crate::agent_tool::TeamsTool::new(roster_dir, Some(actor.clone()))
-                .with_library_path(self.library_path()),
+                .with_library_path(self.library_path())
+                .with_live(self.live().clone()),
         );
         tools.register(crate::roam::PluginsTool::new(
             cell_dir,

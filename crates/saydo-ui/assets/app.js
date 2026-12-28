@@ -52,6 +52,7 @@ const state = {
   liveSeen: false,
   offline: false,
   refreshTimer: 0,
+  refreshModels: false,
   chatReloadTimer: 0,
   // The messages on screen and the chat they belong to, for the Copy and "Edit as new"
   // buttons and to tell a new message from one that is already shown.
@@ -533,16 +534,22 @@ function applyThemePalette(palette) {
   });
 }
 
+function rerenderAvatars() {
+  if (!state.app) return;
+  refreshRosterViews();
+  if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
+  if (state.activeChannel) {
+    state.shownChannel = null;
+    loadChat(state.activeChannel).catch(() => {});
+  }
+}
+
 function applyAvatarPack(pack, rerender = true) {
   state.avatarPack = pack === "clay" || pack === "svg" ? pack : "plush";
   localStorage.setItem("saydo_avatar_pack", state.avatarPack);
   const sel = document.getElementById("cfg-avatar-pack");
   if (sel) sel.value = state.avatarPack;
-  if (rerender && state.data) {
-    renderSidebar();
-    renderChat();
-    if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
-  }
+  if (rerender) rerenderAvatars();
 }
 
 function applyAvatarMotion(enabled) {
@@ -560,11 +567,7 @@ function applyAvatarEyes(eyeStyle, rerender = true) {
   localStorage.setItem("saydo_avatar_eyes", state.avatarEyes);
   const sel = document.getElementById("cfg-avatar-eyes");
   if (sel) sel.value = state.avatarEyes;
-  if (rerender && state.data) {
-    renderSidebar();
-    renderChat();
-    if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
-  }
+  if (rerender) rerenderAvatars();
 }
 
 function initTheme() {
@@ -1161,6 +1164,14 @@ function effortLevels(sel) {
   return row ? row.efforts : entry.efforts;
 }
 
+function refreshRosterViews() {
+  renderChannels();
+  updateChannelHeader();
+  if (state.workspaceOpen && state.activePanel === "agents") {
+    renderAgentsHierarchy();
+  }
+}
+
 // Saves a model and effort for the menu's scope. An effort the new model cannot take is dropped.
 async function saveScopeChoice(sel, effort) {
   const scope = menuScope();
@@ -1168,6 +1179,7 @@ async function saveScopeChoice(sel, effort) {
   const choice = sel.follow ? { provider: null, model: null, effort: keep } : { provider: sel.provider, model: sel.model || null, effort: keep };
   if (scope.agent) {
     state.app.agents = await post(`/api/agents/${encodeURIComponent(scope.agent.id)}/model`, choice);
+    refreshRosterViews();
   } else {
     renderAppState(await post("/api/models/main", choice));
   }
@@ -2499,6 +2511,29 @@ async function runRoutineNow(id) {
   showToast(`${routine.name} sent to ${chatName(routine.target)}`);
 }
 
+// Keep in sync with `config_changes_models` in `crates/saydo-ui/src/server.rs`.
+function configChangesModels(patch) {
+  return (
+    patch.byoa_preset != null ||
+    patch.byoa_binary != null ||
+    (typeof patch.api_key === "string" && patch.api_key.trim().length > 0)
+  );
+}
+
+async function reloadModelsAndViews() {
+  await loadModels(true);
+  if (modelMenuOpen()) renderModelMenu();
+  const providerList = document.getElementById("provider-list");
+  const editingProvider =
+    (providerList && providerList.contains(document.activeElement)) ||
+    [...state.dirtyForms].some((k) => k.startsWith("settings:provider:"));
+  if (document.getElementById("stab-models")?.classList.contains("is-active") && !editingProvider) {
+    renderProviderSettings(false);
+  }
+  if (document.getElementById("agent-dialog")?.open) syncAgentModelFields();
+  if (document.getElementById("team-dialog")?.open) syncTeamModelFields();
+}
+
 // Behaviour and Desktop settings save as they change.
 async function saveConfig(patch, done = "Saved") {
   setFieldError("config-error", "");
@@ -2510,6 +2545,9 @@ async function saveConfig(patch, done = "Saved") {
       ...patch,
     });
     renderAppState(data);
+    if (configChangesModels(patch)) {
+      await reloadModelsAndViews();
+    }
     showToast(done);
   } catch (err) {
     setFieldError("config-error", err.message);
@@ -3018,11 +3056,9 @@ ${location.host}`;
   if (!teamById(state.activeChannel) && !agentById(state.activeChannel)) {
     state.activeChannel = defaultTeamId();
   }
-  renderChannels();
-  updateChannelHeader();
-  if (state.workspaceOpen && state.activePanel === "agents") {
-    renderAgentsHierarchy();
-  }
+  refreshRosterViews();
+  if (modelMenuOpen()) renderModelMenu();
+  if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
 }
 
 // Turns started in another tab, or before a reload, show as working here too. While one
@@ -3385,6 +3421,9 @@ function applyLiveUpdate(update) {
   } else if (update.type === "plugins") {
     loadRoamPlugins().catch(() => {});
     return;
+  } else if (update.type === "state") {
+    scheduleStateRefresh(Boolean(update.models));
+    return;
   } else if (update.type === "terminal") {
     appendTerminalEvent(update);
     return;
@@ -3400,15 +3439,20 @@ function applyLiveUpdate(update) {
 
 // One refresh of the sidebar, the waiting plans and the open side panel, shortly after the
 // last change: messages that land together cost one request.
-function scheduleStateRefresh() {
+function scheduleStateRefresh(models = false) {
+  state.refreshModels = Boolean(state.refreshModels || models);
   clearTimeout(state.refreshTimer);
-  state.refreshTimer = setTimeout(
-    () =>
-      refreshState()
-        .then(refreshActiveWorkspacePanel)
-        .catch((e) => showToast(e.message, true)),
-    300
-  );
+  state.refreshTimer = setTimeout(() => {
+    const reloadModels = state.refreshModels;
+    state.refreshModels = false;
+    refreshState()
+      .then(() => {
+        if (!reloadModels) return;
+        return reloadModelsAndViews();
+      })
+      .then(refreshActiveWorkspacePanel)
+      .catch((e) => showToast(e.message, true));
+  }, 300);
 }
 
 function kindLabel(agent) {
@@ -3592,7 +3636,7 @@ function renderChannels() {
 		return filter && !`${name} ${sub} ${short} ${previews[id] || ""}`.toLowerCase().includes(filter)
       ? ""
       : `
-    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(tip(id, `${sub}\nWorks in: ${full}`))}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
+    <button type="button" class="channel-btn ${isSub ? "is-subagent" : ""} ${state.activeChannel === id ? "is-active" : ""} ${state.busy.has(id) ? "is-busy" : ""}" data-channel="${escapeHtml(id)}" title="${escapeHtml(tip(id, `${sub}\nWorks in: ${full}`))}" ${state.activeChannel === id ? 'aria-current="page"' : ""}>
       ${avatar}
       <span class="channel-copy">
         <span class="channel-name" translate="no">${escapeHtml(name)}</span>
@@ -9991,11 +10035,11 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
   });
   on("cfg-byoa-preset", "change", async (e) => {
     await saveConfig({ byoa_preset: e.currentTarget.value });
-    renderProviderSettings(true);
+    renderProviderSettings(false);
   });
   on("cfg-byoa-bin", "change", async (e) => {
     await saveConfig({ byoa_binary: e.currentTarget.value.trim() });
-    renderProviderSettings(true);
+    renderProviderSettings(false);
   });
   on("cfg-codegraph-index", "click", async () => {
     try {

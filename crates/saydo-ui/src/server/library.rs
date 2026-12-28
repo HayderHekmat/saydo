@@ -190,6 +190,46 @@ async fn post_library_apply(
     let resp = library::apply_template(&cell, rt.library_path(), &id, opts)?;
     if resp.kind == library::TemplateKind::Plugin {
         rt.notify_plugins_updated(&cell, &id);
+    } else if matches!(
+        resp.kind,
+        library::TemplateKind::Agent | library::TemplateKind::Team
+    ) {
+        rt.notify_state_updated(&cell);
     }
     Ok(Json(resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::LiveUpdate;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn post_library_apply_emits_state_updated_for_agent_and_team_templates() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let rt = CellRuntime::new(state.clone());
+        let (_working, mut feed) = state.live().watch(dir.path());
+
+        let resp = post_library_apply(
+            State(rt.clone()),
+            AxumPath("security-auditor".to_owned()),
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(resp.kind, library::TemplateKind::Agent);
+        let (_, update) = feed.recv().await.unwrap();
+        assert!(matches!(update, LiveUpdate::State { models: false }));
+
+        let resp = post_library_apply(State(rt), AxumPath("team-feature-pod".to_owned()), None)
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(resp.kind, library::TemplateKind::Team);
+        let (_, update) = feed.recv().await.unwrap();
+        assert!(matches!(update, LiveUpdate::State { models: false }));
+    }
 }
