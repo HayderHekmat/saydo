@@ -1,0 +1,422 @@
+{
+  "input_csv": "C:\\Users\\hayde\\.gemini\\antigravity\\scratch\\valence\\utp-workspace\\bench_results.csv",
+  "alpha": 0.05,
+  "configs": [
+    "B1_JSON_INLINE",
+    "B2_JSON_MIN",
+    "UTP_FULL",
+    "UTP_NO_REF",
+    "UTP_NO_PROC"
+  ],
+  "matched_tasks": 12,
+  "binary_analyses": {
+    "pass_at_1": {
+      "bayesian_ci95": {
+        "B1_JSON_INLINE": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "B2_JSON_MIN": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "UTP_FULL": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "UTP_NO_REF": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "UTP_NO_PROC": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        }
+      },
+      "cochrans_q": {
+        "q_stat": 0.0,
+        "df": 4,
+        "p_value": 1.0,
+        "n_tasks": 12,
+        "k_configs": 5
+      },
+      "mcnemar_posthoc_bh": [
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "B2_JSON_MIN",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "UTP_FULL",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "UTP_NO_REF",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B2_JSON_MIN",
+          "config_b": "UTP_FULL",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B2_JSON_MIN",
+          "config_b": "UTP_NO_REF",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B2_JSON_MIN",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "UTP_FULL",
+          "config_b": "UTP_NO_REF",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "UTP_FULL",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "UTP_NO_REF",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        }
+      ]
+    },
+    "first_pass_valid_rate": {
+      "bayesian_ci95": {
+        "B1_JSON_INLINE": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "B2_JSON_MIN": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "UTP_FULL": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "UTP_NO_REF": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        },
+        "UTP_NO_PROC": {
+          "successes": 12,
+          "total": 12,
+          "empirical_rate": 1.0,
+          "posterior_mean": 0.9286,
+          "ci95_low": 0.7529,
+          "ci95_high": 0.9981
+        }
+      },
+      "cochrans_q": {
+        "q_stat": 0.0,
+        "df": 4,
+        "p_value": 1.0,
+        "n_tasks": 12,
+        "k_configs": 5
+      },
+      "mcnemar_posthoc_bh": [
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "B2_JSON_MIN",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "UTP_FULL",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "UTP_NO_REF",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B1_JSON_INLINE",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B2_JSON_MIN",
+          "config_b": "UTP_FULL",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B2_JSON_MIN",
+          "config_b": "UTP_NO_REF",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "B2_JSON_MIN",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "UTP_FULL",
+          "config_b": "UTP_NO_REF",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "UTP_FULL",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        },
+        {
+          "config_a": "UTP_NO_REF",
+          "config_b": "UTP_NO_PROC",
+          "n10_a_only": 0,
+          "n01_b_only": 0,
+          "discordant": 0,
+          "p_value": 1.0,
+          "q_value_bh": 1.0,
+          "significant_bh": false
+        }
+      ]
+    }
+  },
+  "token_wilcoxon": [
+    {
+      "config_a": "B1_JSON_INLINE",
+      "config_b": "B2_JSON_MIN",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002374,
+      "median_diff": 4073.0,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "B1_JSON_INLINE",
+      "config_b": "UTP_FULL",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": 111712.0,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "B1_JSON_INLINE",
+      "config_b": "UTP_NO_REF",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": 4117.0,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "B1_JSON_INLINE",
+      "config_b": "UTP_NO_PROC",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": 110705.5,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "B2_JSON_MIN",
+      "config_b": "UTP_FULL",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": 107785.5,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "B2_JSON_MIN",
+      "config_b": "UTP_NO_REF",
+      "n_nonzero": 12,
+      "w_stat": 34.0,
+      "p_value": 0.724082,
+      "median_diff": -21.5,
+      "q_value_bh": 0.724082,
+      "significant_bh": false
+    },
+    {
+      "config_a": "B2_JSON_MIN",
+      "config_b": "UTP_NO_PROC",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": 105980.0,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "UTP_FULL",
+      "config_b": "UTP_NO_REF",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": -107897.5,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "UTP_FULL",
+      "config_b": "UTP_NO_PROC",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": -1198.5,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    },
+    {
+      "config_a": "UTP_NO_REF",
+      "config_b": "UTP_NO_PROC",
+      "n_nonzero": 12,
+      "w_stat": 0,
+      "p_value": 0.002526,
+      "median_diff": 106891.0,
+      "q_value_bh": 0.002807,
+      "significant_bh": true
+    }
+  ]
+}
