@@ -41,44 +41,42 @@
     <!-- Left sidebar: the team -->
     <aside class="sidebar" id="sidebar" aria-label="Team">
 				<nav class="primary-nav side-rail" aria-label="Views">
-					<button type="button" class="btn-ghost sidebar-close-btn" id="sidebar-close-btn" title="Hide menu" aria-label="Close team menu">
+					<button type="button" class="btn-ghost sidebar-close-btn" id="sidebar-close-btn" data-tooltip="Hide menu" aria-label="Close team menu">
 						<svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
 					</button>
 					<span class="rail-gap" aria-hidden="true"></span>
-					<button type="button" class="nav-item" data-nav="team-room" title="Team room">
+					<button type="button" class="nav-item" data-nav="team-room" data-tooltip="Team room" aria-label="Team room">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-						<span class="sr-only">Team room</span>
+						<span class="rail-label" aria-hidden="true">Team</span>
 					</button>
-					<button type="button" class="nav-item" data-nav="coder" title="Coder (Ctrl+Alt+C)">
+					<button type="button" class="nav-item" data-nav="coder" data-tooltip="Coder (Ctrl+Alt+C)" aria-label="Coder">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>
-						<span class="sr-only">Coder</span>
+						<span class="rail-label" aria-hidden="true">Coder</span>
 					</button>
-					<button type="button" class="nav-item" data-nav="roam" title="Roam — shared board &amp; call">
+					<button type="button" class="nav-item" data-nav="roam" data-tooltip="Roam — shared board &amp; call" aria-label="Roam — shared board and call">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="m9.5 13.5 5-5 1.8 1.8-5 5H9.5v-1.8z"/></svg>
-						<span class="sr-only">Roam — shared board &amp; call</span>
+						<span class="rail-label" aria-hidden="true">Roam</span>
 					</button>
-					<button type="button" class="nav-item" data-nav="plans" title="Plans &amp; approvals">
+					<button type="button" class="nav-item" data-nav="plans" data-tooltip="Plans &amp; approvals" aria-label="Plans and approvals">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
-						<span class="sr-only">Plans &amp; approvals</span>
+						<span class="rail-label" aria-hidden="true">Plans</span>
 						<span class="nav-count" id="nav-plans-count" hidden></span>
 					</button>
-					<button type="button" class="nav-item" data-nav="audit" title="Activity log">
+					<button type="button" class="nav-item" data-nav="audit" data-tooltip="Activity log" aria-label="Activity log">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
-						<span class="sr-only">Activity log</span>
+						<span class="rail-label" aria-hidden="true">Log</span>
 					</button>
 					<span class="rail-sep" aria-hidden="true"></span>
-					<button type="button" class="nav-item rail-settings" data-nav="settings" title="Settings">
+					<button type="button" class="nav-item rail-settings" data-nav="settings" data-tooltip="Settings" aria-label="Settings">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
-						<span class="sr-only">Settings</span>
+						<span class="rail-label" aria-hidden="true">Settings</span>
 					</button>
 					<span class="rail-power-gap" aria-hidden="true"></span>
-					<button type="button" class="nav-item" id="restart-btn" title="Restart Saydo">
+					<button type="button" class="nav-item" id="restart-btn" data-tooltip="Restart Saydo" aria-label="Restart Saydo">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-						<span class="sr-only">Restart Saydo</span>
 					</button>
-					<button type="button" class="nav-item rail-quit" id="quit-btn" title="Quit Saydo">
+					<button type="button" class="nav-item rail-quit" id="quit-btn" data-tooltip="Quit Saydo" aria-label="Quit Saydo">
 						<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
-						<span class="sr-only">Quit Saydo</span>
 					</button>
 				</nav>
 			<div class="side-panel">
@@ -131,26 +129,32 @@
 				<button type="button" class="sb-card" id="open-library-btn" title="Browse and save agent, team, goal, and workflow templates">
 					<span class="foot-label">Library</span>
 					<span class="foot-meta" id="stat-library">0 templates</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 				</button>
 				<button type="button" class="sb-card" id="open-plugins-btn" title="Open Saydo Plugins and live UI extensions">
 					<span class="foot-label">Plugins</span>
 					<span class="foot-meta" id="stat-plugins">Extensions</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 				</button>
 				<button type="button" class="sb-card" id="open-routines-btn">
 					<span class="foot-label">Routines</span>
 					<span class="foot-meta">Schedule</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 				</button>
 				<button type="button" class="sb-card" id="open-mcp-btn">
 					<span class="foot-label">MCP servers</span>
 					<span class="foot-meta" id="stat-mcp">0 servers</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
 				<button type="button" class="sb-card" id="open-agents-btn" title="Inspect Team agents and nested sub-agents">
           <span class="foot-label">Agents &amp; sub-agents</span>
           <span class="foot-meta" id="stat-agents">0</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
 				<button type="button" class="sb-card" id="open-map-btn">
           <span class="foot-label">Activity map</span>
           <span class="foot-meta" id="stat-ledger">0 events</span>
+					<svg class="sb-card-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
 			</div>
 
@@ -778,9 +782,9 @@
             <h3>Integrations</h3>
             <p>Connect MCP servers and webhooks so agents can reach external tools. Tokens stay in memory and are never written to disk or shown to the model.</p>
           </header>
-          <div class="sb-seg int-subtabs" id="integrations-subtabs" role="tablist" aria-label="Integration types">
-            <button type="button" class="sb-seg-tab is-active" role="tab" id="inttab-mcp" aria-selected="true" aria-controls="int-panel-mcp" data-int-tab="mcp">MCP servers</button>
-            <button type="button" class="sb-seg-tab" role="tab" id="inttab-webhooks" aria-selected="false" aria-controls="int-panel-webhooks" data-int-tab="webhooks" tabindex="-1">Webhooks</button>
+          <div class="segmented int-subtabs" id="integrations-subtabs" role="tablist" aria-label="Integration types">
+            <button type="button" class="seg-btn is-active" role="tab" id="inttab-mcp" aria-selected="true" aria-controls="int-panel-mcp" data-int-tab="mcp">MCP servers</button>
+            <button type="button" class="seg-btn" role="tab" id="inttab-webhooks" aria-selected="false" aria-controls="int-panel-webhooks" data-int-tab="webhooks" tabindex="-1">Webhooks</button>
           </div>
           <div id="int-panel-mcp" data-int-panel="mcp" role="tabpanel" aria-labelledby="inttab-mcp">
           <div class="mcp-toolbar">
@@ -930,8 +934,67 @@
         <section class="stab" id="stab-behaviour" role="tabpanel" aria-labelledby="stabbtn-behaviour">
           <header class="stab-head">
             <h3>Behavior</h3>
-            <p>How much a task may spend and how agents get help. Changes save as you make them.</p>
+            <p>Appearance, task spending limits, and how agents get help. Changes save as you make them.</p>
           </header>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-brand-style">Brand style</label>
+              <p class="setting-hint">Obsidian keeps a rich outer frame. Studio uses a bright, tactile card canvas.</p>
+            </div>
+            <select class="input" id="cfg-brand-style" name="brand_style">
+              <option value="obsidian">Obsidian Workbench</option>
+              <option value="studio">Studio (tactile cards)</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <span class="setting-label" id="cfg-palette-label">Outer frame tone</span>
+              <p class="setting-hint">Subtle neutral frame tint. Signal Red stays reserved for primary actions and errors.</p>
+            </div>
+            <div class="palette-picker" id="cfg-palette-picker" role="radiogroup" aria-labelledby="cfg-palette-label">
+              <button type="button" class="palette-swatch is-active" role="radio" aria-checked="true" data-palette="obsidian" title="Obsidian">
+                <span class="palette-dot palette-dot-obsidian"></span>
+                <span>Obsidian</span>
+              </button>
+              <button type="button" class="palette-swatch" role="radio" aria-checked="false" data-palette="graphite" title="Graphite">
+                <span class="palette-dot palette-dot-graphite"></span>
+                <span>Graphite</span>
+              </button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-avatar-pack">Avatar style</label>
+              <p class="setting-hint">Choose classic plush mascots, 3D matte figures, or minimal SVG avatars.</p>
+            </div>
+            <select class="input" id="cfg-avatar-pack" name="avatar_pack">
+              <option value="plush" selected>Plush (classic)</option>
+              <option value="clay">3D matte</option>
+              <option value="svg">Minimal SVG</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-avatar-motion">Active work motion</label>
+              <p class="setting-hint">Subtle motion only while an agent is actively working. Honors reduced-motion.</p>
+            </div>
+            <input type="checkbox" class="switch" id="cfg-avatar-motion" name="avatar_motion" role="switch" checked />
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-avatar-eyes">SVG eye style</label>
+              <p class="setting-hint">Expression used when the Minimal SVG avatar style is selected.</p>
+            </div>
+            <select class="input" id="cfg-avatar-eyes" name="avatar_eyes">
+              <option value="auto">Auto (match each role)</option>
+              <option value="beans">Capsules (default)</option>
+              <option value="happy">Happy arcs</option>
+              <option value="shine">Bright shine</option>
+              <option value="squint">Focused squint</option>
+              <option value="bars">Visor bars</option>
+              <option value="big">Big round</option>
+            </select>
+          </div>
           <div class="setting-row">
             <div class="setting-text">
               <label class="setting-label" for="cfg-budget">Spending limit per task</label>
@@ -1464,10 +1527,16 @@
 							<input class="input" id="agent-role-input" name="agent_role" type="text" autocomplete="off" placeholder="Reviews diffs and tests" required />
 						</div>
 					</div>
-					<fieldset class="choice-set">
-						<legend class="field-label">Avatar</legend>
-						<div class="icon-picker" id="agent-icon-picker"></div>
-					</fieldset>
+					<details class="agent-avatar-disclosure" id="agent-avatar-disclosure">
+						<summary>
+							<span class="field-label">Avatar</span>
+							<span class="muted-line" id="agent-avatar-summary">Auto (matches role)</span>
+						</summary>
+						<fieldset class="choice-set">
+							<legend class="sr-only">Choose avatar</legend>
+							<div class="icon-picker" id="agent-icon-picker"></div>
+						</fieldset>
+					</details>
 				</section>
 				<section class="config-card">
 					<h3 class="config-card-title">Model &amp; role</h3>
@@ -1552,15 +1621,15 @@
 						</div>
 					</div>
 				</details>
+				<p class="agent-plain-summary muted-line" id="agent-plain-summary"></p>
+				<details class="advanced-disclosure agent-config-preview-details" id="agent-preview-disclosure">
+					<summary>Preview saved config</summary>
+					<div class="agent-advanced-body stack-form">
+						<pre class="output-pre config-preview" id="agent-preview" translate="no"></pre>
+						<p class="muted-line">Effort lists only the levels this model takes. You can also change model and effort from the model chip in this agent's chat.</p>
+					</div>
+				</details>
 			</div>
-			<aside class="agent-config-side" aria-label="Effective config">
-				<div class="config-side-head">
-					<h3 class="config-card-title">Effective config</h3>
-					<span class="muted-line">What Save writes</span>
-				</div>
-				<pre class="output-pre config-preview" id="agent-preview" translate="no"></pre>
-				<p class="muted-line">Effort lists only the levels this model takes. You can also change model and effort from the model chip in this agent's chat.</p>
-			</aside>
 			<div class="agent-config-foot">
 				<p class="field-error" id="agent-error" role="alert" hidden></p>
 				<div class="inline-actions confirm-actions">
@@ -1853,12 +1922,12 @@
             <button type="button" class="roam-swatch" data-color="#09090b" aria-pressed="false" style="background:#09090b" aria-label="Ink"></button>
             <button type="button" class="roam-swatch" data-color="#334155" aria-pressed="false" style="background:#334155" aria-label="Slate"></button>
             <button type="button" class="roam-swatch" data-color="#64748b" aria-pressed="false" style="background:#64748b" aria-label="Gray"></button>
-            <button type="button" class="roam-swatch" data-color="#ffffff" aria-pressed="false" style="background:#ffffff" aria-label="White"></button>
+            <button type="button" class="roam-swatch roam-swatch-light" data-color="#ffffff" aria-pressed="false" style="background:#ffffff" aria-label="White"></button>
             <button type="button" class="roam-swatch" data-color="#60a5fa" aria-pressed="false" style="background:#60a5fa" aria-label="Blue"></button>
             <button type="button" class="roam-swatch" data-color="#ef4444" aria-pressed="false" style="background:#ef4444" aria-label="Red"></button>
             <button type="button" class="roam-swatch" data-color="#22c55e" aria-pressed="false" style="background:#22c55e" aria-label="Green"></button>
             <button type="button" class="roam-swatch" data-color="#f59e0b" aria-pressed="false" style="background:#f59e0b" aria-label="Amber"></button>
-            <button type="button" class="roam-swatch" data-color="#a855f7" aria-pressed="false" style="background:#a855f7" aria-label="Purple"></button>
+            <button type="button" class="roam-swatch" data-color="#0d9488" aria-pressed="false" style="background:#0d9488" aria-label="Teal"></button>
           </div>
         </div>
         <span class="roam-sep" aria-hidden="true"></span>
@@ -1926,26 +1995,53 @@
       <footer class="roam-bottom-bar">
         <div class="roam-bottom-spacer" aria-hidden="true"></div>
         <div class="roam-toolbar" role="toolbar" aria-label="Board tools">
-          <button type="button" class="roam-tbtn" data-roam-tool="select" aria-pressed="false" title="Select, move, resize, or delete objects (V)">Select</button>
-          <button type="button" class="roam-tbtn is-active" data-roam-tool="pen" aria-pressed="true" title="Freehand pen">Pen</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="circle" aria-pressed="false" title="Draw circle (C)">Circle</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="arrow" aria-pressed="false" title="Draw arrow">Arrow</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="text" aria-pressed="false" title="Add text note (T)">Text</button>
-          <button type="button" class="roam-tbtn" data-roam-tool="eraser" aria-pressed="false" title="Erase strokes">Eraser</button>
+          <button type="button" class="roam-tbtn" data-roam-tool="select" aria-pressed="false" title="Select, move, resize, or delete objects (V)"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 4 7 17 2.5-6.5L20 12 4 4z"/></svg><span>Select</span></button>
+          <button type="button" class="roam-tbtn is-active" data-roam-tool="pen" aria-pressed="true" title="Freehand pen"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg><span>Pen</span></button>
+          <button type="button" class="roam-tbtn" data-roam-tool="circle" aria-pressed="false" title="Draw circle (C)"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/></svg><span>Circle</span></button>
+          <button type="button" class="roam-tbtn" data-roam-tool="arrow" aria-pressed="false" title="Draw arrow"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M10 5h9v9"/></svg><span>Arrow</span></button>
+          <button type="button" class="roam-tbtn" data-roam-tool="text" aria-pressed="false" title="Add text note (T)"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3M12 4v16M9 20h6"/></svg><span>Text</span></button>
+          <button type="button" class="roam-tbtn" data-roam-tool="eraser" aria-pressed="false" title="Erase strokes"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/></svg><span>Eraser</span></button>
           <span class="roam-sep" aria-hidden="true"></span>
-          <button type="button" class="roam-tbtn" id="roam-undo-btn" title="Undo (Ctrl+Z)">Undo</button>
-          <button type="button" class="roam-tbtn" id="roam-redo-btn" title="Redo (Ctrl+Shift+Z)">Redo</button>
-          <button type="button" class="roam-tbtn" id="roam-clear-btn" title="Clear board">Clear</button>
-          <span class="roam-sep" aria-hidden="true"></span>
-          <button type="button" class="roam-tbtn roam-tbtn-accent" id="roam-team-draw-btn" title="Ask the active team to draw on the board together">Ask team to draw</button>
+          <button type="button" class="roam-tbtn" id="roam-undo-btn" title="Undo (Ctrl+Z)"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span>Undo</span></button>
+          <button type="button" class="roam-tbtn" id="roam-redo-btn" title="Redo (Ctrl+Shift+Z)"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg><span>Redo</span></button>
+          <button type="button" class="roam-tbtn" id="roam-clear-btn" title="Clear board"><svg class="roam-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>Clear</span></button>
         </div>
 
-        <div class="roam-zoom">
-          <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-out" aria-label="Zoom out">−</button>
-          <span id="roam-zoom-label">100%</span>
-          <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-in" aria-label="Zoom in">+</button>
+        <div class="roam-bottom-right">
+          <button type="button" class="roam-tbtn roam-tbtn-accent" id="roam-team-draw-btn" title="Ask the active team to draw on the board together">Ask team to draw</button>
+          <div class="roam-zoom">
+            <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-out" aria-label="Zoom out">−</button>
+            <span id="roam-zoom-label">100%</span>
+            <button type="button" class="roam-tbtn roam-zoom-btn" id="roam-zoom-in" aria-label="Zoom in">+</button>
+          </div>
         </div>
       </footer>
+    </div>
+  </dialog>
+
+  <!-- Plans & approvals -->
+  <dialog class="modal-dialog plans-dialog" id="plans-dialog" aria-labelledby="plans-dialog-title">
+    <div class="dialog-head">
+      <h2 id="plans-dialog-title">Plans &amp; approvals</h2>
+      <button type="button" class="btn-ghost" id="plans-close-btn" aria-label="Close plans and approvals">Close</button>
+    </div>
+    <div class="dialog-body plans-body">
+      <div id="plans-waiting-section" hidden>
+        <p class="field-label">Waiting for approval</p>
+        <div class="plans-list" id="plans-waiting-list"></div>
+      </div>
+      <div class="plans-empty" id="plans-empty-state">
+        <p class="plans-empty-title">No plan is waiting for approval</p>
+        <p class="muted-line">Turn on <strong>Plan first</strong> before sending a task so agents inspect read-only and show you their exact steps before touching any file or running a command.</p>
+        <div class="inline-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="plans-start-btn">Start a task with Plan first</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="plans-open-log-btn">Open activity log</button>
+        </div>
+      </div>
+      <div class="plans-recent-section" id="plans-recent-section" hidden>
+        <p class="field-label">Recent approvals &amp; receipts</p>
+        <ol class="audit-timeline" id="plans-recent-list"></ol>
+      </div>
     </div>
   </dialog>
 
@@ -1983,6 +2079,10 @@
       <h2 id="confirm-title">Are you sure?</h2>
     </div>
     <p class="muted-line" id="confirm-message"></p>
+    <label class="choice confirm-option" id="confirm-option" hidden>
+      <input type="checkbox" id="confirm-option-input" />
+      <span id="confirm-option-label"></span>
+    </label>
     <p class="field-error" id="confirm-error" role="alert" hidden></p>
     <div class="inline-actions confirm-actions">
       <button type="button" class="btn btn-secondary" id="confirm-cancel-btn">Cancel</button>
