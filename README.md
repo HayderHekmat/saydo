@@ -578,12 +578,12 @@ After each run on the default branch the workflow writes the results into the ta
 <!-- security-results:start -->
 | Check | Result |
 | :--- | :--- |
-| Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 347 crates (1 allowed warning) |
-| Committed secrets (`gitleaks`) | Fail: a secret was found |
-| Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
-| Formal verification (`cargo kani -p saydo-sentinel`) | Pass: 5/5 `saydo-sentinel` proofs verified |
+| Dependency advisories (`cargo audit`) | Did not finish, see the run |
+| Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
+| Proxy safety & DLP benchmark (`saydo proxy`) | Did not finish, see the run |
+| Formal verification (`cargo kani -p saydo-sentinel`) | Did not finish, see the run |
 
-Last checked 2026-12-28 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52309703116)).
+Last checked 2026-12-28 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52410512174)).
 <!-- security-results:end -->
 
 ### Proxy Speed & UTP v0.2 Benchmarks
