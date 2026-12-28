@@ -27,7 +27,7 @@ Saydo is a <b>safe, local-first AI agent harness written in Rust</b> for <b>Wind
 <h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#what-you-can-do"><ins>What you can do</ins></a> &nbsp;·&nbsp; <a href="#saydo-skydive-and-freefall"><ins>Compared with Skydive and Freefall</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
 
 <p align="center">
-<img src="docs/img/demo.gif" alt="Saydo in demo mode: the menu switches between Chats, Tools and Cell, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
+<img src="docs/img/demo.gif" alt="Saydo in demo mode: the menu switches between Chats, Tools and Workspace, two agents answer one request side by side in the team room, and the Verifier proposes a plan that is approved and leaves a receipt with file hashes and a diff" width="960" />
 </p>
 
 ## What Saydo is
@@ -44,10 +44,10 @@ The agents work in one folder that you choose, for example a code repository. Ev
 
 Saydo is a local program with a browser UI. It is not a hosted service, and it has no installer: you download a single binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (Windows x64, Windows ARM64, Linux x64, or macOS Apple Silicon—or build it from source), start it, and it serves the UI on `127.0.0.1`.
 
-The menu on the left has an icon rail with nine views and, at its foot, **Settings**, **Restart** and **Quit**. The views are **Team Room**, **Roam** (shared whiteboard &amp; live call), **Plugins &amp; Extensions** (with a count of plugins waiting for approval), **Coder**, **Plans &amp; Approvals** (with a count of plans waiting for you), **Audit Log**, **Vault** (secrets), **MCP Servers** and **Routing &amp; Costs**. Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens `saydo.exe`. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens routines, MCP servers, the agent hierarchy and the activity map, and **Cell** holds the work folder, the allowed command prefixes and the agent settings. The strip at the bottom shows the folder, the server address and the model in use.
+The menu on the left has an icon rail with top-level views and, at its foot, **Settings**, **Restart** and **Quit**. Restart starts a fresh server on the same address and folder, and the page reloads by itself. Quit stops Saydo. On Windows the stopped page has a **Start Saydo** button: each start registers the `saydo://` link for your Windows user (`HKCU\Software\Classes\saydo`, no admin), which only starts the same server again and ignores the rest of the link. The browser asks once before it opens Saydo. To remove the link, delete that registry key. The page also reconnects by itself once Saydo answers again. The vault lives in memory only, so both empty it. Below them, **Chats** lists the teams and agents (co-workers and advisors), **Tools** opens library, plugins, routines, MCP servers, the agent hierarchy and the activity map, and **Workspace** holds the work folder, allowed commands, models &amp; settings, and keyboard shortcuts. The strip at the bottom shows the folder, the server address and the model in use.
 
 <p align="center">
-<img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Cell switcher, the list of agents, the room's opening question and the message box" width="960" />
+<img src="docs/img/team-room.png" alt="The Saydo team room in the browser: the menu with the Chats, Tools and Workspace switcher, the list of agents with animated Saydo bots, the room's opening question and the message box" width="960" />
 </p>
 
 ## Features
@@ -58,13 +58,13 @@ The menu on the left has an icon rail with nine views and, at its foot, **Settin
 
 ### Plan first: nothing changes before you agree
 
-With **Plan first** the agent looks around read-only and proposes steps. You approve, edit or decline the plan. Until then it cannot write a file or run a command.
+With **Plan first** the agent looks around read-only and proposes steps. You approve, edit or reject the plan. Until then it cannot write a file or run a command.
 
 [How plans work →](#what-you-can-do)
 
 </td>
 <td width="50%">
-<img src="docs/img/plan.png" alt="A Saydo plan card waiting for approval, with the buttons Approve and run, Edit plan and Decline" width="100%" />
+<img src="docs/img/plan.png" alt="A Saydo plan card waiting for approval, with the buttons Approve and run, Edit plan and Reject" width="100%" />
 </td>
 </tr>
 <tr>
@@ -181,6 +181,7 @@ Agents see the screen and can click, type and press hotkeys, in three steps of t
 
 **Also in the box:**
 
+- **Brand styles, theme palettes &amp; animated avatars**: switch between **Obsidian Workbench** and **Studio** (tactile cards), pick from five high-contrast theme palettes (**Obsidian**, **Orange**, **Emerald**, **Cobalt**, **Amber**), and choose between **Saydo Bot (Animated SVG)** (default, with blinking/floating eyes, gaze wandering, 360° hop-spin, and customizable eye styles), **Saydo Clay (3D matte)** (9 sculpted clay bots), or **Plush (classic)**—all offline with `prefers-reduced-motion` support.
 - **[A small, bounded bill](#how-saydo-keeps-the-bill-down)**: a task starts on the cheapest model and moves up only when it is stuck. A stuck agent can ask the strongest model one short question instead of moving the whole task there. Every agent and every task has a spending limit that is checked before each model call.
 - **[Safe defaults](#safety)**: agents cannot leave their folder, can only run commands whose prefix you allowed, never see your secrets, and cannot edit their own rules. The server answers the local machine only unless you set up [remote access](#use-it-from-another-machine).
 - **[Live view and Stop](#what-you-can-do)**: each step an agent takes shows up the moment it happens: what it is thinking about, each tool call and whether it worked, and its answer as soon as it has one. **Stop** ends a running reply and keeps what was already done. A reload of the page does not interrupt a run, and the reloaded page shows the steps taken so far.
@@ -233,7 +234,7 @@ Saydo does what other coding agents do (read the code, edit files, run commands)
 - **Set a goal.** With **Plan first** on, describe the outcome and you get a plan to approve before anything changes.
 - **Control windows.** With computer use on, "maximize the window", "open a new tab" or "pause the video" run at once as quick commands; longer tasks go to the agent.
 
-**Footprint.** One 10.9 MB binary (release build, Windows 11, `11,403,264` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
+**Footprint.** One 5.4 MB binary (release build, Windows 11, `5,707,264` bytes) with the UI inside it. Previously measured on Windows 11 with the server running and idle: about 13 MB working set and no CPU time over 30 seconds. The browser tab is not included. No Python, Node or Electron runtime runs next to it.
 
 ---
 
@@ -398,7 +399,8 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Build and run live UI plugins | Open **Plugins** from the left rail or Roam's **Plugins** button. Ask an agent to build a plugin (`panel`, `widget`, or `overlay` mount) backed by live Saydo APIs, review and **Approve** it, then open it in the drawer, a new tab, or a separate window—or **Enable** widgets and overlays right over the live UI. Click **Examples** to restore `CodeBurn` and `Snow Overlay` |
 | Run commands and watch live shell output | Click **Terminal** in the chat header to open the docked terminal in the active folder. Agent `shell.exec` output streams live as it runs, you can run commands yourself with a selectable timeout (1–60 min), Vault secrets are scrubbed, and **Send to chat** pastes the output into the message box |
 | Add common command allowlists quickly | Open **Settings → Safety** and use the one-click presets (**+ Rust checks**, **+ Node checks**, **+ Python checks**, **+ Git read-only**) to add prefixes to the allowlist |
-| See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. While a turn is running, expand **Show N earlier actions** to inspect prior tool calls, search queries, and failure reasons (`blocked · not in allowlist`, `not found`, `timed out`, `exit <code>`). A file written with the file tool shows its SHA-256 before and after, the exact diff, and a one-click **Revert** (or **Delete created file**) button backed by `.saydo/blobs/` snapshots (refuses if the file changed since the receipt, and logs every revert to the ledger); a command shows its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
+| Keep large tool outputs from bloating the prompt | Oversized shell or MCP outputs are scrubbed by Sentinel, saved to `.saydo/dumps/`, and replaced in the prompt with a head/tail preview plus an inferred JSON/JSONL schema so agents can inspect them with `fs.search` or `fs.read` |
+| See what happened and what it cost | Open the **Receipt** under a reply: model, cost, prompt-cache hit rate, prefix drift, spilled outputs, and each step. While a turn is running, expand **Show N earlier actions** to inspect prior tool calls, search queries, and failure reasons (`blocked · not in allowlist`, `not found`, `timed out`, `exit <code>`). A file written with the file tool shows its SHA-256 before and after, the exact diff, and a one-click **Revert** (or **Delete created file**) button backed by `.saydo/blobs/` snapshots (refuses if the file changed since the receipt, and logs every revert to the ledger); a command shows its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
 | Turn recurring lessons and failures into draft skills | Run `saydo dream --dir <cell>` (or **Tidy up notes** in the side panel) to consolidate notes and repeated denials, reverts, or loop trips from `.saydo/ledger.jsonl` into quarantined `SKILL.md` and `RULES.md` drafts signed in `.saydo/dream_candidates.json`. Promoting a draft verifies its HMAC signature and runs a deterministic replay check against the activity log first |
 | Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Saydo runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Saydo is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
@@ -507,7 +509,7 @@ Saydo is designed to support technical and organizational measures under the EU 
 <table>
 <tr>
 <td width="96" align="center" valign="middle">
-<img src="docs/assets/s-shield.webp" alt="Saydo Shield safety proxy avatar" width="84" height="84" />
+<img src="docs/assets/clay-shield.webp" alt="Saydo Shield safety proxy clay-bot avatar" width="84" height="84" />
 </td>
 <td valign="middle">
 Protect <b>any</b> external coding agent (Claude Code, Codex, OpenCode, Gemini CLI, or custom harnesses) without installing a root CA certificate or MITM proxy. <code>saydo proxy</code> runs a tiny <b>local-only loopback</b> reverse proxy (<code>127.0.0.1:8788</code>) between your agent and the model API, combining <b>outbound DLP secret scanning</b>, <b>inbound tool-call interception</b> (JSON and SSE streams), <b>budget &amp; circuit-breaker protection</b>, and <b>tamper-evident audit logging</b>.
@@ -576,6 +578,39 @@ After each run on the default branch the workflow writes the results into the ta
 
 Last checked 2026-12-28 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52309703116)).
 <!-- security-results:end -->
+
+### Proxy Speed & UTP v0.2 Benchmarks
+
+Every tagged release runs the [Release workflow](.github/workflows/release.yml), executing both Saydo's loopback DLP/tool-guard latency benchmark (`crates/saydo-ui/tests/proxy_benchmark.rs`) and the standalone 5-configuration UTP v0.2 protocol benchmark (`utp-bench --mode offline` + `utp-workspace/scripts/analyze_utp_bench.py`), and updates the measured table below automatically.
+
+<!-- benchmark-results:start -->
+#### Saydo Loopback Proxy Overhead Latency (`saydo proxy`, release build)
+
+| Stage | p50 (µs) | p95 (µs) | p99 (µs) |
+| :--- | ---: | ---: | ---: |
+| Outbound DLP scan (~4 KB) | 63 | 93 | 167 |
+| Inbound JSON tool-call guard | 11 | 22 | 59 |
+| Inbound SSE tool-call guard | 20 | 32 | 79 |
+| End-to-end loopback HTTP round-trip | 238 | 486 | 547 |
+
+#### UTP v0.2 Protocol Offline Benchmark (`utp-bench --mode offline`, `o200k_base`)
+
+| Configuration | Avg Input Tok | Avg Output Tok | Avg Total Tok | Savings vs `B1_JSON_INLINE` | Avg Parse+Seal (µs) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `B1_JSON_INLINE` | 408,029.2 | 3,525.0 | 411,554.2 | 0.00% | 0.00 |
+| `B2_JSON_MIN` | 405,100.0 | 1,143.8 | 406,243.8 | 1.29% | 0.00 |
+| **`UTP_FULL`** | 8,882.3 | 1,626.7 | 10,509.0 | 97.45% | 311.31 |
+| `UTP_NO_REF` | 399,307.3 | 1,421.5 | 400,728.8 | 2.63% | 298.68 |
+| `UTP_NO_PROC` | 9,633.9 | 2,377.9 | 12,011.8 | 97.08% | 404.32 |
+
+Paired Wilcoxon signed-rank (`B1_JSON_INLINE` vs `UTP_FULL`, $n = 12$ matched tasks): $W = 0.00$, median diff $= +111,712.0$ tokens, Benjamini-Hochberg $q = 0.002807$. Peak offline scaling at $N = 40$, $P = 8000\text{ B}$: **81.42x** (98.77% fewer tokens).
+
+#### Live Multi-Turn Saydo Integration (Claude Sonnet 5.6, 32/32 tasks verified)
+
+- **Loss-free tool-output references (UTP v0.2 in Saydo):** solved **32/32** tasks (100%), cut 12-message heavy-chat cost by **28%** (`$0.243` → `$0.175`) and wall-clock time from **47s → 41s** while preserving prompt caches and CLI session resume. See [`docs/utp-protocol.md`](docs/utp-protocol.md).
+
+Last measured 2026-12-28.
+<!-- benchmark-results:end -->
 
 ## Use it from another machine
 
@@ -726,40 +761,35 @@ Open **Library** (`Automation` category) to add:
 
 ## Architecture
 
+A single Rust workspace (`unsafe_code = "forbid"`) organized into seven crates:
+
 ```text
 crates/
-├── saydo-core/          # tiers, budgets, the hash-chained ledger
-├── saydo-sentinel/      # permissions, path jail, secret vault, output scrubbing
-├── saydo-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
-├── saydo-tools/         # fs, shell, memory, skill, mcp, webhook tools; skill templates
-├── saydo-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
-├── saydo-ui/            # axum server and the embedded web UI
+├── saydo-core/          # domains, tiers, budgets, SHA-256 hash-chained ledger
+├── saydo-sentinel/      # permissions, path jail, execution gate, desktop guard, secret vault, output scrubbing, SKILL.md scanner
+├── saydo-gemini/        # stable prompt prefix, Gemini/Anthropic/OpenAI-compatible/ChatGPT/local CLI adapters, model catalog, retries
+├── saydo-tools/         # fs, shell, vcs, memory, skill, mcp (client & server), webhook, desktop/UI-tree, canary, and skill templates
+├── saydo-orchestrator/  # agent loop: routing, advisor, review, compaction, parallel workers, heartbeat scheduler
+├── saydo-ui/            # axum server, loopback DLP/interception proxy, library, routines, doctor, embedded web UI
 └── saydo-cli/           # the `saydo` binary
 ```
 
 More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand-guidelines.md`](docs/brand-guidelines.md).
 
-## Where the ideas come from
+## Design principles
 
-| Source | What Saydo takes from it |
-| :--- | :--- |
-| Agent Zero | A few general tools (`fs`, `shell`, `memory`, `skill`) instead of many narrow ones; subagents |
-| Hermes Agent | `SKILL.md`, `MEMORY.md` and `USER.md` files, offline memory consolidation, ShareGPT export |
-| Block Buzz | An append-only, hash-chained event stream |
-| Block Goose | A Rust workspace with a provider-neutral adapter, and MCP as the extension point |
-| Rakazo, OpenMausBot | Agent profiles, reusable bot/team/workflow template bundles (with paused routines and skills), and scheduled tasks |
-| Paperclip | Mission, goal and task lineage; budgets per agent |
-| Meta Muse | A host-side guard that keeps real credentials away from the model |
-| xAI GrokBot | A crew of agents on one shared workspace with model routing |
-| mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
-| codebase-memory-mcp | The code graph behind the **Code graph** switch |
-| pi, zerostack | Minimal embedded coding agent, targeted `fs.edit` edits, and compact coding modes (`Code`, `Ask`, `Debug`, `Review`) |
-| gitagent | Folder-level `RULES.md`, loop-break steering, and single verify-after-edit nudge |
-| OpenClaw | Direct, crisp personal-assistant persona (**SaydoClaw**) with on-demand `IDENTITY.md`, `USER.md`, and `HEARTBEAT.md` virtual scheduled checks under Sentinel gating |
-| git | Lightweight `vcs` tool (`status`, `diff`, `log`, single-file `restore`) using installed `git` without bundling extra crates |
-| Hugging Face `safeagents` &amp; `atif-scan` | Loopback tool-call interception and substitution (JSON &amp; SSE), severity-tiered behavioral/tamper/sandbox-probe/persistence detectors, and per-session rule allowances |
-| `samirkhoja/agent-proxy` | Loopback-only binding, outbound DLP secret/keyword payload scanning, block vs log-only policy modes, and local JSONL audit logging |
-| NVIDIA `SkillSpector` | Static `SKILL.md` security scanning (`0–100` risk score, prompt injection, Unicode smuggling, RCE, credential theft, tamper, and MCP tool-poisoning detection) implemented natively in zero-unsafe Rust |
+Saydo is built as a single, local-first Rust workspace for running autonomous AI agents safely on your own machine—combining multi-agent orchestration, coding workflows, and runtime security in one native harness rather than stitching together separate tools.
+
+- **Minimal core tools, extensible via MCP** — Agents operate through a compact, predictable surface (`fs`, `shell`, `vcs`, `memory`, `skill`, `mcp`, `webhook`) instead of dozens of brittle narrow tools, while [Model Context Protocol (MCP)](https://modelcontextprotocol.io) connects external apps and lets Saydo serve as a gated MCP server itself.
+- **Defense-in-depth agent security** — Host-side secret injection keeps real credentials out of model context, OS sandboxing isolates shell execution, a loopback DLP proxy inspects outbound payloads with block or log-only policies, and a native zero-unsafe Rust scanner audits `SKILL.md` bundles (`0–100` risk score) for prompt injection, Unicode smuggling, RCE, credential theft, tampering, and MCP tool poisoning.
+- **Loopback interception & behavioral guardrails** — Tool-call inspection across JSON and SSE streams enforces severity-tiered detectors (tampering, sandbox probing, persistence) with per-session allowances, loop-break steering, and post-edit verification nudges.
+- **Verifiable, tamper-evident audit trail** — Every action, tool call, permission decision, and budget spend is written to an append-only SHA-256 hash-chained ledger (`.saydo/ledger.jsonl`) with external checkpoint verification.
+- **Plain-file memory & portable workflows** — Folder-scoped `RULES.md`, `SKILL.md`, `MEMORY.md`, `IDENTITY.md`, and `USER.md` files keep agent state human-readable, diffable in Git, and exportable (including offline memory consolidation and ShareGPT export).
+- **Cost-aware multi-agent orchestration** — Mission, goal, and task lineage, per-agent spending budgets, model routing across cloud and local providers, coding modes (`Code`, `Ask`, `Debug`, `Review`), reusable team/workflow template bundles, and Sentinel-gated scheduled routines work on one shared workspace.
+
+### Credits & third-party licenses
+
+Saydo is an original Apache 2.0 Rust codebase inspired by open research across the local-first agent, coding-harness, and AI-security ecosystems. Third-party assets and adapted MIT skill templates are credited in [`NOTICE.md`](NOTICE.md).
 
 ## Known limits
 
@@ -798,6 +828,8 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
 - `saydo proxy` is strictly **local, single-user loopback only** (not for shared team or cloud deployments): it refuses non-loopback bind addresses, rejects `X-Forwarded-For`/`Forwarded` and cross-origin requests, is never mounted on `saydo ui`'s remote-access server, and performs no TLS MITM (`HTTP_PROXY`/`HTTPS_PROXY` `CONNECT`) or WebSocket inspection, so clients must support overriding their API base URL (`/v1/messages`, `/v1/chat/completions`, `/v1beta/models/{*rest}`). For `text/event-stream` (SSE) responses, the proxy buffers the response body to reconstruct and evaluate streamed tool calls before forwarding, so streamed tokens arrive once the upstream turn finishes rather than chunk by chunk. Outbound DLP and inbound tool-call checks use deterministic pattern heuristics and optional `SentinelPolicy` rules per turn (no separate judge model or multi-turn classifier yet), so obfuscated payloads or indirect scripts can bypass static patterns. `saydo proxy` is covered by emulated local HTTP upstream tests rather than live provider APIs, starts with an empty in-memory `SecretVault` on the CLI, and should not share `--dir` with a simultaneously running `saydo ui` writing to the same `.saydo/ledger.jsonl`.
 - Deterministic replay evaluation (`LearningPipeline::evaluate_candidate`) checks drafts against `.saydo/ledger.jsonl` without calling a model: it detects unconditional tool bans via explicit directive prefixes (`deny_tool:`, `block_tool:`, `forbid_tool:`) and standalone ban lines (`never call <tool>`, `never use <tool>`, `disable tool <tool>`), so indirect prose or model-interpreted instructions that degrade tool use are not caught automatically. Quarantined `RULES.md` failure drafts are never applied automatically and must be copied into `RULES.md` by hand. The host HMAC key (`dream-provenance.key`) lives under the user's profile folder alongside ledger checkpoints, so a process with write access to both the project folder and the user's profile folder could still forge both.
+- Large non-`fs` tool outputs saved to `.saydo/dumps/` are capped at 1 MiB per file (matching `fs.read` and `fs.search`) and pruned to the 100 most recent files; older dumps are removed automatically when new ones are written.
+- Transient `429`/`5xx` retries with `Idempotency-Key` (Anthropic and OpenAI-compatible/OpenRouter) and signed thinking-block replay (OpenAI-compatible/OpenRouter) are covered by local mock-server tests, not live provider APIs.
 - External ledger tip checkpoints (`ledger-checkpoints/`) are skipped for scratch folders created under the operating system's temporary directory (`std::env::temp_dir()`) so tests and throwaway folders do not leave stale checkpoints behind. If you intentionally delete `.saydo/` in a regular project folder, run `saydo ledger reset-checkpoint --dir <folder>` (or type `reset` at the startup prompt) to clear its saved checkpoint.
 
 ## Checks

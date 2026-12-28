@@ -6,11 +6,14 @@ use saydo_core::{
     TokenUsage, rates_for_model,
 };
 use saydo_gemini::{
-    Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixFrame, Role, SystemSteering,
-    ThinkingLevel, ToolCall, ToolResult, ToolSchema, VolatileSuffix, has_unparsed_saydo_tool_block,
+    Message, ModelAdapter, ModelRequest, PrefixCompiler, PrefixDriftGuard, PrefixFrame, Role,
+    SystemSteering, ThinkingLevel, ToolCall, ToolResult, ToolSchema, VolatileSuffix,
+    has_unparsed_saydo_tool_block,
 };
 use saydo_sentinel::{CapabilityGrant, Sentinel, SentinelError};
-use saydo_tools::{ToolError, ToolRegistry};
+use saydo_tools::{
+    DEFAULT_SPILL_BATCH_CHARS, SPILLED_OUTPUT_PREFIX, ToolError, ToolRegistry, spill_tool_output,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -65,8 +68,15 @@ pub struct OrchestratorConfig {
     pub advisor_tier: ElementTier,
     /// Maximum Advisor consults per task.
     pub max_advisor_calls: usize,
-    /// Tool output longer than this is clipped (head and tail kept) before it enters the prompt.
+    /// Tool output longer than this is spilled to `.saydo/dumps/` (or clipped for `fs`) before
+    /// it enters the prompt.
     pub max_tool_output_chars: usize,
+    /// Combined tool output across parallel tool calls in one turn above which the largest
+    /// spillable outputs are spilled to `.saydo/dumps/` (~10k tokens by default). `0` disables.
+    pub max_turn_tool_output_chars: usize,
+    /// Spill oversized non-`fs` tool outputs atomically to `.saydo/dumps/` with a compact
+    /// schema/head+tail preview instead of discarding the middle permanently.
+    pub spill_large_outputs: bool,
     /// History size (characters) above which old tool output is dropped from the prompt.
     pub compact_after_chars: usize,
     /// Number of most recent messages compaction never touches.
@@ -93,6 +103,8 @@ impl Default for OrchestratorConfig {
             advisor_tier: ElementTier::Neon,
             max_advisor_calls: 2,
             max_tool_output_chars: 6_000,
+            max_turn_tool_output_chars: DEFAULT_SPILL_BATCH_CHARS,
+            spill_large_outputs: true,
             compact_after_chars: 48_000,
             keep_recent_messages: 6,
             final_answer_reserve: 0.15,
@@ -199,6 +211,13 @@ pub struct TaskOutcome {
     /// local CLI, `ollama:...` for Ollama).
     #[serde(default)]
     pub models: Vec<String>,
+    /// Number of turns where the leading `(system_prefix, hydrated_tools)` fingerprint drifted
+    /// from an earlier turn in the same task (0 means prompt cache stayed pinned).
+    #[serde(default)]
+    pub prefix_drift_count: u64,
+    /// Number of oversized tool outputs spilled to `.saydo/dumps/` during this task.
+    #[serde(default)]
+    pub spilled_outputs: usize,
 }
 
 /// Verdict of a one-call peer review.
@@ -314,6 +333,8 @@ pub struct Orchestrator<A: ModelAdapter> {
     command_authority: saydo_sentinel::CommandAuthority,
     command_verifier: saydo_sentinel::CommandVerifier,
     execution_gate: saydo_sentinel::ExecutionGate,
+    drift_guard: Arc<PrefixDriftGuard>,
+    drift_session_key: Option<String>,
     root_parent_seq: Option<u64>,
 }
 
@@ -351,8 +372,23 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             command_authority,
             command_verifier,
             execution_gate,
+            drift_guard: Arc::new(PrefixDriftGuard::new()),
+            drift_session_key: None,
             root_parent_seq: None,
         }
+    }
+
+    /// Attaches a session-scoped `PrefixDriftGuard` (e.g., keyed by folder and channel on
+    /// `AppState`) so prompt-prefix changes across chat messages are detected.
+    #[must_use]
+    pub fn with_drift_guard(
+        mut self,
+        guard: Arc<PrefixDriftGuard>,
+        session_key: impl Into<String>,
+    ) -> Self {
+        self.drift_guard = guard;
+        self.drift_session_key = Some(session_key.into());
+        self
     }
 
     fn with_root_parent_seq(mut self, seq: Option<u64>) -> Self {
@@ -589,6 +625,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 let saved = compact_history(&mut turns, self.config.keep_recent_messages);
                 if saved > 0 {
                     outcome.saved_prompt_chars += saved;
+                    outcome.prefix_drift_count = outcome.prefix_drift_count.saturating_add(1);
                     self.ledger.append(
                         &actor,
                         parent,
@@ -674,6 +711,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             // Set after compiling: a pin changes where the request goes, never the prefix.
             compiled.request.choice.clone_from(&task.choice);
 
+            let drift_bytes = leading_prefix_bytes(&compiled.request);
+            let drift_session = self.drift_session_key.as_deref().unwrap_or(&task.id);
+            let drift = self.drift_guard.check(drift_session, &drift_bytes);
+            if drift.drifted_from.is_some() {
+                outcome.prefix_drift_count = outcome.prefix_drift_count.saturating_add(1);
+            }
+
             let thinking_line = if tools_off {
                 if budget_low {
                     format!(
@@ -727,6 +771,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     "model_id": response.model_id,
                     "provider": task.choice.provider,
                     "prefix_fingerprint": compiled.prefix_fingerprint,
+                    "prefix_drifted": drift.drifted_from.is_some(),
                     "cache_hit_ratio": response.usage.cache_hit_ratio(),
                     "usage": response.usage,
                     "text": response.text,
@@ -898,9 +943,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     result
                 };
 
-                let (clipped, cut) = clip_middle(&result.output, self.config.max_tool_output_chars);
+                let (bounded, cut, spilled) = self.bound_tool_output(call, &result.output);
                 outcome.saved_prompt_chars += cut;
-                result.output = clipped;
+                if spilled {
+                    outcome.spilled_outputs += 1;
+                }
+                result.output = bounded;
                 {
                     use std::hash::Hash;
                     call.name.hash(&mut io_hasher);
@@ -938,6 +986,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 }
                 results.push(result);
             }
+
+            // Dual-threshold batch guard: if parallel tool outputs together exceed the turn
+            // budget, spill the largest remaining spillable outputs to `.saydo/dumps/`.
+            let (batch_saved, batch_spilled) =
+                self.enforce_turn_output_budget(&response.tool_calls, &mut results);
+            outcome.saved_prompt_chars += batch_saved;
+            outcome.spilled_outputs += batch_spilled;
 
             turns.push(Message {
                 role: Role::Tool,
@@ -1172,6 +1227,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 "total_cost_usd": outcome.total_cost_usd,
                 "advisor_calls": outcome.advisor_calls,
                 "saved_prompt_chars": outcome.saved_prompt_chars,
+                "prefix_drift_count": outcome.prefix_drift_count,
+                "spilled_outputs": outcome.spilled_outputs,
             }),
         )?;
         outcome.last_ledger_seq = Some(completed.seq);
@@ -1928,6 +1985,14 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             let stop = self.stop.clone();
             let progress = self.progress.clone();
             let consent = self.consent.clone();
+            let drift_guard = Arc::clone(&self.drift_guard);
+            let worker_drift_key = match &self.drift_session_key {
+                Some(parent_key) => format!("{parent_key}:{worker_actor}"),
+                None => format!(
+                    "{}:{worker_actor}",
+                    self.sentinel.workspace_root().display()
+                ),
+            };
             let fork_seq = fork_event.seq;
 
             join_set.spawn(async move {
@@ -1939,6 +2004,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     worker_ledger,
                     worker_cfg,
                 )
+                .with_drift_guard(drift_guard, worker_drift_key)
                 .with_root_parent_seq(Some(fork_seq))
                 .with_stop(stop);
                 if let Some(handle) = progress {
@@ -2057,6 +2123,129 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             combined_cost_usd,
         })
     }
+
+    /// Bounds a single tool output before it enters prompt history: spills oversized non-`fs`
+    /// outputs atomically to `.saydo/dumps/` with a compact schema/preview, or clips `fs`/exempt
+    /// outputs in the middle.
+    fn bound_tool_output(&self, call: &ToolCall, output: &str) -> (String, u64, bool) {
+        let max = self.config.max_tool_output_chars;
+        let before_chars = output.chars().count();
+        if max == 0 || before_chars <= max {
+            return (output.to_owned(), 0, false);
+        }
+        if self.config.spill_large_outputs && is_spillable_call(call) {
+            let label = tool_label(call);
+            if let Ok(summary) = spill_tool_output(
+                self.sentinel.workspace_root(),
+                &label,
+                output,
+                max.min(1_000),
+            ) && summary.rendered.chars().count() < before_chars
+            {
+                return (summary.rendered, summary.saved_chars, true);
+            }
+        }
+        let (clipped, cut) = clip_middle(output, max);
+        (clipped, cut, false)
+    }
+
+    /// Dual-threshold batch guard: when parallel tool calls in a single turn collectively exceed
+    /// `max_turn_tool_output_chars`, spills the largest remaining spillable outputs until within
+    /// budget.
+    fn enforce_turn_output_budget(
+        &self,
+        calls: &[ToolCall],
+        results: &mut [ToolResult],
+    ) -> (u64, usize) {
+        let budget = self.config.max_turn_tool_output_chars;
+        if !self.config.spill_large_outputs || budget == 0 || results.len() < 2 {
+            return (0, 0);
+        }
+        let mut total_chars: usize = results.iter().map(|r| r.output.chars().count()).sum();
+        if total_chars <= budget {
+            return (0, 0);
+        }
+
+        let mut candidates: Vec<(usize, usize)> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, res)| {
+                let call = calls.get(idx)?;
+                if !is_spillable_call(call) || res.output.starts_with(SPILLED_OUTPUT_PREFIX) {
+                    return None;
+                }
+                let chars = res.output.chars().count();
+                (chars > 1_000).then_some((idx, chars))
+            })
+            .collect();
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+
+        let mut saved_total = 0_u64;
+        let mut spilled_count = 0_usize;
+        for (idx, before_chars) in candidates {
+            if total_chars <= budget {
+                break;
+            }
+            let Some(call) = calls.get(idx) else {
+                continue;
+            };
+            let label = tool_label(call);
+            if let Ok(summary) = spill_tool_output(
+                self.sentinel.workspace_root(),
+                &label,
+                &results[idx].output,
+                500,
+            ) {
+                let after_chars = summary.rendered.chars().count();
+                if after_chars >= before_chars {
+                    continue;
+                }
+                total_chars = total_chars
+                    .saturating_sub(before_chars)
+                    .saturating_add(after_chars);
+                saved_total += summary.saved_chars;
+                spilled_count += 1;
+                results[idx].output = summary.rendered;
+            }
+        }
+        (saved_total, spilled_count)
+    }
+}
+
+/// Returns `true` when `call` produces ephemeral output worth spilling to `.saydo/dumps/`.
+/// `fs` reads already live in the workspace; `advisor` replies are short; `mcp.tools` schema
+/// listings are exempt so the model sees full tool catalogs.
+fn is_spillable_call(call: &ToolCall) -> bool {
+    if call.name == "fs" || call.name == ADVISOR_TOOL {
+        return false;
+    }
+    if call.name == "mcp" && call.arguments.get("action").and_then(Value::as_str) == Some("tools") {
+        return false;
+    }
+    true
+}
+
+fn tool_label(call: &ToolCall) -> String {
+    match call.arguments.get("action").and_then(Value::as_str) {
+        Some(action) => format!("{}.{action}", call.name),
+        None => call.name.clone(),
+    }
+}
+
+/// Deterministic serialization of the leading prefix (`system_prefix` + `hydrated_tools`) fed
+/// into `PrefixDriftGuard` to detect silent prompt-cache invalidation.
+///
+/// Intentionally excludes `tools_disabled`: wrap-up turns keep the exact same tool schemas and
+/// only suppress tool calling, so they must not overwrite the session fingerprint and trigger a
+/// false drift warning on Turn 1 of the next chat message.
+fn leading_prefix_bytes(request: &ModelRequest) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(request.system_prefix.len() + 256);
+    buf.extend_from_slice(request.system_prefix.as_bytes());
+    buf.push(0);
+    if let Ok(tools_json) = serde_json::to_vec(&request.hydrated_tools) {
+        buf.extend_from_slice(&tools_json);
+    }
+    buf
 }
 
 /// First user message of a task. The lineage header is only sent when the task belongs to a
@@ -4753,5 +4942,288 @@ mod tests {
                 && e.payload.get("tool").and_then(Value::as_str) == Some("agents")
                 && e.payload.get("ok").and_then(Value::as_bool) == Some(true)
         }));
+    }
+    #[tokio::test]
+    async fn oversized_non_fs_tool_output_spills_with_schema_and_batch_guard_respects_exemptions() {
+        use saydo_gemini::ToolDescriptor;
+        use saydo_tools::{Tool, ToolFuture, ToolOutput};
+
+        struct MockBigMcp;
+        impl Tool for MockBigMcp {
+            fn descriptor(&self) -> ToolDescriptor {
+                ToolDescriptor {
+                    name: "mcp".to_owned(),
+                    summary: "Mock MCP".to_owned(),
+                    actions: vec!["tools".to_owned(), "call".to_owned()],
+                }
+            }
+            fn schema(&self) -> ToolSchema {
+                ToolSchema {
+                    name: "mcp".to_owned(),
+                    description: "Mock MCP".to_owned(),
+                    parameters: json!({"type": "object"}),
+                }
+            }
+            fn execute<'a>(&'a self, args: Value, _sentinel: &'a Sentinel) -> ToolFuture<'a> {
+                Box::pin(async move {
+                    let count = args["count"].as_u64().unwrap_or(50) as usize;
+                    let items: Vec<Value> = (0..count)
+                        .map(|i| {
+                            json!({ "id": i, "title": format!("item-{i}"), "body": "x".repeat(80) })
+                        })
+                        .collect();
+                    let body = serde_json::to_string(&json!({ "items": items })).unwrap();
+                    Ok(ToolOutput::ok(body))
+                })
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        tools.register(MockBigMcp);
+        let frame = mk_frame(&tools);
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+
+        // Turn 1: one single large `mcp.call` (> 2,000 chars) spills with JSON schema.
+        // Turn 2: two parallel `mcp.call` (each ~1,600 chars, under single cap 2,000, but
+        // combined > batch cap 2,400) + one exempt `mcp.tools` call.
+        let adapter = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![
+            reply(
+                "",
+                vec![call("c1", "mcp", json!({"action": "call", "count": 40}))],
+            ),
+            reply(
+                "",
+                vec![
+                    call("c2", "mcp", json!({"action": "call", "count": 12})),
+                    call("c3", "mcp", json!({"action": "call", "count": 12})),
+                    call("c4", "mcp", json!({"action": "tools", "count": 12})),
+                ],
+            ),
+            reply("Inspected spilled outputs.", Vec::new()),
+        ]));
+
+        let config = OrchestratorConfig {
+            max_tool_output_chars: 2_000,
+            max_turn_tool_output_chars: 2_400,
+            spill_large_outputs: true,
+            ..OrchestratorConfig::default()
+        };
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            config,
+        );
+        let out = orch
+            .run_task(&TaskSpec::new("t-spill", "Query large MCP responses"))
+            .await
+            .unwrap();
+        assert_eq!(out.status, TaskStatus::Completed);
+        assert_eq!(out.prefix_drift_count, 0);
+        assert!(
+            out.spilled_outputs >= 2,
+            "expected single + batch spill, got {}",
+            out.spilled_outputs
+        );
+        assert!(out.saved_prompt_chars > 3_000);
+
+        let reqs = adapter.recorded_requests();
+        // Turn 1 output spilled to .saydo/dumps/*.json with schema preview.
+        let turn1_out = &reqs[1].messages[2].tool_results[0].output;
+        assert!(
+            turn1_out.contains("[OUTPUT SPILLED: mcp.call"),
+            "{turn1_out}"
+        );
+        assert!(turn1_out.contains(
+            "Schema: { items: [{ body: string, id: integer, title: string }] (len=40) }"
+        ));
+
+        // Turn 2: `mcp.tools` (c4) was exempt from spill, while at least one `mcp.call` spilled.
+        let turn2_results = &reqs[2].messages[4].tool_results;
+        assert!(!turn2_results[2].output.contains(SPILLED_OUTPUT_PREFIX));
+        assert!(
+            turn2_results[0].output.contains(SPILLED_OUTPUT_PREFIX)
+                || turn2_results[1].output.contains(SPILLED_OUTPUT_PREFIX)
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_spilling_never_expands_medium_outputs() {
+        struct MediumTool;
+        impl saydo_tools::Tool for MediumTool {
+            fn descriptor(&self) -> saydo_gemini::ToolDescriptor {
+                saydo_gemini::ToolDescriptor {
+                    name: "mcp".to_owned(),
+                    summary: "Medium mock MCP".to_owned(),
+                    actions: vec!["call".to_owned()],
+                }
+            }
+            fn schema(&self) -> ToolSchema {
+                ToolSchema {
+                    name: "mcp".to_owned(),
+                    description: "Medium mock MCP".to_owned(),
+                    parameters: json!({"type": "object"}),
+                }
+            }
+            fn execute<'a>(
+                &'a self,
+                _args: Value,
+                _sentinel: &'a Sentinel,
+            ) -> saydo_tools::ToolFuture<'a> {
+                Box::pin(async move { Ok(saydo_tools::ToolOutput::ok("a".repeat(700))) })
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut tools = ToolRegistry::with_standard_tools(dir.path());
+        tools.register(MediumTool);
+        let frame = mk_frame(&tools);
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+
+        let adapter = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![
+            reply(
+                "",
+                vec![
+                    call("c1", "mcp", json!({"action": "call"})),
+                    call("c2", "mcp", json!({"action": "call"})),
+                ],
+            ),
+            reply("Done.", Vec::new()),
+        ]));
+
+        let config = OrchestratorConfig {
+            max_tool_output_chars: 2_000,
+            max_turn_tool_output_chars: 1_000,
+            spill_large_outputs: true,
+            ..OrchestratorConfig::default()
+        };
+        let mut orch = Orchestrator::new(
+            Arc::clone(&adapter),
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            config,
+        );
+        let out = orch
+            .run_task(&TaskSpec::new("t-medium", "Medium outputs"))
+            .await
+            .unwrap();
+        assert_eq!(out.spilled_outputs, 0);
+        let reqs = adapter.recorded_requests();
+        for res in &reqs[1].messages[2].tool_results {
+            assert!(!res.output.starts_with(SPILLED_OUTPUT_PREFIX));
+            assert_eq!(res.output.len(), 700);
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_drift_guard_flags_session_prefix_change_and_history_compaction() {
+        let dir = tempdir().unwrap();
+        let guard = Arc::new(PrefixDriftGuard::new());
+        let tools1 = ToolRegistry::with_standard_tools(dir.path());
+        let frame1 = PrefixFrame::new("System prompt v1", Vec::new(), tools1.compact_catalog());
+        let sentinel1 = Sentinel::for_workspace(dir.path()).unwrap();
+        let adapter1 = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![reply(
+            "First.",
+            Vec::new(),
+        )]));
+        let mut orch1 = Orchestrator::new(
+            adapter1,
+            sentinel1,
+            tools1,
+            frame1,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_drift_guard(Arc::clone(&guard), "cell-a:coordinator");
+        let out1 = orch1
+            .run_task(&TaskSpec::new("t-1", "Hello"))
+            .await
+            .unwrap();
+        assert_eq!(out1.prefix_drift_count, 0);
+
+        // Second run on the same session with a changed PrefixFrame (e.g. edited RULES.md).
+        let tools2 = ToolRegistry::with_standard_tools(dir.path());
+        let frame2 = PrefixFrame::new(
+            "System prompt v2 (edited rules)",
+            Vec::new(),
+            tools2.compact_catalog(),
+        );
+        let sentinel2 = Sentinel::for_workspace(dir.path()).unwrap();
+        let adapter2 = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![reply(
+            "Second.",
+            Vec::new(),
+        )]));
+        let mut orch2 = Orchestrator::new(
+            adapter2,
+            sentinel2,
+            tools2,
+            frame2,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_drift_guard(Arc::clone(&guard), "cell-a:coordinator");
+        let out2 = orch2
+            .run_task(&TaskSpec::new("t-2", "Follow-up"))
+            .await
+            .unwrap();
+        assert_eq!(
+            out2.prefix_drift_count, 1,
+            "changed PrefixFrame across messages on the same session must record drift"
+        );
+
+        // Wrap-up turn (`tools_disabled = true`) must not trigger a false drift on the next message.
+        let tools3 = ToolRegistry::with_standard_tools(dir.path());
+        let frame3 = PrefixFrame::new(
+            "System prompt v2 (edited rules)",
+            Vec::new(),
+            tools3.compact_catalog(),
+        );
+        let sentinel3 = Sentinel::for_workspace(dir.path()).unwrap();
+        let adapter3 = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![
+            reply("", vec![call("c1", "fs", json!({"action": "list"}))]),
+            reply("Wrapped up on last turn.", Vec::new()),
+        ]));
+        let mut orch3 = Orchestrator::new(
+            adapter3,
+            sentinel3,
+            tools3,
+            frame3.clone(),
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_drift_guard(Arc::clone(&guard), "cell-a:coordinator");
+        let mut wrap_task = TaskSpec::new("t-3", "Two-turn wrap-up");
+        wrap_task.max_turns = 2;
+        let out3 = orch3.run_task(&wrap_task).await.unwrap();
+        assert_eq!(out3.prefix_drift_count, 0);
+
+        let tools4 = ToolRegistry::with_standard_tools(dir.path());
+        let sentinel4 = Sentinel::for_workspace(dir.path()).unwrap();
+        let adapter4 = Arc::new(saydo_gemini::MockScriptedAdapter::new(vec![reply(
+            "Next message.",
+            Vec::new(),
+        )]));
+        let mut orch4 = Orchestrator::new(
+            adapter4,
+            sentinel4,
+            tools4,
+            frame3,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        )
+        .with_drift_guard(Arc::clone(&guard), "cell-a:coordinator");
+        let out4 = orch4
+            .run_task(&TaskSpec::new("t-4", "Next message"))
+            .await
+            .unwrap();
+        assert_eq!(
+            out4.prefix_drift_count, 0,
+            "wrap-up turn with tools_disabled=true must not cause false drift on the next message"
+        );
     }
 }

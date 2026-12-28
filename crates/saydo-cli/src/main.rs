@@ -483,14 +483,24 @@ impl From<ByoaArg> for ByoaPreset {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                // xcap logs an ERROR for every window whose process Windows will not let it
-                // read (system and elevated processes). The window is still listed, only its
-                // app name is missing, so those lines are noise. RUST_LOG=xcap=error shows them.
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,xcap=off")),
-        )
+    use tracing_subscriber::filter::{LevelFilter, Targets};
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
+    // xcap logs an ERROR for every window whose process Windows will not let it
+    // read (system and elevated processes). The window is still listed, only its
+    // app name is missing, so those lines are noise. RUST_LOG=xcap=error shows them.
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|s| s.parse::<Targets>().ok())
+        .unwrap_or_else(|| {
+            Targets::new()
+                .with_default(LevelFilter::WARN)
+                .with_target("xcap", LevelFilter::OFF)
+        });
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
         .init();
 
     let cli = Cli::parse();
@@ -1913,8 +1923,8 @@ fn print_outcome(outcome: &saydo_orchestrator::TaskOutcome, simulated: bool) {
     println!("Estimated Cost    : ${:.6}", outcome.total_cost_usd);
     println!("Advisor Consults  : {}", outcome.advisor_calls);
     println!(
-        "Prompt Chars Saved: {} (tool output clipped or dropped)",
-        outcome.saved_prompt_chars
+        "Prompt Chars Saved: {} (spilled: {}, drift: {})",
+        outcome.saved_prompt_chars, outcome.spilled_outputs, outcome.prefix_drift_count
     );
     if let Some(seq) = outcome.last_ledger_seq {
         println!("Ledger Seq        : #{seq}");

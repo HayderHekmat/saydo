@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UTP v0.1 — Deterministic Proxy &amp; STS-360 Ledger</title>
+  <style>
+    :root {
+      --bg: #0d0f12;
+      --card: #151921;
+      --surface: #11151c;
+      --border: #232a36;
+      --text: #e2e8f0;
+      --muted: #8b95a7;
+      --accent: #6ee7b7;
+      --accent-dim: rgba(110, 231, 183, 0.12);
+      --info: #93c5fd;
+      --danger: #f87171;
+      --danger-dim: rgba(248, 113, 113, 0.12);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+    .badge {
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+    }
+    .audit-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      cursor: pointer;
+      color: var(--text);
+      font-family: var(--mono);
+    }
+    .audit-pill.valid { border-color: rgba(110,231,183,0.45); background: var(--accent-dim); color: var(--accent); }
+    .audit-pill.invalid { border-color: rgba(248,113,113,0.45); background: var(--danger-dim); color: var(--danger); }
+    main {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 18px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .full-width { grid-column: 1 / -1; }
+    .card-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+    textarea, input {
+      width: 100%;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      outline: none;
+    }
+    textarea:focus, input:focus { border-color: var(--info); }
+    textarea { resize: vertical; min-height: 170px; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    button {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent-dim);
+      border-color: rgba(110, 231, 183, 0.45);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    button:hover { filter: brightness(1.12); }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    .metric {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .metric .label { font-size: 11px; color: var(--muted); }
+    .metric .value { font-size: 18px; font-weight: 600; margin-top: 2px; color: var(--text); }
+    .metric .value.accent { color: var(--accent); }
+    pre {
+      margin: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      font-size: 12px;
+    }
+    .status-ok { color: var(--accent); }
+    .status-err { color: var(--danger); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 500; }
+    .ref-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .ref-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 12px;
+    }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>UTP v0.1</span>
+      <span class="badge">STS-360 / BASE-60 / DETERMINISTIC PROXY</span>
+    </div>
+    <button id="auditBtn" class="audit-pill" onclick="runAudit()">
+      <span id="auditText">Chain Audit: checking...</span>
+    </button>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-title">
+        <span>Tablet Frame Editor</span>
+        <span class="badge">LL(1) STRICT</span>
+      </div>
+      <textarea id="tabletInput">T#15
+H: R->C OP:42
+B: Q:15/60 PRI:45/60
+R: #f1[1..4]
+P:
+  1. ~#f1 REPORT_CONFLICT claimed_port=8080
+  2. @ INSPECT_SLICE #f1[1..4]
+  3. @ PATCH_GUARD retry_limit=2
+S: cargo_test_pass + clippy_clean</textarea>
+      <div class="row">
+        <button class="primary" onclick="validateAndSeal()">Validate &amp; Seal (STS-360)</button>
+        <button onclick="loadNoRefExample()">Load NONE-Ref Example</button>
+        <span id="tabletStatus" style="margin-left:auto;font-size:12px;"></span>
+      </div>
+      <div class="metrics">
+        <div class="metric">
+          <div class="label">UTP Tokens (o200k)</div>
+          <div id="mUtp" class="value">—</div>
+        </div>
+        <div class="metric">
+          <div class="label">Inline JSON Equiv</div>
+          <div id="mJson" class="value">—</div>
+        </div>
+        <div class="metric">
+          <div class="label">Token Savings</div>
+          <div id="mSaved" class="value accent">—</div>
+        </div>
+        <div class="metric">
+          <div class="label">Handle-60 (11c)</div>
+          <div id="mHandle" class="value" style="font-size:14px;">—</div>
+        </div>
+      </div>
+      <pre id="sealOutput">Register #f1 on the right (or use R: NONE), then click "Validate &amp; Seal".</pre>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>Pass-by-Reference Store</span>
+        <span class="badge">SQLite</span>
+      </div>
+      <div class="row">
+        <input id="refId" value="#f1" placeholder="#f1" style="max-width:140px;" />
+        <button class="primary" onclick="saveRef()">Register / Update Ref</button>
+      </div>
+      <textarea id="refContent" style="min-height:130px;">pub fn retry_budget(pool: u32, quota: u8) -> u32 {
+    ((pool as u64 * quota as u64) / 60) as u32
+}
+pub fn is_valid_op(op: u8) -> bool {
+    op <= 59
+}</textarea>
+      <div id="refStatus" style="font-size:12px;color:var(--muted);"></div>
+      <div class="card-title"><span>Registered References</span></div>
+      <div id="refList" class="ref-list"></div>
+    </section>
+
+    <section class="card full-width">
+      <div class="card-title">
+        <span>STS-360 Hash-Chain Ledger</span>
+        <span id="ledgerTotals" class="badge">0 entries</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Seq</th>
+              <th>Tablet</th>
+              <th>Handle-60</th>
+              <th>Seal-360 (prefix)</th>
+              <th>UTP Tok</th>
+              <th>JSON Tok</th>
+              <th>Savings</th>
+            </tr>
+          </thead>
+          <tbody id="ledgerBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    async function saveRef() {
+      const id = document.getElementById('refId').value.trim();
+      const content = document.getElementById('refContent').value;
+      const status = document.getElementById('refStatus');
+      const res = await fetch('/api/refs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, content })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        status.className = 'status-err';
+        status.textContent = data.error || 'Failed to register ref';
+        return;
+      }
+      status.className = 'status-ok';
+      status.textContent = `Saved ${data.id} (${data.lines} lines, ${data.bytes} bytes, sha256:${data.sha256.slice(0,12)}...)`;
+      await loadRefs();
+    }
+
+    async function loadRefs() {
+      const res = await fetch('/api/refs');
+      const refs = await res.json();
+      const list = document.getElementById('refList');
+      if (!refs.length) {
+        list.innerHTML = '<div style="color:var(--muted);">No references registered yet.</div>';
+        return;
+      }
+      list.innerHTML = refs.map(r =>
+        `<div class="ref-item">
+          <span><strong>${escapeHtml(r.id)}</strong> (${r.lines} lines, ${r.bytes} B)</span>
+          <span style="color:var(--muted);">${r.sha256.slice(0,14)}…</span>
+        </div>`
+      ).join('');
+    }
+
+    async function validateAndSeal() {
+      const tablet = document.getElementById('tabletInput').value;
+      const status = document.getElementById('tabletStatus');
+      const out = document.getElementById('sealOutput');
+      const res = await fetch('/api/tablet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tablet })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        status.className = 'status-err';
+        status.textContent = `REJECTED (OP:${data.op_code ?? 51})`;
+        out.textContent = data.error || JSON.stringify(data, null, 2);
+        return;
+      }
+      status.className = 'status-ok';
+      status.textContent = `SEALED seq #${data.seq}`;
+      document.getElementById('mUtp').textContent = data.utp_tokens;
+      document.getElementById('mJson').textContent = data.json_equiv_tokens;
+      document.getElementById('mSaved').textContent = `${data.savings_pct.toFixed(1)}%`;
+      document.getElementById('mHandle').textContent = data.handle_60;
+      out.textContent = `${data.signed_tablet}\n\nseal_360: ${data.seal_360}\nprev_seal: ${data.prev_seal}`;
+      await Promise.all([loadLedger(), runAudit()]);
+    }
+
+    async function loadLedger() {
+      const res = await fetch('/api/ledger');
+      const data = await res.json();
+      document.getElementById('ledgerTotals').textContent =
+        `${data.entries.length} entries · ${data.overall_savings_pct.toFixed(1)}% avg saved`;
+      const tbody = document.getElementById('ledgerBody');
+      if (!data.entries.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">Ledger is empty.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.entries.slice().reverse().map(e => {
+        const pct = e.json_equiv_tokens > 0
+          ? ((1 - e.utp_tokens / e.json_equiv_tokens) * 100).toFixed(1)
+          : '0.0';
+        return `<tr>
+          <td>#${e.seq}</td>
+          <td>T#${escapeHtml(e.tablet_id)}</td>
+          <td style="color:var(--accent);">${escapeHtml(e.handle_60)}</td>
+          <td style="color:var(--muted);">${escapeHtml(e.seal_360.slice(0, 22))}…</td>
+          <td>${e.utp_tokens}</td>
+          <td>${e.json_equiv_tokens}</td>
+          <td style="color:var(--accent);">${pct}%</td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function runAudit() {
+      const btn = document.getElementById('auditBtn');
+      const text = document.getElementById('auditText');
+      const res = await fetch('/api/audit');
+      const data = await res.json();
+      btn.classList.remove('valid', 'invalid');
+      if (data.valid) {
+        btn.classList.add('valid');
+        text.textContent = `STS-360 Chain Valid (${data.checked_entries} verified)`;
+      } else {
+        btn.classList.add('invalid');
+        text.textContent = `CHAIN BROKEN at seq #${data.broken_at_seq}`;
+      }
+    }
+
+    function loadNoRefExample() {
+      document.getElementById('tabletInput').value =
+`T#043
+H: C->R OP:14
+B: Q:12/60 PRI:30/60
+R: NONE
+P:
+  1. @ VERIFY_INVARIANTS base60_exactness
+  2. ? CHECK_CHAIN genesis_to_tip
+S: tests_green + zero_unsafe`;
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    loadRefs();
+    loadLedger();
+    runAudit();
+  </script>
+</body>
+</html>

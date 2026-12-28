@@ -173,3 +173,61 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release create "$TAG" dist/* --title "Saydo $TAG" --notes-file notes.md --verify-tag
+
+  benchmarks:
+    name: Update README proxy & UTP benchmarks
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      TAG: ${{ github.ref_name }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Install Linux desktop capture headers for workspace build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpipewire-0.3-dev libgbm-dev libdrm-dev libxcb1-dev libwayland-dev
+
+      - name: Run Saydo proxy latency benchmark (release)
+        run: |
+          cargo test -p saydo-ui --test proxy_benchmark --release -- --nocapture | tee proxy_bench.txt
+
+      - name: Run UTP v0.2 5-configuration offline benchmark & statistical analysis
+        run: |
+          (cd utp-workspace && cargo run --release -p utp-bench -- --mode offline)
+          python3 utp-workspace/scripts/analyze_utp_bench.py utp-workspace/bench_results.csv
+
+      - name: Update README.md benchmark results
+        run: |
+          python3 scripts/update_readme_benchmarks.py \
+            --readme README.md \
+            --proxy-log proxy_bench.txt \
+            --utp-summary utp-workspace/bench_summary.json \
+            --utp-stats utp-workspace/bench_stats.json \
+            --tag "$TAG" \
+            --run-url "$RUN_URL"
+
+      - name: Open PR with updated README benchmarks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git diff --quiet README.md && exit 0
+          BRANCH="chore/benchmark-results"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git commit -m "Update proxy and UTP benchmark results for $TAG" README.md
+          git push --force origin "$BRANCH"
+          if ! gh pr list --head "$BRANCH" --state open --json number --jq 'length' | grep -q '^[1-9]'; then
+            gh pr create --base "${{ github.event.repository.default_branch }}" --head "$BRANCH" \
+              --title "Update proxy and UTP benchmark results ($TAG)" \
+              --body "Automated proxy latency and UTP v0.2 benchmark update from release \`$TAG\`."
+          fi

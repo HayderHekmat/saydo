@@ -1,0 +1,17 @@
+[package]
+name = "utp-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Universal Tablet Protocol (UTP v0.1) deterministic LL(1) parser, canonicalizer, Base-60 codec, and STS-360 cryptographic hash-chain sealing."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sha3 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+

@@ -102,7 +102,7 @@ const AVATAR_ROLES = {
   listener: { file: "s-listener.webp", color: "#7C3AED", bg: "rgba(124,58,237,0.14)" },
   planner: { file: "s-planner.webp", color: "#16A34A", bg: "rgba(22,163,74,0.14)" },
   helper: { file: "s-helper.webp", color: "#F59E0B", bg: "rgba(245,158,11,0.14)" },
-  shield: { file: "s-shield.webp", color: "#1E1E24", bg: "rgba(30,30,36,0.12)" },
+  shield: { file: "s-shield.webp", color: "#475569", bg: "rgba(71,85,105,0.16)" },
   coder: { file: "s-coder.webp", color: "#334155", bg: "rgba(51,65,85,0.14)" },
   saydoclaw: { file: "s-saydoclaw.webp", color: "#DC2626", bg: "rgba(220,38,38,0.14)" },
   claw: { file: "s-claw.webp", color: "#EF4444", bg: "rgba(239,68,68,0.14)" },
@@ -113,18 +113,61 @@ const AVATAR_ROLES = {
   n8n: { file: "s-n8n.webp", color: "#EA4B71", bg: "rgba(234,75,113,0.14)" },
   zapier: { file: "s-zapier.webp", color: "#FF4A00", bg: "rgba(255,74,0,0.14)" },
 };
+// Sculpted 3D matte-clay avatar pack (optional alongside the classic plush set).
+const CLAY_AVATAR_FILES = {
+  coder: "clay-coder.webp",
+  saydoclaw: "clay-keyboard.webp",
+  star: "clay-star.webp",
+  planner: "clay-planner.webp",
+  analyst: "clay-analyst.webp",
+  explorer: "clay-explorer.webp",
+  shield: "clay-shield.webp",
+  listener: "clay-listener.webp",
+  voice: "clay-listener.webp",
+  "voice-full": "clay-listener.webp",
+  helper: "clay-helper.webp",
+};
 // Co-workers without a more specific match rotate through these, by agent id.
 const COWORKER_ROLES = ["explorer", "cushion", "pill", "cloud", "star", "voice-full"];
 
+function avatarFileForRole(role) {
+  const embedded = state.app?.avatars || [];
+  if (state.avatarPack === "clay" && CLAY_AVATAR_FILES[role] && embedded.includes(CLAY_AVATAR_FILES[role])) {
+    return CLAY_AVATAR_FILES[role];
+  }
+  return AVATAR_ROLES[role]?.file || "";
+}
+
 function avatarEmbedded(role) {
-  return (state.app?.avatars || []).includes(AVATAR_ROLES[role].file);
+  const embedded = state.app?.avatars || [];
+  const file = avatarFileForRole(role);
+  return Boolean(file && embedded.includes(file));
 }
 
 // The avatar chosen in the agent dialog, stored in the agent's `icon` as the file stem
-// (`s-shield`). Older icon keys such as `shield` never match a stem, so they fall through.
+// (`s-shield` or `clay-coder`). Older icon keys such as `shield` never match a stem, so they fall through.
+function pinnedAvatarFile(agent) {
+  const stem = agent?.icon;
+  if (!stem) return null;
+  const candidate = `${stem}.webp`;
+  const embedded = state.app?.avatars || [];
+  if (embedded.includes(candidate)) {
+    const isKnown = Object.values(AVATAR_ROLES).some((m) => m.file === candidate)
+      || Object.values(CLAY_AVATAR_FILES).includes(candidate);
+    if (isKnown) return candidate;
+  }
+  return null;
+}
+
 function pinnedAvatarRole(agent) {
-  const role = Object.keys(AVATAR_ROLES).find((r) => AVATAR_ROLES[r].file === `${agent?.icon}.webp`);
-  return role && avatarEmbedded(role) ? role : null;
+  const stem = agent?.icon;
+  if (!stem) return null;
+  const candidate = `${stem}.webp`;
+  const plushRole = Object.keys(AVATAR_ROLES).find((r) => AVATAR_ROLES[r].file === candidate);
+  if (plushRole && avatarEmbedded(plushRole)) return plushRole;
+  const clayRole = Object.keys(CLAY_AVATAR_FILES).find((r) => CLAY_AVATAR_FILES[r] === candidate);
+  if (clayRole && (state.app?.avatars || []).includes(candidate)) return clayRole;
+  return null;
 }
 
 // A chosen avatar wins; otherwise the first rule that matches. Roles whose file the server
@@ -156,8 +199,139 @@ function resolveAvatarRole(agent) {
 
 const AVATAR_BADGE = `<svg class="avatar-s" viewBox="0 0 32 32" aria-hidden="true"><text x="16" y="22.5" text-anchor="middle">S</text></svg>`;
 
+// Expressive eye shapes adapted from DiceBear Gaze 3D (CC0 1.0, 16x16 per eye).
+const GAZE_EYE_SHAPES = {
+  beans: `<rect x="4.3" y="1.4" width="7.4" height="13.2" rx="3.7"/>`,
+  bars: `<rect x="1.4" y="4.3" width="13.2" height="7.4" rx="3.7"/>`,
+  big: `<ellipse cx="8" cy="8" rx="6.5" ry="6.5"/>`,
+  shine: `<ellipse cx="8" cy="8" rx="5.8" ry="5.8"/><circle cx="10.2" cy="5.6" r="1.4" fill="#09090b"/>`,
+  happy: `<path d="M1.2 9.4c1.6-2.4 4.1-3.8 6.8-3.8s5.2 1.4 6.8 3.8a1.7 1.7 0 0 1-2.5 2.2C11.1 10.1 9.6 9.1 8 9.1s-3.1 1-4.3 2.5a1.7 1.7 0 0 1-2.5-2.2z"/>`,
+  squint: `<path d="M1.2 8.5c2-1.7 4.3-2.5 6.8-2.5s4.8.8 6.8 2.5a1.55 1.55 0 0 1-1.9 2.45C11.4 9.7 9.8 9.1 8 9.1s-3.4.6-4.9 1.85A1.55 1.55 0 0 1 1.2 8.5z"/>`,
+};
+const ROLE_DEFAULT_EYES = {
+  star: "happy",
+  coder: "bars",
+  saydoclaw: "bars",
+  explorer: "shine",
+  listener: "shine",
+  voice: "shine",
+  "voice-full": "shine",
+  shield: "squint",
+  analyst: "squint",
+  planner: "beans",
+  helper: "happy",
+};
+
+function gazeEyesMarkup(role) {
+  const pref = state.avatarEyes || "auto";
+  const key = pref !== "auto" && GAZE_EYE_SHAPES[pref] ? pref : (ROLE_DEFAULT_EYES[role] || "beans");
+  const shape = GAZE_EYE_SHAPES[key] || GAZE_EYE_SHAPES.beans;
+  return `<g class="avatar-bot-gaze">
+      <g class="avatar-bot-eye-float">
+        <g class="avatar-bot-eyes" fill="#ffffff">
+          <g transform="translate(21.4 25.2) scale(0.62)">${shape}</g>
+          <g transform="translate(32.8 25.2) scale(0.62)">${shape}</g>
+        </g>
+      </g>
+    </g>`;
+}
+
+// Pure offline animated 3D-shaded SVG Saydo companion bot (inspired by ai-calypse/avatar-studio & DiceBear Gaze 3D).
+// Uses Saydo's 4-bar signal crest, sculpted matte-clay shading, stubby arms, recessed obsidian visor,
+// bright high-contrast blinking + gaze-wandering eyes, and role props.
+function saydoBotSvg(role, color) {
+  const uid = `sb-${role}-${Math.abs(hashOf(color)) % 997}`;
+  const isDarkBody = role === "coder" || role === "shield";
+  const crestColor = isDarkBody ? "#FF2D38" : color;
+  const prop =
+    role === "coder"
+      ? `<g><rect x="22" y="42.5" width="20" height="13.5" rx="3.8" fill="#FF2D38"/><rect x="22" y="42.5" width="20" height="3.5" rx="1.8" fill="#ffffff" opacity="0.22"/><path d="M27.5 47.2l3 2.3-3 2.3M32.5 51.8h4" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>`
+      : role === "shield"
+        ? `<path d="M32 42l7.5 2.8v4.8c0 3.9-3 6.8-7.5 8.2-4.5-1.4-7.5-4.3-7.5-8.2v-4.8L32 42z" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>`
+        : role === "planner"
+          ? `<g><rect x="22.5" y="42.5" width="19" height="15" rx="3.2" fill="#f8fafc" stroke="#d4d4d8" stroke-width="0.8"/><rect x="28" y="40.5" width="8" height="3.2" rx="1.5" fill="#94a3b8"/><path d="M26.5 47h11M26.5 50.8h11M26.5 54.5h7.5" stroke="#16A34A" stroke-width="1.8" stroke-linecap="round"/></g>`
+          : role === "analyst"
+            ? `<g><rect x="22.5" y="42.5" width="19" height="15" rx="2.4" fill="#f8fafc" stroke="#d4d4d8" stroke-width="0.8"/><path d="M26.5 46.8h11M26.5 50.5h9.5M26.5 54.2h7" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round"/></g>`
+            : role === "explorer"
+              ? `<g><circle cx="33.5" cy="48.5" r="5.6" fill="#93c5fd" stroke="#f8fafc" stroke-width="2.5"/><path d="M29.2 52.8l-4 4" stroke="#f8fafc" stroke-width="2.8" stroke-linecap="round"/></g>`
+              : role === "helper"
+                ? `<path d="M21.5 49.5l21-6-6 13.5-4.2-4.2-4.2 2.2 0.9-4.6-7.5-0.9z" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9" stroke-linejoin="round"/>`
+                : role === "saydoclaw" || role === "claw"
+                  ? `<g><rect x="22.5" y="42.8" width="19" height="13.8" rx="3.8" fill="#f8fafc" stroke="#d4d4d8" stroke-width="0.8"/><path d="M27.8 46.5c-1.8 1.9-1.8 4.6 0 6.5M36.2 46.5c1.8 1.9 1.8 4.6 0 6.5M30.5 49.8h3" fill="none" stroke="#DC2626" stroke-width="2.1" stroke-linecap="round"/></g>`
+                  : role === "listener" || role === "voice" || role === "voice-full"
+                    ? `<g><rect x="22.5" y="42.8" width="19" height="13.8" rx="3.8" fill="#f8fafc" stroke="#d4d4d8" stroke-width="0.8"/><g fill="#18181b"><rect x="26.5" y="48" width="2" height="3.6" rx="1"/><rect x="31" y="45.6" width="2" height="8.4" rx="1"/><rect x="35.5" y="48" width="2" height="3.6" rx="1"/></g></g>`
+                    : `<g><rect x="22.5" y="42.8" width="19" height="13.8" rx="3.8" fill="#f8fafc" stroke="#d4d4d8" stroke-width="0.8"/><path d="M27.5 49.8l3 3 6-6" fill="none" stroke="${color}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+  return `<svg class="avatar-bot-svg" viewBox="0 0 64 64" aria-hidden="true">
+    <defs>
+      <radialGradient id="${uid}-body" cx="35%" cy="22%" r="78%">
+        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30"/>
+        <stop offset="48%" stop-color="#ffffff" stop-opacity="0"/>
+        <stop offset="100%" stop-color="#000000" stop-opacity="0.30"/>
+      </radialGradient>
+      <radialGradient id="${uid}-visor" cx="50%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#27272a"/>
+        <stop offset="100%" stop-color="#09090b"/>
+      </radialGradient>
+      <filter id="${uid}-glow" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="1.1" result="b"/>
+        <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+    <g class="avatar-bot-crest" fill="${crestColor}" stroke="rgba(0,0,0,0.16)" stroke-width="0.5">
+      <rect x="22" y="10.5" width="3.4" height="5.5" rx="1.7"/>
+      <rect x="27.8" y="8.2" width="3.4" height="7.8" rx="1.7"/>
+      <rect x="33.6" y="6.2" width="3.4" height="9.8" rx="1.7"/>
+      <rect x="39.4" y="4.2" width="3.4" height="11.8" rx="1.7"/>
+    </g>
+    <!-- Sculpted matte-clay body (normalized to match 3D clay-bot height & silhouette) -->
+    <rect x="13" y="14.5" width="38" height="44" rx="17.5" fill="${color}"/>
+    <rect x="13" y="14.5" width="38" height="44" rx="17.5" fill="url(#${uid}-body)" stroke="rgba(255,255,255,0.18)" stroke-width="0.9"/>
+    <!-- Stubby hugging arms -->
+    <path d="M14 39.5c-4.5 2.4-4.8 9.2 1 11.6l5.8 1.6" fill="none" stroke="${color}" stroke-width="5.8" stroke-linecap="round"/>
+    <path d="M50 39.5c4.5 2.4 4.8 9.2-1 11.6l-5.8 1.6" fill="none" stroke="${color}" stroke-width="5.8" stroke-linecap="round"/>
+    <!-- Recessed obsidian visor -->
+    <rect x="18" y="21.5" width="28" height="17.5" rx="8" fill="url(#${uid}-visor)" stroke="#000000" stroke-opacity="0.38" stroke-width="1.2"/>
+    <g filter="url(#${uid}-glow)">${gazeEyesMarkup(role)}</g>
+    ${prop}
+  </svg>`;
+}
+
+function saydoTeamBotSvg() {
+  return `<svg class="avatar-bot-svg" viewBox="0 0 64 64" aria-hidden="true">
+    <g>
+      <rect x="5" y="20" width="22" height="28" rx="9" fill="#16A34A"/>
+      <rect x="8.5" y="25" width="15" height="10" rx="4.5" fill="#09090b"/>
+      <rect x="11.5" y="28" width="2.4" height="4.2" rx="1.2" fill="#ffffff"/>
+      <rect x="18" y="28" width="2.4" height="4.2" rx="1.2" fill="#ffffff"/>
+    </g>
+    <g>
+      <rect x="37" y="20" width="22" height="28" rx="9" fill="#2563EB"/>
+      <rect x="40.5" y="25" width="15" height="10" rx="4.5" fill="#09090b"/>
+      <rect x="43.5" y="28" width="2.4" height="4.2" rx="1.2" fill="#ffffff"/>
+      <rect x="50" y="28" width="2.4" height="4.2" rx="1.2" fill="#ffffff"/>
+    </g>
+    <g>
+      <g fill="#FF2D38">
+        <rect x="25.5" y="10" width="2.2" height="4.5" rx="1.1"/>
+        <rect x="29.2" y="8" width="2.2" height="6.5" rx="1.1"/>
+        <rect x="32.9" y="6.5" width="2.2" height="8" rx="1.1"/>
+        <rect x="36.6" y="5" width="2.2" height="9.5" rx="1.1"/>
+      </g>
+      <rect x="18" y="14" width="28" height="36" rx="12" fill="#FF2D38" stroke="rgba(255,255,255,0.22)" stroke-width="0.9"/>
+      <rect x="22" y="20.5" width="20" height="13" rx="6" fill="#09090b"/>
+      <g class="avatar-bot-eyes" fill="#ffffff">
+        <rect x="26.5" y="24" width="3.4" height="6" rx="1.7"/>
+        <rect x="34.1" y="24" width="3.4" height="6" rx="1.7"/>
+      </g>
+    </g>
+  </svg>`;
+}
+
 function avatarHtml(agent, extraClass = "", team = null) {
   if (!agent) {
+    if (!/avatar-badge/.test(extraClass) && state.avatarPack !== "plush") {
+      return `<span class="avatar tone-team has-img is-svg-bot ${extraClass}">${saydoTeamBotSvg()}</span>`;
+    }
     const embedded = state.app?.avatars || [];
     const teamKey = `${team?.id || ""} ${team?.name || ""}`.toLowerCase();
     const isLeadTeam = /lead[\s-]?team/.test(teamKey);
@@ -174,9 +348,27 @@ function avatarHtml(agent, extraClass = "", team = null) {
   const role = resolveAvatarRole(agent);
   const meta = AVATAR_ROLES[role];
   const kind = agent.kind === "advisor" ? "is-advisor" : "";
-  const raster = !/avatar-badge/.test(extraClass) && avatarEmbedded(role);
-  const face = raster ? `<img src="/assets/avatars/${meta.file}" alt="" decoding="async" />` : AVATAR_BADGE;
-  return `<span class="avatar avatar-role ${raster ? "has-img" : ""} ${kind} ${extraClass}" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}">${face}</span>`;
+  const pinnedFile = pinnedAvatarFile(agent);
+  const embedded = state.app?.avatars || [];
+  const phaseDelay = `${-((hashOf(agent?.id || role) % 7) * 1.15).toFixed(2)}s`;
+  const styleAttr = `--tone:${meta.color};--tone-bg:${meta.bg};--anim-delay:${phaseDelay}`;
+  if (!/avatar-badge/.test(extraClass)) {
+    const pinnedIsClay = Boolean(pinnedFile && pinnedFile.startsWith("clay-"));
+    if (state.avatarPack === "svg" && !pinnedIsClay) {
+      return `<span class="avatar avatar-role has-img is-svg-bot ${kind} ${extraClass}" data-role="${role}" style="${styleAttr}">${saydoBotSvg(role, meta.color)}</span>`;
+    }
+    if (state.avatarPack === "clay") {
+      const clayFile = pinnedIsClay ? pinnedFile : CLAY_AVATAR_FILES[role];
+      if (clayFile && embedded.includes(clayFile)) {
+        return `<span class="avatar avatar-role has-img ${kind} ${extraClass}" data-role="${role}" style="${styleAttr}"><img src="/assets/avatars/${clayFile}" alt="" decoding="async" /></span>`;
+      }
+      return `<span class="avatar avatar-role has-img is-svg-bot ${kind} ${extraClass}" data-role="${role}" style="${styleAttr}">${saydoBotSvg(role, meta.color)}</span>`;
+    }
+  }
+  const file = pinnedFile || avatarFileForRole(role);
+  const raster = !/avatar-badge/.test(extraClass) && Boolean(file && embedded.includes(file));
+  const face = raster ? `<img src="/assets/avatars/${file}" alt="" decoding="async" />` : AVATAR_BADGE;
+  return `<span class="avatar avatar-role ${raster ? "has-img" : ""} ${kind} ${extraClass}" data-role="${role}" style="${styleAttr}">${face}</span>`;
 }
 
 // A WebP that fails to load turns back into the flat badge. `error` does not bubble, so capture it.
@@ -307,17 +499,95 @@ function applyTheme(theme) {
   syncExtensions();
 }
 
+const PALETTE_THEME_COLORS = {
+  obsidian: { dark: "#09090b", studio: "#f5f5f7" },
+  graphite: { dark: "#101319", studio: "#f1f3f7" },
+};
+
+function syncThemeColorMeta() {
+  const meta = document.getElementById("theme-color-meta");
+  if (!meta) return;
+  const pal = PALETTE_THEME_COLORS[state.themePalette || "obsidian"] || PALETTE_THEME_COLORS.obsidian;
+  meta.setAttribute("content", state.brandStyle === "studio" && state.theme !== "dark" ? pal.studio : pal.dark);
+}
+
+function applyBrandStyle(brand) {
+  state.brandStyle = brand === "studio" ? "studio" : "obsidian";
+  document.documentElement.dataset.brand = state.brandStyle;
+  localStorage.setItem("saydo_brand_style", state.brandStyle);
+  syncThemeColorMeta();
+  const sel = document.getElementById("cfg-brand-style");
+  if (sel) sel.value = state.brandStyle;
+}
+
+function applyThemePalette(palette) {
+  const valid = Object.keys(PALETTE_THEME_COLORS);
+  state.themePalette = valid.includes(palette) ? palette : "obsidian";
+  document.documentElement.dataset.palette = state.themePalette;
+  localStorage.setItem("saydo_theme_palette", state.themePalette);
+  syncThemeColorMeta();
+  document.querySelectorAll("#cfg-palette-picker .palette-swatch").forEach((btn) => {
+    const active = btn.dataset.palette === state.themePalette;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+}
+
+function applyAvatarPack(pack, rerender = true) {
+  state.avatarPack = pack === "clay" || pack === "svg" ? pack : "plush";
+  localStorage.setItem("saydo_avatar_pack", state.avatarPack);
+  const sel = document.getElementById("cfg-avatar-pack");
+  if (sel) sel.value = state.avatarPack;
+  if (rerender && state.data) {
+    renderSidebar();
+    renderChat();
+    if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
+  }
+}
+
+function applyAvatarMotion(enabled) {
+  const on = enabled !== false;
+  state.avatarMotion = on;
+  document.documentElement.dataset.avatarMotion = on ? "on" : "off";
+  localStorage.setItem("saydo_avatar_motion", on ? "1" : "0");
+  const cb = document.getElementById("cfg-avatar-motion");
+  if (cb) cb.checked = on;
+}
+
+function applyAvatarEyes(eyeStyle, rerender = true) {
+  const allowed = ["auto", ...Object.keys(GAZE_EYE_SHAPES)];
+  state.avatarEyes = allowed.includes(eyeStyle) ? eyeStyle : "auto";
+  localStorage.setItem("saydo_avatar_eyes", state.avatarEyes);
+  const sel = document.getElementById("cfg-avatar-eyes");
+  if (sel) sel.value = state.avatarEyes;
+  if (rerender && state.data) {
+    renderSidebar();
+    renderChat();
+    if (document.getElementById("roam-dialog")?.open) renderRoamRoster();
+  }
+}
+
 function initTheme() {
   const saved = localStorage.getItem("saydo_theme");
   const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
   applyTheme(saved || (prefersDark ? "dark" : "light"));
+  applyBrandStyle(localStorage.getItem("saydo_brand_style") || "obsidian");
+  applyThemePalette(localStorage.getItem("saydo_theme_palette") || "obsidian");
+  applyAvatarPack(localStorage.getItem("saydo_avatar_pack") || "plush", false);
+  applyAvatarEyes(localStorage.getItem("saydo_avatar_eyes") || "auto", false);
+  applyAvatarMotion(localStorage.getItem("saydo_avatar_motion") !== "0");
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+  } catch {
+    throw new Error("Could not reach the local Saydo server. Check that Saydo is running on this computer and try again.");
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -326,32 +596,60 @@ async function api(url, opts = {}) {
     data = text;
   }
   if (!res.ok) {
-    const rawMsg = data && data.error ? String(data.error) : `HTTP ${res.status}`;
+    const rawMsg = data && data.error ? String(data.error) : "";
     if (rawMsg.includes("GEMINI_API_KEY")) {
       throw new Error("No API key yet. Add one in Settings, or choose Demo (offline) in the model menu.");
     }
-    throw new Error(rawMsg);
+    if (rawMsg) {
+      throw new Error(rawMsg);
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("Saydo refused this request. Reload the page to refresh your local session.");
+    }
+    if (res.status === 404) {
+      throw new Error("Saydo could not reach its local API endpoint. Check that Saydo is running and reload the page.");
+    }
+    if (res.status === 429) {
+      throw new Error("Too many requests at once. Wait a moment and try again.");
+    }
+    throw new Error("Saydo could not complete that request right now. Try again in a moment, or check the terminal where Saydo is running.");
   }
   return data;
 }
 
 const SAYDO_MARK_SVG = `<svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><g fill="#FF2D38"><rect x="20" y="15" width="4" height="12" rx="2"/><rect x="28" y="9" width="4" height="19" rx="2"/><rect x="36" y="12" width="4" height="15" rx="2"/><rect x="44" y="16" width="4" height="8" rx="2"/></g><g fill="none" stroke="#FF2D38" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 21C13 30 20 34 35 34"/><path d="M15 43L28 54L53 29"/></g></svg>`;
 
-/** The Coordinator avatar as an object URL, or null; fetched while the server still answers. */
+/** The Coordinator avatar for the power screen, matching the active avatar pack. */
 async function preloadPowerAvatar() {
-  try {
-    const res = await fetch("/assets/avatars/s-star.webp");
-    return res.ok ? URL.createObjectURL(await res.blob()) : null;
-  } catch {
-    return null;
+  if (state.avatarPack === "svg") {
+    return { svg: saydoBotSvg("star", "#FF2D38") };
   }
+  const candidates =
+    state.avatarPack === "plush"
+      ? ["/assets/avatars/s-star.webp"]
+      : ["/assets/avatars/clay-star.webp", "/assets/avatars/s-star.webp"];
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return URL.createObjectURL(await res.blob());
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return { svg: saydoBotSvg("star", "#FF2D38") };
 }
 
 /** Replaces the page with a full-screen power screen: logo, avatar, title and note. */
 function showPowerScreen(title, note, avatar, mood, actions = "") {
+  const avatarMarkup =
+    avatar && typeof avatar === "object" && avatar.svg
+      ? `<div class="power-avatar is-svg-bot" style="width:168px;height:168px">${avatar.svg}</div>`
+      : avatar
+        ? `<img class="power-avatar" src="${avatar}" alt="" width="168" height="168" />`
+        : "";
   document.body.innerHTML = `<main class="power-screen ${mood}">
     <div class="power-brand">${SAYDO_MARK_SVG}<span translate="no">Saydo</span></div>
-    ${avatar ? `<img class="power-avatar" src="${avatar}" alt="" width="168" height="168" />` : ""}
+    ${avatarMarkup}
     <h1>${escapeHtml(title)}</h1>
     <p>${escapeHtml(note)}</p>
     ${actions}
@@ -396,7 +694,7 @@ function showStoppedScreen(avatar, startLink) {
   const start = document.getElementById("start-btn");
   if (start) {
     start.addEventListener("click", () => {
-      note.textContent = "Starting Saydo… If your browser asks, allow it to open saydo.exe.";
+      note.textContent = "Starting Saydo… If your browser asks, allow it to open Saydo.";
     });
   }
   document.getElementById("reconnect-btn").addEventListener("click", async (e) => {
@@ -831,6 +1129,7 @@ function updateModeIndicators() {
   const apiPill = document.getElementById("stat-api-key");
   apiPill.textContent = folder.demo ? "Demo mode" : selectionLabel(folder);
   apiPill.dataset.mode = folder.demo ? "demo" : "live";
+  apiPill.hidden = !folder.demo;
   apiPill.title = folder.model ? `${providerLabel(folder.provider)} · ${folder.model}` : "";
   const anything = hasLiveModel() || ((state.app && state.app.keyed_providers) || []).length > 0;
   document.getElementById("setup-banner").classList.toggle("is-hidden", anything);
@@ -1157,7 +1456,7 @@ function providerRowHtml(p) {
       <p class="provider-detail${p.error ? " is-error" : ""}">${escapeHtml(providerDetail(p))}</p>
     </div>
     <div class="provider-actions">
-      ${p.sign_in_label && !p.has_key ? `<button type="button" class="btn btn-primary btn-sm" data-provider-sign-in="${p.id}">${escapeHtml(p.sign_in_label)}</button>` : ""}
+      ${p.sign_in_label && !p.has_key ? `<button type="button" class="btn btn-secondary btn-sm" data-provider-sign-in="${p.id}">${escapeHtml(p.sign_in_label)}</button>` : ""}
       ${p.usage_url && p.has_key ? `<a class="btn-ghost btn-sm" href="${escapeHtml(p.usage_url)}" target="_blank" rel="noopener">Manage usage</a>` : ""}
       ${testable ? `<button type="button" class="btn-ghost btn-sm" data-provider-test="${p.id}">Test</button>` : ""}
       ${p.accepts_key || p.kind === "local" ? `<button type="button" class="btn btn-secondary btn-sm" data-provider-open="${p.id}" aria-expanded="false" aria-controls="pform-${p.id}">${action}</button>` : ""}
@@ -2218,6 +2517,78 @@ async function saveConfig(patch, done = "Saved") {
   }
 }
 
+async function refreshUtpMetrics() {
+  const res = await fetch("/api/utp/metrics");
+  if (!res.ok) return;
+  const snap = await res.json();
+  renderUtpMetrics(snap);
+}
+
+function renderUtpMetrics(snap) {
+  if (!snap) return;
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  const fmtUsd = (v) => `$${Number(v || 0).toFixed(4)}`;
+  const off = snap.without_utp || { runs: 0 };
+  const on = snap.with_utp || { runs: 0 };
+
+  setText("utp-off-runs", String(off.runs || 0));
+  setText("utp-off-cost", off.runs ? fmtUsd(off.avg_cost_usd) : "—");
+  setText("utp-off-tokens", off.runs ? fmtInt.format(Math.round(off.avg_input_tokens)) : "—");
+  setText("utp-off-cache", off.runs ? fmtInt.format(Math.round(off.avg_cached_input_tokens || 0)) : "—");
+  setText("utp-off-ms", off.runs ? `${off.avg_wall_clock_ms.toFixed(1)} ms` : "—");
+
+  setText("utp-on-runs", String(on.runs || 0));
+  setText("utp-on-cost", on.runs ? fmtUsd(on.avg_cost_usd) : "—");
+  setText("utp-on-tokens", on.runs ? fmtInt.format(Math.round(on.avg_input_tokens)) : "—");
+  setText("utp-on-cache", on.runs ? fmtInt.format(Math.round(on.avg_cached_input_tokens || 0)) : "—");
+  setText("utp-on-ms", on.runs ? `${on.avg_wall_clock_ms.toFixed(1)} ms` : "—");
+  setText("utp-on-seal", on.runs ? `${on.avg_parse_seal_us.toFixed(1)} µs` : "—");
+
+  const audit = snap.audit || { valid: true, checked_entries: 0 };
+  setText(
+    "utp-audit-status",
+    audit.valid
+      ? `STS-360 chain: verified (${audit.checked_entries} sealed on disk)`
+      : `STS-360 chain: broken at entry #${audit.broken_at_seq}`
+  );
+
+  const errEl = document.getElementById("utp-mirror-error");
+  if (errEl) {
+    if (snap.last_mirror_error) {
+      errEl.textContent = snap.last_mirror_error;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = "";
+      errEl.hidden = true;
+    }
+  }
+
+  if (off.runs > 0 && on.runs > 0) {
+    const latSign = snap.latency_delta_ms >= 0 ? "+" : "";
+    const costLabel =
+      snap.cost_reduction_pct >= 0
+        ? `${snap.cost_reduction_pct.toFixed(1)}% cheaper`
+        : `${Math.abs(snap.cost_reduction_pct).toFixed(1)}% costlier`;
+    setText(
+      "utp-delta-summary",
+      `Measured delta: ${costLabel} (real USD) · ${snap.wire_reduction_pct.toFixed(1)}% tool-output wire reduction · ${latSign}${snap.latency_delta_ms.toFixed(1)} ms latency.`
+    );
+  } else if (on.runs > 0) {
+    setText(
+      "utp-delta-summary",
+      `With output deduplication active: ${fmtUsd(on.avg_cost_usd)} avg cost across ${on.runs} measured run(s). Run tasks with it off or click Run A/B comparison for a baseline.`
+    );
+  } else {
+    setText(
+      "utp-delta-summary",
+      "Run tasks with output deduplication off and on, or click Run A/B comparison to measure real cost and latency differences."
+    );
+  }
+}
+
 function syncUrl(push = false) {
   const params = new URLSearchParams();
   params.set("channel", state.activeChannel);
@@ -2249,12 +2620,30 @@ function moveFocusOut(container, to) {
   if (container.contains(document.activeElement)) document.getElementById(to).focus();
 }
 
+function setSidebarPinned(pinned) {
+  state.sidebarPinned = Boolean(pinned);
+  document.getElementById("app-shell")?.classList.toggle("is-sidebar-unpinned", !state.sidebarPinned);
+  localStorage.setItem("saydo_sidebar_pinned", state.sidebarPinned ? "1" : "0");
+  const btn = document.getElementById("sidebar-pin-btn");
+  if (btn) {
+    btn.classList.toggle("is-pinned", state.sidebarPinned);
+    btn.setAttribute("aria-pressed", String(state.sidebarPinned));
+    btn.setAttribute("aria-label", state.sidebarPinned ? "Unpin side menu" : "Pin side menu");
+    btn.title = state.sidebarPinned ? "Unpin side menu (hover rail to peek)" : "Pin side menu open";
+    const label = btn.querySelector(".sb-pin-pill-label");
+    if (label) label.textContent = state.sidebarPinned ? "Pinned" : "Pin menu";
+  }
+}
+
 function setDesktopSidebarCollapsed(collapsed) {
   if (collapsed) moveFocusOut(document.getElementById("sidebar"), "mobile-menu-btn");
   document.getElementById("app-shell").classList.toggle("is-sidebar-collapsed", collapsed);
   localStorage.setItem("saydo_sidebar_collapsed", collapsed ? "1" : "0");
   if (!isCompactViewport()) {
-    document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", String(!collapsed));
+    const btn = document.getElementById("mobile-menu-btn");
+    btn.setAttribute("aria-expanded", String(!collapsed));
+    btn.setAttribute("aria-label", collapsed ? "Show team menu" : "Hide team menu");
+    btn.title = collapsed ? "Show menu" : "Hide menu";
   }
 }
 
@@ -2269,7 +2658,15 @@ function setMobileSidebar(open) {
   if (!open && sidebar.classList.contains("is-open")) moveFocusOut(sidebar, "mobile-menu-btn");
   document.getElementById("sidebar").classList.toggle("is-open", open);
   document.getElementById("drawer-backdrop").classList.toggle("is-open", open);
-  document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", String(open));
+  const menuBtn = document.getElementById("mobile-menu-btn");
+  if (isCompactViewport()) {
+    menuBtn.setAttribute("aria-expanded", String(open));
+    menuBtn.setAttribute("aria-label", open ? "Close team menu" : "Open team menu");
+  } else {
+    const collapsed = document.getElementById("app-shell").classList.contains("is-sidebar-collapsed");
+    menuBtn.setAttribute("aria-expanded", String(!collapsed));
+    menuBtn.setAttribute("aria-label", collapsed ? "Show team menu" : "Hide team menu");
+  }
   if (open) {
     document.getElementById("sidebar-close-btn").focus();
   }
@@ -2314,6 +2711,7 @@ function setWorkspaceDrawer(open, panel = state.activePanel, { pushHistory = tru
   });
 
   syncUrl(pushHistory);
+  renderSummary();
   if (open) {
     refreshActiveWorkspacePanel().catch((e) => showToast(e.message, true));
   }
@@ -2425,8 +2823,8 @@ function renderSummary() {
   }
   pills.push(
     data.ledger_verified
-      ? `<button type="button" class="pill pill-ok" data-nav="audit">Audit log intact · ${fmtInt.format(data.ledger_entries)} events</button>`
-      : `<button type="button" class="pill pill-danger" data-nav="audit">Audit log check failed</button>`
+      ? `<button type="button" class="pill pill-ok" data-nav="audit">Activity log intact · ${fmtInt.format(data.ledger_entries)} events</button>`
+      : `<button type="button" class="pill pill-danger" data-nav="audit">Activity log check failed</button>`
   );
   for (const r of routinesData.routines || []) {
     if (r.enabled && /audit/i.test(r.name || "")) {
@@ -2451,10 +2849,12 @@ function renderSummary() {
   const coderActive = isCoderAgent(agentById(state.activeChannel));
   setRailActive('[data-nav="coder"]', coderActive);
   setRailActive('[data-nav="roam"]', Boolean(document.getElementById("roam-dialog")?.open));
-  setRailActive('[data-nav="plans"]', state.workspaceOpen && state.activePanel === "plans");
-  setRailActive('[data-nav="audit"]', state.workspaceOpen && state.activePanel === "audit");
-  setRailActive('[data-nav="routing"]', state.workspaceOpen && state.activePanel === "map");
-  setRailActive('[data-nav="library"]', Boolean(document.getElementById("library-dialog")?.open));
+  setRailActive(
+    '[data-nav="plans"]',
+    Boolean(document.getElementById("plans-dialog")?.open) ||
+      (waiting > 0 && (data.plans_waiting || []).includes(state.activeChannel))
+  );
+  setRailActive('[data-nav="audit"]', state.workspaceOpen && state.activePanel === "activity");
   setRailActive('[data-nav="settings"]', Boolean(document.getElementById("settings-dialog")?.open));
 }
 
@@ -2470,11 +2870,19 @@ const VOICE_STATE_TEXT = {
 };
 
 function setVoiceIndicator(mode, detail = "") {
-  document.getElementById("voice-row").dataset.voice = mode;
-  document.getElementById("inspector-voice").dataset.voice = mode;
-  document.getElementById("voice-row-state").textContent = VOICE_STATE_TEXT[mode];
-  document.getElementById("inspector-voice-text").textContent =
-    mode === "off" ? "Voice off" : detail || VOICE_STATE_TEXT[mode];
+  const row = document.getElementById("voice-row");
+  const inspector = document.getElementById("inspector-voice");
+  if (row) row.dataset.voice = mode;
+  if (inspector) {
+    inspector.dataset.voice = mode;
+    inspector.hidden = mode === "off";
+  }
+  const rowState = document.getElementById("voice-row-state");
+  if (rowState) rowState.textContent = VOICE_STATE_TEXT[mode];
+  const inspText = document.getElementById("inspector-voice-text");
+  if (inspText) {
+    inspText.textContent = mode === "off" ? "Voice mode off" : detail || VOICE_STATE_TEXT[mode];
+  }
 }
 
 // The hint under the menu names the real trigger: the wake word when it is on, else the mic.
@@ -2534,7 +2942,7 @@ ${location.host}`;
 	if (libEl) {
 		const total = data.library_templates || 0;
 		const saved = data.saved_templates || 0;
-		libEl.textContent = saved ? `${total} · ${saved} saved` : `${total} templates`;
+		libEl.textContent = saved ? `${total} templates (${saved} saved)` : `${total} templates`;
 	}
 	renderSummary();
   document.getElementById("settings-folder").textContent = shortenFolderName(data.active_cell);
@@ -2565,6 +2973,9 @@ ${location.host}`;
   setField("cfg-fast-decision", "checked", data.config.fast_decision !== false);
   setField("cfg-notify-sound", "value", data.config.notify_sound || "when_hidden");
   setField("cfg-notify-desktop", "value", data.config.notify_desktop || "when_hidden");
+  setField("cfg-utp-proxy", "checked", Boolean(data.config.utp_proxy_enabled));
+  setField("cfg-utp-url", "value", data.config.utp_proxy_url || "");
+  refreshUtpMetrics().catch(() => {});
   updateNotifyPermissionHint();
   const graphBox = document.getElementById("cfg-codegraph");
   graphBox.disabled = !data.code_graph_available;
@@ -2603,7 +3014,7 @@ ${location.host}`;
   const subCount = allAgents.filter((a) => Boolean(a.parent_id)).length;
   const topCount = allAgents.length - subCount;
   const teamCount = teams().length;
-  document.getElementById("stat-agents").textContent = `${teamCount}t · ${topCount}a${subCount ? ` · ${subCount}s` : ""}`;
+  document.getElementById("stat-agents").textContent = `${teamCount} ${teamCount === 1 ? "team" : "teams"} · ${topCount} ${topCount === 1 ? "agent" : "agents"}${subCount ? ` · ${subCount} sub` : ""}`;
   if (!teamById(state.activeChannel) && !agentById(state.activeChannel)) {
     state.activeChannel = defaultTeamId();
   }
@@ -2673,13 +3084,17 @@ function syncSendButton() {
     text = "Queue";
     title = "Queue this message to run next as soon as the current turn finishes";
   }
+  const hasAttachments = attached().length > 0;
+  const emptyIdle = !hasDraft && !hasAttachments && !(busy && hasQueued);
   btn.disabled = disabled;
+  btn.classList.toggle("is-empty", emptyIdle);
+  btn.setAttribute("aria-disabled", String(disabled || emptyIdle));
   if (label) {
     label.textContent = text;
   } else {
     btn.textContent = text;
   }
-  btn.title = title;
+  btn.title = title || (emptyIdle ? "Type a message to send" : "");
   document.getElementById("chat-messages").setAttribute("aria-busy", String(busy));
 }
 
@@ -2897,9 +3312,9 @@ function applyLiveUpdate(update) {
     // A card waits as long as the turn: say so where the person is, not only in the chat.
     const actorName = agentById(update.actor)?.name || update.actor;
     if (channel !== state.activeChannel) {
-      showToast(`${chatName(channel)} is waiting for your OK to run ${update.command}`);
+      showToast(`${chatName(channel)} is waiting for your approval to run ${update.command}`);
     } else if (!state.remote.has(channel)) {
-      state.voiceSpeakFn?.(`${actorName} asks to run ${update.command}. Allow once, or decline.`, { isThought: true });
+      state.voiceSpeakFn?.(`${actorName} asks to run ${update.command}. Allow once, or reject.`, { isThought: true });
     }
     notifyAgentEvent(
       "consent",
@@ -3249,19 +3664,38 @@ function renderChannels() {
 			)
 			.join("");
 	}
-  // One Agents list: co-workers first, then advisors, each advisor tagged on its row.
+  // One Agents list: co-workers first, then advisors, wrapped in a collapsible collector.
   const ordered = [...topAgents.filter((a) => a.kind !== "advisor"), ...topAgents.filter((a) => a.kind === "advisor")];
-  if (ordered.length) {
-    html += `<div class="roster-section-label">Agents</div>`;
+  if (ordered.length || orphanSubs.length) {
+    const collected = Boolean(state.agentsCollected) && !filter;
+    const totalAgents = allAgents.length;
+    const dotsHtml = allAgents
+      .slice(0, 5)
+      .map((a) => avatarHtml(a, "collector-avatar"))
+      .join("");
+    let agentRows = "";
     for (const parent of ordered) {
-      html += agentRowHtml(parent, false);
+      agentRows += agentRowHtml(parent, false);
       for (const child of childrenByParent.get(parent.id) || []) {
-        html += agentRowHtml(child, true);
+        agentRows += agentRowHtml(child, true);
       }
     }
-  }
-  if (orphanSubs.length) {
-    html += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
+    if (orphanSubs.length) {
+      agentRows += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
+    }
+    if (agentRows || collected) {
+      html += `<div class="agents-collector-wrap${collected ? " is-collected" : ""}" id="agents-collector-wrap">
+        <button type="button" class="agents-collector-head" id="agents-collector-btn" aria-expanded="${String(!collected)}" aria-controls="agents-collector-items">
+          <span class="collector-left"><span>Agents</span><span class="collector-count">${fmtInt.format(totalAgents)}</span></span>
+          <svg class="collector-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button type="button" class="collector-dots" id="agents-collector-expand" title="Expand agents list">
+          ${dotsHtml}
+          <span class="collector-dots-note">${fmtInt.format(totalAgents)} collected</span>
+        </button>
+        <div class="agents-collector-items" id="agents-collector-items">${agentRows}</div>
+      </div>`;
+    }
   }
   if (!allAgents.some(isCoderAgent)) {
     html += `<button type="button" class="channel-btn" id="sidebar-add-coder-btn" title="Add the embedded Coder agent (Ctrl+Alt+C)">${avatarHtml({ id: "coder", name: "Coder", role: "coder", kind: "coder", icon: "s-coder" }, "avatar-sm")}<span class="channel-copy"><span class="channel-name">Add Coder</span><span class="channel-where">Ctrl+Alt+C</span></span><span class="badge">+</span></button>`;
@@ -3289,6 +3723,16 @@ function renderChannels() {
       selectChannel(btn.dataset.channel);
     });
   });
+  document.getElementById("agents-collector-btn")?.addEventListener("click", () => {
+    state.agentsCollected = !state.agentsCollected;
+    localStorage.setItem("saydo_agents_collected", state.agentsCollected ? "1" : "0");
+    renderChannels();
+  });
+  document.getElementById("agents-collector-expand")?.addEventListener("click", () => {
+    state.agentsCollected = false;
+    localStorage.setItem("saydo_agents_collected", "0");
+    renderChannels();
+  });
   document.getElementById("sidebar-add-coder-btn")?.addEventListener("click", () => {
     setMobileSidebar(false);
     openOrCreateCoder();
@@ -3312,9 +3756,9 @@ function renderChannels() {
 }
 
 function tierBadgeLabel(tier) {
-  if (tier === "hydrogen") return "Hydrogen";
-  if (tier === "carbon") return "Carbon";
-  if (tier === "neon") return "Neon";
+  if (tier === "hydrogen") return "Fast";
+  if (tier === "carbon") return "Balanced";
+  if (tier === "neon") return "Strongest";
   return "Auto tier";
 }
 
@@ -3621,6 +4065,7 @@ function selectChannel(channelId, pushHistory = true) {
   updateModeIndicators();
   syncUrl(pushHistory);
   setFieldError("chat-error", "");
+  restoreComposerDraft(state.activeChannel);
   syncSendButton();
   syncQueuedBar();
   renderAttachments();
@@ -3632,7 +4077,10 @@ function updateChannelHeader() {
   const team = agent ? null : teamById(state.activeChannel) || teams()[0];
   const pill = document.getElementById("bot-pill-btn");
   document.getElementById("bot-pill-avatar").innerHTML = avatarHtml(agent, "", team);
-  document.getElementById("active-channel-title").textContent = agent ? agent.name : team?.name || "Team Room";
+  const titleText = agent ? agent.name : team?.name || "Team Room";
+  document.getElementById("active-channel-title").textContent = titleText;
+  const pageHeading = document.getElementById("page-heading");
+  if (pageHeading) pageHeading.textContent = `${titleText} — Saydo`;
   // "Advisor · …" under a heading that already says Advisor repeats itself.
   document.getElementById("active-channel-subtitle").textContent = agent
     ? agent.name.toLowerCase() === kindLabel(agent).toLowerCase()
@@ -3650,20 +4098,26 @@ function updateChannelHeader() {
     ? isCoderAgent(agent)
       ? (CODER_MODE_META[state.coderMode] || CODER_MODE_META.code).placeholder
       : `Message ${agent.name}…`
-    : `Message ${team?.name || "the team"}. Use @name to pick who answers…`;
+    : `Message ${team?.name || "Team Room"} (@name)…`;
 
   const strip = document.getElementById("crew-mentions");
   strip.classList.toggle("is-hidden", Boolean(agent));
   if (!agent) {
     const roster = teamMembers(team);
+    const collapse = roster.length > 4 && !state.mentionsExpanded;
+    const visible = collapse ? roster.slice(0, 3) : roster;
+    const moreBtn = collapse
+      ? `<button type="button" class="mention-chip mention-more-btn" data-mention-more="1">+${roster.length - 3} more</button>`
+      : "";
     strip.innerHTML =
       `<button type="button" class="mention-chip" data-mention="@all">@all</button>` +
-      roster
+      visible
         .map(
           (a) =>
             `<button type="button" class="mention-chip" data-mention="@${escapeHtml(a.id)}" data-role="${resolveAvatarRole(a)}" translate="no"><span class="mention-dot" style="--tone:${agentTone(a)}" aria-hidden="true"></span>@${escapeHtml(a.name)}</button>`
         )
-        .join("");
+        .join("") +
+      moreBtn;
   }
 }
 
@@ -3675,13 +4129,13 @@ function emptyStateHtml(agent, team = null) {
     .join(" ");
   const starters = agent
     ? isCoderAgent(agent)
-      ? ["Find where a symbol is defined and explain it.", "Make a targeted edit with fs.edit and run a check."]
+      ? ["Find where a symbol is defined and explain it.", "Make a targeted file edit and run a check."]
       : agent.kind === "advisor"
         ? ["Review my plan before I start: ", "What are the risks of this approach: "]
         : ["Look around this folder and summarize what is here.", "What do you remember about this project?"]
     : [
         "@all introduce yourselves in one line each",
-        sampleTwo ? `${sampleTwo} check this folder together` : "Summarise what is in this folder",
+        sampleTwo ? `${sampleTwo} check this folder together` : "Summarize what is in this folder",
       ];
   const title = agent ? `What should ${agent.name} work on?` : `What should ${team?.name || "the team"} work on?`;
   const faces = agent
@@ -3691,7 +4145,7 @@ function emptyStateHtml(agent, team = null) {
     ? agent.kind === "advisor"
       ? `${agent.name} is an advisor: it reads and gives a second opinion, and never changes files.`
       : `${agent.name} is a co-worker: it reads, writes and runs the commands you allow. Tick "Plan first" to approve its plan before anything changes.`
-    : `${team?.description || "Shared room"}. Mention agents with @name (or @all for ${roster.map((a) => a.name).join(", ")}).`;
+    : `${team?.description || "Shared room"}. Mention an agent with @name or @all.`;
   return `
     <div class="empty-stage">
       <div class="hero-card">
@@ -3787,6 +4241,15 @@ function receiptHtml(m, plan) {
   if (m.advisor_calls) {
     summary.push("advisor");
   }
+  if (m.cached_input_tokens > 0 && typeof m.cache_hit_ratio === "number") {
+    summary.push(`${fmtPct.format(m.cache_hit_ratio)} cached`);
+  }
+  if (m.spilled_outputs > 0) {
+    summary.push(`${m.spilled_outputs} saved to file`);
+  }
+  if (m.prefix_drift_count > 0) {
+    summary.push(`${m.prefix_drift_count} ${m.prefix_drift_count === 1 ? "prompt reset" : "prompt resets"}`);
+  }
   if (!summary.length) return "";
 
   const details = (m.tool_events || []).map((ev) => `<li>${escapeHtml(ev)}</li>`);
@@ -3829,7 +4292,19 @@ function receiptHtml(m, plan) {
     return "";
   });
   if (typeof m.cache_hit_ratio === "number") {
-    details.push(`<li>${fmtPct.format(m.cache_hit_ratio)} of the prompt came from cache</li>`);
+    if (m.input_tokens > 0) {
+      details.push(`<li>${fmtInt.format(m.cached_input_tokens || 0)} / ${fmtInt.format(m.input_tokens)} prompt tokens from cache (${fmtPct.format(m.cache_hit_ratio)})</li>`);
+    } else {
+      details.push(`<li>${fmtPct.format(m.cache_hit_ratio)} of the prompt came from cache</li>`);
+    }
+  }
+  if (m.prefix_drift_count > 0) {
+    const n = m.prefix_drift_count;
+    details.push(`<li>Prompt prefix changed ${fmtInt.format(n)} ${n === 1 ? "time" : "times"} during this turn</li>`);
+  }
+  if (m.spilled_outputs > 0) {
+    const n = m.spilled_outputs;
+    details.push(`<li>${fmtInt.format(n)} large ${n === 1 ? "output" : "outputs"} saved to <code>.saydo/dumps/</code></li>`);
   }
   if (m.saved_prompt_chars) {
     details.push(`<li>${fmtInt.format(m.saved_prompt_chars)} characters kept out of the prompt</li>`);
@@ -3954,7 +4429,8 @@ function messageHtml(m, isLastAgentMessage, plan, canSave, sameSender = false) {
         <div class="msg-actions">
           <button type="button" class="btn btn-primary" data-approve-plan>Approve &amp; run</button>
           <button type="button" class="btn btn-secondary" data-edit-plan>Edit plan</button>
-          <button type="button" class="btn btn-danger" data-decline-plan>Decline</button>
+          <button type="button" class="btn btn-danger" data-decline-plan>Reject</button>
+          <span class="plan-scope-note">Nothing changes until you approve</span>
         </div>`;
     }
   } else if (m.mode === "review") {
@@ -4017,9 +4493,39 @@ function chatAtEnd() {
   return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 96;
 }
 
-// "Jump to latest" shows only while the person reads further up.
+// "Jump to latest" shows only while the person reads further up in a non-empty chat.
 function syncJumpLatest() {
-  document.getElementById("jump-latest-btn").hidden = chatAtEnd();
+  document.getElementById("jump-latest-btn").hidden = !state.shown.length || chatAtEnd();
+}
+
+function draftStorageKey(channelId) {
+  return `saydo_draft_${channelId || "default"}`;
+}
+
+function saveComposerDraft(channelId, value) {
+  try {
+    const key = draftStorageKey(channelId);
+    if (value && value.trim()) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function restoreComposerDraft(channelId) {
+  const input = document.getElementById("chat-input");
+  if (!input) return;
+  try {
+    const saved = localStorage.getItem(draftStorageKey(channelId)) || "";
+    if (input.value !== saved) {
+      input.value = saved;
+      input.style.height = "auto";
+      if (saved) input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  syncSendButton();
 }
 
 async function loadChat(channelId) {
@@ -4299,7 +4805,7 @@ function libraryCardHtml(t) {
     if (t.installed && t.installed_channel) {
       primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-open="${escapeHtml(t.installed_channel)}">Open chat</button>`);
     } else {
-      primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Add agent</button>`);
+      primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-apply="${id}">Add agent</button>`);
     }
     primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-customize="${id}">Customize…</button>`);
     if (t.routine && t.installed && t.installed_channel) {
@@ -4309,21 +4815,21 @@ function libraryCardHtml(t) {
     if (t.installed && t.installed_channel) {
       primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-open="${escapeHtml(t.installed_channel)}">Open room</button>`);
     } else {
-      primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Add team</button>`);
+      primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-apply="${id}">Add team</button>`);
     }
     primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-customize="${id}">Customize…</button>`);
   } else if (t.kind === "goal") {
-    primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Use goal</button>`);
+    primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-apply="${id}">Use goal</button>`);
   } else if (t.kind === "workflow") {
-    primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-run-wf="${id}">Run steps</button>`);
-    primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-load-wf="${id}">Use in chat</button>`);
+    primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-run-wf="${id}">Run steps</button>`);
+    primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-load-wf="${id}">Use in chat</button>`);
     primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-routine="${id}">Add paused routine</button>`);
   } else if (t.kind === "plugin") {
     if (t.installed && t.installed_channel) {
       primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-open-plugin="${escapeHtml(t.installed_channel)}">Open in Roam</button>`);
       primary.push(`<a class="btn-ghost btn-sm" href="/api/plugins/${encodeURIComponent(t.installed_channel)}/export" download="${escapeHtml(t.installed_channel)}.saydo-plugin.json">Download</a>`);
     } else {
-      primary.push(`<button type="button" class="btn btn-primary btn-sm" data-lib-apply="${id}">Add plugin</button>`);
+      primary.push(`<button type="button" class="btn btn-secondary btn-sm" data-lib-apply="${id}">Add plugin</button>`);
     }
     primary.push(`<button type="button" class="btn-ghost btn-sm" data-lib-customize="${id}">Customize…</button>`);
   }
@@ -5553,6 +6059,35 @@ function renderTopologySvg(viz) {
   const pal = getThemePalette();
   const isDark = document.documentElement.dataset.theme === "dark";
   const isMax = Boolean(state.workspaceMaximized);
+
+  // In the 380px side panel, render a crisp ranked list instead of shrinking a wide SVG to ~5px text.
+  if (!isMax) {
+    const ranked = [...(viz.nodes || [])].sort((a, b) => (b.hits || 0) - (a.hits || 0) || (b.cost_usd || 0) - (a.cost_usd || 0));
+    container.innerHTML =
+      `<div class="topo-list" role="list">` +
+      ranked
+        .map((node) => {
+          const label = node.category === "tier" ? modelShortLabel(node.label) : node.label;
+          return `<button type="button" class="topo-list-row" role="listitem" data-node-id="${escapeHtml(node.id)}">
+            <span class="topo-list-name">${escapeHtml(label)}</span>
+            <span class="topo-list-meta">${fmtInt.format(node.hits || 0)} calls · ${formatUsd(node.cost_usd || 0)}</span>
+          </button>`;
+        })
+        .join("") +
+      `</div><div class="topo-expand-bar"><button type="button" class="btn-ghost btn-sm" id="viz-expand-map-btn">Open full map</button></div>`;
+    container.querySelectorAll(".topo-list-row").forEach((el) => {
+      el.addEventListener("click", () => {
+        const found = (viz.nodes || []).find((n) => n.id === el.dataset.nodeId);
+        container.querySelectorAll(".topo-list-row").forEach((r) => r.classList.toggle("is-selected", r === el));
+        if (found) {
+          document.getElementById("viz-node-inspector").textContent = `${found.label} — ${found.detail}`;
+        }
+      });
+    });
+    document.getElementById("viz-expand-map-btn")?.addEventListener("click", () => setWorkspaceMaximized(true));
+    return;
+  }
+
   const actors = viz.nodes.filter((n) => n.category === "orchestrator" || n.category === "actor");
   const tiers = viz.nodes.filter((n) => n.category === "tier");
   const sentinel = viz.nodes.filter((n) => n.category === "sentinel");
@@ -5772,7 +6307,7 @@ async function loadActivity() {
           </div>`
         )
         .join("")
-    : `<p class="muted-line">Nothing has happened yet. Send a message to see it here.</p>`;
+    : "";
 
   document.getElementById("audit-timeline").innerHTML =
     (ledger.entries || [])
@@ -5787,7 +6322,7 @@ async function loadActivity() {
         <time class="audit-time" datetime="${escapeHtml(e.timestamp)}">${fmtTime.format(new Date(e.timestamp))}</time>
       </li>`
       )
-      .join("") || `<li class="muted-line">Nothing recorded yet.</li>`;
+      .join("") || `<li class="muted-line">Nothing recorded yet. Send a message to see events here.</li>`;
 
   document.getElementById("ledger-tbody").innerHTML =
     (ledger.entries || [])
@@ -5955,20 +6490,53 @@ async function loadSkillsTable() {
   });
 }
 
-function openConfirmDialog(title, message, okLabel, onConfirm) {
+function openConfirmDialog(title, message, okLabel, onConfirm, option = null) {
   document.getElementById("confirm-title").textContent = title;
   document.getElementById("confirm-message").textContent = message;
+  const optWrap = document.getElementById("confirm-option");
+  const optInput = document.getElementById("confirm-option-input");
+  const optLabel = document.getElementById("confirm-option-label");
+  const okBtn = document.getElementById("confirm-ok-btn");
+  if (optWrap && optInput && optLabel) {
+    if (option && option.label) {
+      optLabel.textContent = option.label;
+      optInput.checked = Boolean(option.checked);
+      optWrap.hidden = false;
+      optInput.onchange = () => {
+        if (option.checkedOkLabel) {
+          okBtn.textContent = optInput.checked ? option.checkedOkLabel : okLabel;
+        }
+      };
+    } else {
+      optLabel.textContent = "";
+      optInput.checked = false;
+      optInput.onchange = null;
+      optWrap.hidden = true;
+    }
+  }
   const errEl = document.getElementById("confirm-error");
   if (errEl) {
     errEl.hidden = true;
     errEl.textContent = "";
   }
-  const okBtn = document.getElementById("confirm-ok-btn");
-  okBtn.textContent = okLabel;
+  okBtn.textContent = option?.checked && option.checkedOkLabel ? option.checkedOkLabel : okLabel;
   okBtn.disabled = false;
   state.pendingConfirm = onConfirm;
   document.getElementById("confirm-dialog").showModal();
   document.getElementById("confirm-cancel-btn").focus();
+}
+
+function exclusiveTeamAgents(team) {
+  const memberIds = Array.isArray(team?.member_ids) ? team.member_ids : [];
+  if (!memberIds.length) return [];
+  const otherMemberIds = new Set();
+  for (const t of teams()) {
+    if (t.id === team.id) continue;
+    for (const id of t.member_ids || []) otherMemberIds.add(id);
+  }
+  const allAgents = agents();
+  const exclusive = allAgents.filter((a) => memberIds.includes(a.id) && !otherMemberIds.has(a.id));
+  return allAgents.length > exclusive.length ? exclusive : [];
 }
 
 function renderSecretsTable(secrets) {
@@ -6033,23 +6601,45 @@ function openAgentDialog(agent = null, defaultParentId = null) {
   parentSel.value = agent ? agent.parent_id || "" : defaultParentId || "";
 
   // Auto keeps the role matching; any other choice pins that mascot.
-  const pinned = agent ? pinnedAvatarRole(agent) : null;
+  const pinnedFile = agent ? pinnedAvatarFile(agent) : null;
+  const currentStem = pinnedFile ? pinnedFile.slice(0, -5) : "";
   const avatarChoice = (value, face, label) => `
       <label class="icon-choice" title="${label}">
-        <input type="radio" name="agent_icon" value="${value}" ${value === (pinned ? AVATAR_ROLES[pinned].file.slice(0, -5) : "") ? "checked" : ""} />
+        <input type="radio" name="agent_icon" value="${value}" ${value === currentStem ? "checked" : ""} />
         ${face}
         <span class="sr-only">${label}</span>
       </label>`;
+  const embedded = state.app?.avatars || [];
+  const seenClay = new Set();
+  const clayChoices = Object.entries(CLAY_AVATAR_FILES)
+    .filter(([, file]) => {
+      if (!embedded.includes(file) || seenClay.has(file)) return false;
+      seenClay.add(file);
+      return true;
+    })
+    .map(([role, file]) => {
+      const meta = AVATAR_ROLES[role];
+      const stem = file.slice(0, -5);
+      const label = stem === "clay-keyboard" ? "Clay Keyboard" : stem === "clay-listener" ? "Clay Headphones" : `Clay ${role[0].toUpperCase() + role.slice(1)}`;
+      const face = `<span class="avatar avatar-role has-img" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}"><img src="/assets/avatars/${file}" alt="" decoding="async" /></span>`;
+      return avatarChoice(stem, face, label);
+    });
+  const plushChoices = Object.keys(AVATAR_ROLES)
+    .filter((role) => embedded.includes(AVATAR_ROLES[role].file))
+    .map((role) => {
+      const meta = AVATAR_ROLES[role];
+      const face = `<span class="avatar avatar-role has-img" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}"><img src="/assets/avatars/${meta.file}" alt="" decoding="async" /></span>`;
+      return avatarChoice(meta.file.slice(0, -5), face, role[0].toUpperCase() + role.slice(1).replace("-", " "));
+    });
+  const packChoices = state.avatarPack === "clay" ? clayChoices : plushChoices;
   document.getElementById("agent-icon-picker").innerHTML = [
     avatarChoice("", `<span class="avatar icon-choice-auto">Auto</span>`, "Auto: picked from the role"),
-    ...Object.keys(AVATAR_ROLES)
-      .filter(avatarEmbedded)
-      .map((role) => {
-        const meta = AVATAR_ROLES[role];
-        const face = `<span class="avatar avatar-role has-img" data-role="${role}" style="--tone:${meta.color};--tone-bg:${meta.bg}"><img src="/assets/avatars/${meta.file}" alt="" decoding="async" /></span>`;
-        return avatarChoice(meta.file.slice(0, -5), face, role[0].toUpperCase() + role.slice(1).replace("-", " "));
-      }),
+    ...packChoices,
   ].join("");
+  const avatarDisc = document.getElementById("agent-avatar-disclosure");
+  if (avatarDisc) avatarDisc.open = false;
+  const avatarSummary = document.getElementById("agent-avatar-summary");
+  if (avatarSummary) avatarSummary.textContent = currentStem ? currentStem.replace(/^clay-/, "").replace(/-/g, " ") : "Auto (matches role)";
 
   populateProviderSelect(document.getElementById("agent-provider-input"), "Folder's main model", false);
   if (agent) {
@@ -6229,6 +6819,18 @@ function syncAgentPreview() {
 		.filter(([k]) => k !== "id")
 		.map(([k, v]) => `${k} = ${v === null || v === "" || Number.isNaN(v) ? "(none)" : JSON.stringify(v)}`);
 	document.getElementById("agent-preview").textContent = lines.join("\n");
+	const summaryEl = document.getElementById("agent-plain-summary");
+	if (summaryEl) {
+		const who = p.name || "This agent";
+		const access = p.kind === "advisor" ? "reads files only and never makes edits" : "reads, writes, and runs allowed commands";
+		const modelDesc = p.model ? `uses ${p.model}` : p.provider ? `uses ${p.provider}` : "follows the folder's main model";
+		const budgetDesc = Number.isFinite(p.budget_usd) ? `stops at $${p.budget_usd.toFixed(2)} per message` : "uses the default spending limit";
+		summaryEl.textContent = `${who} ${access}, ${modelDesc}, and ${budgetDesc}.`;
+	}
+	const avatarSummary = document.getElementById("agent-avatar-summary");
+	if (avatarSummary) {
+		avatarSummary.textContent = p.icon ? p.icon.replace(/^clay-/, "").replace(/-/g, " ") : "Auto (matches role)";
+	}
 }
 
 async function saveAgent() {
@@ -6506,6 +7108,7 @@ function buildCommandItems() {
     { label: "Shared notes", hint: "Side panel", run: () => setWorkspaceDrawer(true, "canvas") },
     { label: "Activity map and costs", hint: "Side panel", run: () => setWorkspaceDrawer(true, "map") },
     { label: "Activity log", hint: "Side panel", run: () => setWorkspaceDrawer(true, "activity") },
+    { label: "Plans and approvals", hint: "Safety", run: () => openPlansDialog() },
     { label: "Folder: switch or create", hint: "Folder", run: () => openFolderDialog() },
     { label: "Choose a model", hint: "Ctrl+Shift+M", run: () => openModelMenu() },
     { label: "Next effort level", hint: "Ctrl+Shift+E", run: () => cycleEffort() },
@@ -6516,6 +7119,7 @@ function buildCommandItems() {
     { label: "Vault: secrets", hint: "Settings", run: () => openSettings("vault") },
     { label: "Settings: skills", hint: "Settings", run: () => openSettings("skills") },
     { label: "Settings: routines", hint: "Settings", run: () => openSettings("routines") },
+    { label: "Keyboard shortcuts", hint: "?", run: () => openShortcutsDialog() },
     { label: "About Saydo (version & info)", hint: "About", run: () => openSettings("about") },
     {
       label: state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
@@ -6571,6 +7175,67 @@ function renderCommandPalette(query) {
   list.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
 }
 
+function openShortcutsDialog() {
+  const dlg = document.getElementById("shortcuts-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+async function openPlansDialog() {
+  const dlg = document.getElementById("plans-dialog");
+  if (!dlg) return;
+  const waiting = state.app?.plans_waiting || [];
+  const waitingSec = document.getElementById("plans-waiting-section");
+  const waitingList = document.getElementById("plans-waiting-list");
+  const emptyEl = document.getElementById("plans-empty-state");
+  const recentSec = document.getElementById("plans-recent-section");
+  const recentList = document.getElementById("plans-recent-list");
+
+  if (waiting.length) {
+    waitingSec.hidden = false;
+    emptyEl.hidden = true;
+    waitingList.innerHTML = waiting
+      .map(
+        (ch) =>
+          `<button type="button" class="plans-item-btn" data-plan-channel="${escapeHtml(ch)}"><span>${escapeHtml(chatName(ch))}</span><span class="pill pill-warn">Waiting</span></button>`
+      )
+      .join("");
+    waitingList.querySelectorAll("[data-plan-channel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dlg.close();
+        selectChannel(btn.dataset.planChannel);
+      });
+    });
+  } else {
+    waitingSec.hidden = true;
+    emptyEl.hidden = false;
+    waitingList.innerHTML = "";
+  }
+
+  recentSec.hidden = true;
+  recentList.innerHTML = "";
+  if (!dlg.open) dlg.showModal();
+  renderSummary();
+
+  try {
+    const ledger = await api("/api/ledger?limit=30");
+    const planEvents = (ledger.entries || [])
+      .filter((e) => /plan|approve|reject|receipt|revert/i.test(e.kind || ""))
+      .slice(-6)
+      .reverse();
+    if (planEvents.length) {
+      recentSec.hidden = false;
+      recentList.innerHTML = planEvents
+        .map(
+          (e) =>
+            `<li class="audit-item"><code class="audit-hash" translate="no">#${escapeHtml((e.hash || "").slice(0, 6))}</code><span class="audit-what" translate="no">${escapeHtml(e.kind)} · ${escapeHtml(e.actor)}</span><time class="audit-time" datetime="${escapeHtml(e.timestamp)}">${fmtTime.format(new Date(e.timestamp))}</time></li>`
+        )
+        .join("");
+    }
+  } catch {
+    // Non-blocking: empty state remains visible even if ledger fetch fails.
+  }
+}
+
 function wireTablistKeyboard(tablist) {
   const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
   const vertical = tablist.getAttribute("aria-orientation") === "vertical";
@@ -6583,6 +7248,15 @@ function wireTablistKeyboard(tablist) {
         const next = tabs[(idx + dir + tabs.length) % tabs.length];
         next.focus();
         next.click();
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        tabs[0].focus();
+        tabs[0].click();
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        const last = tabs[tabs.length - 1];
+        last.focus();
+        last.click();
       }
     });
   });
@@ -6735,7 +7409,11 @@ function removeCell(path, btn) {
 }
 
 function wireEvents() {
-  const on = (id, event, handler) => document.getElementById(id).addEventListener(event, handler);
+  const on = (id, event, handler) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener(event, handler);
+  };
 
   window.addEventListener("popstate", applyRouteFromUrl);
   window.addEventListener("beforeunload", (ev) => {
@@ -6745,9 +7423,24 @@ function wireEvents() {
     }
   });
 
-  on("theme-toggle-btn", "click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
+  on("theme-toggle-btn", "click", () => {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+    applyBrandStyle(state.brandStyle);
+  });
+  on("cfg-brand-style", "change", (e) => applyBrandStyle(e.target.value));
+  on("cfg-palette-picker", "click", (e) => {
+    const btn = e.target.closest(".palette-swatch[data-palette]");
+    if (btn) applyThemePalette(btn.dataset.palette);
+  });
+  on("cfg-avatar-pack", "change", (e) => applyAvatarPack(e.target.value, true));
+  on("cfg-avatar-eyes", "change", (e) => applyAvatarEyes(e.target.value, true));
+  on("cfg-avatar-motion", "change", (e) => applyAvatarMotion(e.target.checked));
   on("cmdk-open-btn", "click", openCommandPalette);
   on("cmdk-close-btn", "click", () => document.getElementById("cmdk-dialog").close());
+  on("shortcuts-close-btn", "click", () => document.getElementById("shortcuts-dialog")?.close());
+  for (const dlgId of ["settings-dialog", "library-dialog", "roam-dialog"]) {
+    document.getElementById(dlgId)?.addEventListener("close", () => renderSummary());
+  }
 
   const cmdkInput = document.getElementById("cmdk-input");
   cmdkInput.addEventListener("input", () => {
@@ -6783,6 +7476,12 @@ function wireEvents() {
     } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e" && !document.querySelector("dialog[open]")) {
       ev.preventDefault();
       cycleEffort();
+    } else if (ev.key === "?" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !document.querySelector("dialog[open]")) {
+      const tag = ev.target && ev.target.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !ev.target?.isContentEditable) {
+        ev.preventDefault();
+        openShortcutsDialog();
+      }
     } else if (ev.key === "Escape" && modelMenuOpen()) {
       // Closing the model menu is not a press toward the double-Esc stop.
       ev.preventDefault();
@@ -6805,17 +7504,33 @@ function wireEvents() {
   });
 
   on("mobile-menu-btn", "click", () => {
-    if (isCompactViewport()) setMobileSidebar(true);
-    else setDesktopSidebarCollapsed(false);
+    if (isCompactViewport()) {
+      setMobileSidebar(true);
+    } else {
+      const collapsed = document.getElementById("app-shell").classList.contains("is-sidebar-collapsed");
+      setDesktopSidebarCollapsed(!collapsed);
+    }
   });
   on("sidebar-close-btn", "click", () => {
     if (isCompactViewport()) setMobileSidebar(false);
     else setDesktopSidebarCollapsed(true);
   });
+  on("sidebar-pin-btn", "click", () => {
+    setSidebarPinned(!state.sidebarPinned);
+  });
   on("drawer-backdrop", "click", () => setMobileSidebar(false));
   // A drawer left open while the window widens would keep the chat inert.
   matchMedia("(max-width: 960px)").addEventListener("change", () => {
     if (document.getElementById("sidebar").classList.contains("is-open")) setMobileSidebar(false);
+    const menuBtn = document.getElementById("mobile-menu-btn");
+    if (isCompactViewport()) {
+      menuBtn.setAttribute("aria-expanded", "false");
+      menuBtn.setAttribute("aria-label", "Open team menu");
+    } else {
+      const collapsed = document.getElementById("app-shell").classList.contains("is-sidebar-collapsed");
+      menuBtn.setAttribute("aria-expanded", String(!collapsed));
+      menuBtn.setAttribute("aria-label", collapsed ? "Show team menu" : "Hide team menu");
+    }
   });
 
   const chatScroll = document.getElementById("main-content");
@@ -6846,9 +7561,7 @@ function wireEvents() {
       openOrCreateCoder();
     },
     plans: () => {
-      const waiting = state.app?.plans_waiting || [];
-      if (waiting.length) selectChannel(waiting[0]);
-      else showToast("No plan is waiting for approval.");
+      openPlansDialog();
     },
     library: () => openLibraryDialog("all"),
     audit: () => setWorkspaceDrawer(true, "activity"),
@@ -6866,9 +7579,27 @@ function wireEvents() {
   on("voice-row", "click", () => document.getElementById("voice-btn").click());
   syncVoiceHint();
   loadRoutines().catch(() => {});
-  on("workspace-minimize-btn", "click", () => setWorkspaceDrawer(false));
   on("workspace-maximize-btn", "click", () => setWorkspaceMaximized(!state.workspaceMaximized));
   on("workspace-close-btn", "click", () => setWorkspaceDrawer(false));
+  on("plans-close-btn", "click", () => document.getElementById("plans-dialog")?.close());
+  on("plans-start-btn", "click", () => {
+    document.getElementById("plans-dialog")?.close();
+    const optPlan = document.getElementById("opt-plan");
+    if (optPlan) optPlan.checked = true;
+    document.getElementById("chat-input")?.focus();
+    showToast("Plan first is on. Describe your goal and review the steps before anything changes.");
+  });
+  on("plans-open-log-btn", "click", () => {
+    document.getElementById("plans-dialog")?.close();
+    setWorkspaceDrawer(true, "activity");
+  });
+  const plansDlg = document.getElementById("plans-dialog");
+  if (plansDlg) {
+    plansDlg.addEventListener("close", () => renderSummary());
+    plansDlg.addEventListener("click", (ev) => {
+      if (ev.target === plansDlg) plansDlg.close();
+    });
+  }
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && state.workspaceMaximized && !document.querySelector("dialog[open]")) {
       setWorkspaceMaximized(false);
@@ -6907,6 +7638,10 @@ function wireEvents() {
 			openSettings(tab);
 		});
 	}
+	on("open-shortcuts-btn", "click", () => {
+		setMobileSidebar(false);
+		openShortcutsDialog();
+	});
 	on("about-copy-version-btn", "click", async () => {
 		const about = state.app && state.app.about;
 		if (!about) return;
@@ -6930,15 +7665,8 @@ function wireEvents() {
 			document.getElementById(t.dataset.sbPanel).hidden = !active;
 		}
 	};
-	sbTabs.forEach((tab, i) => {
+	sbTabs.forEach((tab) => {
 		tab.addEventListener("click", () => showSbPanel(tab));
-		tab.addEventListener("keydown", (e) => {
-			const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-			if (!step) return;
-			const next = sbTabs[(i + step + sbTabs.length) % sbTabs.length];
-			showSbPanel(next);
-			next.focus();
-		});
 	});
   on("setup-connect-btn", "click", () => openSettings("models"));
   on("settings-close-btn", "click", () => {
@@ -7172,9 +7900,25 @@ function wireEvents() {
   document.getElementById("confirm-dialog")?.addEventListener("cancel", () => {
     state.pendingConfirm = null;
   });
-  on("offline-reconnect-btn", "click", () => {
-    connectLive();
-    showToast("Reconnecting to Saydo…");
+  on("offline-reconnect-btn", "click", async () => {
+    const btn = document.getElementById("offline-reconnect-btn");
+    const prev = btn ? btn.textContent : "Reconnect now";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Reconnecting…";
+    }
+    try {
+      connectLive();
+      await refreshState();
+      showToast("Reconnected to Saydo.");
+    } catch {
+      showToast("Still unable to reach Saydo. Your draft is safe here.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    }
   });
   on("confirm-ok-btn", "click", async () => {
     const fn = state.pendingConfirm;
@@ -7193,7 +7937,8 @@ function wireEvents() {
     okBtn.disabled = true;
     okBtn.textContent = "Working…";
     try {
-      await fn();
+      const optionChecked = Boolean(document.getElementById("confirm-option-input")?.checked);
+      await fn({ optionChecked });
       state.pendingConfirm = null;
       dlg.close();
     } catch (err) {
@@ -7289,7 +8034,9 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     setMobileSidebar(false);
     openTeamDialog();
   });
-  on("team-cancel-btn", "click", () => confirmCloseDirtyDialog(document.getElementById("team-dialog"), "team"));
+  const closeTeamDialog = () => confirmCloseDirtyDialog(document.getElementById("team-dialog"), "team");
+  on("team-cancel-btn", "click", closeTeamDialog);
+  on("team-footer-cancel-btn", "click", closeTeamDialog);
   document.getElementById("team-form")?.addEventListener("input", () => state.dirtyForms.add("team"));
   document.getElementById("team-form")?.addEventListener("change", () => state.dirtyForms.add("team"));
   document.getElementById("team-dialog")?.addEventListener("cancel", (ev) => {
@@ -7383,17 +8130,39 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
   on("team-delete-btn", "click", () => {
     const team = teamById(state.editingTeamId);
     if (!team) return;
+    const exclusive = exclusiveTeamAgents(team);
+    const names =
+      exclusive.length <= 3
+        ? exclusive.map((a) => a.name).join(", ")
+        : `${exclusive.slice(0, 3).map((a) => a.name).join(", ")} and ${exclusive.length - 3} more`;
+    const message = exclusive.length
+      ? `The team leaves the sidebar. Do you also want to remove the ${exclusive.length === 1 ? "agent" : `${exclusive.length} agents`} wired only to this team?`
+      : "The team leaves the sidebar. Its chat history stays on disk.";
+    const option = exclusive.length
+      ? {
+          label: `Also remove ${exclusive.length === 1 ? names : `${exclusive.length} agents (${names})`} — only in this team`,
+          checked: false,
+          checkedOkLabel: exclusive.length === 1 ? "Remove team & agent" : "Remove team & agents",
+        }
+      : null;
     openConfirmDialog(
       `Remove ${team.name}?`,
-      "The team leaves the sidebar. Its chat history stays on disk.",
+      message,
       "Remove team",
-      async () => {
-        await api(`/api/teams/${encodeURIComponent(team.id)}`, { method: "DELETE" });
+      async ({ optionChecked = false } = {}) => {
+        const removeAgents = Boolean(option && optionChecked);
+        const query = removeAgents ? "?remove_exclusive_agents=true" : "";
+        await api(`/api/teams/${encodeURIComponent(team.id)}${query}`, { method: "DELETE" });
         document.getElementById("team-dialog").close();
         await refreshState();
         selectChannel(state.activeChannel, false);
-        showToast(`Removed ${team.name}`);
-      }
+        showToast(
+          removeAgents
+            ? `Removed ${team.name} and ${exclusive.length} ${exclusive.length === 1 ? "agent" : "agents"}`
+            : `Removed ${team.name}`
+        );
+      },
+      option
     );
   });
   on("new-agent-btn", "click", () => {
@@ -7406,7 +8175,9 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     const team = teamById(state.activeChannel);
     if (team) openTeamDialog(team);
   });
-  on("agent-cancel-btn", "click", () => confirmCloseDirtyDialog(document.getElementById("agent-dialog"), "agent"));
+  const closeAgentDialog = () => confirmCloseDirtyDialog(document.getElementById("agent-dialog"), "agent");
+  on("agent-cancel-btn", "click", closeAgentDialog);
+  on("agent-footer-cancel-btn", "click", closeAgentDialog);
   document.getElementById("agent-form")?.addEventListener("input", () => state.dirtyForms.add("agent"));
   document.getElementById("agent-form")?.addEventListener("change", () => state.dirtyForms.add("agent"));
   document.getElementById("agent-dialog")?.addEventListener("cancel", (ev) => {
@@ -7505,6 +8276,11 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
 
   // Mention chips are re-rendered with the team, so listen on the strip.
   on("crew-mentions", "click", (ev) => {
+    if (ev.target.closest("[data-mention-more]")) {
+      state.mentionsExpanded = true;
+      updateChannelHeader();
+      return;
+    }
     const chip = ev.target.closest("[data-mention]");
     if (!chip) return;
     const input = document.getElementById("chat-input");
@@ -7523,6 +8299,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     if (chatInput.value.trim()) {
       setFieldError("chat-error", "");
     }
+    saveComposerDraft(state.activeChannel, chatInput.value);
     syncSendButton();
     if (ev.isTrusted) {
       state.voiceManualEditFn?.(chatInput.value);
@@ -8795,7 +9572,12 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
           runRevert
         );
       } else {
-        runRevert();
+        openConfirmDialog(
+          "Revert file?",
+          `Restore ${path} to its pre-edit snapshot? Any changes made to this file after that step will be overwritten.`,
+          "Revert file",
+          runRevert
+        );
       }
       return;
     }
@@ -8852,6 +9634,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     }
     state.voiceClearDraftFn?.();
     chatInput.value = "";
+    saveComposerDraft(state.activeChannel, "");
     chatInput.style.height = "auto";
     // "Plan a goal" changes the placeholder; put the usual one back.
     updateChannelHeader();
@@ -9130,6 +9913,44 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
     saveConfig({ desktop_only_apps: apps }, apps.length ? `Confined desktop to ${apps.join(", ")}` : "Desktop app confinement cleared");
   });
   on("cfg-fast-decision", "change", (e) => saveConfig({ fast_decision: e.currentTarget.checked }));
+  on("cfg-utp-proxy", "change", (e) => {
+    const enabled = e.currentTarget.checked;
+    saveConfig({ utp_proxy_enabled: enabled }, enabled ? "Output deduplication enabled" : "Output deduplication disabled");
+  });
+  on("cfg-utp-url", "change", (e) => {
+    const url = String(e.currentTarget.value || "").trim();
+    saveConfig({ utp_proxy_url: url }, url ? "External UTP proxy URL saved" : "Using built-in UTP proxy");
+  });
+  on("cfg-utp-compare-btn", "click", async () => {
+    const btn = document.getElementById("cfg-utp-compare-btn");
+    const prevLabel = btn ? btn.textContent : "Run A/B comparison";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Running A/B…";
+    }
+    try {
+      const res = await post("/api/utp/compare", {});
+      renderUtpMetrics(res.metrics);
+      const modeNote = res.used_simulation ? " (demo adapter)" : " (live model)";
+      showToast(`A/B comparison complete${modeNote}: ${res.wire_reduction_pct.toFixed(1)}% wire reduction`);
+    } catch (err) {
+      showToast(err.message || "UTP comparison failed", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevLabel;
+      }
+    }
+  });
+  on("cfg-utp-reset-btn", "click", async () => {
+    try {
+      const snap = await post("/api/utp/reset", {});
+      renderUtpMetrics(snap);
+      showToast("UTP measurements cleared");
+    } catch (err) {
+      showToast(err.message || "Failed to clear measurements", true);
+    }
+  });
   on("cfg-notify-sound", "change", (e) => {
     const mode = e.currentTarget.value;
     saveConfig({ notify_sound: mode }, "Sound setting saved");
@@ -9286,7 +10107,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
         showToast(
           report.passed
             ? `Sandbox verified: ${denied}/${total} escape probes denied`
-            : "Sandbox canary FAILED — check audit log",
+            : "Sandbox check failed. Open the activity log to see which rule blocked or escaped.",
           !report.passed
         );
       });
@@ -9664,6 +10485,7 @@ const roamState = {
   draft: null,
   selectedIds: [],
   drag: null,
+  activePointerId: null,
   targets: null, // null = all members in the current room; otherwise string[] of selected agent IDs
   activeRunner: null,
   activeSidebarPluginId: null,
@@ -9837,12 +10659,6 @@ async function loadRoamPlugins() {
       return;
     }
     roamState.plugins = await res.json();
-    const pendingCount = roamState.plugins.filter((p) => !p.approved).length;
-    const railBadge = document.getElementById("nav-plugins-count");
-    if (railBadge) {
-      railBadge.hidden = pendingCount === 0;
-      railBadge.textContent = pendingCount ? String(pendingCount) : "";
-    }
     const statPlugins = document.getElementById("stat-plugins");
     if (statPlugins) {
       const onCount = roamState.plugins.filter((p) => p.approved && p.enabled).length;
@@ -9986,13 +10802,13 @@ function renderRoamRoster() {
     );
   }
   const single = !sel.isAll && sel.members.length === 1 ? sel.members[0] : null;
-  const destLabel = single ? `${single.name} DM` : ctx.label;
+  const destLabel = single ? single.name : ctx.label;
   const statusText = sel.isAll
-    ? `All ${ctx.members.length} · ${destLabel}`
-    : `${sel.members.length} selected · ${destLabel}`;
+    ? `All ${ctx.members.length} agents · ${destLabel}`
+    : `${sel.members.length} ${sel.members.length === 1 ? "agent" : "agents"} selected · ${destLabel}`;
   const statusMeta = `<span class="roam-target-meta" aria-live="polite">${escapeHtml(statusText)}</span>`;
   el.innerHTML =
-    `<span class="roam-chip is-human"><span class="roam-chip-mark">${dotIcon}</span>You · approver</span>` +
+    `<span class="roam-chip is-human"><span class="roam-chip-mark">${dotIcon}</span>You</span>` +
     `<span class="roam-sep" aria-hidden="true"></span>` +
     `<div class="roam-target-group" role="group" aria-label="Target agents">${targetChips.join("")}</div>` +
     statusMeta;
@@ -10893,7 +11709,40 @@ function initRoam(on) {
     const r = canvas.getBoundingClientRect();
     return [(ev.clientX - r.left) / roamState.zoom, (ev.clientY - r.top) / roamState.zoom];
   };
+  const releaseRoamPointer = (pointerId) => {
+    if (pointerId == null) return;
+    try {
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+    } catch {
+      // Ignore if pointer capture was already released by the browser.
+    }
+  };
+  const cancelRoamGesture = (pointerId = null) => {
+    if (pointerId !== null && roamState.activePointerId !== pointerId) return;
+    const activeId = roamState.activePointerId;
+    roamState.activePointerId = null;
+    releaseRoamPointer(activeId);
+    let changed = false;
+    if (roamState.drag) {
+      if (roamState.drag.beforeItems) {
+        roamState.board.items = roamState.drag.beforeItems;
+      }
+      roamState.drag = null;
+      changed = true;
+    }
+    if (roamState.draft) {
+      roamState.draft = null;
+      changed = true;
+    }
+    if (changed) {
+      renderRoamBoard();
+      flushPendingRoamReload();
+    }
+  };
   canvas.addEventListener("pointerdown", async (ev) => {
+    if (roamState.activePointerId !== null && roamState.activePointerId !== ev.pointerId) {
+      return;
+    }
     const [x, y] = pt(ev);
     const items = roamState.board.items || [];
     if (roamState.tool === "select") {
@@ -10903,6 +11752,7 @@ function initRoam(on) {
         if (sel && (sel.kind === "rect" || sel.kind === "circle")) {
           const b = roamItemBounds(sel);
           if (b && Math.hypot(x - (b.x + b.w + 4), y - (b.y + b.h + 4)) <= 12 / roamState.zoom) {
+            roamState.activePointerId = ev.pointerId;
             canvas.setPointerCapture(ev.pointerId);
             roamState.drag = { mode: "resize", id: sel.id, lastX: x, lastY: y, moved: false, beforeItems: cloneRoamItems(items) };
             return;
@@ -10937,6 +11787,7 @@ function initRoam(on) {
         }
         roamState.selectedIds = group;
       }
+      roamState.activePointerId = ev.pointerId;
       canvas.setPointerCapture(ev.pointerId);
       roamState.drag = { mode: "move", ids: [...roamState.selectedIds], lastX: x, lastY: y, moved: false, beforeItems: cloneRoamItems(items) };
       renderRoamBoard();
@@ -10971,6 +11822,7 @@ function initRoam(on) {
       }
       return;
     }
+    roamState.activePointerId = ev.pointerId;
     canvas.setPointerCapture(ev.pointerId);
     if (roamState.tool === "pen") {
       roamState.draft = { kind: "stroke", color: roamState.color, width: roamState.width, points: [[x, y]] };
@@ -11005,6 +11857,7 @@ function initRoam(on) {
     });
   });
   canvas.addEventListener("pointermove", (ev) => {
+    if (roamState.activePointerId !== ev.pointerId) return;
     const [x, y] = pt(ev);
     if (roamState.drag) {
       const items = roamState.board.items || [];
@@ -11040,7 +11893,10 @@ function initRoam(on) {
     }
     renderRoamBoard();
   });
-  canvas.addEventListener("pointerup", async () => {
+  canvas.addEventListener("pointerup", async (ev) => {
+    if (roamState.activePointerId !== ev.pointerId) return;
+    roamState.activePointerId = null;
+    releaseRoamPointer(ev.pointerId);
     if (roamState.drag) {
       const { moved: wasMoved, beforeItems } = roamState.drag;
       roamState.drag = null;
@@ -11068,6 +11924,9 @@ function initRoam(on) {
       { before, errorMsg: "Could not save stroke" }
     );
   });
+  canvas.addEventListener("pointercancel", (ev) => cancelRoamGesture(ev.pointerId));
+  canvas.addEventListener("lostpointercapture", (ev) => cancelRoamGesture(ev.pointerId));
+  window.addEventListener("blur", () => cancelRoamGesture());
   dlg.addEventListener("cancel", (ev) => {
     const drawer = document.getElementById("roam-plugins-drawer");
     if (drawer && !drawer.hidden) {
@@ -11201,16 +12060,54 @@ function applyRouteFromUrl() {
   }
 }
 
-(async function init() {
-  initTheme();
-  setDesktopSidebarCollapsed(localStorage.getItem("saydo_sidebar_collapsed") === "1");
-  wireEvents();
+function setComposerBootDisconnected(disconnected) {
+  const dock = document.querySelector(".composer-dock");
+  const sendBtn = document.getElementById("chat-send-btn");
+  if (dock) {
+    dock.classList.toggle("is-disconnected", disconnected);
+    dock.inert = disconnected;
+    dock.setAttribute("aria-disabled", String(disconnected));
+  }
+  if (sendBtn && disconnected) {
+    sendBtn.disabled = true;
+    sendBtn.classList.add("is-empty");
+    sendBtn.setAttribute("aria-disabled", "true");
+  }
+}
+
+async function bootWorkspace() {
+  const mainEl = document.getElementById("main-content");
+  if (mainEl) mainEl.setAttribute("aria-busy", "true");
+  setComposerBootDisconnected(false);
   try {
     await refreshState();
     applyRouteFromUrl();
+    if (mainEl) mainEl.setAttribute("aria-busy", "false");
     loadRoamPlugins().catch(() => {});
     connectLive();
   } catch (err) {
-    showToast(err.message, true);
+    if (mainEl) mainEl.setAttribute("aria-busy", "false");
+    setComposerBootDisconnected(true);
+    const chatEl = document.getElementById("chat-messages");
+    if (chatEl) {
+      chatEl.innerHTML = `<div class="boot-loading" role="alert">
+        <p><strong>Could not load your workspace.</strong></p>
+        <p class="muted-line">${escapeHtml(err.message || "Check that Saydo is running on this computer and try again.")}</p>
+        <button type="button" class="btn btn-primary" id="boot-retry-btn">Retry connection</button>
+      </div>`;
+      document.getElementById("boot-retry-btn")?.addEventListener("click", () => {
+        chatEl.innerHTML = `<div class="boot-loading" role="status"><p class="muted-line">Loading workspace…</p></div>`;
+        bootWorkspace();
+      });
+    }
   }
+}
+
+(async function init() {
+  initTheme();
+  state.agentsCollected = localStorage.getItem("saydo_agents_collected") === "1";
+  setDesktopSidebarCollapsed(localStorage.getItem("saydo_sidebar_collapsed") === "1");
+  setSidebarPinned(localStorage.getItem("saydo_sidebar_pinned") !== "0");
+  wireEvents();
+  await bootWorkspace();
 })();

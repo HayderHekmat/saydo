@@ -1,11 +1,14 @@
-//! Embeds the mascot avatars found in `assets/avatars/*.webp` at build time.
+//! Embeds the mascot avatars found in `assets/avatars/*.webp` and pre-gzips the large UI
+//! assets (`index.html`, `app.css`, `app.js`) at build time.
 //!
 //! The avatars are optional: a missing file, or an empty folder, still builds. The UI shows
 //! the flat SVG "S" badge for every role without an image.
 
-use std::{env, error::Error, fmt::Write as _, fs, path::Path};
+use flate2::{Compression, write::GzEncoder};
+use std::{env, error::Error, fmt::Write as _, fs, io::Write as _, path::Path};
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let out_dir = Path::new(&env::var("OUT_DIR")?).to_path_buf();
     let dir = Path::new("assets/avatars");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut names = Vec::new();
@@ -36,6 +39,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?;
     }
     code.push_str("];\n");
-    fs::write(Path::new(&env::var("OUT_DIR")?).join("avatars.rs"), code)?;
+    fs::write(out_dir.join("avatars.rs"), code)?;
+
+    for asset in ["index.html", "app.css", "app.js"] {
+        let src = Path::new("assets").join(asset);
+        println!("cargo:rerun-if-changed={}", src.display());
+        let raw = fs::read(&src)?;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&raw)?;
+        let gz = encoder.finish()?;
+        fs::write(out_dir.join(format!("{asset}.gz")), gz)?;
+    }
     Ok(())
 }

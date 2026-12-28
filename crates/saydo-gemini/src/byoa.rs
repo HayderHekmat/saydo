@@ -45,6 +45,7 @@ struct ClaudeSessionState {
     last_reply_hash: u64,
     last_tool_calls_hash: u64,
     last_used: Instant,
+    memory: crate::refs::SessionMemory,
 }
 
 fn claude_session_pool()
@@ -664,6 +665,9 @@ pub struct ByoaConfig {
     /// Per-invocation idle timeout in seconds for streaming CLI calls (or total timeout for
     /// non-streaming CLI calls). Streaming calls reset the timer whenever output arrives.
     pub timeout_secs: u64,
+    /// Enable loss-free pass-by-reference shortening across resumed CLI sessions (UTP v0.2).
+    #[serde(default)]
+    pub session_refs: bool,
 }
 
 impl Default for ByoaConfig {
@@ -674,6 +678,7 @@ impl Default for ByoaConfig {
             extra_args: Vec::new(),
             working_dir: None,
             timeout_secs: 120,
+            session_refs: false,
         }
     }
 }
@@ -1505,6 +1510,8 @@ impl ByoaCliAdapter {
             agent_role_hash: req_role_hash,
         };
 
+        let refs_on = self.config.session_refs || crate::refs::session_refs_enabled();
+
         // Try resuming an existing session with only the newly added delta turns.
         if use_sessions {
             let resume_candidate = {
@@ -1518,19 +1525,32 @@ impl ByoaCliAdapter {
                         s.last_turn_count,
                         s.last_tool_calls_hash,
                     )?;
-                    Some((s.session_id.clone(), delta, s.last_steering_count))
+                    Some((
+                        s.session_id.clone(),
+                        delta,
+                        s.last_steering_count,
+                        s.memory.clone(),
+                    ))
                 })
             };
 
-            if let Some((session_id, delta_start, prev_steering)) = resume_candidate {
+            if let Some((session_id, delta_start, prev_steering, mut memory)) = resume_candidate {
                 let new_steering = if steering.len() >= prev_steering {
                     &steering[prev_steering..]
                 } else {
                     steering
                 };
-                let raw_delta =
-                    format_cli_delta_prompt_slice(turns, delta_start, new_steering, request);
+                let short = refs_on
+                    .then(|| memory.shorten(turns, delta_start))
+                    .flatten();
+                let raw_delta = format_cli_delta_prompt_slice(
+                    short.as_deref().unwrap_or(turns),
+                    delta_start,
+                    new_steering,
+                    request,
+                );
                 let delta_prompt = cap_delta_prompt(raw_delta, MAX_STDIN_CLI_PROMPT_CHARS);
+                memory.sent(&delta_prompt);
                 let args = self.build_claude_session_args(request, Some(&session_id), true);
                 let cmd = self.build_claude_command(exe, &args, false);
                 match self
@@ -1546,6 +1566,7 @@ impl ByoaCliAdapter {
                             steering.len(),
                             last_user_hash,
                             &resp,
+                            memory,
                         )
                         .await;
                         return Ok(resp);
@@ -1566,12 +1587,26 @@ impl ByoaCliAdapter {
             .generate_claude_stream(cmd, exe_label, model_id, &prompt)
             .await?;
         if use_sessions && let Some(sid) = returned_sid {
-            self.store_claude_session(key, sid, turns.len(), steering.len(), last_user_hash, &resp)
-                .await;
+            let mut memory = crate::refs::SessionMemory::default();
+            if refs_on {
+                memory.shorten(turns, 0);
+                memory.sent(&prompt);
+            }
+            self.store_claude_session(
+                key,
+                sid,
+                turns.len(),
+                steering.len(),
+                last_user_hash,
+                &resp,
+                memory,
+            )
+            .await;
         }
         Ok(resp)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn store_claude_session(
         &self,
         key: ClaudeSessionKey,
@@ -1580,6 +1615,7 @@ impl ByoaCliAdapter {
         last_steering_count: usize,
         last_sent_hash: u64,
         resp: &ModelResponse,
+        memory: crate::refs::SessionMemory,
     ) {
         let mut pool = claude_session_pool().lock().await;
         pool.retain(|_, s| s.last_used.elapsed() < CLAUDE_SESSION_TTL);
@@ -1606,6 +1642,7 @@ impl ByoaCliAdapter {
                 },
                 last_tool_calls_hash: hash_tool_calls(&resp.tool_calls),
                 last_used: Instant::now(),
+                memory,
             },
         );
     }
@@ -2936,6 +2973,7 @@ mod tests {
             extra_args: vec!["--version".to_owned()],
             working_dir: None,
             timeout_secs: 15,
+            session_refs: false,
         });
         let req = ModelRequest {
             tier: ElementTier::Hydrogen,

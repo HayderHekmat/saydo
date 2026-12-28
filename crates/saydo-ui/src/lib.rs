@@ -16,6 +16,7 @@ pub mod roam;
 pub mod routines;
 pub mod server;
 pub mod state;
+pub mod utp_bridge;
 pub mod viz;
 
 pub use agent_tool::{AgentsTool, TeamsTool};
@@ -49,7 +50,8 @@ pub use state::{
     DetectedStack, ExecutionBackend, ProjectStackReport, RunHistoryEntry, SecretPublicInfo,
     TeamProfile, cell_tools, chat_memory, compute_prefix_frame, compute_prefix_frame_with_profile,
     default_teams, detect_project_stack, ensure_cell_initialized, load_agents, load_cell_config,
-    load_skill_triggers, load_teams, routed_skills_hint, save_teams, team_members,
+    load_skill_triggers, load_teams, load_workspace_memory_anchor, pinned_memory_anchor,
+    routed_skills_hint, save_teams, team_members,
 };
 pub use viz::{
     ActorLane, CachePoint, GraphEdge, GraphNode, SwimlaneEvent, TierMetrics, VisualizationSnapshot,

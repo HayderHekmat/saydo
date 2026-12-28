@@ -15,9 +15,9 @@ use crate::state::{
     cell_tools, chat_memory, clean_display_path, clear_chat, compute_prefix_frame,
     compute_prefix_frame_with_profile, detect_project_stack, git_checkout, has_rules_md,
     heartbeat_routine, is_coder_agent, is_saydoclaw_agent, load_agents, load_cell_config,
-    load_chat_messages, load_saydoclaw_context, load_teams, room_memory, roster_writes,
-    routed_skills_hint, sanitize_identifier, save_agents, save_cell_config, save_teams,
-    team_members, team_worktree, teams_sharing,
+    load_chat_messages, load_saydoclaw_context, load_teams, load_workspace_memory_anchor,
+    pinned_memory_anchor, room_memory, roster_writes, routed_skills_hint, sanitize_identifier,
+    save_agents, save_cell_config, save_teams, team_members, team_worktree, teams_sharing,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -59,9 +59,9 @@ use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-const INDEX_HTML: &str = include_str!("../assets/index.html");
-const APP_CSS: &str = include_str!("../assets/app.css");
-const APP_JS: &str = include_str!("../assets/app.js");
+const INDEX_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz"));
+const APP_CSS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.css.gz"));
+const APP_JS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.js.gz"));
 /// Brand SVGs served at `/assets/<name>` (the favicon also at `/favicon.svg`).
 const BRAND_SVGS: [(&str, &str); 5] = [
     ("favicon.svg", include_str!("../assets/favicon.svg")),
@@ -221,6 +221,9 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/board", get(get_board).post(post_board))
         .route("/api/terminal/run", post(post_terminal_run))
         .route("/api/workflow/verify-step", post(post_workflow_verify_step))
+        .route("/api/utp/metrics", get(get_utp_metrics))
+        .route("/api/utp/compare", post(post_utp_compare))
+        .route("/api/utp/reset", post(post_utp_reset))
         .layer(middleware::from_fn_with_state(access, guard_access))
         .with_state(state)
 }
@@ -324,11 +327,21 @@ fn register_start_link(host: &str, port: u16, cell: &std::path::Path) -> bool {
         cell.display()
     );
     let key = r"HKCU\Software\Classes\saydo";
+    let app_key = format!(r"{key}\Application");
+    let open_verb = format!(r"{key}\shell\open");
     let open = format!(r"{key}\shell\open\command");
+    let exe_name = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("saydo.exe");
+    let exe_app_key = format!(r"HKCU\Software\Classes\Applications\{exe_name}");
     [
-        vec![key, "/ve", "/d", "URL:Saydo"],
+        vec![key, "/ve", "/d", "Saydo"],
         vec![key, "/v", "URL Protocol", "/d", ""],
+        vec![app_key.as_str(), "/v", "ApplicationName", "/d", "Saydo"],
+        vec![open_verb.as_str(), "/v", "FriendlyAppName", "/d", "Saydo"],
         vec![open.as_str(), "/ve", "/d", command.as_str()],
+        vec![exe_app_key.as_str(), "/v", "FriendlyAppName", "/d", "Saydo"],
     ]
     .iter()
     .all(|args| {
@@ -609,28 +622,68 @@ const LOGIN_HTML: &str = r#"<!doctype html>
 </body>
 </html>"#;
 
-async fn serve_index() -> Html<&'static str> {
-    Html(INDEX_HTML)
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| {
+            s.split(',').any(|part| {
+                let mut segs = part.split(';');
+                if segs.next().map(str::trim) != Some("gzip") {
+                    return false;
+                }
+                !segs.any(|p| {
+                    matches!(
+                        p.trim().strip_prefix("q="),
+                        Some("0" | "0.0" | "0.00" | "0.000")
+                    )
+                })
+            })
+        })
 }
 
-async fn serve_css() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/css; charset=utf-8"),
-        )],
-        APP_CSS,
-    )
+fn serve_gzipped_asset(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    gz: &'static [u8],
+) -> Response {
+    if accepts_gzip(headers) {
+        (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+                (header::CONTENT_ENCODING, HeaderValue::from_static("gzip")),
+                (header::VARY, HeaderValue::from_static("Accept-Encoding")),
+            ],
+            gz,
+        )
+            .into_response()
+    } else {
+        use std::io::Read as _;
+        let mut out = Vec::new();
+        match flate2::read::GzDecoder::new(gz).read_to_end(&mut out) {
+            Ok(_) => (
+                [
+                    (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+                    (header::VARY, HeaderValue::from_static("Accept-Encoding")),
+                ],
+                out,
+            )
+                .into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
 }
 
-async fn serve_js() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/javascript; charset=utf-8"),
-        )],
-        APP_JS,
-    )
+async fn serve_index(headers: HeaderMap) -> Response {
+    serve_gzipped_asset(&headers, "text/html; charset=utf-8", INDEX_HTML_GZ)
+}
+
+async fn serve_css(headers: HeaderMap) -> Response {
+    serve_gzipped_asset(&headers, "text/css; charset=utf-8", APP_CSS_GZ)
+}
+
+async fn serve_js(headers: HeaderMap) -> Response {
+    serve_gzipped_asset(&headers, "application/javascript; charset=utf-8", APP_JS_GZ)
 }
 
 async fn serve_brand_svg(AxumPath(name): AxumPath<String>) -> Response {
@@ -1190,6 +1243,15 @@ struct UpdateConfigReq {
     /// Context profile (`"full"` or `"lean@1"`); omitted keeps the current one.
     #[serde(default)]
     context_profile: Option<ContextProfile>,
+    /// Toggle UTP v0.1 proxy routing for tasks.
+    #[serde(default)]
+    utp_proxy_enabled: Option<bool>,
+    /// Optional external `utp-proxy` URL; empty string clears it.
+    #[serde(default)]
+    utp_proxy_url: Option<String>,
+    /// Session token pool for Base-60 quota partitioning.
+    #[serde(default)]
+    utp_token_pool: Option<u32>,
 }
 
 async fn post_config(
@@ -1283,6 +1345,16 @@ async fn post_config(
     if let Some(profile) = req.context_profile {
         config.context_profile = profile;
     }
+    if let Some(utp_enabled) = req.utp_proxy_enabled {
+        config.utp_proxy_enabled = utp_enabled;
+    }
+    if let Some(utp_url) = req.utp_proxy_url {
+        config.utp_proxy_url = crate::utp_bridge::validate_loopback_proxy_url(&utp_url)
+            .map_err(UiError::BadRequest)?;
+    }
+    if let Some(pool) = req.utp_token_pool {
+        config.utp_token_pool = pool.clamp(60, 2_000_000);
+    }
     save_cell_config(&cell, &config)?;
     // The server list may have changed: sessions of removed servers must not linger.
     close_mcp_sessions();
@@ -1299,7 +1371,7 @@ async fn post_config(
 struct ProviderUiSpec {
     /// One- or two-letter monogram shown in the neutral `.mark` tile.
     mark: &'static str,
-    /// Optional short name for the model chip (`Gemini Â· Auto`, `Claude Â· Auto`).
+    /// Optional short name for the model chip (`Gemini · Auto`, `Claude · Auto`).
     #[serde(skip_serializing_if = "Option::is_none")]
     short_label: Option<&'static str>,
     /// Label used in provider `<select>` dropdowns.
@@ -1488,7 +1560,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Antigravity CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("Picks the model by task size Â· its own sign-in"),
+            auto_detail: Some("Picks the model by task size · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1498,7 +1570,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Gemini CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1508,7 +1580,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Claude Code",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("Picks the model by task size Â· its own sign-in"),
+            auto_detail: Some("Picks the model by task size · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1518,7 +1590,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Codex CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1528,7 +1600,7 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "Hermes Agent",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -1538,17 +1610,17 @@ const fn provider_ui_spec(provider: Provider) -> ProviderUiSpec {
             select_label: "OpenClaw",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
         Provider::Custom => ProviderUiSpec {
-            mark: "â€º",
+            mark: "›",
             short_label: None,
             select_label: "Custom CLI",
             key_help: "",
             url_placeholder: None,
-            auto_detail: Some("The CLI's own default model Â· its own sign-in"),
+            auto_detail: Some("The CLI's own default model · its own sign-in"),
             sign_in_label: None,
             usage_url: None,
         },
@@ -2159,7 +2231,7 @@ async fn delete_provider(
 /// description. The outcome shows on the settings page.
 async fn start_code_graph_index(state: &AppState, cell: &Path, server: McpServerConfig) {
     state
-        .set_code_graph_status(cell, "Indexing this folderâ€¦")
+        .set_code_graph_status(cell, "Indexing this folder…")
         .await;
     let (state, cell) = (state.clone(), cell.to_path_buf());
     tokio::spawn(async move {
@@ -2833,7 +2905,7 @@ async fn post_inbound_webhook(
     } else {
         format!("{}\n\nWebhook payload:\n{payload_text}", hook.task_template)
     };
-    let sender = format!("Webhook Â· {}", hook.name);
+    let sender = format!("Webhook · {}", hook.name);
     let req = ChatSendReq {
         message,
         simulate: false,
@@ -3300,29 +3372,81 @@ async fn post_team(
     Ok(Json(teams))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct DeleteTeamQuery {
+    #[serde(default)]
+    remove_exclusive_agents: bool,
+}
+
 async fn delete_team(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<DeleteTeamQuery>,
 ) -> Result<Json<Vec<TeamProfile>>, UiError> {
     let cell = state.active_cell().await;
-    let teams = {
+    let (teams, removed_agent_ids) = {
         let _roster = roster_writes();
         let mut teams = load_teams(&cell)?;
-        let before = teams.len();
-        teams.retain(|t| t.id != id);
-        if teams.len() == before {
+        let Some(pos) = teams.iter().position(|t| t.id == id) else {
             return Err(UiError::NotFound(format!("team `{id}` not found")));
-        }
-        if teams.is_empty() {
+        };
+        if teams.len() <= 1 {
             return Err(UiError::BadRequest(
                 "the last team cannot be removed".to_owned(),
             ));
         }
+        let removed_team = teams.remove(pos);
+        let mut removed_agent_ids = Vec::new();
+        if query.remove_exclusive_agents && !removed_team.member_ids.is_empty() {
+            let exclusive_ids: Vec<String> = removed_team
+                .member_ids
+                .into_iter()
+                .filter(|member_id| {
+                    !teams
+                        .iter()
+                        .any(|t| t.member_ids.iter().any(|m| m == member_id))
+                })
+                .collect();
+            if !exclusive_ids.is_empty() {
+                let mut agents = load_agents(&cell)?;
+                let remaining_count = agents
+                    .iter()
+                    .filter(|a| !exclusive_ids.iter().any(|ex| ex == &a.id))
+                    .count();
+                if remaining_count == 0 {
+                    return Err(UiError::BadRequest(
+                        "the last agent cannot be removed".to_owned(),
+                    ));
+                }
+                for a in &agents {
+                    if exclusive_ids.iter().any(|ex| ex == &a.id) {
+                        removed_agent_ids.push(a.id.clone());
+                    }
+                }
+                if !removed_agent_ids.is_empty() {
+                    agents.retain(|a| !removed_agent_ids.iter().any(|r| r == &a.id));
+                    for child in &mut agents {
+                        if child
+                            .parent_id
+                            .as_deref()
+                            .is_some_and(|pid| removed_agent_ids.iter().any(|r| r == pid))
+                        {
+                            child.parent_id = None;
+                        }
+                    }
+                    save_agents(&cell, &agents)?;
+                }
+            }
+        }
         save_teams(&cell, &teams)?;
-        teams
+        (teams, removed_agent_ids)
     };
     let _chat = state.chat_guard(&cell, &id).await;
     clear_chat(&cell, &id)?;
+    for agent_id in removed_agent_ids {
+        let _chat = state.chat_guard(&cell, &agent_id).await;
+        clear_chat(&cell, &agent_id)?;
+    }
     Ok(Json(teams))
 }
 
@@ -3711,13 +3835,37 @@ async fn chat_send_in(
     let turn = state.live().begin(&cell, &channel);
     let history = load_chat_messages(&cell, &channel)?;
     let sender = req.sender.as_deref().unwrap_or("You");
-    turn.store(&ChatMessage::new(&channel, "user", sender, &text))?;
+    let turn1_anchor = if active_team.is_none() && history.is_empty() {
+        let is_claw = agents
+            .iter()
+            .find(|a| a.id == channel)
+            .is_some_and(is_saydoclaw_agent);
+        let snap = load_workspace_memory_anchor(&cell, is_claw);
+        (!snap.is_empty()).then_some(snap)
+    } else {
+        None
+    };
+    let mut user_msg = ChatMessage::new(&channel, "user", sender, &text);
+    user_msg.memory_anchor.clone_from(&turn1_anchor);
+    turn.store(&user_msg)?;
 
     let sent = if let Some(team) = active_team {
         let roster = team_members(team, &agents);
         send_to_team(&state, &turn, team, &roster, &agents, &history, &text, &req).await
     } else {
-        send_to_agent(&state, &turn, &agents, &history, &text, &req).await
+        let session_anchor = turn1_anchor
+            .as_deref()
+            .or_else(|| pinned_memory_anchor(&history));
+        send_to_agent(
+            &state,
+            &turn,
+            &agents,
+            &history,
+            &text,
+            &req,
+            session_anchor,
+        )
+        .await
     };
     let shared_prefix_verified = match sent {
         Ok(verified) => verified,
@@ -3855,14 +4003,39 @@ fn agent_write_scope_note(agent: &AgentProfile, prefix: &str) -> String {
     }
 }
 
-/// Builds the task for a 1:1 chat message: chat memory as prior turns, the persona on the
-/// first turn of the window (a stable position, so the cached history is not rewritten), and
-/// the message itself as the prompt.
+/// Builds the task for a 1:1 chat message: chat memory as prior turns, the persona and any
+/// pinned Turn-1 workspace memory anchor at the start of the window (a stable position, so the
+/// cached history is never rewritten mid-session), and the message itself as the prompt.
+fn append_saydoclaw_prompt(prompt: &mut String, cell: &Path, session_anchor: Option<&str>) {
+    // Applies even to existing agents switched to `saydo_claw` in the UI.
+    prompt.push_str(
+        "\n\n[SAYDOCLAW MODE]\nYou are SaydoClaw, a personal autonomous assistant in the OpenClaw style (not a generic tool-list bot). Be crisp, direct, and conversational with zero filler. When asked what you can do, reply in 2-4 plain lines (workspace tasks, remembering facts/preferences, recurring heartbeat checks, and staying safely scoped under Sentinel)—do not dump the raw tool catalog. Avoid wrapping inline code in bold asterisks.",
+    );
+    // Legacy SaydoClaw chats created before Turn-1 memory anchoring had no pinned anchor yet.
+    if session_anchor.is_none() {
+        let claw = load_saydoclaw_context(cell);
+        if !claw.is_empty() {
+            prompt.push_str(&claw);
+        }
+    }
+}
+
+#[cfg(test)]
 fn chat_task(
     agent: &AgentProfile,
     history: &[ChatMessage],
     text: &str,
     mode: &str,
+) -> (TaskSpec, bool) {
+    chat_task_with_anchor(agent, history, text, mode, pinned_memory_anchor(history))
+}
+
+fn chat_task_with_anchor(
+    agent: &AgentProfile,
+    history: &[ChatMessage],
+    text: &str,
+    mode: &str,
+    memory_anchor: Option<&str>,
 ) -> (TaskSpec, bool) {
     let plan = mode == "plan";
     let mode_spec = coding_mode(mode);
@@ -3887,10 +4060,14 @@ fn chat_task(
         ""
     };
     let write_scope_note = agent_write_scope_note(agent, " ");
-    let persona = format!(
+    let mut persona = format!(
         "[You are {}: {}. {}{advise_only}{write_scope_note}]\n\n",
         agent.name, agent.role, agent.system_focus
     );
+    if let Some(anchor) = memory_anchor.filter(|s| !s.trim().is_empty()) {
+        persona.push_str(anchor.trim());
+        persona.push_str("\n\n");
+    }
     match prior.first_mut() {
         Some(first) => first.text.insert_str(0, &persona),
         None => prompt.insert_str(0, &persona),
@@ -4300,6 +4477,7 @@ async fn send_to_agent(
     history: &[ChatMessage],
     text: &str,
     req: &ChatSendReq,
+    session_anchor: Option<&str>,
 ) -> Result<Option<bool>, UiError> {
     let (cell, channel, stop) = (turn_ctx.cell(), turn_ctx.channel(), &turn_ctx.stop);
     let agent = agents
@@ -4307,7 +4485,8 @@ async fn send_to_agent(
         .find(|a| a.id == channel)
         .ok_or_else(|| UiError::NotFound(format!("agent `{channel}` not found")))?;
     let plan = req.mode == "plan";
-    let (mut task, mode_read_only) = chat_task(agent, history, text, &req.mode);
+    let (mut task, mode_read_only) =
+        chat_task_with_anchor(agent, history, text, &req.mode, session_anchor);
     let backend = effective_backend(req.backend, req.simulate);
     let Some(extras) = prompt_extras(
         state,
@@ -4324,14 +4503,7 @@ async fn send_to_agent(
     };
     task.prompt.push_str(&extras);
     if is_saydoclaw_agent(agent) {
-        // Applies even to existing agents switched to `saydo_claw` in the UI.
-        task.prompt.push_str(
-            "\n\n[SAYDOCLAW MODE]\nYou are SaydoClaw, a personal autonomous assistant in the OpenClaw style (not a generic tool-list bot). Be crisp, direct, and conversational with zero filler. When asked what you can do, reply in 2-4 plain lines (workspace tasks, remembering facts/preferences, recurring heartbeat checks, and staying safely scoped under Sentinel)â€”do not dump the raw tool catalog. Avoid wrapping inline code in bold asterisks.",
-        );
-        let claw = load_saydoclaw_context(cell);
-        if !claw.is_empty() {
-            task.prompt.push_str(&claw);
-        }
+        append_saydoclaw_prompt(&mut task.prompt, cell, session_anchor);
     }
     let reviewer = if req.review && !plan {
         pick_reviewer(agents, agent)
@@ -5082,6 +5254,250 @@ async fn post_workflow_verify_step(
     }))
 }
 
+async fn get_utp_metrics(
+    State(state): State<AppState>,
+) -> Result<Json<crate::utp_bridge::UtpMetricsSnapshot>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell)?;
+    Ok(Json(state.utp_bridge().snapshot(
+        cfg.utp_proxy_enabled,
+        cfg.utp_token_pool,
+        cfg.utp_proxy_url,
+    )))
+}
+
+async fn post_utp_reset(
+    State(state): State<AppState>,
+) -> Result<Json<crate::utp_bridge::UtpMetricsSnapshot>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell)?;
+    state.utp_bridge().reset_measurements();
+    Ok(Json(state.utp_bridge().snapshot(
+        cfg.utp_proxy_enabled,
+        cfg.utp_token_pool,
+        cfg.utp_proxy_url,
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+struct UtpCompareReq {
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    simulate: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct UtpCompareResp {
+    used_simulation: bool,
+    without_utp_ms: u64,
+    with_utp_ms: u64,
+    without_utp_wire_chars: usize,
+    with_utp_wire_chars: usize,
+    wire_reduction_pct: f64,
+    metrics: crate::utp_bridge::UtpMetricsSnapshot,
+}
+
+async fn post_utp_compare(
+    State(state): State<AppState>,
+    Json(req): Json<UtpCompareReq>,
+) -> Result<Json<UtpCompareResp>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell)?;
+    let prompt = req
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Review workspace quota math and verify safety invariants.");
+
+    // Build a realistic multi-turn repeated-read conversation (first read in full, second read
+    // identical repeat, third read after a 1-line edit) so both Without UTP and With UTP are
+    // measured on the exact same loss-free ModelRequest without touching user prompts.
+    let file_v1 = (1..=60)
+        .map(|i| {
+            format!(
+                "line {i:02}: pub fn verify_quota_step_{i:02}(pool: u32, q: u8) -> u32 {{ ((u64::from(pool) * u64::from(q)) / 60) as u32 }}\n"
+            )
+        })
+        .collect::<String>();
+    let file_v2 = file_v1.replace("verify_quota_step_30", "verify_quota_step_30_checked");
+
+    let mk_read = |id: &str, body: &str| -> [saydo_gemini::Message; 2] {
+        let mut call = saydo_gemini::Message::text(saydo_gemini::Role::Model, "");
+        call.tool_calls.push(saydo_gemini::ToolCall {
+            id: id.to_owned(),
+            name: "fs".to_owned(),
+            arguments: serde_json::json!({ "action": "read", "path": "quota.rs" }),
+        });
+        let mut res = saydo_gemini::Message::text(saydo_gemini::Role::Tool, "");
+        res.tool_results.push(saydo_gemini::ToolResult {
+            call_id: id.to_owned(),
+            name: "fs".to_owned(),
+            ok: true,
+            output: body.to_owned(),
+            images: Vec::new(),
+        });
+        [call, res]
+    };
+
+    let mut messages = vec![saydo_gemini::Message::text(
+        saydo_gemini::Role::User,
+        prompt,
+    )];
+    messages.extend(mk_read("utp-cmp-1", &file_v1));
+    messages.extend(mk_read("utp-cmp-2", &file_v1));
+    messages.extend(mk_read("utp-cmp-3", &file_v2));
+
+    let model_req = saydo_gemini::ModelRequest {
+        tier: ElementTier::Hydrogen,
+        thinking_level: saydo_core::ThinkingLevel::Low,
+        system_prefix: "You are a concise Rust engineering reviewer.".to_owned(),
+        prefix_fingerprint: "utp-compare".to_owned(),
+        messages,
+        hydrated_tools: Vec::new(),
+        tools_disabled: true,
+        choice: saydo_core::ModelChoice::default(),
+    };
+
+    #[derive(Debug)]
+    struct WireAwareSimAdapter;
+
+    impl saydo_gemini::ModelAdapter for WireAwareSimAdapter {
+        fn generate<'a>(
+            &'a self,
+            request: &'a saydo_gemini::ModelRequest,
+        ) -> saydo_gemini::ModelAdapterFuture<'a> {
+            let chars =
+                crate::utp_bridge::request_payload_chars(request) + request.system_prefix.len();
+            Box::pin(async move {
+                Ok(saydo_gemini::ModelResponse {
+                    text: "Verified quota math and safety invariants.".to_owned(),
+                    tool_calls: Vec::new(),
+                    usage: saydo_core::TokenUsage {
+                        input_tokens: (chars / 4).max(1) as u64,
+                        output_tokens: 32,
+                        ..saydo_core::TokenUsage::default()
+                    },
+                    model_id: "demo-wire-aware".to_owned(),
+                })
+            })
+        }
+    }
+
+    let want_sim = req.simulate.unwrap_or(false);
+    let raw_chars = crate::utp_bridge::request_payload_chars(&model_req);
+    let bridge = state.utp_bridge().clone();
+    let pool = cfg.utp_token_pool.max(60);
+
+    let (used_simulation, without_utp_ms, with_utp_ms) = if want_sim {
+        let a_off = crate::utp_bridge::UtpProxyAdapter::new(
+            WireAwareSimAdapter,
+            bridge.clone(),
+            false,
+            pool,
+            None,
+            "A/B compare (without UTP)",
+        );
+        let t0 = std::time::Instant::now();
+        let _ = saydo_gemini::ModelAdapter::generate(&a_off, &model_req).await?;
+        let off_ms = t0.elapsed().as_millis() as u64;
+
+        let a_on = crate::utp_bridge::UtpProxyAdapter::new(
+            WireAwareSimAdapter,
+            bridge.clone(),
+            true,
+            pool,
+            cfg.utp_proxy_url.clone(),
+            "A/B compare (with UTP)",
+        );
+        let t1 = std::time::Instant::now();
+        let _ = saydo_gemini::ModelAdapter::generate(&a_on, &model_req).await?;
+        let on_ms = t1.elapsed().as_millis() as u64;
+        (true, off_ms, on_ms)
+    } else if let (Ok(raw_off), Ok(raw_on)) = (
+        state
+            .resolve_raw_adapter(&cell, ExecutionBackend::Auto, GeminiApiMode::default())
+            .await,
+        state
+            .resolve_raw_adapter(&cell, ExecutionBackend::Auto, GeminiApiMode::default())
+            .await,
+    ) {
+        let a_off = crate::utp_bridge::UtpProxyAdapter::new(
+            raw_off,
+            bridge.clone(),
+            false,
+            pool,
+            None,
+            "A/B live (without UTP)",
+        );
+        let t0 = std::time::Instant::now();
+        let _ = saydo_gemini::ModelAdapter::generate(&a_off, &model_req).await?;
+        let off_ms = t0.elapsed().as_millis() as u64;
+
+        let a_on = crate::utp_bridge::UtpProxyAdapter::new(
+            raw_on,
+            bridge.clone(),
+            true,
+            pool,
+            cfg.utp_proxy_url.clone(),
+            "A/B live (with UTP)",
+        );
+        let t1 = std::time::Instant::now();
+        let _ = saydo_gemini::ModelAdapter::generate(&a_on, &model_req).await?;
+        let on_ms = t1.elapsed().as_millis() as u64;
+        (false, off_ms, on_ms)
+    } else {
+        let a_off = crate::utp_bridge::UtpProxyAdapter::new(
+            WireAwareSimAdapter,
+            bridge.clone(),
+            false,
+            pool,
+            None,
+            "A/B compare (without UTP)",
+        );
+        let t0 = std::time::Instant::now();
+        let _ = saydo_gemini::ModelAdapter::generate(&a_off, &model_req).await?;
+        let off_ms = t0.elapsed().as_millis() as u64;
+
+        let a_on = crate::utp_bridge::UtpProxyAdapter::new(
+            WireAwareSimAdapter,
+            bridge.clone(),
+            true,
+            pool,
+            cfg.utp_proxy_url.clone(),
+            "A/B compare (with UTP)",
+        );
+        let t1 = std::time::Instant::now();
+        let _ = saydo_gemini::ModelAdapter::generate(&a_on, &model_req).await?;
+        let on_ms = t1.elapsed().as_millis() as u64;
+        (true, off_ms, on_ms)
+    };
+
+    let metrics = bridge.snapshot(cfg.utp_proxy_enabled, cfg.utp_token_pool, cfg.utp_proxy_url);
+    let with_wire = metrics
+        .recent
+        .iter()
+        .find(|m| m.utp_enabled)
+        .map_or(raw_chars, |m| m.wire_chars);
+    let wire_reduction_pct = if raw_chars > 0 {
+        (((raw_chars.saturating_sub(with_wire)) as f64 / raw_chars as f64) * 10000.0).round()
+            / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(UtpCompareResp {
+        used_simulation,
+        without_utp_ms,
+        with_utp_ms,
+        without_utp_wire_chars: raw_chars,
+        with_utp_wire_chars: with_wire,
+        wire_reduction_pct,
+        metrics,
+    }))
+}
+
 async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, UiError> {
     let cell = state.active_cell().await;
     // Tidying rewrites the shared notes, so it waits for the runs in this Cell to finish.
@@ -5437,7 +5853,7 @@ async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
 /// One Routine Run: the task goes into the target chat as a scheduled message, the way a
 /// typed one would, then the run is recorded and the open pages are told.
 async fn run_routine(state: AppState, cell: PathBuf, routine: Routine, run: routines::ActiveRun) {
-    let sender = format!("Routine Â· {}", routine.name);
+    let sender = format!("Routine · {}", routine.name);
     let req = ChatSendReq {
         message: routine.task.clone(),
         simulate: false,
@@ -5520,7 +5936,7 @@ fn pause_routines(state: &AppState, cell: &Path, only: Option<&str>, reason: &st
             &target,
             "system",
             "Saydo",
-            &format!("Routine â€œ{name}â€: {reason}. Switch it on again in Settings, Routines."),
+            &format!("Routine “{name}”: {reason}. Switch it on again in Settings, Routines."),
         );
         if append_chat_message(cell, &note).is_ok() {
             state.live().message_stored(cell, &target);
@@ -6924,7 +7340,7 @@ mod tests {
         let chat = load_chat_messages(&cell, "verifier").unwrap();
         assert!(
             chat.iter()
-                .any(|m| m.sender_name == "Routine Â· Every minute" && m.text == "Check the log")
+                .any(|m| m.sender_name == "Routine · Every minute" && m.text == "Check the log")
         );
 
         // A team target: the room answers the same way.
@@ -7024,7 +7440,7 @@ mod tests {
             m.mode = mode.to_owned();
             m
         };
-        let sender = "Routine Â· Daily";
+        let sender = "Routine · Daily";
         let chat = [
             msg("user", "You", None, ""),
             msg("agent", "Verifier", Some(5.0), ""),
@@ -7472,7 +7888,7 @@ mod tests {
         let cc_meta = find_meta("claude-code");
         assert_eq!(
             cc_meta["auto_detail"],
-            "Picks the model by task size Â· its own sign-in"
+            "Picks the model by task size · its own sign-in"
         );
         assert_eq!(cc_meta["user_plan"], true);
         assert_eq!(find_meta("compatible")["has_default_url"], false);
@@ -9030,8 +9446,8 @@ mod tests {
         let (base, _dir) = spawn_test_server().await;
         let client = reqwest::Client::new();
         for payload in [
-            json!({ "active": true, "mode": "listening", "listening": true, "label": "Listeningâ€¦", "transcript": "open browser" }),
-            json!({ "active": true, "mode": "working", "listening": true, "label": "Moving cursorâ€¦" }),
+            json!({ "active": true, "mode": "listening", "listening": true, "label": "Listening…", "transcript": "open browser" }),
+            json!({ "active": true, "mode": "working", "listening": true, "label": "Moving cursor…" }),
             json!({ "active": false, "mode": "idle", "listening": false }),
         ] {
             let res = client
@@ -9832,8 +10248,9 @@ mod tests {
         assert_eq!(state_res.status(), StatusCode::OK);
         let state_json: serde_json::Value = state_res.json().await.unwrap();
         assert_eq!(state_json["about"]["version"], env!("CARGO_PKG_VERSION"));
-        assert!(INDEX_HTML.contains("id=\"stab-about\""));
-        assert!(INDEX_HTML.contains("id=\"open-about-btn\""));
+        let index_html = include_str!("../assets/index.html");
+        assert!(index_html.contains("id=\"stab-about\""));
+        assert!(index_html.contains("id=\"open-about-btn\""));
     }
 
     #[tokio::test]
@@ -10089,5 +10506,287 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(passed["ok"], true);
+    }
+
+    #[test]
+    fn turn1_memory_anchor_keeps_replayed_turn1_byte_identical_across_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::state::ensure_cell_initialized(dir.path()).unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("MEMORY.md"),
+            "# Shared context\n- Pin this turn-1 fact.\n",
+        )
+        .unwrap();
+        let agents = load_agents(dir.path()).unwrap();
+        let agent = &agents[0];
+
+        let anchor = load_workspace_memory_anchor(dir.path(), false);
+        let (turn1, _) = chat_task_with_anchor(agent, &[], "First question", "", Some(&anchor));
+        assert!(turn1.prior_turns.is_empty());
+        assert!(turn1.prompt.contains("Pin this turn-1 fact."));
+
+        // Simulate Turn 1 stored in chat JSONL, then MEMORY.md mutated before Turn 2.
+        let mut msg1 = ChatMessage::new(&agent.id, "user", "You", "First question");
+        msg1.memory_anchor = Some(anchor);
+        let history = vec![
+            msg1,
+            ChatMessage::new(&agent.id, "agent", &agent.name, "First answer"),
+        ];
+        fs::write(
+            dir.path().join(".saydo").join("MEMORY.md"),
+            "# Shared context\n- Changed later in session.\n",
+        )
+        .unwrap();
+
+        let (turn2, _) = chat_task(agent, &history, "Follow-up", "");
+        // Leading turn 1 text is 100% byte-identical across Turn 1 and Turn 2!
+        assert_eq!(turn2.prior_turns[0].text, turn1.prompt);
+        assert!(!turn2.prompt.contains("WORKSPACE_MEMORY_ANCHOR"));
+    }
+
+    #[test]
+    fn saydoclaw_turn1_anchoring_and_legacy_fallback_without_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::state::ensure_cell_initialized(dir.path()).unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("IDENTITY.md"),
+            "Persona: Crisp assistant\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".saydo").join("HEARTBEAT.md"),
+            "Check builds hourly.\n",
+        )
+        .unwrap();
+        let agents = load_agents(dir.path()).unwrap();
+        let claw = agents
+            .iter()
+            .find(|a| is_saydoclaw_agent(a))
+            .unwrap_or(&agents[0]);
+
+        // New SaydoClaw chat pins IDENTITY + HEARTBEAT on Turn 1 and does not re-append them.
+        let anchor = load_workspace_memory_anchor(dir.path(), true);
+        assert!(anchor.contains("Persona: Crisp assistant"));
+        assert!(anchor.contains("Check builds hourly."));
+        let (mut turn1, _) = chat_task_with_anchor(claw, &[], "Hi", "", Some(&anchor));
+        append_saydoclaw_prompt(&mut turn1.prompt, dir.path(), Some(&anchor));
+        assert_eq!(turn1.prompt.matches("[IDENTITY]").count(), 1);
+        assert_eq!(turn1.prompt.matches("[HEARTBEAT]").count(), 1);
+
+        // Legacy SaydoClaw chat with `session_anchor == None` falls back to live context load.
+        let legacy_history = vec![
+            ChatMessage::new(&claw.id, "user", "You", "Old turn 1"),
+            ChatMessage::new(&claw.id, "agent", &claw.name, "Old reply"),
+        ];
+        assert!(pinned_memory_anchor(&legacy_history).is_none());
+        let (mut legacy_turn, _) = chat_task(claw, &legacy_history, "Still working?", "");
+        append_saydoclaw_prompt(&mut legacy_turn.prompt, dir.path(), None);
+        assert!(legacy_turn.prompt.contains("[IDENTITY]"));
+        assert!(legacy_turn.prompt.contains("Persona: Crisp assistant"));
+        assert!(legacy_turn.prompt.contains("[HEARTBEAT]"));
+    }
+
+    #[tokio::test]
+    async fn utp_proxy_config_toggle_and_ab_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let updated: serde_json::Value = client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0,
+                "exec_allowlist": ["cargo --version"],
+                "utp_proxy_enabled": true,
+                "utp_token_pool": 18000
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated["config"]["utp_proxy_enabled"], true);
+        assert_eq!(updated["config"]["utp_token_pool"], 18000);
+
+        // Non-loopback and malformed UTP proxy URLs must be rejected with 400.
+        for bad_url in [
+            "not a url",
+            "ftp://127.0.0.1:8060",
+            "http://example.com:8060",
+        ] {
+            let status = client
+                .post(format!("{base}/api/config"))
+                .json(&json!({
+                    "default_budget_usd": 1.0,
+                    "exec_allowlist": ["cargo --version"],
+                    "utp_proxy_url": bad_url
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {bad_url}"
+            );
+        }
+
+        let cmp: serde_json::Value = client
+            .post(format!("{base}/api/utp/compare"))
+            .json(&json!({ "simulate": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let reduction = cmp["wire_reduction_pct"].as_f64().unwrap();
+        assert!(
+            reduction > 50.0,
+            "expected >50% wire reduction in A/B compare, got {reduction}%"
+        );
+        assert_eq!(cmp["metrics"]["without_utp"]["runs"], 1);
+        assert_eq!(cmp["metrics"]["with_utp"]["runs"], 1);
+        assert_eq!(cmp["metrics"]["audit"]["valid"], true);
+
+        let metrics: serde_json::Value = client
+            .get(format!("{base}/api/utp/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(metrics["enabled"], true);
+        assert_eq!(metrics["without_utp"]["runs"], 1);
+        assert_eq!(metrics["with_utp"]["runs"], 1);
+
+        let cleared: serde_json::Value = client
+            .post(format!("{base}/api/utp/reset"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cleared["without_utp"]["runs"], 0);
+        assert_eq!(cleared["with_utp"]["runs"], 0);
+    }
+
+    #[tokio::test]
+    async fn delete_team_can_optionally_remove_exclusive_agents_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        for (id, name) in [
+            ("solo-a", "Solo A"),
+            ("shared-b", "Shared B"),
+            ("kept-c", "Kept C"),
+        ] {
+            let status = client
+                .post(format!("{base}/api/agents"))
+                .json(&json!({
+                    "id": id,
+                    "name": name,
+                    "role": "Specialist",
+                    "system_focus": "Help out."
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        // Team 1 has `solo-a` (exclusive) and `shared-b` (shared with Team 2).
+        assert_eq!(
+            client
+                .post(format!("{base}/api/teams"))
+                .json(&json!({
+                    "name": "Alpha Squad",
+                    "member_ids": ["solo-a", "shared-b"]
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        // Team 2 shares `shared-b` and owns `kept-c`.
+        assert_eq!(
+            client
+                .post(format!("{base}/api/teams"))
+                .json(&json!({
+                    "name": "Beta Squad",
+                    "member_ids": ["shared-b", "kept-c"]
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Removing Alpha Squad with `remove_exclusive_agents=true` deletes `solo-a`,
+        // keeps `shared-b` (still in Beta Squad) and `kept-c` (not in Alpha Squad).
+        assert_eq!(
+            client
+                .delete(format!(
+                    "{base}/api/teams/alpha-squad?remove_exclusive_agents=true"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let agents_after_alpha: Vec<AgentProfile> = client
+            .get(format!("{base}/api/agents"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!agents_after_alpha.iter().any(|a| a.id == "solo-a"));
+        assert!(agents_after_alpha.iter().any(|a| a.id == "shared-b"));
+        assert!(agents_after_alpha.iter().any(|a| a.id == "kept-c"));
+
+        // Removing Beta Squad without the query flag keeps both `shared-b` and `kept-c`.
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/teams/beta-squad"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let agents_after_beta: Vec<AgentProfile> = client
+            .get(format!("{base}/api/agents"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(agents_after_beta.iter().any(|a| a.id == "shared-b"));
+        assert!(agents_after_beta.iter().any(|a| a.id == "kept-c"));
     }
 }
