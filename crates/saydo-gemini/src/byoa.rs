@@ -586,6 +586,21 @@ pub enum ByoaPreset {
     /// OpenClaw CLI (`openclaw`).
     #[serde(rename = "openclaw")]
     OpenClaw,
+    /// Pi Coding Agent via ACP (`pi-acp`).
+    Pi,
+    /// Claude Agent via ACP (`claude-agent-acp`).
+    ClaudeAgent,
+    /// Cline CLI via ACP (`cline --acp`).
+    Cline,
+    /// IBM Bob Shell via ACP (`bob acp`).
+    Bob,
+    /// Kilo Code CLI via ACP (`kilo acp`).
+    KiloCli,
+    /// Cursor Agent CLI via ACP (`cursor-agent acp`).
+    Cursor,
+    /// OpenCode CLI via ACP (`opencode acp`).
+    #[serde(rename = "opencode-cli")]
+    OpenCodeCli,
     /// Custom user-supplied CLI binary.
     Custom,
 }
@@ -601,7 +616,31 @@ impl ByoaPreset {
             Self::CodexCli => "codex",
             Self::Hermes => "hermes",
             Self::OpenClaw => "openclaw",
+            Self::Pi => "pi-acp",
+            Self::ClaudeAgent => "claude-agent-acp",
+            Self::Cline => "cline",
+            Self::Bob => "bob",
+            Self::KiloCli => "kilo",
+            Self::Cursor => "cursor-agent",
+            Self::OpenCodeCli => "opencode",
             Self::Custom => "",
+        }
+    }
+
+    /// Fixed ACP stdio subcommand/flag args for presets speaking Agent Client Protocol.
+    #[must_use]
+    pub const fn acp_args(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Pi | Self::ClaudeAgent => Some(&[]),
+            Self::Cline => Some(&["--acp"]),
+            Self::Bob | Self::KiloCli | Self::Cursor | Self::OpenCodeCli => Some(&["acp"]),
+            Self::Agy
+            | Self::GeminiCli
+            | Self::ClaudeCode
+            | Self::CodexCli
+            | Self::Hermes
+            | Self::OpenClaw
+            | Self::Custom => None,
         }
     }
 
@@ -615,6 +654,13 @@ impl ByoaPreset {
             Self::CodexCli => "Codex CLI (codex)",
             Self::Hermes => "Hermes Agent (hermes)",
             Self::OpenClaw => "OpenClaw (openclaw)",
+            Self::Pi => "Pi Coding Agent (pi-acp)",
+            Self::ClaudeAgent => "Claude Agent (claude-agent-acp)",
+            Self::Cline => "Cline (cline)",
+            Self::Bob => "Bob (bob)",
+            Self::KiloCli => "Kilo CLI (kilo)",
+            Self::Cursor => "Cursor (cursor-agent)",
+            Self::OpenCodeCli => "OpenCode CLI (opencode)",
             Self::Custom => "Custom CLI",
         }
     }
@@ -629,6 +675,13 @@ impl ByoaPreset {
             Provider::CodexCli => Some(Self::CodexCli),
             Provider::Hermes => Some(Self::Hermes),
             Provider::OpenClaw => Some(Self::OpenClaw),
+            Provider::Pi => Some(Self::Pi),
+            Provider::ClaudeAgent => Some(Self::ClaudeAgent),
+            Provider::Cline => Some(Self::Cline),
+            Provider::Bob => Some(Self::Bob),
+            Provider::KiloCli => Some(Self::KiloCli),
+            Provider::Cursor => Some(Self::Cursor),
+            Provider::OpenCodeCli => Some(Self::OpenCodeCli),
             Provider::Custom => Some(Self::Custom),
             _ => None,
         }
@@ -644,6 +697,13 @@ impl ByoaPreset {
             Self::CodexCli => Provider::CodexCli,
             Self::Hermes => Provider::Hermes,
             Self::OpenClaw => Provider::OpenClaw,
+            Self::Pi => Provider::Pi,
+            Self::ClaudeAgent => Provider::ClaudeAgent,
+            Self::Cline => Provider::Cline,
+            Self::Bob => Provider::Bob,
+            Self::KiloCli => Provider::KiloCli,
+            Self::Cursor => Provider::Cursor,
+            Self::OpenCodeCli => Provider::OpenCodeCli,
             Self::Custom => Provider::Custom,
         }
     }
@@ -974,7 +1034,14 @@ pub fn detect_available_clis() -> Vec<DetectedCli> {
         ByoaPreset::Agy,
         ByoaPreset::GeminiCli,
         ByoaPreset::ClaudeCode,
+        ByoaPreset::ClaudeAgent,
         ByoaPreset::CodexCli,
+        ByoaPreset::Cursor,
+        ByoaPreset::OpenCodeCli,
+        ByoaPreset::KiloCli,
+        ByoaPreset::Cline,
+        ByoaPreset::Pi,
+        ByoaPreset::Bob,
         ByoaPreset::Hermes,
         ByoaPreset::OpenClaw,
     ];
@@ -1197,7 +1264,14 @@ impl ByoaCliAdapter {
                 ByoaPreset::GeminiCli
                 | ByoaPreset::CodexCli
                 | ByoaPreset::Hermes
-                | ByoaPreset::OpenClaw => None,
+                | ByoaPreset::OpenClaw
+                | ByoaPreset::Pi
+                | ByoaPreset::ClaudeAgent
+                | ByoaPreset::Cline
+                | ByoaPreset::Bob
+                | ByoaPreset::KiloCli
+                | ByoaPreset::Cursor
+                | ByoaPreset::OpenCodeCli => None,
             })
     }
 
@@ -1289,6 +1363,24 @@ impl ByoaCliAdapter {
                 args.push(prompt.to_owned());
                 args
             }
+            ByoaPreset::Pi
+            | ByoaPreset::ClaudeAgent
+            | ByoaPreset::Cline
+            | ByoaPreset::Bob
+            | ByoaPreset::KiloCli
+            | ByoaPreset::Cursor
+            | ByoaPreset::OpenCodeCli => {
+                let mut args: Vec<String> = self
+                    .config
+                    .preset
+                    .acp_args()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                args.extend(self.config.extra_args.iter().cloned());
+                args
+            }
             ByoaPreset::Custom => {
                 if self.config.extra_args.is_empty() {
                     return vec![prompt.to_owned()];
@@ -1366,6 +1458,12 @@ impl ByoaCliAdapter {
             if self.config.preset == ByoaPreset::ClaudeCode {
                 return self
                     .generate_claude_turn(&exe, &exe_label, &model_id, request)
+                    .await;
+            }
+
+            if let Some(acp_args) = self.config.preset.acp_args() {
+                return self
+                    .generate_acp_turn(&exe, &exe_label, acp_args, &model_id, request)
                     .await;
             }
 
@@ -1765,6 +1863,365 @@ impl ByoaCliAdapter {
         Ok((parsed, session_id))
     }
 
+    // shortcut: one-shot ACP session per turn; pool warm ACP sessions if multi-turn startup latency matters.
+    async fn generate_acp_turn(
+        &self,
+        exe: &Path,
+        exe_label: &str,
+        acp_args: &[&str],
+        model_id: &str,
+        request: &ModelRequest,
+    ) -> Result<ModelResponse, ProviderError> {
+        let mut cmd = Command::new(exe);
+        cmd.args(acp_args)
+            .args(&self.config.extra_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(dir) = &self.config.working_dir {
+            cmd.current_dir(dir);
+        }
+        let child = cmd.spawn().map_err(|e| ProviderError::CliFailed {
+            binary: exe_label.to_owned(),
+            reason: e.to_string(),
+        })?;
+        let cwd = self
+            .config
+            .working_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .map_or_else(|| ".".to_owned(), |p| p.display().to_string());
+        let prompt = format_cli_prompt_with_cap(request, MAX_STDIN_CLI_PROMPT_CHARS);
+        run_acp_turn(
+            child,
+            exe_label,
+            &cwd,
+            &prompt,
+            request.choice.model.as_deref(),
+            model_id,
+            self.config.timeout_secs,
+        )
+        .await
+    }
+}
+
+async fn run_acp_turn(
+    mut child: Child,
+    exe_label: &str,
+    cwd: &str,
+    prompt: &str,
+    pinned_model: Option<&str>,
+    model_id: &str,
+    timeout_secs: u64,
+) -> Result<ModelResponse, ProviderError> {
+    let fail = |reason: String| ProviderError::CliFailed {
+        binary: exe_label.to_owned(),
+        reason,
+    };
+    let (Some(stdin), Some(stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.start_kill();
+        return Err(fail("could not open the CLI's pipes".to_owned()));
+    };
+    let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+    let tail_ref = Arc::clone(&stderr_tail);
+    let mut stderr_task = tokio::spawn(async move {
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = stderr.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            let chunk = String::from_utf8_lossy(&buf[..n]);
+            if let Ok(mut guard) = tail_ref.lock() {
+                append_stderr_tail(&mut guard, &chunk);
+            }
+        }
+    });
+    let idle_timeout = Duration::from_secs(timeout_secs);
+    let hard_cap = Duration::from_secs(timeout_secs.saturating_mul(10).max(900));
+
+    let run = async {
+        let mut client = AcpClient {
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+            idle_timeout,
+            exe_label,
+            timeout_secs,
+        };
+        let mut draft = DraftWriter::current();
+        let mut text = String::new();
+
+        client
+            .rpc(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": 1,
+                        "clientCapabilities": {},
+                        "clientInfo": { "name": "saydo", "version": "1" }
+                    }
+                }),
+                1,
+                &mut text,
+                &mut draft,
+            )
+            .await?
+            .map_err(fail)?;
+
+        let session = client
+            .rpc(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/new",
+                    "params": { "cwd": cwd, "mcpServers": [] }
+                }),
+                2,
+                &mut text,
+                &mut draft,
+            )
+            .await?
+            .map_err(fail)?;
+        let session_id = session
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| fail("the ACP server did not return a session id".to_owned()))?
+            .to_owned();
+
+        // shortcut: ignore set_model failure because some ACP agents only expose configOptions.
+        if let Some(model) = pinned_model {
+            let _ = client
+                .rpc(
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "session/set_model",
+                        "params": { "sessionId": session_id, "modelId": model }
+                    }),
+                    3,
+                    &mut text,
+                    &mut draft,
+                )
+                .await?;
+        }
+
+        client
+            .rpc(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": session_id,
+                        "prompt": [{ "type": "text", "text": prompt }]
+                    }
+                }),
+                4,
+                &mut text,
+                &mut draft,
+            )
+            .await?
+            .map_err(fail)?;
+        Ok::<_, ProviderError>(text)
+    };
+
+    let outcome = timeout(hard_cap, run).await;
+    let _ = child.start_kill();
+    let result = match outcome {
+        Ok(res) => res,
+        Err(_) => {
+            stderr_task.abort();
+            return Err(ProviderError::CliTimeout {
+                binary: exe_label.to_owned(),
+                timeout_secs: hard_cap.as_secs(),
+            });
+        }
+    };
+    let text = match result {
+        Ok(t) => {
+            stderr_task.abort();
+            t
+        }
+        Err(ProviderError::CliFailed { binary, reason }) => {
+            if timeout(Duration::from_secs(1), &mut stderr_task)
+                .await
+                .is_err()
+            {
+                stderr_task.abort();
+            }
+            let suffix = format_agy_stderr_suffix(&stderr_tail);
+            return Err(ProviderError::CliFailed {
+                binary,
+                reason: format!("{reason}{suffix}"),
+            });
+        }
+        Err(err) => {
+            stderr_task.abort();
+            return Err(err);
+        }
+    };
+    if text.trim().is_empty() {
+        return Err(ProviderError::Decode(
+            "the local CLI printed nothing".to_owned(),
+        ));
+    }
+    let (clean_text, tool_calls) = extract_saydo_tool_calls(text.trim());
+    Ok(ModelResponse {
+        text: clean_text,
+        tool_calls,
+        usage: TokenUsage::default(),
+        model_id: model_id.to_owned(),
+    })
+}
+
+enum AcpAction {
+    Chunk(String),
+    Reply(Value),
+    Response(Result<Value, String>),
+    Ignore,
+}
+
+fn handle_acp_message(msg: &Value, target_id: u64) -> AcpAction {
+    let method = msg.get("method").and_then(Value::as_str);
+    let id = msg.get("id").filter(|v| !v.is_null());
+
+    if let (Some(req_id), Some(method_name)) = (id, method) {
+        if method_name == "session/request_permission" {
+            let reject_id = msg
+                .pointer("/params/options")
+                .and_then(Value::as_array)
+                .and_then(|opts| {
+                    opts.iter().find(|opt| {
+                        opt.get("kind")
+                            .and_then(Value::as_str)
+                            .is_some_and(|k| k.starts_with("reject"))
+                    })
+                })
+                .and_then(|opt| opt.get("optionId").and_then(Value::as_str));
+            let outcome = match reject_id {
+                Some(option_id) => serde_json::json!({
+                    "outcome": "selected",
+                    "optionId": option_id
+                }),
+                None => serde_json::json!({ "outcome": "cancelled" }),
+            };
+            return AcpAction::Reply(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "outcome": outcome }
+            }));
+        }
+        return AcpAction::Reply(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32601, "message": format!("Method not found: {method_name}") }
+        }));
+    }
+
+    if method == Some("session/update") {
+        let update = msg.pointer("/params/update");
+        if update
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str)
+            == Some("agent_message_chunk")
+            && let Some(text) = update
+                .and_then(|u| u.pointer("/content/text"))
+                .and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            return AcpAction::Chunk(text.to_owned());
+        }
+        return AcpAction::Ignore;
+    }
+
+    if id.and_then(Value::as_u64) == Some(target_id) {
+        if let Some(err) = msg.get("error") {
+            let detail = err
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| err.to_string(), str::to_owned);
+            return AcpAction::Response(Err(format!("the ACP server returned an error: {detail}")));
+        }
+        return AcpAction::Response(Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
+    }
+
+    AcpAction::Ignore
+}
+
+struct AcpClient<'a> {
+    stdin: ChildStdin,
+    lines: tokio::io::Lines<BufReader<ChildStdout>>,
+    idle_timeout: Duration,
+    exe_label: &'a str,
+    timeout_secs: u64,
+}
+
+impl AcpClient<'_> {
+    async fn write_json(&mut self, payload: &Value) -> Result<(), ProviderError> {
+        let mut out = payload.to_string();
+        out.push('\n');
+        with_idle_timeout(
+            self.idle_timeout,
+            self.exe_label,
+            self.timeout_secs,
+            self.stdin.write_all(out.as_bytes()),
+        )
+        .await?;
+        with_idle_timeout(
+            self.idle_timeout,
+            self.exe_label,
+            self.timeout_secs,
+            self.stdin.flush(),
+        )
+        .await
+    }
+
+    async fn rpc(
+        &mut self,
+        request: Value,
+        target_id: u64,
+        text: &mut String,
+        draft: &mut DraftWriter,
+    ) -> Result<Result<Value, String>, ProviderError> {
+        self.write_json(&request).await?;
+        loop {
+            let Some(line) = with_idle_timeout(
+                self.idle_timeout,
+                self.exe_label,
+                self.timeout_secs,
+                self.lines.next_line(),
+            )
+            .await?
+            else {
+                return Err(ProviderError::CliFailed {
+                    binary: self.exe_label.to_owned(),
+                    reason: "the ACP server exited before finishing the request".to_owned(),
+                });
+            };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match handle_acp_message(&msg, target_id) {
+                AcpAction::Chunk(chunk) => {
+                    draft.push(&chunk);
+                    text.push_str(&chunk);
+                }
+                AcpAction::Reply(reply) => {
+                    self.write_json(&reply).await?;
+                }
+                AcpAction::Response(res) => return Ok(res),
+                AcpAction::Ignore => {}
+            }
+        }
+    }
+}
+
+impl ByoaCliAdapter {
     async fn generate_agy_stream(
         &self,
         exe: &Path,
@@ -3321,6 +3778,243 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
         let parsed2 =
             parse_byoa_output(ByoaPreset::OpenClaw, "openclaw-default", payloads_only).unwrap();
         assert_eq!(parsed2.text, "Part 1\n\nPart 2");
+    }
+
+    #[test]
+    fn acp_presets_roundtrip_and_build_args() {
+        let cases = [
+            (Provider::Pi, ByoaPreset::Pi, "pi-acp", vec![]),
+            (
+                Provider::ClaudeAgent,
+                ByoaPreset::ClaudeAgent,
+                "claude-agent-acp",
+                vec![],
+            ),
+            (Provider::Cline, ByoaPreset::Cline, "cline", vec!["--acp"]),
+            (Provider::Bob, ByoaPreset::Bob, "bob", vec!["acp"]),
+            (Provider::KiloCli, ByoaPreset::KiloCli, "kilo", vec!["acp"]),
+            (
+                Provider::Cursor,
+                ByoaPreset::Cursor,
+                "cursor-agent",
+                vec!["acp"],
+            ),
+            (
+                Provider::OpenCodeCli,
+                ByoaPreset::OpenCodeCli,
+                "opencode",
+                vec!["acp"],
+            ),
+        ];
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: String::new(),
+            prefix_fingerprint: String::new(),
+            messages: Vec::new(),
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice::default(),
+        };
+        for (provider, preset, bin, expected_args) in cases {
+            assert_eq!(ByoaPreset::from_provider(provider), Some(preset));
+            assert_eq!(preset.provider(), provider);
+            assert_eq!(preset.default_binary(), bin);
+            assert!(preset.acp_args().is_some());
+            let adapter = ByoaCliAdapter::new(ByoaConfig::new(preset));
+            assert_eq!(adapter.build_args(&req, "ignored"), expected_args);
+        }
+    }
+
+    #[test]
+    fn acp_message_handler_streams_chunks_rejects_permissions_and_handles_errors() {
+        let chunk = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Hello" }
+                }
+            }
+        });
+        assert!(matches!(handle_acp_message(&chunk, 4), AcpAction::Chunk(s) if s == "Hello"));
+
+        let perm_reject = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "session/request_permission",
+            "params": {
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "reject_once", "kind": "reject_once" }
+                ]
+            }
+        });
+        match handle_acp_message(&perm_reject, 4) {
+            AcpAction::Reply(reply) => {
+                assert_eq!(reply["id"], 9);
+                assert_eq!(reply["result"]["outcome"]["outcome"], "selected");
+                assert_eq!(reply["result"]["outcome"]["optionId"], "reject_once");
+            }
+            _ => panic!("expected permission reject reply"),
+        }
+
+        let perm_cancel = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "session/request_permission",
+            "params": { "options": [{ "optionId": "allow_once", "kind": "allow_once" }] }
+        });
+        match handle_acp_message(&perm_cancel, 4) {
+            AcpAction::Reply(reply) => {
+                assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+            }
+            _ => panic!("expected permission cancelled reply"),
+        }
+
+        let unknown = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "fs/write_text_file",
+            "params": {}
+        });
+        match handle_acp_message(&unknown, 4) {
+            AcpAction::Reply(reply) => {
+                assert_eq!(reply["id"], 11);
+                assert_eq!(reply["error"]["code"], -32601);
+            }
+            _ => panic!("expected method-not-found reply"),
+        }
+
+        let err = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "error": { "code": -32000, "message": "boom" }
+        });
+        assert!(
+            matches!(handle_acp_message(&err, 4), AcpAction::Response(Err(e)) if e.contains("boom"))
+        );
+
+        let ok = serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": { "stopReason": "end_turn" } });
+        assert!(matches!(
+            handle_acp_message(&ok, 4),
+            AcpAction::Response(Ok(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn run_acp_turn_completes_and_fails_with_stderr_without_hanging_on_open_stderr() {
+        #[cfg(windows)]
+        fn spawn_fake_acp(script: &str) -> Child {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            cmd.spawn().expect("spawn fake ACP powershell child")
+        }
+        #[cfg(not(windows))]
+        fn spawn_fake_acp(script: &str) -> Child {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            cmd.spawn().expect("spawn fake ACP sh child")
+        }
+
+        #[cfg(windows)]
+        let ok_script = r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello "}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp"}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let ok_script = r#"
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello "}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+sleep 30
+"#;
+
+        let resp = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(ok_script),
+                "fake-acp",
+                ".",
+                "hi",
+                None,
+                "fake-model",
+                5,
+            ),
+        )
+        .await
+        .expect("happy-path ACP turn must not hang on open stderr")
+        .expect("happy-path ACP turn should succeed");
+        assert_eq!(resp.text, "hello acp");
+        assert_eq!(resp.model_id, "fake-model");
+
+        #[cfg(windows)]
+        let err_script = r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Error.WriteLine('fake stderr detail')
+[Console]::Error.Flush()
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let err_script = r#"
+read _
+printf '%s\n' 'fake stderr detail' >&2
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}'
+sleep 30
+"#;
+
+        let err = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(err_script),
+                "fake-acp",
+                ".",
+                "hi",
+                None,
+                "fake-model",
+                5,
+            ),
+        )
+        .await
+        .expect("failing ACP turn must not hang on open stderr")
+        .expect_err("error response should return CliFailed");
+        match err {
+            ProviderError::CliFailed { reason, .. } => {
+                assert!(reason.contains("boom"), "unexpected reason: {reason}");
+                assert!(
+                    reason.contains("fake stderr detail"),
+                    "missing stderr tail in reason: {reason}"
+                );
+            }
+            other => panic!("expected CliFailed, got {other:?}"),
+        }
     }
 
     #[test]

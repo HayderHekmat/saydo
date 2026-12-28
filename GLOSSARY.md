@@ -4,6 +4,9 @@ Canonical domain language for Saydo. Terms defined here carry one strict meaning
 
 ---
 
+### `ACP` (Agent Client Protocol)
+A JSON-RPC 2.0 protocol over stdio used by local coding agents (`pi-acp`, `claude-agent-acp`, `cline --acp`, `bob acp`, `kilo acp`, `cursor-agent acp`, `opencode acp`). Saydo opens a one-shot session per turn, streams `agent_message_chunk` replies, and rejects or cancels permission requests from the agent.
+
 ### `Adapter Seam`
 The boundary separating agent orchestration from external model providers. Any model backend that fulfills the seam's request-and-response contract is interchangeable without altering orchestration, security, or ledger logic.
 
@@ -76,7 +79,7 @@ The operator's collection of ready-made and saved Templates—for agents, teams,
 A chat turn that is running now. `LiveTurns` knows which chats have one, holds the signal that stops each, keeps the numbered steps each has taken so far, and feeds all of it to the open pages as it happens. The interface calls a step a "step" and the list of them the working row.
 
 ### `Local CLI`
-An agent program already installed and signed in on the machine (`agy`, `gemini`, `claude`, `codex`, or a custom binary) that Saydo runs as a model backend. It uses its own account and plan, so Saydo holds no key for it. Older code and command-line flags call it BYOA.
+An agent program already installed and signed in on the machine (`agy`, `gemini`, `claude`, `codex`, `hermes`, `openclaw`, an `ACP` coding agent, or a custom binary) that Saydo runs as a model backend. It uses its own account and plan, so Saydo holds no key for it. Older code and command-line flags call it BYOA.
 
 ### `Main Model`
 The model a folder uses for every request that names no provider of its own (`CellConfig.main_model`, a `ModelChoice`). It is picked from the model chip under the message box; the first model connected becomes the main model. It applies only when the engine is automatic: a request that names a provider, or an agent's own Model Choice, wins over it.

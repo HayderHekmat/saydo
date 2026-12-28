@@ -646,17 +646,37 @@ impl ProviderCatalog {
             }
         };
         let status = resp.status().as_u16();
-        let fail_detail = match status {
-            200..=299 => None,
-            401 => Some("Chat endpoint rejected the key (401).".to_owned()),
-            403 => Some("Chat endpoint refused access (403). Check key permissions.".to_owned()),
-            404 => Some(format!(
-                "Model {model} was not found on the chat endpoint (404)."
-            )),
-            429 => Some(
-                "Rate limited by provider (429). Key is valid; wait a moment and retry.".to_owned(),
-            ),
-            other => Some(format!("Chat endpoint answered HTTP {other}.")),
+        let fail_detail = if (200..=299).contains(&status) {
+            None
+        } else {
+            let mut body_bytes = Vec::new();
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                body_bytes.extend_from_slice(&chunk);
+                if body_bytes.len() >= 8_192 {
+                    break;
+                }
+            }
+            let body = String::from_utf8_lossy(&body_bytes);
+            let detail = extract_chat_error_message(&body);
+            Some(match status {
+                401 => "Chat endpoint rejected the key (401).".to_owned(),
+                402 => match detail {
+                    Some(msg) => {
+                        format!("Payment or credits required on model {model} (402): {msg}")
+                    }
+                    None => format!(
+                        "Payment or credits required on model {model} (402). Check your account balance or choose a free model."
+                    ),
+                },
+                403 => "Chat endpoint refused access (403). Check key permissions.".to_owned(),
+                404 => format!("Model {model} was not found on the chat endpoint (404)."),
+                429 => "Rate limited by provider (429). Key is valid; wait a moment and retry."
+                    .to_owned(),
+                other => match detail {
+                    Some(msg) => format!("Chat endpoint answered HTTP {other}: {msg}"),
+                    None => format!("Chat endpoint answered HTTP {other}."),
+                },
+            })
         };
         if let Some(detail) = fail_detail {
             return EndpointTestResult {
@@ -767,6 +787,20 @@ impl ProviderCatalog {
             .default_base_url()
             .is_some_and(|u| base.eq_ignore_ascii_case(u))
     }
+}
+
+fn extract_chat_error_message(body: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(body).ok()?;
+    let raw = json
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| json.get("error").and_then(Value::as_str))
+        .or_else(|| json.get("message").and_then(Value::as_str))?;
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.chars().take(200).collect())
 }
 
 fn map_http_error(err: reqwest::Error) -> CatalogError {
@@ -2065,5 +2099,52 @@ mod tests {
         assert!(res.ok, "{res:?}");
         assert_eq!(res.tested_model.as_deref(), Some("demo-chat"));
         assert_eq!(res.model_count, 1);
+    }
+
+    #[tokio::test]
+    async fn test_endpoint_surfaces_402_payment_required_and_error_detail() {
+        let models_ok = json_reply("200 OK", &json!({"data": [{"id": "paid-model"}]}));
+        let pay_server = TestServer::start(vec![
+            ("/v1/models", models_ok.clone()),
+            (
+                "/v1/chat/completions",
+                json_reply(
+                    "402 Payment Required",
+                    &json!({"error": {"message": "Insufficient credits. Add balance to continue."}}),
+                ),
+            ),
+        ])
+        .await;
+        let res = ProviderCatalog::new()
+            .test_endpoint(Provider::Compatible, None, Some(&pay_server.base_url), None)
+            .await;
+        assert!(!res.ok, "{res:?}");
+        assert!(res.detail.contains("402"), "{res:?}");
+        assert!(res.detail.contains("paid-model"), "{res:?}");
+        assert!(res.detail.contains("Insufficient credits"), "{res:?}");
+
+        let empty_402_server = TestServer::start(vec![
+            ("/v1/models", models_ok),
+            (
+                "/v1/chat/completions",
+                (
+                    "402 Payment Required".to_owned(),
+                    String::new(),
+                    String::new(),
+                ),
+            ),
+        ])
+        .await;
+        let res = ProviderCatalog::new()
+            .test_endpoint(
+                Provider::Compatible,
+                None,
+                Some(&empty_402_server.base_url),
+                None,
+            )
+            .await;
+        assert!(!res.ok, "{res:?}");
+        assert!(res.detail.contains("402"), "{res:?}");
+        assert!(res.detail.contains("balance"), "{res:?}");
     }
 }

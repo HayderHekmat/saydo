@@ -98,6 +98,21 @@ pub enum Provider {
     /// OpenClaw CLI (`openclaw`).
     #[serde(rename = "openclaw")]
     OpenClaw,
+    /// Pi Coding Agent via ACP (`pi-acp`).
+    Pi,
+    /// Claude Agent via ACP (`claude-agent-acp`).
+    ClaudeAgent,
+    /// Cline CLI via ACP (`cline --acp`).
+    Cline,
+    /// IBM Bob Shell via ACP (`bob acp`).
+    Bob,
+    /// Kilo Code CLI via ACP (`kilo acp`).
+    KiloCli,
+    /// Cursor Agent CLI via ACP (`cursor-agent acp`).
+    Cursor,
+    /// OpenCode CLI via ACP (`opencode acp`).
+    #[serde(rename = "opencode-cli")]
+    OpenCodeCli,
     /// The Cell's custom CLI binary.
     Custom,
     /// Anthropic Messages API with the configured key.
@@ -187,7 +202,7 @@ pub struct ProviderSpec {
 
 impl Provider {
     /// Every provider, in the order the model menu lists them.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 30] = [
         Self::GeminiApi,
         Self::Anthropic,
         Self::OpenAi,
@@ -207,7 +222,14 @@ impl Provider {
         Self::Agy,
         Self::GeminiCli,
         Self::ClaudeCode,
+        Self::ClaudeAgent,
         Self::CodexCli,
+        Self::Cursor,
+        Self::OpenCodeCli,
+        Self::KiloCli,
+        Self::Cline,
+        Self::Pi,
+        Self::Bob,
         Self::Hermes,
         Self::OpenClaw,
         Self::Custom,
@@ -393,6 +415,62 @@ impl Provider {
                 key_env: None,
                 default_base_url: None,
             },
+            Self::Pi => &ProviderSpec {
+                id: "pi",
+                label: "Pi Coding Agent",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::ClaudeAgent => &ProviderSpec {
+                id: "claude-agent",
+                label: "Claude Agent",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::Cline => &ProviderSpec {
+                id: "cline",
+                label: "Cline",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::Bob => &ProviderSpec {
+                id: "bob",
+                label: "Bob",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::KiloCli => &ProviderSpec {
+                id: "kilo-cli",
+                label: "Kilo CLI",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::Cursor => &ProviderSpec {
+                id: "cursor",
+                label: "Cursor",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
+            Self::OpenCodeCli => &ProviderSpec {
+                id: "opencode-cli",
+                label: "OpenCode CLI",
+                kind: ProviderKind::Cli,
+                key_mode: KeyMode::None,
+                key_env: None,
+                default_base_url: None,
+            },
             Self::Custom => &ProviderSpec {
                 id: "custom",
                 label: "Custom CLI",
@@ -481,6 +559,13 @@ impl Provider {
                 _ => UP_TO_HIGH,
             },
             Self::GeminiCli
+            | Self::Pi
+            | Self::ClaudeAgent
+            | Self::Cline
+            | Self::Bob
+            | Self::KiloCli
+            | Self::Cursor
+            | Self::OpenCodeCli
             | Self::OpenCode
             | Self::KiloCode
             | Self::DeepSeek

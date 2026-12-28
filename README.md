@@ -265,6 +265,13 @@ Use the model you already have. The model chip under the message box lists every
 <kbd>Codex CLI (<code>codex</code>)</kbd> &nbsp;
 <kbd>Hermes Agent (<code>hermes</code>)</kbd> &nbsp;
 <kbd>OpenClaw (<code>openclaw</code>)</kbd> &nbsp;
+<kbd>Pi Coding Agent (<code>pi-acp</code>)</kbd> &nbsp;
+<kbd>Claude Agent (<code>claude-agent-acp</code>)</kbd> &nbsp;
+<kbd>Cline (<code>cline --acp</code>)</kbd> &nbsp;
+<kbd>Bob (<code>bob acp</code>)</kbd> &nbsp;
+<kbd>Kilo CLI (<code>kilo acp</code>)</kbd> &nbsp;
+<kbd>Cursor (<code>cursor-agent acp</code>)</kbd> &nbsp;
+<kbd>OpenCode CLI (<code>opencode acp</code>)</kbd> &nbsp;
 <kbd>+ a custom CLI</kbd>
 </p>
 
@@ -416,15 +423,15 @@ Every agent can pin three things. Whatever is left on automatic behaves as befor
 
 | Setting | Automatic | Pinned |
 | :--- | :--- | :--- |
-| Provider | The folder's main model (chosen from the model chip) | `gemini-api`, `anthropic`, `openai`, `chatgpt`, `openrouter`, `opencode`, `kilo-code`, `deepseek`, `mistral`, `xai`, `vercel-ai-gateway`, `nvidia-nim`, `ollama`, `lmstudio`, `llama-cpp`, `compatible`, `agy`, `gemini-cli`, `claude-code`, `codex-cli`, `hermes`, `openclaw` or `custom`. It wins over the main model, except in demo mode. Providers other than Gemini and Anthropic need an exact model id |
+| Provider | The folder's main model (chosen from the model chip) | `gemini-api`, `anthropic`, `openai`, `chatgpt`, `openrouter`, `opencode`, `kilo-code`, `deepseek`, `mistral`, `xai`, `vercel-ai-gateway`, `nvidia-nim`, `ollama`, `lmstudio`, `llama-cpp`, `compatible`, `agy`, `gemini-cli`, `claude-code`, `codex-cli`, `hermes`, `openclaw`, `pi`, `claude-agent`, `cline`, `bob`, `kilo-cli`, `cursor`, `opencode-cli` or `custom`. It wins over the main model, except in demo mode. Providers other than Gemini and Anthropic need an exact model id |
 | Model id | The tier's Gemini 4 model, which changes when the tier steps up | Sent as given. It stays in place when the tier steps up; the tier still drives the steering notes and the advisor |
 | Effort | Follows the tier: low, medium, high | One of the levels the model takes (see below), on every turn |
 
 - The model chip works on the chat that is open. In an agent's chat it sets that agent; in the team room it sets the folder's main model, which every agent without its own choice follows.
 - A team can set a provider and model for all its members (**Model for this team** in the team dialog). It replaces each member's own provider, model and effort for turns in that team only; the effort is then the model's default. An agent pulled in from outside the team for a second opinion keeps its own settings.
-- Effort is offered only where the model takes it: all four levels for the Gemini API, `agy`, `claude`, `codex`, `hermes`, `openclaw`, a custom CLI and Claude 4.6 or later (4.6 models stop at `high`); `low`, `medium` and `high` for OpenRouter and OpenAI reasoning models (o-series, GPT-5 and later); none for other OpenAI models, the `gemini` CLI, Ollama, other compatible endpoints and older Claude models. Saving a level the chosen model cannot take is refused. An agent that pins only an effort follows the folder's model; if that model takes fewer levels, `extra` is sent as `high` and a level it takes none of is left out.
+- Effort is offered only where the model takes it: all four levels for the Gemini API, `agy`, `claude`, `codex`, `hermes`, `openclaw`, a custom CLI and Claude 4.6 or later (4.6 models stop at `high`); `low`, `medium` and `high` for OpenRouter and OpenAI reasoning models (o-series, GPT-5 and later); none for other OpenAI models, the `gemini` CLI, the ACP coding agents, Ollama, other compatible endpoints and older Claude models. Saving a level the chosen model cannot take is refused. An agent that pins only an effort follows the folder's model; if that model takes fewer levels, `extra` is sent as `high` and a level it takes none of is left out.
 - An agent with its own provider needs neither a Gemini key nor the folder's CLI, so a team can mix backends: one agent on Claude Code, one on the Gemini API.
-- What each CLI receives: `claude` gets `--model` and `--effort`; `codex` gets `--model` and `-c model_reasoning_effort=`; `hermes` runs `chat -Q -q` with `--model` and `--reasoning`; `openclaw` runs `agent --agent main --local --json --message` with `--model` and `--thinking`; `gemini` gets `--model` only, it has no effort flag. They get these only when the agent pins them; unpinned, each CLI runs on its own defaults. `agy` always gets a model id, built from tier and effort unless one is pinned.
+- What each CLI receives: `claude` gets `--model` and `--effort`; `codex` gets `--model` and `-c model_reasoning_effort=`; `hermes` runs `chat -Q -q` with `--model` and `--reasoning`; `openclaw` runs `agent --agent main --local --json --message` with `--model` and `--thinking`; `gemini` gets `--model` only, it has no effort flag. They get these only when the agent pins them; unpinned, each CLI runs on its own defaults. `agy` always gets a model id, built from tier and effort unless one is pinned. ACP coding agents (`pi`, `claude-agent`, `cline`, `bob`, `kilo-cli`, `cursor`, `opencode-cli`) speak Agent Client Protocol JSON-RPC 2.0 over stdio in a one-shot session per turn (`initialize`, `session/new`, optional `session/set_model`, `session/prompt`), stream `agent_message_chunk` replies, and reject or cancel permission requests.
 - An advisor consult runs on the agent's provider with the advisor tier's model, not the agent's pinned model. A second opinion uses the reviewing agent's own settings.
 - Cost and the spending limit are counted at the tier's Gemini price. With another provider or a pinned model that figure is an estimate, and a CLI that reports no token counts is counted as zero.
 - Agents can set `model` and `effort` on other agents through the `agents` tool. Only you can set a provider: it decides which program runs on your machine.
@@ -815,6 +822,7 @@ Saydo is an original Apache 2.0 Rust codebase inspired by open research across t
 - The diff in a receipt is one block from the first changed line to the last, at most 200 lines. Two edits far apart in one write show the lines between them as removed and added again.
 - Attached files stay in `uploads/` until you delete them; removing a file from a message does not delete it. Names are reduced to ASCII letters, digits, `.`, `-` and `_`.
 - The model and effort flags for `claude` were read from its `--help`. Those for `codex` and `gemini` are the documented ones and were not run here, and no pinned call was sent to any real provider by the tests.
+- The seven ACP coding-agent presets (`pi`, `claude-agent`, `cline`, `bob`, `kilo-cli`, `cursor`, `opencode-cli`) are covered by unit tests and a fake stdio ACP child test (including open-stderr shutdown), not against live third-party CLIs. Each turn opens a fresh one-shot session, and `session/set_model` errors are ignored for agents that expose models only through `configOptions`.
 - The eight added OpenAI-compatible providers (`opencode`, `kilo-code`, `deepseek`, `mistral`, `xai`, `vercel-ai-gateway`, `lmstudio`, `llama-cpp`) and Kilo Code's `/profile` scope check have not been tested against live hosted APIs or real local servers.
 - `fork` on the command line has no `--model` or `--effort`; workers there follow the tier.
 - A command run by the shell tool streams live stdout/stderr to the chat **Terminal** pane while running, but its full output is still read to the end before being trimmed for the model. By default (`"os_sandbox": true`), commands run inside a kill-on-close Job Object / OS sandbox that terminates the entire process tree on timeout; if you opt out via `"os_sandbox": false`, a timeout stops the command itself but not child programs it started. Keep long-running or very chatty commands off the allow-list.
