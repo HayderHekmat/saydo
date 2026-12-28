@@ -2620,6 +2620,21 @@ function moveFocusOut(container, to) {
   if (container.contains(document.activeElement)) document.getElementById(to).focus();
 }
 
+function setSidebarPinned(pinned) {
+  state.sidebarPinned = Boolean(pinned);
+  document.getElementById("app-shell")?.classList.toggle("is-sidebar-unpinned", !state.sidebarPinned);
+  localStorage.setItem("saydo_sidebar_pinned", state.sidebarPinned ? "1" : "0");
+  const btn = document.getElementById("sidebar-pin-btn");
+  if (btn) {
+    btn.classList.toggle("is-pinned", state.sidebarPinned);
+    btn.setAttribute("aria-pressed", String(state.sidebarPinned));
+    btn.setAttribute("aria-label", state.sidebarPinned ? "Unpin side menu" : "Pin side menu");
+    btn.title = state.sidebarPinned ? "Unpin side menu (hover rail to peek)" : "Pin side menu open";
+    const label = btn.querySelector(".sb-pin-pill-label");
+    if (label) label.textContent = state.sidebarPinned ? "Pinned" : "Pin menu";
+  }
+}
+
 function setDesktopSidebarCollapsed(collapsed) {
   if (collapsed) moveFocusOut(document.getElementById("sidebar"), "mobile-menu-btn");
   document.getElementById("app-shell").classList.toggle("is-sidebar-collapsed", collapsed);
@@ -3649,19 +3664,38 @@ function renderChannels() {
 			)
 			.join("");
 	}
-  // One Agents list: co-workers first, then advisors, each advisor tagged on its row.
+  // One Agents list: co-workers first, then advisors, wrapped in a collapsible collector.
   const ordered = [...topAgents.filter((a) => a.kind !== "advisor"), ...topAgents.filter((a) => a.kind === "advisor")];
-  if (ordered.length) {
-    html += `<div class="roster-section-label">Agents</div>`;
+  if (ordered.length || orphanSubs.length) {
+    const collected = Boolean(state.agentsCollected) && !filter;
+    const totalAgents = allAgents.length;
+    const dotsHtml = allAgents
+      .slice(0, 5)
+      .map((a) => avatarHtml(a, "collector-avatar"))
+      .join("");
+    let agentRows = "";
     for (const parent of ordered) {
-      html += agentRowHtml(parent, false);
+      agentRows += agentRowHtml(parent, false);
       for (const child of childrenByParent.get(parent.id) || []) {
-        html += agentRowHtml(child, true);
+        agentRows += agentRowHtml(child, true);
       }
     }
-  }
-  if (orphanSubs.length) {
-    html += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
+    if (orphanSubs.length) {
+      agentRows += orphanSubs.map((child) => agentRowHtml(child, true)).join("");
+    }
+    if (agentRows || collected) {
+      html += `<div class="agents-collector-wrap${collected ? " is-collected" : ""}" id="agents-collector-wrap">
+        <button type="button" class="agents-collector-head" id="agents-collector-btn" aria-expanded="${String(!collected)}" aria-controls="agents-collector-items">
+          <span class="collector-left"><span>Agents</span><span class="collector-count">${fmtInt.format(totalAgents)}</span></span>
+          <svg class="collector-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button type="button" class="collector-dots" id="agents-collector-expand" title="Expand agents list">
+          ${dotsHtml}
+          <span class="collector-dots-note">${fmtInt.format(totalAgents)} collected</span>
+        </button>
+        <div class="agents-collector-items" id="agents-collector-items">${agentRows}</div>
+      </div>`;
+    }
   }
   if (!allAgents.some(isCoderAgent)) {
     html += `<button type="button" class="channel-btn" id="sidebar-add-coder-btn" title="Add the embedded Coder agent (Ctrl+Alt+C)">${avatarHtml({ id: "coder", name: "Coder", role: "coder", kind: "coder", icon: "s-coder" }, "avatar-sm")}<span class="channel-copy"><span class="channel-name">Add Coder</span><span class="channel-where">Ctrl+Alt+C</span></span><span class="badge">+</span></button>`;
@@ -3688,6 +3722,16 @@ function renderChannels() {
       setMobileSidebar(false);
       selectChannel(btn.dataset.channel);
     });
+  });
+  document.getElementById("agents-collector-btn")?.addEventListener("click", () => {
+    state.agentsCollected = !state.agentsCollected;
+    localStorage.setItem("saydo_agents_collected", state.agentsCollected ? "1" : "0");
+    renderChannels();
+  });
+  document.getElementById("agents-collector-expand")?.addEventListener("click", () => {
+    state.agentsCollected = false;
+    localStorage.setItem("saydo_agents_collected", "0");
+    renderChannels();
   });
   document.getElementById("sidebar-add-coder-btn")?.addEventListener("click", () => {
     setMobileSidebar(false);
@@ -7470,6 +7514,9 @@ function wireEvents() {
   on("sidebar-close-btn", "click", () => {
     if (isCompactViewport()) setMobileSidebar(false);
     else setDesktopSidebarCollapsed(true);
+  });
+  on("sidebar-pin-btn", "click", () => {
+    setSidebarPinned(!state.sidebarPinned);
   });
   on("drawer-backdrop", "click", () => setMobileSidebar(false));
   // A drawer left open while the window widens would keep the chat inert.
@@ -12058,7 +12105,9 @@ async function bootWorkspace() {
 
 (async function init() {
   initTheme();
+  state.agentsCollected = localStorage.getItem("saydo_agents_collected") === "1";
   setDesktopSidebarCollapsed(localStorage.getItem("saydo_sidebar_collapsed") === "1");
+  setSidebarPinned(localStorage.getItem("saydo_sidebar_pinned") !== "0");
   wireEvents();
   await bootWorkspace();
 })();
