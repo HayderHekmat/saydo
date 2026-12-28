@@ -19,6 +19,18 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.16.1] - 2026-12-28
+
+### Added
+
+- **ACP coding-agent presets** (`crates/saydo-core`, `crates/saydo-gemini`, `crates/saydo-cli`, `crates/saydo-ui`): added seven Agent Client Protocol (ACP) coding-agent presets (`pi`, `claude-agent`, `cline`, `bob`, `kilo-cli`, `cursor`, `opencode-cli`) with a one-shot stdio JSON-RPC 2.0 turn runner (`initialize`, `session/new`, optional `session/set_model`, `session/prompt`), streaming `agent_message_chunk` output, and automatic rejection or cancellation of permission requests.
+- **ACP docs & glossary** (`README.md`, `GLOSSARY.md`): documented the new ACP presets, transport flow, and known limits.
+
+### Fixed
+
+- **ACP stderr shutdown & buffering** (`crates/saydo-gemini/src/byoa.rs`): kill the child process and bound stderr draining (1 s timeout + abort) with a 4 KiB tail cap so turns cannot hang when stderr stays open, and simplify ACP RPC helpers into `AcpClient`.
+- **Provider test HTTP 402 error reporting** (`crates/saydo-gemini/src/catalog.rs`): handle HTTP 402 explicitly in `ProviderCatalog::test_endpoint`, name the tested model, and surface bounded provider error messages from non-2xx chat probe responses.
+
 ## [0.16.0] - 2026-12-28
 
 ### Added

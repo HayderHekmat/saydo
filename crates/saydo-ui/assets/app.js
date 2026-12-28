@@ -947,7 +947,7 @@ const CODE_MODEL = /codex|coder|devstral|codestral/i;
 const STRONG_CODER = /opus|sonnet|gpt-5|gpt-4\.1|\bo[34]\b|o[34]-|gemini-[\d.]+-pro|neon|carbon|deepseek|kimi|glm-4\.[5-9]|qwen3/i;
 // Size words only as their own part of the id: "gemini" holds "mini".
 const LIGHT_MODEL = /(^|[-_.:/])(mini|nano|lite|tiny|small)\b|haiku|hydrogen|gemma|[:-](0\.\d|[1-8])b\b/i;
-const CODING_CLIS = ["agy", "gemini-cli", "claude-code", "codex-cli", "hermes", "openclaw"];
+const CODING_CLIS = ["agy", "gemini-cli", "claude-code", "claude-agent", "codex-cli", "cursor", "opencode-cli", "kilo-cli", "cline", "pi", "bob", "hermes", "openclaw"];
 
 // What an agent mostly does, from its name, role and instructions: "coding" or "general".
 function agentWork(agent) {
