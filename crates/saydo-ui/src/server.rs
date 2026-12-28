@@ -1254,6 +1254,13 @@ struct UpdateConfigReq {
     utp_token_pool: Option<u32>,
 }
 
+// Keep in sync with `configChangesModels` in `crates/saydo-ui/assets/app.js`.
+fn config_changes_models(req: &UpdateConfigReq) -> bool {
+    req.byoa_preset.is_some()
+        || req.byoa_binary.is_some()
+        || req.api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
+}
+
 async fn post_config(
     State(state): State<AppState>,
     Json(req): Json<UpdateConfigReq>,
@@ -1263,6 +1270,7 @@ async fn post_config(
             "default_budget_usd must be positive".to_owned(),
         ));
     }
+    let models_changed = config_changes_models(&req);
     let cell = state.active_cell().await;
     // Start from the stored config so fields the form does not show (other MCP servers) survive.
     let mut config = load_cell_config(&cell)?;
@@ -1362,6 +1370,11 @@ async fn post_config(
         start_code_graph_index(&state, &cell, server).await;
     }
     state.set_api_key(req.api_key).await;
+    if models_changed {
+        state.live().models_updated(&cell);
+    } else {
+        state.live().state_updated(&cell);
+    }
     Ok(Json(build_state_response(&state).await?))
 }
 
@@ -1974,6 +1987,7 @@ async fn post_main_model(
     let mut config = load_cell_config(&cell)?;
     config.main_model = choice;
     save_cell_config(&cell, &config)?;
+    state.live().state_updated(&cell);
     Ok(Json(build_state_response(&state).await?))
 }
 
@@ -2034,6 +2048,7 @@ async fn post_provider(
         }
         FieldUpdate::Keep => {}
     }
+    state.live().models_updated(&cell);
     Ok(Json(
         build_provider_entry(&state, &config, provider, Some(connected.models)).await,
     ))
@@ -2236,6 +2251,8 @@ async fn post_sign_in(
                 let answer = match finished {
                     Ok(()) => {
                         set_sign_in(attempt, "done", false);
+                        let cell = state.active_cell().await;
+                        state.live().models_updated(&cell);
                         page(&format!(
                             "Signed in to {label}. You can close this tab and go back to Saydo."
                         ))
@@ -2293,6 +2310,7 @@ async fn delete_provider(
     if had_url || was_main {
         save_cell_config(&cell, &config)?;
     }
+    state.live().models_updated(&cell);
     Ok(Json(build_state_response(&state).await?))
 }
 
@@ -3129,6 +3147,7 @@ async fn post_agent(
         None => agents.push(profile),
     }
     save_agents(&cell, &agents)?;
+    state.live().state_updated(&cell);
     Ok(Json(agents))
 }
 
@@ -3150,6 +3169,7 @@ async fn post_agent_model(
         .ok_or_else(|| UiError::NotFound(format!("agent `{id}` not found")))?;
     agent.choice = choice;
     save_agents(&cell, &agents)?;
+    state.live().state_updated(&cell);
     Ok(Json(agents))
 }
 
@@ -3199,6 +3219,7 @@ async fn delete_agent(
     };
     let _chat = state.chat_guard(&cell, &id).await;
     clear_chat(&cell, &id)?;
+    state.live().state_updated(&cell);
     Ok(Json(agents))
 }
 
@@ -3439,6 +3460,7 @@ async fn post_team(
         None => teams.push(profile),
     }
     save_teams(&cell, &teams)?;
+    state.live().state_updated(&cell);
     Ok(Json(teams))
 }
 
@@ -3517,6 +3539,7 @@ async fn delete_team(
         let _chat = state.chat_guard(&cell, &agent_id).await;
         clear_chat(&cell, &agent_id)?;
     }
+    state.live().state_updated(&cell);
     Ok(Json(teams))
 }
 
@@ -10858,5 +10881,176 @@ mod tests {
             .unwrap();
         assert!(agents_after_beta.iter().any(|a| a.id == "shared-b"));
         assert!(agents_after_beta.iter().any(|a| a.id == "kept-c"));
+    }
+
+    fn test_config_req(
+        api_key: Option<&str>,
+        byoa_preset: Option<ByoaPreset>,
+        byoa_binary: Option<&str>,
+    ) -> UpdateConfigReq {
+        UpdateConfigReq {
+            default_budget_usd: 2.0,
+            exec_allowlist: Vec::new(),
+            os_sandbox: None,
+            hard_block_destructive_shell: None,
+            gate_guard: None,
+            api_key: api_key.map(str::to_owned),
+            advisor: None,
+            byoa_preset,
+            byoa_binary: byoa_binary.map(str::to_owned),
+            code_graph: None,
+            computer_use: None,
+            desktop_only_apps: None,
+            fast_decision: None,
+            notify_sound: None,
+            notify_desktop: None,
+            skill_block_threshold: None,
+            context_profile: None,
+            utp_proxy_enabled: None,
+            utp_proxy_url: None,
+            utp_token_pool: None,
+        }
+    }
+
+    #[test]
+    fn config_changes_models_matches_preset_binary_and_non_blank_api_key() {
+        assert!(!config_changes_models(&test_config_req(None, None, None)));
+        assert!(!config_changes_models(&test_config_req(
+            Some(""),
+            None,
+            None
+        )));
+        assert!(!config_changes_models(&test_config_req(
+            Some("   "),
+            None,
+            None
+        )));
+        assert!(config_changes_models(&test_config_req(
+            Some("sk-test"),
+            None,
+            None
+        )));
+        assert!(config_changes_models(&test_config_req(
+            None,
+            Some(ByoaPreset::Custom),
+            None
+        )));
+        assert!(config_changes_models(&test_config_req(
+            None,
+            None,
+            Some("claude")
+        )));
+    }
+
+    #[tokio::test]
+    async fn state_and_model_endpoints_broadcast_live_updates() {
+        let dir = tempdir().unwrap();
+        let cell = fs::canonicalize(dir.path()).unwrap();
+        let state = AppState::initialize(&cell).unwrap();
+        let (_working, mut feed) = state.live().watch(&cell);
+
+        let expect_state = async |feed: &mut crate::live::LiveFeed, want_models: bool| {
+            let (seen, update) = feed.recv().await.unwrap();
+            assert_eq!(seen, cell);
+            assert!(
+                matches!(update, crate::live::LiveUpdate::State { models } if models == want_models),
+                "expected State {{ models: {want_models} }}, got {update:?}"
+            );
+        };
+
+        // post_config without model-affecting fields -> models: false
+        let _ = post_config(
+            State(state.clone()),
+            Json(test_config_req(Some("   "), None, None)),
+        )
+        .await
+        .unwrap();
+        expect_state(&mut feed, false).await;
+
+        // post_config with byoa_preset -> models: true
+        let _ = post_config(
+            State(state.clone()),
+            Json(test_config_req(None, Some(ByoaPreset::Custom), None)),
+        )
+        .await
+        .unwrap();
+        expect_state(&mut feed, true).await;
+
+        // post_main_model -> models: false
+        let _ = post_main_model(State(state.clone()), Json(ModelChoice::default()))
+            .await
+            .unwrap();
+        expect_state(&mut feed, false).await;
+
+        // post_agent / post_agent_model / delete_agent -> models: false
+        let _ = post_agent(
+            State(state.clone()),
+            Json(UpsertAgentReq {
+                id: Some("live-agent".to_owned()),
+                name: "Live Agent".to_owned(),
+                role: "Tests live refresh".to_owned(),
+                default_tier: None,
+                system_focus: String::new(),
+                budget_usd: None,
+                kind: AgentKind::default(),
+                icon: String::new(),
+                parent_id: None,
+                choice: ModelChoice::default(),
+                skills: None,
+                allowed_write_paths: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+        expect_state(&mut feed, false).await;
+
+        let _ = post_agent_model(
+            State(state.clone()),
+            AxumPath("live-agent".to_owned()),
+            Json(ModelChoice::default()),
+        )
+        .await
+        .unwrap();
+        expect_state(&mut feed, false).await;
+
+        let _ = delete_agent(State(state.clone()), AxumPath("live-agent".to_owned()))
+            .await
+            .unwrap();
+        expect_state(&mut feed, false).await;
+
+        // post_team / delete_team -> models: false
+        let _ = post_team(
+            State(state.clone()),
+            Json(UpsertTeamReq {
+                id: Some("live-team".to_owned()),
+                name: "Live Team".to_owned(),
+                description: String::new(),
+                goal: String::new(),
+                soul: String::new(),
+                rules: String::new(),
+                member_ids: Vec::new(),
+                folder: String::new(),
+                own_worktree: false,
+                choice: ModelChoice::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        expect_state(&mut feed, false).await;
+
+        let _ = delete_team(
+            State(state.clone()),
+            AxumPath("live-team".to_owned()),
+            Query(DeleteTeamQuery::default()),
+        )
+        .await
+        .unwrap();
+        expect_state(&mut feed, false).await;
+
+        // delete_provider -> models: true
+        let _ = delete_provider(State(state), AxumPath(Provider::GeminiApi))
+            .await
+            .unwrap();
+        expect_state(&mut feed, true).await;
     }
 }

@@ -19,6 +19,18 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.16.2] - 2026-12-29
+
+### Fixed
+
+- **Live UI refresh across open tabs** (`crates/saydo-ui`): broadcast `LiveUpdate::State { models }` from config, model, provider, sign-in, agent, team, library apply, and agent/team tool mutations via `LiveTurns::state_updated` / `models_updated` so open tabs refresh roster, model menus, provider settings, and open agent/team dialogs without a manual reload.
+- **Studio light theme & active work motion** (`crates/saydo-ui/assets/app.css`): refine Studio light-mode surface, border, and hover contrast across sidebar controls and extend active-work avatar motion to `.activity-row.is-busy` and `.avatar.is-working`.
+- **Config model-refresh parity** (`crates/saydo-ui/src/server.rs`, `crates/saydo-ui/assets/app.js`): unify `config_changes_models` / `configChangesModels` null and whitespace-trimmed `api_key` handling and share `reloadModelsAndViews()` across `saveConfig` and `scheduleStateRefresh`.
+
+### Tests
+
+- Added unit tests covering `LiveTurns::state_updated` / `models_updated`, `config_changes_models`, server state/model endpoint broadcasts, `AgentsTool` / `TeamsTool` mutations, and `post_library_apply` for agent and team templates.
+
 ## [0.16.1] - 2026-12-28
 
 ### Added

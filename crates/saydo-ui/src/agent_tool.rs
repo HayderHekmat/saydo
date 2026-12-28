@@ -14,6 +14,12 @@ use saydo_tools::{Tool, ToolError, ToolFuture, ToolOutput};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+fn notify_state_updated(live: Option<&crate::live::LiveTurns>, cell_dir: &Path) {
+    if let Some(live) = live {
+        live.state_updated(cell_dir);
+    }
+}
+
 /// Unified action-dispatch tool allowing agents (when not read-only) to inspect, create,
 /// update, and remove persistent Team agents and nested sub-agents inside `.saydo/agents.json`.
 #[derive(Debug, Clone)]
@@ -21,6 +27,7 @@ pub struct AgentsTool {
     cell_dir: PathBuf,
     actor: Option<String>,
     library_path: PathBuf,
+    live: Option<crate::live::LiveTurns>,
 }
 
 impl AgentsTool {
@@ -33,7 +40,15 @@ impl AgentsTool {
             cell_dir,
             actor,
             library_path,
+            live: None,
         }
+    }
+
+    /// Attaches the live event feed so roster changes refresh open UI tabs immediately.
+    #[must_use]
+    pub fn with_live(mut self, live: crate::live::LiveTurns) -> Self {
+        self.live = Some(live);
+        self
     }
 
     /// Overrides the library JSON path used for `templates`, `create` from template, and `save_template`.
@@ -466,6 +481,7 @@ impl AgentsTool {
             let _ = install_template_skills(&self.cell_dir, skills, custom_skills)
                 .map_err(Self::map_ui_err)?;
         }
+        notify_state_updated(self.live.as_ref(), &self.cell_dir);
 
         let label = if let Some(parent) = &parent_id {
             format!(
@@ -595,6 +611,7 @@ impl AgentsTool {
         }
         let updated = slot.clone();
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;
+        notify_state_updated(self.live.as_ref(), &self.cell_dir);
         Ok(
             ToolOutput::ok(format!("Updated agent `{}` (id={id})", updated.name)).with_receipt(
                 json!({
@@ -648,6 +665,7 @@ impl AgentsTool {
             save_teams(&self.cell_dir, &teams).map_err(Self::map_ui_err)?;
         }
         clear_chat(&self.cell_dir, &id).map_err(Self::map_ui_err)?;
+        notify_state_updated(self.live.as_ref(), &self.cell_dir);
         Ok(
             ToolOutput::ok(format!("Removed agent `{}` (id={id})", removed.name)).with_receipt(
                 json!({
@@ -799,6 +817,7 @@ pub struct TeamsTool {
     cell_dir: PathBuf,
     actor: Option<String>,
     library_path: PathBuf,
+    live: Option<crate::live::LiveTurns>,
 }
 
 impl TeamsTool {
@@ -811,7 +830,15 @@ impl TeamsTool {
             cell_dir,
             actor,
             library_path,
+            live: None,
         }
+    }
+
+    /// Attaches the live event feed so team changes refresh open UI tabs immediately.
+    #[must_use]
+    pub fn with_live(mut self, live: crate::live::LiveTurns) -> Self {
+        self.live = Some(live);
+        self
     }
 
     /// Overrides the library JSON path used for `templates`, `create` from template, and `save_template`.
@@ -1119,6 +1146,7 @@ impl TeamsTool {
         };
         teams.push(profile.clone());
         save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
+        notify_state_updated(self.live.as_ref(), &self.cell_dir);
 
         Ok(ToolOutput::ok(format!(
             "Created team `{name}` (id={id}, members={member_count})"
@@ -1182,6 +1210,7 @@ impl TeamsTool {
             updated.member_ids.len()
         };
         save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
+        notify_state_updated(self.live.as_ref(), &self.cell_dir);
 
         Ok(
             ToolOutput::ok(format!("Updated team `{}` (id={id})", updated.name)).with_receipt(
@@ -1218,6 +1247,7 @@ impl TeamsTool {
         teams.retain(|t| t.id != id);
         save_teams(&self.cell_dir, &teams).map_err(Self::map_ui)?;
         clear_chat(&self.cell_dir, &id).map_err(Self::map_ui)?;
+        notify_state_updated(self.live.as_ref(), &self.cell_dir);
         Ok(
             ToolOutput::ok(format!("Removed team `{}` (id={id})", removed.name)).with_receipt(
                 json!({
@@ -1842,5 +1872,44 @@ mod tests {
             &["src/".to_owned()],
             &["src/sub".to_owned()]
         ));
+    }
+
+    #[tokio::test]
+    async fn agents_and_teams_tools_emit_state_updated_on_mutations() {
+        let dir = tempdir().unwrap();
+        ensure_cell_initialized(dir.path()).unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let live = crate::live::LiveTurns::default();
+        let (_working, mut feed) = live.watch(dir.path());
+
+        let agents_tool = AgentsTool::new(dir.path(), None).with_live(live.clone());
+        for args in [
+            json!({ "action": "create", "name": "Live Tester", "role": "Tests" }),
+            json!({ "action": "update", "id": "live-tester", "role": "Updated" }),
+            json!({ "action": "remove", "id": "live-tester" }),
+        ] {
+            let out = agents_tool.execute(args, &sentinel).await.unwrap();
+            assert!(out.ok, "{}", out.content);
+            let (_, update) = feed.recv().await.unwrap();
+            assert!(matches!(
+                update,
+                crate::live::LiveUpdate::State { models: false }
+            ));
+        }
+
+        let teams_tool = TeamsTool::new(dir.path(), None).with_live(live);
+        for args in [
+            json!({ "action": "create", "name": "Live Squad" }),
+            json!({ "action": "update", "id": "live-squad", "description": "Updated" }),
+            json!({ "action": "remove", "id": "live-squad" }),
+        ] {
+            let out = teams_tool.execute(args, &sentinel).await.unwrap();
+            assert!(out.ok, "{}", out.content);
+            let (_, update) = feed.recv().await.unwrap();
+            assert!(matches!(
+                update,
+                crate::live::LiveUpdate::State { models: false }
+            ));
+        }
     }
 }
