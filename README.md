@@ -774,27 +774,20 @@ crates/
 
 More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand-guidelines.md`](docs/brand-guidelines.md).
 
-## Where the ideas come from
+## Design principles
 
-| Source | What Saydo takes from it |
-| :--- | :--- |
-| Agent Zero | A few general tools (`fs`, `shell`, `memory`, `skill`) instead of many narrow ones; subagents |
-| Hermes Agent | `SKILL.md`, `MEMORY.md` and `USER.md` files, offline memory consolidation, ShareGPT export |
-| Block Buzz | An append-only, hash-chained event stream |
-| Block Goose | A Rust workspace with a provider-neutral adapter, and MCP as the extension point |
-| Rakazo, OpenMausBot | Agent profiles, reusable bot/team/workflow template bundles (with paused routines and skills), and scheduled tasks |
-| Paperclip | Mission, goal and task lineage; budgets per agent |
-| Meta Muse | A host-side guard that keeps real credentials away from the model |
-| xAI GrokBot | A crew of agents on one shared workspace with model routing |
-| mattpocock/skills | The ready-made skill templates (MIT, see [`NOTICE.md`](NOTICE.md)) |
-| codebase-memory-mcp | The code graph behind the **Code graph** switch |
-| pi, zerostack | Minimal embedded coding agent, targeted `fs.edit` edits, and compact coding modes (`Code`, `Ask`, `Debug`, `Review`) |
-| gitagent | Folder-level `RULES.md`, loop-break steering, and single verify-after-edit nudge |
-| OpenClaw | Direct, crisp personal-assistant persona (**SaydoClaw**) with on-demand `IDENTITY.md`, `USER.md`, and `HEARTBEAT.md` virtual scheduled checks under Sentinel gating |
-| git | Lightweight `vcs` tool (`status`, `diff`, `log`, single-file `restore`) using installed `git` without bundling extra crates |
-| Hugging Face `safeagents` &amp; `atif-scan` | Loopback tool-call interception and substitution (JSON &amp; SSE), severity-tiered behavioral/tamper/sandbox-probe/persistence detectors, and per-session rule allowances |
-| `samirkhoja/agent-proxy` | Loopback-only binding, outbound DLP secret/keyword payload scanning, block vs log-only policy modes, and local JSONL audit logging |
-| NVIDIA `SkillSpector` | Static `SKILL.md` security scanning (`0–100` risk score, prompt injection, Unicode smuggling, RCE, credential theft, tamper, and MCP tool-poisoning detection) implemented natively in zero-unsafe Rust |
+Saydo is built as a single, local-first Rust workspace for running autonomous AI agents safely on your own machine—combining multi-agent orchestration, coding workflows, and runtime security in one native harness rather than stitching together separate tools.
+
+- **Minimal core tools, extensible via MCP** — Agents operate through a compact, predictable surface (`fs`, `shell`, `vcs`, `memory`, `skill`, `mcp`, `webhook`) instead of dozens of brittle narrow tools, while [Model Context Protocol (MCP)](https://modelcontextprotocol.io) connects external apps and lets Saydo serve as a gated MCP server itself.
+- **Defense-in-depth agent security** — Host-side secret injection keeps real credentials out of model context, OS sandboxing isolates shell execution, a loopback DLP proxy inspects outbound payloads with block or log-only policies, and a native zero-unsafe Rust scanner audits `SKILL.md` bundles (`0–100` risk score) for prompt injection, Unicode smuggling, RCE, credential theft, tampering, and MCP tool poisoning.
+- **Loopback interception & behavioral guardrails** — Tool-call inspection across JSON and SSE streams enforces severity-tiered detectors (tampering, sandbox probing, persistence) with per-session allowances, loop-break steering, and post-edit verification nudges.
+- **Verifiable, tamper-evident audit trail** — Every action, tool call, permission decision, and budget spend is written to an append-only SHA-256 hash-chained ledger (`.saydo/ledger.jsonl`) with external checkpoint verification.
+- **Plain-file memory & portable workflows** — Folder-scoped `RULES.md`, `SKILL.md`, `MEMORY.md`, `IDENTITY.md`, and `USER.md` files keep agent state human-readable, diffable in Git, and exportable (including offline memory consolidation and ShareGPT export).
+- **Cost-aware multi-agent orchestration** — Mission, goal, and task lineage, per-agent spending budgets, model routing across cloud and local providers, coding modes (`Code`, `Ask`, `Debug`, `Review`), reusable team/workflow template bundles, and Sentinel-gated scheduled routines work on one shared workspace.
+
+### Credits & third-party licenses
+
+Saydo is an original Apache 2.0 Rust codebase inspired by open research across the local-first agent, coding-harness, and AI-security ecosystems. Third-party assets and adapted MIT skill templates are credited in [`NOTICE.md`](NOTICE.md).
 
 ## Known limits
 
