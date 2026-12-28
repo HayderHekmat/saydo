@@ -761,14 +761,16 @@ Open **Library** (`Automation` category) to add:
 
 ## Architecture
 
+A single Rust workspace (`unsafe_code = "forbid"`) organized into seven crates:
+
 ```text
 crates/
-├── saydo-core/          # tiers, budgets, the hash-chained ledger
-├── saydo-sentinel/      # permissions, path jail, secret vault, output scrubbing
-├── saydo-gemini/        # stable prompt prefix, Gemini, Anthropic and OpenAI-compatible adapters, local CLI adapter, model catalog, scripted mock adapter
-├── saydo-tools/         # fs, shell, memory, skill, mcp, webhook tools; skill templates
-├── saydo-orchestrator/  # the agent loop: routing, advisor, review, compaction, parallel workers
-├── saydo-ui/            # axum server and the embedded web UI
+├── saydo-core/          # domains, tiers, budgets, SHA-256 hash-chained ledger
+├── saydo-sentinel/      # permissions, path jail, execution gate, desktop guard, secret vault, output scrubbing, SKILL.md scanner
+├── saydo-gemini/        # stable prompt prefix, Gemini/Anthropic/OpenAI-compatible/ChatGPT/local CLI adapters, model catalog, retries
+├── saydo-tools/         # fs, shell, vcs, memory, skill, mcp (client & server), webhook, desktop/UI-tree, canary, and skill templates
+├── saydo-orchestrator/  # agent loop: routing, advisor, review, compaction, parallel workers, heartbeat scheduler
+├── saydo-ui/            # axum server, loopback DLP/interception proxy, library, routines, doctor, embedded web UI
 └── saydo-cli/           # the `saydo` binary
 ```
 
