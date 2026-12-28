@@ -398,7 +398,8 @@ Changes per version are in [`CHANGELOG.md`](CHANGELOG.md), which also describes 
 | Build and run live UI plugins | Open **Plugins** from the left rail or Roam's **Plugins** button. Ask an agent to build a plugin (`panel`, `widget`, or `overlay` mount) backed by live Saydo APIs, review and **Approve** it, then open it in the drawer, a new tab, or a separate window—or **Enable** widgets and overlays right over the live UI. Click **Examples** to restore `CodeBurn` and `Snow Overlay` |
 | Run commands and watch live shell output | Click **Terminal** in the chat header to open the docked terminal in the active folder. Agent `shell.exec` output streams live as it runs, you can run commands yourself with a selectable timeout (1–60 min), Vault secrets are scrubbed, and **Send to chat** pastes the output into the message box |
 | Add common command allowlists quickly | Open **Settings → Safety** and use the one-click presets (**+ Rust checks**, **+ Node checks**, **+ Python checks**, **+ Git read-only**) to add prefixes to the allowlist |
-| See what happened and what it cost | Open the **Receipt** under a reply: model, cost and each step. While a turn is running, expand **Show N earlier actions** to inspect prior tool calls, search queries, and failure reasons (`blocked · not in allowlist`, `not found`, `timed out`, `exit <code>`). A file written with the file tool shows its SHA-256 before and after, the exact diff, and a one-click **Revert** (or **Delete created file**) button backed by `.saydo/blobs/` snapshots (refuses if the file changed since the receipt, and logs every revert to the ledger); a command shows its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
+| Keep large tool outputs from bloating the prompt | Oversized shell or MCP outputs are scrubbed by Sentinel, saved to `.saydo/dumps/`, and replaced in the prompt with a head/tail preview plus an inferred JSON/JSONL schema so agents can inspect them with `fs.search` or `fs.read` |
+| See what happened and what it cost | Open the **Receipt** under a reply: model, cost, prompt-cache hit rate, prefix drift, spilled outputs, and each step. While a turn is running, expand **Show N earlier actions** to inspect prior tool calls, search queries, and failure reasons (`blocked · not in allowlist`, `not found`, `timed out`, `exit <code>`). A file written with the file tool shows its SHA-256 before and after, the exact diff, and a one-click **Revert** (or **Delete created file**) button backed by `.saydo/blobs/` snapshots (refuses if the file changed since the receipt, and logs every revert to the ledger); a command shows its exit code, each with the number of the activity-log entry that holds the same receipt. Files changed by a command or by an MCP tool are not hashed and have no diff. The **Side panel** has Notes, Map (who called what, tokens, cost) and Activity (the tamper-evident log) |
 | Reuse the way a task was done | **Save as skill** under the answer fills in the skill form. It is saved as a draft; agents use it after you press **Start using** |
 | Turn recurring lessons and failures into draft skills | Run `saydo dream --dir <cell>` (or **Tidy up notes** in the side panel) to consolidate notes and repeated denials, reverts, or loop trips from `.saydo/ledger.jsonl` into quarantined `SKILL.md` and `RULES.md` drafts signed in `.saydo/dream_candidates.json`. Promoting a draft verifies its HMAC signature and runs a deterministic replay check against the activity log first |
 | Have an agent do something at set times | Settings, Routines, **New routine**: a name, who does it, the task, and when (every 15 or 30 minutes, every hour, every day, weekdays, every week, or a custom cron). Times are this computer's local time. While Saydo runs, the task arrives in that chat as a message from **Routine · name**, and the reply lands there. A time that passes while Saydo is closed is listed as **Missed**, not run late. **Run now** tries it at once; the switch pauses it. Three failed runs in a row pause it, and so does the emergency stop. Each routine lists its last 20 runs |
@@ -576,6 +577,39 @@ After each run on the default branch the workflow writes the results into the ta
 
 Last checked 2026-12-26 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/51968462109)).
 <!-- security-results:end -->
+
+### Proxy Speed & UTP v0.2 Benchmarks
+
+Every tagged release runs the [Release workflow](.github/workflows/release.yml), executing both Saydo's loopback DLP/tool-guard latency benchmark (`crates/saydo-ui/tests/proxy_benchmark.rs`) and the standalone 5-configuration UTP v0.2 protocol benchmark (`utp-bench --mode offline` + `utp-workspace/scripts/analyze_utp_bench.py`), and updates the measured table below automatically.
+
+<!-- benchmark-results:start -->
+#### Saydo Loopback Proxy Overhead Latency (`saydo proxy`, release build)
+
+| Stage | p50 (µs) | p95 (µs) | p99 (µs) |
+| :--- | ---: | ---: | ---: |
+| Outbound DLP scan (~4 KB) | 63 | 93 | 167 |
+| Inbound JSON tool-call guard | 11 | 22 | 59 |
+| Inbound SSE tool-call guard | 20 | 32 | 79 |
+| End-to-end loopback HTTP round-trip | 238 | 486 | 547 |
+
+#### UTP v0.2 Protocol Offline Benchmark (`utp-bench --mode offline`, `o200k_base`)
+
+| Configuration | Avg Input Tok | Avg Output Tok | Avg Total Tok | Savings vs `B1_JSON_INLINE` | Avg Parse+Seal (µs) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `B1_JSON_INLINE` | 408,029.2 | 3,525.0 | 411,554.2 | 0.00% | 0.00 |
+| `B2_JSON_MIN` | 405,100.0 | 1,143.8 | 406,243.8 | 1.29% | 0.00 |
+| **`UTP_FULL`** | 8,882.3 | 1,626.7 | 10,509.0 | 97.45% | 311.31 |
+| `UTP_NO_REF` | 399,307.3 | 1,421.5 | 400,728.8 | 2.63% | 298.68 |
+| `UTP_NO_PROC` | 9,633.9 | 2,377.9 | 12,011.8 | 97.08% | 404.32 |
+
+Paired Wilcoxon signed-rank (`B1_JSON_INLINE` vs `UTP_FULL`, $n = 12$ matched tasks): $W = 0.00$, median diff $= +111,712.0$ tokens, Benjamini-Hochberg $q = 0.002807$. Peak offline scaling at $N = 40$, $P = 8000\text{ B}$: **81.42x** (98.77% fewer tokens).
+
+#### Live Multi-Turn Saydo Integration (Claude Sonnet 5.6, 32/32 tasks verified)
+
+- **Loss-free tool-output references (UTP v0.2 in Saydo):** solved **32/32** tasks (100%), cut 12-message heavy-chat cost by **28%** (`$0.243` → `$0.175`) and wall-clock time from **47s → 41s** while preserving prompt caches and CLI session resume. See [`docs/utp-protocol.md`](docs/utp-protocol.md).
+
+Last measured 2026-12-28.
+<!-- benchmark-results:end -->
 
 ## Use it from another machine
 
@@ -798,6 +832,8 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) and brand and UI rules in [`docs/brand
 - A worker that crashes during `fork` fails the whole fork. The other workers' spend and activity are kept, their answers are not returned, and what the crashed worker spent is not counted.
 - `saydo proxy` is strictly **local, single-user loopback only** (not for shared team or cloud deployments): it refuses non-loopback bind addresses, rejects `X-Forwarded-For`/`Forwarded` and cross-origin requests, is never mounted on `saydo ui`'s remote-access server, and performs no TLS MITM (`HTTP_PROXY`/`HTTPS_PROXY` `CONNECT`) or WebSocket inspection, so clients must support overriding their API base URL (`/v1/messages`, `/v1/chat/completions`, `/v1beta/models/{*rest}`). For `text/event-stream` (SSE) responses, the proxy buffers the response body to reconstruct and evaluate streamed tool calls before forwarding, so streamed tokens arrive once the upstream turn finishes rather than chunk by chunk. Outbound DLP and inbound tool-call checks use deterministic pattern heuristics and optional `SentinelPolicy` rules per turn (no separate judge model or multi-turn classifier yet), so obfuscated payloads or indirect scripts can bypass static patterns. `saydo proxy` is covered by emulated local HTTP upstream tests rather than live provider APIs, starts with an empty in-memory `SecretVault` on the CLI, and should not share `--dir` with a simultaneously running `saydo ui` writing to the same `.saydo/ledger.jsonl`.
 - Deterministic replay evaluation (`LearningPipeline::evaluate_candidate`) checks drafts against `.saydo/ledger.jsonl` without calling a model: it detects unconditional tool bans via explicit directive prefixes (`deny_tool:`, `block_tool:`, `forbid_tool:`) and standalone ban lines (`never call <tool>`, `never use <tool>`, `disable tool <tool>`), so indirect prose or model-interpreted instructions that degrade tool use are not caught automatically. Quarantined `RULES.md` failure drafts are never applied automatically and must be copied into `RULES.md` by hand. The host HMAC key (`dream-provenance.key`) lives under the user's profile folder alongside ledger checkpoints, so a process with write access to both the project folder and the user's profile folder could still forge both.
+- Large non-`fs` tool outputs saved to `.saydo/dumps/` are capped at 1 MiB per file (matching `fs.read` and `fs.search`) and pruned to the 100 most recent files; older dumps are removed automatically when new ones are written.
+- Transient `429`/`5xx` retries with `Idempotency-Key` (Anthropic and OpenAI-compatible/OpenRouter) and signed thinking-block replay (OpenAI-compatible/OpenRouter) are covered by local mock-server tests, not live provider APIs.
 - External ledger tip checkpoints (`ledger-checkpoints/`) are skipped for scratch folders created under the operating system's temporary directory (`std::env::temp_dir()`) so tests and throwaway folders do not leave stale checkpoints behind. If you intentionally delete `.saydo/` in a regular project folder, run `saydo ledger reset-checkpoint --dir <folder>` (or type `reset` at the startup prompt) to clear its saved checkpoint.
 
 ## Checks

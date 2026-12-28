@@ -159,6 +159,15 @@ A SHA-256 content-addressed provenance record binding a Dream-drafted `Skill Cap
 ### `Replay Evaluation`
 A deterministic pre-promotion check (`ReplayEvaluation`) that scores a quarantined skill draft against recorded `.saydo/ledger.jsonl` traces—measuring addressed failures (`tool_denied`, `receipt.revert`, loop-detector trips), `skill_scan` risk, and regressions against previously successful tool calls—refusing promotion if the draft unconditionally bans a safe recorded tool.
 
+### `Output Spilling`
+Saving a large non-`fs` tool output to `.saydo/dumps/<hash>.<ext>` (capped at 1 MiB per file so `fs.read` and `fs.search` can inspect it) and returning a compact preview with an inferred JSON/JSONL schema to the model instead of flooding the context window.
+
+### `Prefix Drift`
+A mid-session change to a request's `Prefix Fingerprint` detected by the prefix-drift guard, signaling that the leading prompt bytes changed and the provider's KV cache will miss.
+
+### `Workspace Memory Anchor`
+A Turn-1 snapshot of `MEMORY.md`, `USER.md` (and SaydoClaw's `IDENTITY.md` / `HEARTBEAT.md`) pinned once at session start so mid-session file edits never mutate the `Prefix Frame` or earlier turns. Agents read live updates through the `memory` tool.
+
 ### `Harness Companion`
 Drop-in safety and auditing modes for external coding-agent harnesses (such as Claude Code, Codex, Cursor, and OpenCode): `saydo doctor --harness-audit` scans `.claude/`, `.cursor/`, `.mcp.json`, skills, and hook scripts, while `saydo proxy --shield` runs a zero-config loopback DLP and destructive-shell firewall.
 

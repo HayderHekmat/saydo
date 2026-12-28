@@ -30,6 +30,13 @@ colors:
   caution-text-dark: "#fb923c"
   danger-text-light: "#b91c1c"
   danger-text-dark: "#f87171"
+  accent-tint-light: "#ffe4e6"
+  ok-tint-light: "#dcfce7"
+  ok-tint-ink-light: "#14532d"
+  warn-tint-light: "#ffedd5"
+  warn-tint-ink-light: "#9a3412"
+  danger-tint-light: "#fee2e2"
+  danger-tint-ink-light: "#991b1b"
 typography:
   display:
     fontFamily: "Inter, Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Roboto, Helvetica Neue, Arial, sans-serif"
@@ -127,6 +134,7 @@ Saydo uses a quiet neutral palette paired with one decisive brand red and two re
 - **Verified Emerald** (`#16a34a`, text light `#15803d`, text dark `#4ade80`): Active folder badges, intact audit log pills, and second-opinion review notes.
 - **Caution Amber** (`#f97316`, text light `#c2410c`, text dark `#fb923c`): Pending plans awaiting approval, warnings, and speaking indicators.
 - **Danger Red** (text light `#dc2626`, text dark `#f87171`): Errors, failed commands, and destructive confirmations.
+- **Status Tints (Light Mode Containers):** Accent tint `#ffe4e6`, Verified tint `#dcfce7` (ink `#14532d`), Caution tint `#ffedd5` (ink `#9a3412`), Danger tint `#fee2e2` (ink `#991b1b`).
 
 ### Neutral — Fixed Shell (both themes)
 - **Obsidian Shell** (`#09090b`): Sidebar, icon rail, top bar, and background behind workspace cards.
