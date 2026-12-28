@@ -2,10 +2,12 @@
 
 use crate::adapter::{ModelAdapter, ModelAdapterFuture, image_base64};
 use crate::error::ProviderError;
+use crate::retry::{DEFAULT_RETRY_BASE, send_with_retry};
+use crate::stream::StatusWriter;
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
 use saydo_core::{Provider, TokenUsage};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Anthropic API version sent on every request.
 pub const API_VERSION: &str = "2026-10-21";
@@ -21,6 +23,7 @@ pub struct AnthropicAdapter {
     api_key: String,
     base_url: String,
     client: reqwest::Client,
+    retry_base: Duration,
 }
 
 impl std::fmt::Debug for AnthropicAdapter {
@@ -45,7 +48,14 @@ impl AnthropicAdapter {
             client: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .build()?,
+            retry_base: DEFAULT_RETRY_BASE,
         })
+    }
+
+    #[cfg(test)]
+    fn with_retry_base(mut self, base: Duration) -> Self {
+        self.retry_base = base;
+        self
     }
 
     /// Overrides the API root (a proxy or a local test server).
@@ -206,15 +216,28 @@ impl ModelAdapter for AnthropicAdapter {
         Box::pin(async move {
             let model = Self::model_for(request);
             let payload = Self::build_payload(request);
-            let mut call = self
-                .client
-                .post(format!("{}/messages", self.base_url))
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", API_VERSION);
-            if wants_fallback(model) {
-                call = call.header("anthropic-beta", FALLBACK_BETA);
-            }
-            let resp = call.json(&payload).send().await?;
+            let started = Instant::now();
+            let mut status_writer = StatusWriter::current();
+            let resp = send_with_retry(
+                "anthropic",
+                model,
+                self.retry_base,
+                started,
+                Some(&mut status_writer),
+                |idempotency_key| {
+                    let mut call = self
+                        .client
+                        .post(format!("{}/messages", self.base_url))
+                        .header("x-api-key", &self.api_key)
+                        .header("anthropic-version", API_VERSION)
+                        .header("Idempotency-Key", idempotency_key);
+                    if wants_fallback(model) {
+                        call = call.header("anthropic-beta", FALLBACK_BETA);
+                    }
+                    call.json(&payload)
+                },
+            )
+            .await?;
             let status = resp.status();
             let raw = resp.text().await?;
             if !status.is_success() {
@@ -444,5 +467,52 @@ mod tests {
         assert_eq!(r.usage.cache_write_5m_tokens, 400);
         assert_eq!(r.usage.cache_write_1h_tokens, 1000);
         assert_eq!(r.usage.output_tokens, 50);
+    }
+
+    #[tokio::test]
+    async fn retries_transient_503_with_same_idempotency_key() {
+        let err_body = r#"{"error":{"type":"overloaded_error","message":"try again"}}"#;
+        let first_resp = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+            err_body.len()
+        );
+        let ok_body = r#"{"model":"claude-sonnet-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"Recovered."}],"usage":{"input_tokens":5,"output_tokens":2}}"#;
+        let second_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+            ok_body.len()
+        );
+        let (addr, seen_keys, server) =
+            crate::retry::test_helpers::spawn_503_then_ok_server(first_resp, second_resp).await;
+
+        let adapter = AnthropicAdapter::new("test-key")
+            .unwrap()
+            .with_base_url(format!("http://{addr}"))
+            .with_retry_base(Duration::from_millis(5));
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "Be brief.".to_owned(),
+            prefix_fingerprint: "fp-test".to_owned(),
+            messages: vec![Message::text(Role::User, "Hello")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::Anthropic),
+                model: Some("claude-sonnet-5-5".to_owned()),
+                effort: None,
+            },
+        };
+
+        let resp = adapter.generate(&req).await.unwrap();
+        server.await.unwrap();
+
+        assert_eq!(resp.text, "Recovered.");
+        let keys = seen_keys.lock().unwrap().clone();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(
+            keys[0], keys[1],
+            "Anthropic retries must reuse the same Idempotency-Key"
+        );
+        assert!(keys[0].starts_with("saydo-"));
     }
 }

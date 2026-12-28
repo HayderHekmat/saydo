@@ -3,11 +3,13 @@
 
 use crate::adapter::{ModelAdapter, ModelAdapterFuture, image_base64};
 use crate::error::ProviderError;
+use crate::retry::{DEFAULT_RETRY_BASE, send_with_retry};
 use crate::stream::{DraftWriter, StatusWriter};
 use crate::types::{ModelRequest, ModelResponse, Role, ThinkingLevel, ToolCall};
 use saydo_core::{Provider, TokenUsage};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -15,6 +17,29 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Fixed token allowance per attached image when a server omits `usage`.
 const TOKENS_PER_IMAGE_ESTIMATE: u64 = 1_000;
+/// Maximum number of assistant tool-call turns retained for signed thinking-block replay.
+const MAX_REPLAY_TURNS: usize = 256;
+
+/// Signed reasoning/thinking payloads preserved per assistant tool-call turn.
+/// Kept strictly separate from display-only reasoning text so signed blocks replay verbatim
+/// across OpenRouter / gateway multi-turn tool loops.
+#[derive(Debug, Clone, Default)]
+struct ReplayReasoning {
+    /// Opaque `reasoning_details` array (OpenRouter / Anthropic / Gemini signed blocks).
+    reasoning_details: Vec<Value>,
+    /// Opaque `thinking_blocks` array (LiteLLM / Anthropic-over-gateway signed blocks).
+    thinking_blocks: Vec<Value>,
+    /// Plain reasoning text replayed only for providers that require it on tool turns (DeepSeek).
+    reasoning_content: Option<String>,
+}
+
+#[derive(Default)]
+struct ReplayCache {
+    entries: HashMap<String, ReplayReasoning>,
+    order: VecDeque<String>,
+}
+
+type ReplayStore = Arc<Mutex<ReplayCache>>;
 
 fn build_http_client(
     connect_timeout: Duration,
@@ -79,6 +104,8 @@ pub struct OpenAiCompatAdapter {
     local_endpoint: bool,
     api_key: Option<String>,
     client: reqwest::Client,
+    replay: ReplayStore,
+    retry_base: Duration,
 }
 
 impl std::fmt::Debug for OpenAiCompatAdapter {
@@ -107,7 +134,56 @@ impl OpenAiCompatAdapter {
             local_endpoint,
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             client: build_http_client(CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_TIMEOUT)?,
+            replay: Arc::new(Mutex::new(ReplayCache::default())),
+            retry_base: DEFAULT_RETRY_BASE,
         })
+    }
+
+    #[cfg(test)]
+    fn with_retry_base(mut self, base: Duration) -> Self {
+        self.retry_base = base;
+        self
+    }
+
+    fn remember_reasoning(&self, tool_calls: &[ToolCall], entry: ReplayReasoning) {
+        let Some(first_call) = tool_calls.first() else {
+            return;
+        };
+        if first_call.id.is_empty() {
+            return;
+        }
+        if entry.reasoning_details.is_empty()
+            && entry.thinking_blocks.is_empty()
+            && entry.reasoning_content.is_none()
+        {
+            return;
+        }
+        if let Ok(mut store) = self.replay.lock() {
+            if !store.entries.contains_key(&first_call.id) {
+                while store.entries.len() >= MAX_REPLAY_TURNS {
+                    if let Some(oldest) = store.order.pop_front() {
+                        store.entries.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+                store.order.push_back(first_call.id.clone());
+            }
+            store.entries.insert(first_call.id.clone(), entry);
+        }
+    }
+
+    fn recalled_reasoning(&self, tool_calls: &[ToolCall]) -> Option<ReplayReasoning> {
+        let first_call = tool_calls.first()?;
+        if first_call.id.is_empty() {
+            return None;
+        }
+        self.replay
+            .lock()
+            .ok()?
+            .entries
+            .get(&first_call.id)
+            .cloned()
     }
 
     #[cfg(test)]
@@ -151,6 +227,20 @@ impl OpenAiCompatAdapter {
                                 })
                             })
                             .collect();
+                        if let Some(replayed) = self.recalled_reasoning(&msg.tool_calls) {
+                            if !replayed.reasoning_details.is_empty() {
+                                turn["reasoning_details"] =
+                                    Value::Array(replayed.reasoning_details);
+                            }
+                            if !replayed.thinking_blocks.is_empty() {
+                                turn["thinking_blocks"] = Value::Array(replayed.thinking_blocks);
+                            }
+                            if self.provider == Provider::DeepSeek
+                                && let Some(rc) = replayed.reasoning_content
+                            {
+                                turn["reasoning_content"] = json!(rc);
+                            }
+                        }
                     }
                     messages.push(turn);
                 }
@@ -233,6 +323,14 @@ impl OpenAiCompatAdapter {
             .as_str()
             .or_else(|| message["reasoning"].as_str())
             .unwrap_or_default();
+        let reasoning_details: Vec<Value> = message["reasoning_details"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let thinking_blocks: Vec<Value> = message["thinking_blocks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let tool_calls: Vec<ToolCall> = message["tool_calls"]
             .as_array()
             .into_iter()
@@ -255,6 +353,14 @@ impl OpenAiCompatAdapter {
                 }
             })
             .collect();
+        self.remember_reasoning(
+            &tool_calls,
+            ReplayReasoning {
+                reasoning_details,
+                thinking_blocks,
+                reasoning_content: (!reasoning.trim().is_empty()).then(|| reasoning.to_owned()),
+            },
+        );
         if text.trim().is_empty() && tool_calls.is_empty() {
             let reason = choice["finish_reason"]
                 .as_str()
@@ -311,6 +417,8 @@ impl OpenAiCompatAdapter {
         let mut chunks = 0usize;
         let mut drafts = DraftWriter::current();
         let mut calls: BTreeMap<u64, StreamToolCall> = BTreeMap::new();
+        let mut reasoning_details: BTreeMap<u64, Value> = BTreeMap::new();
+        let mut thinking_blocks: BTreeMap<u64, Value> = BTreeMap::new();
         let mut model = requested.to_owned();
         let mut finish_reason: Option<String> = None;
         let mut usage = TokenUsage::default();
@@ -374,6 +482,12 @@ impl OpenAiCompatAdapter {
                 if let Some(piece) = delta["content"].as_str().filter(|s| !s.is_empty()) {
                     text.push_str(piece);
                     drafts.push(piece);
+                }
+                if let Some(details) = delta["reasoning_details"].as_array() {
+                    merge_reasoning_deltas(&mut reasoning_details, details);
+                }
+                if let Some(blocks) = delta["thinking_blocks"].as_array() {
+                    merge_reasoning_deltas(&mut thinking_blocks, blocks);
                 }
                 if let Some(delta_calls) = delta["tool_calls"].as_array() {
                     for (pos, call) in delta_calls.iter().enumerate() {
@@ -449,6 +563,14 @@ impl OpenAiCompatAdapter {
                 }
             })
             .collect();
+        self.remember_reasoning(
+            &tool_calls,
+            ReplayReasoning {
+                reasoning_details: reasoning_details.into_values().collect(),
+                thinking_blocks: thinking_blocks.into_values().collect(),
+                reasoning_content: (!reasoning.trim().is_empty()).then_some(reasoning.clone()),
+            },
+        );
         eprintln!(
             "[openai] done (sse) in {}ms model={model} chunks={chunks} reasoning_chars={reasoning_chars} content_chars={} tool_calls={} finish={}",
             started.elapsed().as_millis(),
@@ -492,25 +614,27 @@ impl ModelAdapter for OpenAiCompatAdapter {
                 "[openai] POST {endpoint} model={model} tools={} stream=true",
                 request.hydrated_tools.len()
             );
-            let mut call = self
-                .client
-                .post(format!("{}/chat/completions", self.base_url))
-                .header("Accept", "text/event-stream")
-                .json(&payload);
-            if let Some(key) = &self.api_key {
-                call = call.bearer_auth(key);
-            }
-            let resp = match call.send().await {
-                Ok(resp) => resp,
-                Err(err) => {
-                    let mapped = ProviderError::from(err);
-                    eprintln!(
-                        "[openai] error after {}ms model={model}: {mapped}",
-                        started.elapsed().as_millis()
-                    );
-                    return Err(mapped);
-                }
-            };
+
+            let resp = send_with_retry(
+                "openai",
+                model,
+                self.retry_base,
+                started,
+                Some(&mut status_writer),
+                |idempotency_key| {
+                    let mut call = self
+                        .client
+                        .post(format!("{}/chat/completions", self.base_url))
+                        .header("Accept", "text/event-stream")
+                        .header("Idempotency-Key", idempotency_key)
+                        .json(&payload);
+                    if let Some(key) = &self.api_key {
+                        call = call.bearer_auth(key);
+                    }
+                    call
+                },
+            )
+            .await?;
             let status = resp.status();
             let content_type = resp
                 .headers()
@@ -591,6 +715,67 @@ fn estimate_output_tokens(response: &ModelResponse) -> u64 {
         text_bytes += call.name.len() + call.arguments.to_string().len();
     }
     (text_bytes as u64).div_ceil(4)
+}
+
+/// Merges incremental `reasoning_details` / `thinking_blocks` SSE delta objects keyed by `index`.
+fn merge_reasoning_deltas(acc: &mut BTreeMap<u64, Value>, deltas: &[Value]) {
+    for delta in deltas {
+        let Some(delta_obj) = delta.as_object() else {
+            continue;
+        };
+        let next_slot = || acc.keys().next_back().map_or(0, |k| k + 1);
+        let idx = match delta_obj.get("index").and_then(Value::as_u64) {
+            Some(i) => {
+                // If an existing block at `i` has a conflicting `type` or `id`, allocate a new
+                // slot instead of merging distinct blocks into one corrupt object.
+                let conflict = acc
+                    .get(&i)
+                    .and_then(Value::as_object)
+                    .is_some_and(|existing| {
+                        let type_diff = match (
+                            existing.get("type").and_then(Value::as_str),
+                            delta_obj.get("type").and_then(Value::as_str),
+                        ) {
+                            (Some(a), Some(b)) => a != b,
+                            _ => false,
+                        };
+                        let id_diff = match (
+                            existing.get("id").and_then(Value::as_str),
+                            delta_obj.get("id").and_then(Value::as_str),
+                        ) {
+                            (Some(a), Some(b)) => a != b,
+                            _ => false,
+                        };
+                        type_diff || id_diff
+                    });
+                if conflict { next_slot() } else { i }
+            }
+            None => next_slot(),
+        };
+        let entry = acc.entry(idx).or_insert_with(|| json!({}));
+        let Some(target) = entry.as_object_mut() else {
+            continue;
+        };
+        for (k, v) in delta_obj {
+            // Streamed text/data/signature fragments append; scalar metadata overwrites.
+            if matches!(
+                k.as_str(),
+                "text" | "thinking" | "summary" | "data" | "signature"
+            ) && let Some(piece) = v.as_str()
+            {
+                if let Some(existing) = target.get(k).and_then(Value::as_str) {
+                    let mut combined = String::with_capacity(existing.len() + piece.len());
+                    combined.push_str(existing);
+                    combined.push_str(piece);
+                    target.insert(k.clone(), Value::String(combined));
+                } else {
+                    target.insert(k.clone(), Value::String(piece.to_owned()));
+                }
+            } else if !v.is_null() {
+                target.insert(k.clone(), v.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1135,5 +1320,351 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(msg.contains("could not connect"), "got: {msg}");
+    }
+
+    #[test]
+    fn signed_reasoning_details_replay_verbatim_without_conflating_display_reasoning() {
+        let adapter = OpenAiCompatAdapter::new(
+            Provider::OpenRouter,
+            "https://openrouter.ai/api/v1",
+            Some("test-key".to_owned()),
+        )
+        .unwrap();
+
+        let body = json!({
+            "model": "anthropic/claude-sonnet-5-5",
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "Display-only scratchpad",
+                    "reasoning_details": [{
+                        "type": "reasoning.text",
+                        "text": "Signed internal reasoning",
+                        "signature": "sig_abc123",
+                        "format": "anthropic-claude-v1",
+                        "index": 0
+                    }],
+                    "tool_calls": [{
+                        "id": "call_sig_1",
+                        "type": "function",
+                        "function": { "name": "fs", "arguments": "{\"action\":\"read\",\"path\":\"a.rs\"}" }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 50, "completion_tokens": 20 }
+        });
+
+        let parsed = adapter
+            .parse_response("anthropic/claude-sonnet-5-5", &body)
+            .unwrap();
+        assert_eq!(parsed.tool_calls.len(), 1);
+        assert!(parsed.text.is_empty());
+
+        let mut model_turn = Message::text(Role::Model, parsed.text);
+        model_turn.tool_calls = parsed.tool_calls;
+        let next_req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::High,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![
+                Message::text(Role::User, "Read a.rs"),
+                model_turn,
+                Message {
+                    role: Role::Tool,
+                    text: String::new(),
+                    tool_calls: Vec::new(),
+                    tool_results: vec![ToolResult {
+                        call_id: "call_sig_1".to_owned(),
+                        name: "fs".to_owned(),
+                        ok: true,
+                        output: "fn main() {}".to_owned(),
+                        images: Vec::new(),
+                    }],
+                },
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::OpenRouter),
+                model: Some("anthropic/claude-sonnet-5-5".to_owned()),
+                effort: Some(ThinkingLevel::High),
+            },
+        };
+
+        let payload = adapter.build_payload(&next_req).unwrap();
+        let assistant_msg = &payload["messages"][2];
+        assert_eq!(assistant_msg["role"], "assistant");
+        assert_eq!(
+            assistant_msg["reasoning_details"][0]["signature"],
+            "sig_abc123"
+        );
+        assert_eq!(
+            assistant_msg["reasoning_details"][0]["text"],
+            "Signed internal reasoning"
+        );
+        // Display-only `reasoning_content` is NOT replayed to OpenRouter (only DeepSeek).
+        assert!(assistant_msg.get("reasoning_content").is_none());
+    }
+
+    #[tokio::test]
+    async fn retries_transient_503_with_same_idempotency_key_and_merges_sse_reasoning_details() {
+        let first_resp =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"
+                .to_owned();
+        let body = concat!(
+            "data: {\"model\":\"anthropic/claude-sonnet-5-5\",\"choices\":[{\"delta\":{\"reasoning_details\":[{\"index\":0,\"type\":\"reasoning.text\",\"text\":\"Step 1 \",\"signature\":\"sig_\"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"index\":0,\"text\":\"Step 2\",\"signature\":\"xyz\"}],\"tool_calls\":[{\"index\":0,\"id\":\"call_sse_1\",\"function\":{\"name\":\"fs\",\"arguments\":\"{\\\"action\\\":\\\"list\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let second_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (addr, seen_keys, server) =
+            crate::retry::test_helpers::spawn_503_then_ok_server(first_resp, second_resp).await;
+
+        let adapter = OpenAiCompatAdapter::new(
+            Provider::OpenRouter,
+            format!("http://{addr}/v1"),
+            Some("test-key".to_owned()),
+        )
+        .unwrap()
+        .with_retry_base(Duration::from_millis(5));
+
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp-1".to_owned(),
+            messages: vec![Message::text(Role::User, "List files")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::OpenRouter),
+                model: Some("anthropic/claude-sonnet-5-5".to_owned()),
+                effort: None,
+            },
+        };
+
+        let resp = adapter.generate(&req).await.unwrap();
+        server.await.unwrap();
+
+        let keys = seen_keys.lock().unwrap().clone();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(
+            keys[0], keys[1],
+            "retries must reuse the same Idempotency-Key"
+        );
+        assert!(keys[0].starts_with("saydo-"));
+
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].id, "call_sse_1");
+        let recalled = adapter.recalled_reasoning(&resp.tool_calls).unwrap();
+        assert_eq!(recalled.reasoning_details.len(), 1);
+        assert_eq!(recalled.reasoning_details[0]["text"], "Step 1 Step 2");
+        assert_eq!(recalled.reasoning_details[0]["signature"], "sig_xyz");
+    }
+
+    #[test]
+    fn idempotency_keys_are_unique_per_call_and_replay_store_ignores_empty_ids_and_evicts_fifo() {
+        let k1 = crate::retry::new_idempotency_key();
+        let k2 = crate::retry::new_idempotency_key();
+        assert!(k1.starts_with("saydo-"));
+        assert_ne!(k1, k2);
+
+        let adapter =
+            OpenAiCompatAdapter::new(Provider::OpenRouter, "http://127.0.0.1:9/v1", None).unwrap();
+        let make_call = |id: &str| {
+            vec![ToolCall {
+                id: id.to_owned(),
+                name: "fs".to_owned(),
+                arguments: json!({}),
+            }]
+        };
+        let make_entry = |tag: &str| ReplayReasoning {
+            reasoning_details: vec![json!({"type": "reasoning.text", "text": tag})],
+            ..ReplayReasoning::default()
+        };
+
+        // Empty tool-call IDs must never be stored or recalled.
+        adapter.remember_reasoning(&make_call(""), make_entry("empty"));
+        assert!(adapter.recalled_reasoning(&make_call("")).is_none());
+
+        // Filling past MAX_REPLAY_TURNS evicts only the oldest entry, keeping active recent turns.
+        for i in 0..=MAX_REPLAY_TURNS {
+            adapter.remember_reasoning(
+                &make_call(&format!("call_{i}")),
+                make_entry(&format!("{i}")),
+            );
+        }
+        assert!(adapter.recalled_reasoning(&make_call("call_0")).is_none());
+        let kept = adapter
+            .recalled_reasoning(&make_call(&format!("call_{MAX_REPLAY_TURNS}")))
+            .unwrap();
+        assert_eq!(
+            kept.reasoning_details[0]["text"],
+            format!("{MAX_REPLAY_TURNS}")
+        );
+        assert!(adapter.recalled_reasoning(&make_call("call_1")).is_some());
+    }
+
+    #[test]
+    fn unindexed_and_conflicting_reasoning_deltas_allocate_separate_slots() {
+        let mut acc = BTreeMap::new();
+        merge_reasoning_deltas(
+            &mut acc,
+            &[json!({"type": "reasoning.summary", "summary": "First block"})],
+        );
+        merge_reasoning_deltas(
+            &mut acc,
+            &[json!({"type": "reasoning.encrypted", "data": "opaque-blob"})],
+        );
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc[&0]["type"], "reasoning.summary");
+        assert_eq!(acc[&0]["summary"], "First block");
+        assert_eq!(acc[&1]["type"], "reasoning.encrypted");
+        assert_eq!(acc[&1]["data"], "opaque-blob");
+
+        // Conflicting type at an explicit index also allocates a new slot instead of corrupting.
+        merge_reasoning_deltas(
+            &mut acc,
+            &[json!({"index": 0, "type": "reasoning.text", "text": "Third block"})],
+        );
+        assert_eq!(acc.len(), 3);
+        assert_eq!(acc[&0]["type"], "reasoning.summary");
+        assert_eq!(acc[&2]["type"], "reasoning.text");
+    }
+
+    #[test]
+    fn replays_thinking_blocks_and_deepseek_reasoning_content() {
+        // 1. `thinking_blocks` (LiteLLM / gateway format)
+        let gateway =
+            OpenAiCompatAdapter::new(Provider::OpenRouter, "http://127.0.0.1:9/v1", None).unwrap();
+        let body = json!({
+            "model": "claude-sonnet-5-5",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "thinking_blocks": [{
+                        "type": "thinking",
+                        "thinking": "Checked Cargo.toml",
+                        "signature": "sig_tb_1"
+                    }],
+                    "tool_calls": [{
+                        "id": "call_tb_1",
+                        "type": "function",
+                        "function": {"name": "fs", "arguments": "{\"action\":\"list\"}"}
+                    }]
+                }
+            }]
+        });
+        let resp = gateway.parse_response("claude-sonnet-5-5", &body).unwrap();
+        let next_req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![
+                Message::text(Role::User, "List"),
+                Message {
+                    role: Role::Model,
+                    text: String::new(),
+                    tool_calls: resp.tool_calls,
+                    tool_results: Vec::new(),
+                },
+                Message {
+                    role: Role::Tool,
+                    text: String::new(),
+                    tool_calls: Vec::new(),
+                    tool_results: vec![ToolResult {
+                        call_id: "call_tb_1".to_owned(),
+                        name: "fs".to_owned(),
+                        output: "ok".to_owned(),
+                        ok: true,
+                        images: Vec::new(),
+                    }],
+                },
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::OpenRouter),
+                model: Some("claude-sonnet-5-5".to_owned()),
+                effort: None,
+            },
+        };
+        let payload = gateway.build_payload(&next_req).unwrap();
+        let assistant = &payload["messages"][2];
+        assert_eq!(assistant["thinking_blocks"][0]["signature"], "sig_tb_1");
+        assert_eq!(
+            assistant["thinking_blocks"][0]["thinking"],
+            "Checked Cargo.toml"
+        );
+
+        // 2. DeepSeek `reasoning_content` replay
+        let deepseek =
+            OpenAiCompatAdapter::new(Provider::DeepSeek, "http://127.0.0.1:9/v1", None).unwrap();
+        let ds_body = json!({
+            "model": "deepseek-reasoner",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "DeepSeek chain of thought",
+                    "tool_calls": [{
+                        "id": "call_ds_1",
+                        "type": "function",
+                        "function": {"name": "fs", "arguments": "{\"action\":\"list\"}"}
+                    }]
+                }
+            }]
+        });
+        let ds_resp = deepseek
+            .parse_response("deepseek-reasoner", &ds_body)
+            .unwrap();
+        let ds_next = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![
+                Message::text(Role::User, "List"),
+                Message {
+                    role: Role::Model,
+                    text: String::new(),
+                    tool_calls: ds_resp.tool_calls,
+                    tool_results: Vec::new(),
+                },
+                Message {
+                    role: Role::Tool,
+                    text: String::new(),
+                    tool_calls: Vec::new(),
+                    tool_results: vec![ToolResult {
+                        call_id: "call_ds_1".to_owned(),
+                        name: "fs".to_owned(),
+                        output: "ok".to_owned(),
+                        ok: true,
+                        images: Vec::new(),
+                    }],
+                },
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::DeepSeek),
+                model: Some("deepseek-reasoner".to_owned()),
+                effort: None,
+            },
+        };
+        let ds_payload = deepseek.build_payload(&ds_next).unwrap();
+        let ds_assistant = &ds_payload["messages"][2];
+        assert_eq!(
+            ds_assistant["reasoning_content"],
+            "DeepSeek chain of thought"
+        );
     }
 }

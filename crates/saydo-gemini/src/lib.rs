@@ -13,6 +13,8 @@ pub mod error;
 pub mod health;
 pub mod openai;
 pub mod prefix;
+pub mod refs;
+pub(crate) mod retry;
 pub mod stream;
 pub mod types;
 
