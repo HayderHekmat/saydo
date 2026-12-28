@@ -19,6 +19,21 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.16.0] - 2026-12-28
+
+### Added
+
+- **UTP v0.2 workspace & bridge** (`utp-workspace`, `crates/saydo-ui`): added `utp-core`, `utp-proxy` (with SQLite ledger, LLM client, and UI), `utp-bench`, protocol specification, benchmark analysis scripts, and Saydo's UTP proxy bridge with config fields and memory anchors.
+- **Turn output spill & prefix drift guard** (`crates/saydo-tools`, `crates/saydo-orchestrator`): spill oversized non-fs tool outputs with schema summaries and enforce turn output spill budget and prefix drift guard.
+- **Retry helpers, session refs & reasoning replay** (`crates/saydo-gemini`): added retry helpers, session references, and reasoning replay support.
+- **Clay avatar set** (`crates/saydo-ui/assets/avatars`, `docs/assets`): added 9 clay avatar WebP assets (`clay-analyst`, `clay-coder`, `clay-explorer`, `clay-helper`, `clay-keyboard`, `clay-listener`, `clay-planner`, `clay-shield`, `clay-star`) and updated README media assets.
+
+### Changed
+
+- **Web UI & assets** (`crates/saydo-ui`): updated `index.html`, `app.css`, `app.js`, and `server.rs` with UTP metrics, comparison views, light tints, and updated avatars.
+- **Docs & README** (`README.md`, `DESIGN.md`, `GLOSSARY.md`): reframed `## Design principles` (removing third-party idea table in favor of Saydo's unified design while keeping `NOTICE.md`), updated `## Architecture` crate map, and refreshed docs screenshots/GIF.
+- **Release workflow** (`.github/workflows/release.yml`): added automated README proxy & UTP benchmark job after release publishing.
+
 ## [0.15.3] - 2026-12-27
 
 ### Fixed
