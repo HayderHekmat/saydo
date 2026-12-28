@@ -83,9 +83,19 @@ try {
 		await sleep(250);
 	}
 	await sleep(800);
-	// Capture the README media in the matte dark theme.
-	await evaluate(`document.documentElement.dataset.theme = "dark"; localStorage.setItem("saydo_theme", "dark");`);
-	await sleep(250);
+	// Capture the README media in the matte dark theme with Demo (offline) active so plans/replies complete deterministically.
+	await evaluate(`(() => {
+		document.documentElement.dataset.theme = "dark";
+		localStorage.setItem("saydo_theme", "dark");
+		document.getElementById("composer-mode-btn")?.click();
+	})()`);
+	await sleep(300);
+	await evaluate(`(() => {
+		const demoOpt = Array.from(document.querySelectorAll("#model-list [role='option'], #model-list button")).find((el) => /demo/i.test(el.textContent || ""));
+		if (demoOpt) demoOpt.click();
+		else document.getElementById("composer-mode-btn")?.click();
+	})()`);
+	await sleep(600);
 
 	// Team Room, opening screen.
 	await still("team-room.png");
@@ -114,7 +124,10 @@ try {
 	await evaluate(`document.getElementById("chat-form").requestSubmit()`);
 	await sleep(400);
 	await frame(900);
-	await sleep(2600);
+	for (let i = 0; i < 40; i++) {
+		if (await evaluate(`Boolean(document.querySelector("[data-approve-plan]"))`)) break;
+		await sleep(250);
+	}
 	await still("plan.png");
 	await frame(2600);
 	await evaluate(`document.querySelector("[data-approve-plan]").click()`);
