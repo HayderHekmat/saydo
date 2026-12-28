@@ -17,6 +17,7 @@ pub mod memory_tool;
 pub mod registry;
 pub mod shell_tool;
 pub mod skill_tool;
+pub mod spill;
 pub mod templates;
 pub(crate) mod ui_tree;
 pub mod vcs_tool;
@@ -51,6 +52,10 @@ pub use registry::{
 };
 pub use shell_tool::{ShellOutputSink, ShellStreamEvent, ShellTool};
 pub use skill_tool::{SkillCapsule, SkillTool};
+pub use spill::{
+    DEFAULT_SPILL_BATCH_CHARS, DUMPS_SUBDIR, SPILLED_OUTPUT_PREFIX, SpillSummary,
+    infer_json_schema, spill_tool_output,
+};
 pub use templates::{SKILL_TEMPLATES, skill_template};
 pub use ui_tree::warm_ui_controls_helper;
 pub use vcs_tool::{VcsDetails, VcsSummary, VcsTool, vcs_details, vcs_summary};
