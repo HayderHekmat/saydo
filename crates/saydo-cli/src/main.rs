@@ -1913,8 +1913,8 @@ fn print_outcome(outcome: &saydo_orchestrator::TaskOutcome, simulated: bool) {
     println!("Estimated Cost    : ${:.6}", outcome.total_cost_usd);
     println!("Advisor Consults  : {}", outcome.advisor_calls);
     println!(
-        "Prompt Chars Saved: {} (tool output clipped or dropped)",
-        outcome.saved_prompt_chars
+        "Prompt Chars Saved: {} (spilled: {}, drift: {})",
+        outcome.saved_prompt_chars, outcome.spilled_outputs, outcome.prefix_drift_count
     );
     if let Some(seq) = outcome.last_ledger_seq {
         println!("Ledger Seq        : #{seq}");
