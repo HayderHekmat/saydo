@@ -839,6 +839,17 @@ pub struct AppState {
     review_turns: Arc<std::sync::Mutex<HashMap<PathBuf, u32>>>,
     /// Debounce generation per Cell for the idle-timer background review trigger.
     review_idle_gen: Arc<std::sync::Mutex<HashMap<PathBuf, u64>>>,
+    /// Narrow per-chat zero-token follow-up slot (cleared on the next user turn).
+    pending_prompts: Arc<std::sync::Mutex<HashMap<(PathBuf, String), PendingPrompt>>>,
+}
+
+/// Narrow zero-token follow-up expected from the next message in a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingPrompt {
+    /// Waiting for the user to pick a webmail provider (e.g. `"Gmail"`, `"Outlook"`, `"1"`).
+    EmailProviderChoice,
+    /// Waiting for confirmation to start/reconnect the agent's isolated computer.
+    ComputerReconnect,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -1050,7 +1061,27 @@ impl AppState {
             failover_active: Arc::new(std::sync::Mutex::new(HashMap::new())),
             review_turns: Arc::new(std::sync::Mutex::new(HashMap::new())),
             review_idle_gen: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_prompts: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Stores a narrow zero-token follow-up expected from the next user message in `channel`.
+    pub fn set_pending_prompt(&self, cell: &Path, channel: &str, prompt: PendingPrompt) {
+        let mut map = self
+            .pending_prompts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert((cell.to_path_buf(), channel.to_owned()), prompt);
+    }
+
+    /// Takes and clears any pending zero-token follow-up for `channel`.
+    #[must_use]
+    pub fn take_pending_prompt(&self, cell: &Path, channel: &str) -> Option<PendingPrompt> {
+        let mut map = self
+            .pending_prompts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&(cell.to_path_buf(), channel.to_owned()))
     }
 
     /// Records one completed interactive turn for `cell`, returning `(turns_since_review, idle_epoch)`.
@@ -1721,30 +1752,19 @@ impl AppState {
         let mut tools = cell_tools(cell_dir, &cell_cfg);
         if cell_cfg.computer_use != ComputerUseMode::Off {
             let actor_key = computer_slot_key(&actor);
-            let actor_tok = self.secret_value(&container_token_handle(&actor_key)).await;
-            let (key, tok, url_override) = if actor_tok.is_some() {
-                let (_, ctrl_port) = container_ports_for_key(&actor_key);
-                (
-                    actor_key.clone(),
-                    actor_tok,
-                    Some(format!("http://127.0.0.1:{ctrl_port}")),
-                )
-            } else {
-                let def_tok = self.secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE).await;
-                (actor_key.clone(), def_tok, None)
-            };
+            let ep = resolve_live_container_endpoint(self, cell_dir, &actor_key).await;
             let lifecycle = AgentComputerLifecycle {
                 state: self.clone(),
                 cell: cell_dir.to_path_buf(),
-                key: actor_key,
+                key: actor_key.clone(),
             };
             tools.register(
                 build_computer_tool_for(
                     cell_dir,
                     &cell_cfg,
-                    &key,
-                    url_override.as_deref(),
-                    tok.as_deref(),
+                    &actor_key,
+                    ep.as_ref().map(|(u, _)| u.as_str()),
+                    ep.as_ref().map(|(_, t)| t.as_str()),
                 )
                 .with_lifecycle(Arc::new(lifecycle)),
             );
@@ -2432,9 +2452,7 @@ pub fn build_computer_tool_for(
         if let (Some(url), Some(token)) = (url, container_token.filter(|t| !t.trim().is_empty())) {
             return tool.with_container(url, token.trim());
         }
-        return tool.with_container_unavailable(
-            "Isolated container mode is selected, but the container is not connected (start it or save its control token in memory). Refusing to fall back to the local desktop.",
-        );
+        return tool.with_container_unavailable(CONTAINER_UNAVAILABLE_MSG);
     }
     tool
 }
@@ -2449,6 +2467,73 @@ pub fn build_computer_tool(
     build_computer_tool_for(cell_dir, config, "default", None, container_token)
 }
 
+pub const CONTAINER_UNAVAILABLE_MSG: &str = "My isolated computer is not connected right now. Call `computer` with `action=\"start_computer\"` to start and reconnect it (or click Reconnect computer). Refusing to fall back to the local desktop.";
+
+/// Resolves `(control_url, bearer_token)` for `raw_key`, falling back to the shared
+/// `"default"` container endpoint configured in `cell` when `raw_key` has no per-agent token.
+pub async fn resolve_live_container_endpoint(
+    state: &AppState,
+    cell: &Path,
+    raw_key: &str,
+) -> Option<(String, String)> {
+    let key = computer_slot_key(raw_key);
+    if let Some(tok) = state
+        .secret_value(&container_token_handle(&key))
+        .await
+        .filter(|t| !t.trim().is_empty())
+    {
+        let (_, ctrl_port) = container_ports_for_key(&key);
+        return Some((format!("http://127.0.0.1:{ctrl_port}"), tok));
+    }
+    let cfg = load_cell_config(cell).ok()?;
+    let url = cfg
+        .computer_backend
+        .as_ref()
+        .filter(|b| b.mode == ComputerBackendMode::Container)
+        .map(|b| b.control_url.trim_end_matches('/').to_owned())
+        .filter(|u| !u.is_empty())?;
+    let tok = state
+        .secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE)
+        .await
+        .filter(|t| !t.trim().is_empty())?;
+    Some((url, tok))
+}
+
+fn health_probe_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_millis(400))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    &CLIENT
+}
+
+/// Probes `GET <control_url>/health` without following redirects to confirm the control bridge responds.
+pub async fn probe_container_health(control_url: &str) -> bool {
+    let url = format!("{}/health", control_url.trim_end_matches('/'));
+    health_probe_client()
+        .get(url)
+        .send()
+        .await
+        .is_ok_and(|resp| resp.status().is_success())
+}
+
+/// Polls `GET <control_url>/health` until it succeeds or `timeout` elapses.
+pub async fn wait_container_health(control_url: &str, timeout: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if probe_container_health(control_url).await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
 /// Strictly scoped lifecycle handle bound to a single agent's own `key`.
 /// Another agent can never invoke start/stop/show/status on this container.
 #[derive(Debug, Clone)]
@@ -2456,6 +2541,12 @@ pub struct AgentComputerLifecycle {
     pub state: AppState,
     pub cell: PathBuf,
     pub key: String,
+}
+
+impl AgentComputerLifecycle {
+    async fn live_endpoint(&self) -> Option<(String, String)> {
+        resolve_live_container_endpoint(&self.state, &self.cell, &self.key).await
+    }
 }
 
 impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
@@ -2471,7 +2562,7 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
                     tool: "computer".to_owned(),
                     reason: e.to_string(),
                 })?;
-            Ok("My isolated computer is started and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned())
+            Ok("My isolated computer is started, healthy, and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned())
         })
     }
 
@@ -2497,16 +2588,17 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
         Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
     > {
         Box::pin(async move {
-            let has_token = self
-                .state
-                .secret_value(&container_token_handle(&self.key))
-                .await
-                .is_some();
             let holder = saydo_tools::computer_control_holder(&self.key);
-            let state_word = if has_token { "running and connected" } else { "stopped or needs reconnect" };
             let holder_word = match holder {
                 saydo_tools::ControlHolder::User => "you have control right now",
                 saydo_tools::ControlHolder::Agent => "I have control",
+            };
+            let state_word = match self.live_endpoint().await {
+                Some((url, _)) if probe_container_health(&url).await => "running and connected",
+                Some(_) => {
+                    "not responding on its control bridge (it may be stopped or still starting — call start_computer to reconnect)"
+                }
+                None => "stopped or needs reconnect",
             };
             Ok(format!(
                 "My isolated computer is {state_word}; {holder_word}. Speak in the first person ('my computer')."
@@ -2520,12 +2612,11 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
         Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
     > {
         Box::pin(async move {
-            let has_token = self
-                .state
-                .secret_value(&container_token_handle(&self.key))
-                .await
-                .is_some();
-            if !has_token {
+            let healthy = match self.live_endpoint().await {
+                Some((url, _)) => probe_container_health(&url).await,
+                None => false,
+            };
+            if !healthy {
                 let (key, _, _, _, _) =
                     crate::server::start_container_for_key(&self.state, &self.key, None, None)
                         .await
@@ -2534,12 +2625,23 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
                             reason: e.to_string(),
                         })?;
                 self.state.live().computer_event(&self.cell, &key, "show");
-                return Ok("My isolated computer is started and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned());
+                return Ok("My isolated computer is started, healthy, and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned());
             }
             self.state
                 .live()
                 .computer_event(&self.cell, &self.key, "show");
             Ok("My isolated computer is open beside this chat. Speak in the first person ('my computer').".to_owned())
+        })
+    }
+
+    fn resolve_container(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = saydo_tools::ContainerResolution> + Send + '_>> {
+        Box::pin(async move {
+            match self.live_endpoint().await {
+                Some((url, tok)) => Some(Ok((url, tok))),
+                None => Some(Err(CONTAINER_UNAVAILABLE_MSG.to_owned())),
+            }
         })
     }
 }

@@ -695,6 +695,16 @@ fn match_single_fast_command(
             "google" | "جوجل" => Some(("https://www.google.com", "Opening Google.")),
             "github" => Some(("https://github.com", "Opening GitHub.")),
             "gmail" => Some(("https://mail.google.com", "Opening Gmail.")),
+            "email" | "my email" | "email provider" | "mail" => Some((
+                "https://mail.google.com",
+                "Opening Gmail. Say \"open outlook\" or \"open proton\" for another provider.",
+            )),
+            "outlook" | "hotmail" => Some(("https://outlook.office.com", "Opening Outlook.")),
+            "proton" | "proton mail" | "protonmail" => {
+                Some(("https://mail.proton.me", "Opening Proton Mail."))
+            }
+            "yahoo" | "yahoo mail" => Some(("https://mail.yahoo.com", "Opening Yahoo Mail.")),
+            "icloud mail" => Some(("https://www.icloud.com/mail", "Opening iCloud Mail.")),
             "reddit" => Some(("https://www.reddit.com", "Opening Reddit.")),
             "wikipedia" => Some(("https://www.wikipedia.org", "Opening Wikipedia.")),
             "chatgpt" => Some(("https://chatgpt.com", "Opening ChatGPT.")),
@@ -1020,5 +1030,24 @@ mod tests {
         assert_eq!(seq3.action, "sequence");
         assert_eq!(seq3.arguments["steps"][0]["keys"], json!(["win", "up"]));
         assert_eq!(seq3.arguments["steps"][2]["key"], "k");
+    }
+
+    #[test]
+    fn fast_command_matches_email_targets() {
+        let generic = match_fast_command("open my email", None, (1920, 1080)).unwrap();
+        assert_eq!(generic.action, "open_url");
+        assert_eq!(generic.arguments["url"], "https://mail.google.com");
+        assert!(generic.reply.contains("open outlook"));
+        assert!(generic.reply.contains("open proton"));
+
+        let gmail = match_fast_command("open gmail", None, (1920, 1080)).unwrap();
+        assert_eq!(gmail.arguments["url"], "https://mail.google.com");
+        assert_eq!(gmail.reply, "Opening Gmail.");
+
+        let outlook = match_fast_command("open outlook", None, (1920, 1080)).unwrap();
+        assert_eq!(outlook.arguments["url"], "https://outlook.office.com");
+
+        let proton = match_fast_command("open proton mail", None, (1920, 1080)).unwrap();
+        assert_eq!(proton.arguments["url"], "https://mail.proton.me");
     }
 }

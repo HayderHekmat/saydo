@@ -5210,6 +5210,19 @@ function messageHtml(m, isLastAgentMessage, plan, canSave, sameSender = false) {
       </div>`;
   }
 
+  const quickChips = (m.receipts || [])
+    .flatMap((r) => (Array.isArray(r?.actions) ? r.actions : []))
+    .filter((a) => a && typeof a.label === "string" && typeof a.kind === "string");
+  const quickActionsHtml = quickChips.length
+    ? `<div class="msg-quick-actions" role="group" aria-label="Quick actions">${quickChips
+        .map((a, idx) => {
+          const isPrimary = idx === 0 && (a.kind === "computer_open" || a.kind === "computer_start");
+          const payload = escapeHtml(JSON.stringify(a));
+          return `<button type="button" class="btn btn-sm ${isPrimary ? "btn-primary" : "btn-secondary"} quick-action-chip" data-quick-action="${payload}">${escapeHtml(a.label)}</button>`;
+        })
+        .join("")}</div>`
+    : "";
+
   const senderProfile = agentByName(m.sender_name);
   const tone = agentTone(senderProfile);
   const roleLabel = agentRoleLabel(senderProfile);
@@ -5238,6 +5251,7 @@ function messageHtml(m, isLastAgentMessage, plan, canSave, sameSender = false) {
           </div>
           ${planHead}
           ${body}
+          ${quickActionsHtml}
           ${receiptHtml(m, plan)}
         </div>
         ${actions}
@@ -5968,6 +5982,61 @@ async function loadChat(channelId) {
       if (opened.has(detailsKey(el))) el.open = true;
     });
   }
+  container.querySelectorAll("[data-quick-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      let act;
+      try {
+        act = JSON.parse(btn.dataset.quickAction || "{}");
+      } catch {
+        return;
+      }
+      const key = computerKeyFromChannel(channelId);
+      if (act.kind === "open_settings") {
+        openSettings(act.tab || "integrations");
+        if (act.subtab) {
+          document.getElementById(`inttab-${act.subtab}`)?.click();
+        }
+        if (act.scroll_to) {
+          requestAnimationFrame(() => {
+            document.getElementById(act.scroll_to)?.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+        }
+        return;
+      }
+      if (act.kind === "computer_open" && act.url) {
+        const prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Opening…";
+        try {
+          await post("/api/computer/open", { key, url: act.url });
+          if (window.__saydoRefreshComputer) await window.__saydoRefreshComputer(key);
+          showToast(`Opened ${act.label.replace(/^Open\s+/i, "")} on computer`);
+        } catch (err) {
+          showToast(err.message || "Could not open URL on computer", true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prev;
+        }
+        return;
+      }
+      if (act.kind === "computer_start") {
+        const prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Connecting…";
+        try {
+          const res = await post("/api/computer/container/start", { key });
+          if (res && res.state) renderAppState(res.state);
+          if (window.__saydoRefreshComputer) await window.__saydoRefreshComputer(key);
+          showToast("Computer connected");
+        } catch (err) {
+          showToast(err.message || "Could not start computer", true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prev;
+        }
+      }
+    });
+  });
   container.querySelector("[data-approve-plan]")?.addEventListener("click", async () => {
     const resume = state.activeWorkflow?.waitingApproval && state.activeWorkflow.channel === channelId;
     if (resume) {

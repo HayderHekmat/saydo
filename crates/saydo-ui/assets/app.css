@@ -1329,6 +1329,21 @@ kbd {
   margin-top: 4px;
 }
 
+.msg-quick-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.quick-action-chip {
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
 /* A system note that is not an error (a declined plan). */
 .msg-system.is-note {
   color: var(--muted);
