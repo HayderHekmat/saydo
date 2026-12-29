@@ -179,6 +179,12 @@ pub struct InboundWebhookConfig {
     /// Optional per-run USD spending ceiling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
+    /// Optional event-type filter (matches event headers or JSON `/type` / `/event`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    /// Optional JSON Pointer equality filters (e.g. `[["/environment", "production"]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<(String, serde_json::Value)>,
 }
 
 /// Per-Cell configuration stored in `<cell>/saydo.json`.
