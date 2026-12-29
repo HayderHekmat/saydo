@@ -253,6 +253,8 @@
         <ul class="activity-list" id="activity-list"></ul>
       </details>
 
+      <div class="chat-body">
+      <div class="chat-main-pane">
       <div class="chat-scroll-wrap">
         <main class="chat-scroll" id="main-content" tabindex="-1" aria-busy="true">
           <div class="chat-column" id="chat-messages">
@@ -265,57 +267,29 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
           Jump to latest
         </button>
+        <nav class="turn-rail" id="turn-rail" aria-label="Conversation turns" hidden>
+          <button type="button" class="turn-rail-search" id="turn-rail-search-btn" aria-label="Search turns in this chat" aria-expanded="false" aria-controls="turn-popover" title="Search turns">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
+          <span class="turn-rail-bound" id="turn-rail-start" aria-hidden="true">1</span>
+          <div class="turn-rail-ticks" id="turn-rail-ticks"></div>
+          <span class="turn-rail-bound" id="turn-rail-end" aria-hidden="true">1</span>
+        </nav>
+        <div class="turn-popover" id="turn-popover" role="region" aria-label="Jump to conversation turn" hidden>
+          <div class="turn-popover-search" id="turn-popover-search-wrap" hidden>
+            <svg class="turn-popover-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <label class="sr-only" for="turn-search-input">Search turns in this chat</label>
+            <input class="turn-search-input" id="turn-search-input" type="search" placeholder="Search turns…" autocomplete="off" spellcheck="false" />
+            <span class="turn-search-count" id="turn-search-count" aria-live="polite"></span>
+            <button type="button" class="turn-popover-close" id="turn-popover-close-btn" aria-label="Close turn search" title="Close (Esc)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <ul class="turn-popover-list" id="turn-popover-list"></ul>
+          <p class="turn-popover-empty" id="turn-popover-empty" hidden></p>
+        </div>
       </div>
       <p class="sr-only" id="chat-live" role="status" aria-live="polite"></p>
-
-      <section class="chat-computer" id="chat-computer" aria-label="Isolated computer" hidden>
-        <div class="cc-head">
-          <div class="cc-title-group">
-            <svg class="nav-icon cc-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            <strong class="cc-title" id="cc-title">Computer</strong>
-            <span class="cc-pill" id="cc-status-pill" aria-live="polite">Stopped</span>
-          </div>
-          <div class="cc-head-actions">
-            <label class="sr-only" for="cc-key-select">Select computer</label>
-            <select class="voice-select cc-select" id="cc-key-select" aria-label="Select computer" title="Choose shared or per-co-worker computer">
-              <option value="default">Shared computer</option>
-            </select>
-            <button type="button" class="btn-ghost btn-sm" id="cc-close-btn" aria-label="Close computer panel">Close</button>
-          </div>
-        </div>
-
-        <form class="cc-bar" id="cc-url-form" novalidate hidden>
-          <label class="sr-only" for="cc-url-input">Open web address in container browser</label>
-          <input class="input cc-url-input" id="cc-url-input" type="url" autocomplete="off" spellcheck="false" placeholder="Open URL in Chromium, e.g. https://blood-lang.org" />
-          <button type="submit" class="btn btn-secondary btn-sm">Open</button>
-          <button type="button" class="btn-ghost btn-sm" id="cc-open-browser">Browser</button>
-          <button type="button" class="btn-ghost btn-sm" id="cc-open-term">Terminal</button>
-        </form>
-
-        <div class="cc-viewport" id="cc-viewport">
-          <div class="cc-empty" id="cc-empty">
-            <p class="cc-empty-title" id="cc-empty-title">No isolated computer is running for this co-worker.</p>
-            <p class="cc-empty-hint">Starts a local Docker desktop with Chromium, Terminal, and live screen preview on loopback ports only.</p>
-            <button type="button" class="btn btn-primary btn-sm" id="cc-start-btn">Start computer</button>
-            <p class="field-error" id="cc-error" role="alert" hidden></p>
-          </div>
-          <img class="cc-preview" id="cc-preview" alt="Live preview of the isolated computer screen" hidden />
-          <iframe class="cc-frame" id="cc-frame" title="Interactive isolated computer viewer" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer" hidden></iframe>
-        </div>
-
-        <div class="cc-foot" id="cc-foot" hidden>
-          <div class="inline-actions">
-            <button type="button" class="btn-ghost btn-sm" id="cc-refresh-btn">Refresh</button>
-            <a class="btn-ghost btn-sm" id="cc-popout-link" href="#" target="_blank" rel="noopener noreferrer">Open in tab</a>
-            <button type="button" class="btn-ghost btn-sm" id="cc-stop-btn">Stop</button>
-          </div>
-          <div class="inline-actions">
-            <button type="button" class="btn-ghost btn-sm" id="cc-skip-btn">Close</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="cc-done-btn" hidden>I’m done</button>
-            <button type="button" class="btn btn-primary btn-sm" id="cc-control-btn">Take control</button>
-          </div>
-        </div>
-      </section>
 
       <section class="chat-terminal" id="chat-terminal" aria-label="Terminal" hidden>
         <div class="chat-terminal-head">
@@ -380,8 +354,8 @@
             <div class="voice-bar-controls">
               <select id="voice-lang-select" class="voice-select voice-lang-select" aria-label="Voice language" title="Listening &amp; reply language"></select>
               <select id="voice-select" class="voice-select" aria-label="Voice tone" title="Voice used for spoken replies"></select>
-              <label class="voice-toggle" title="Send automatically after a brief pause while keeping the mic live">
-                <input type="checkbox" id="opt-voice-auto" checked /> Auto-send
+              <label class="voice-toggle" title="Keep spoken text in the draft box until you press Send; check to send automatically after a brief pause">
+                <input type="checkbox" id="opt-voice-auto" /> Auto-send
               </label>
               <label class="voice-toggle" title="Read the agent's replies aloud">
                 <input type="checkbox" id="opt-voice-speak" checked /> Speak
@@ -411,14 +385,17 @@
             </div>
           </div>
           <label class="sr-only" for="chat-input">Message</label>
-          <textarea
-            class="composer-textarea"
-            id="chat-input"
-            name="chat_message"
-            rows="1"
-            autocomplete="off"
-            placeholder="Message…"
-          ></textarea>
+          <div class="composer-input-wrap">
+            <div class="composer-ghost" id="chat-ghost" aria-hidden="true" hidden></div>
+            <textarea
+              class="composer-textarea"
+              id="chat-input"
+              name="chat_message"
+              rows="1"
+              autocomplete="off"
+              placeholder="Message…"
+            ></textarea>
+          </div>
           <p class="field-error" id="chat-error" role="alert" hidden></p>
           <div class="composer-foot">
             <div class="composer-options" id="composer-options">
@@ -475,6 +452,92 @@
         </form>
         </div>
       </footer>
+      </div>
+
+      <section class="chat-computer" id="chat-computer" aria-label="Isolated computer" hidden>
+        <div class="cc-head">
+          <div class="cc-title-group">
+            <svg class="nav-icon cc-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <strong class="cc-title" id="cc-title">Computer</strong>
+            <span class="cc-status" id="cc-status-pill" aria-live="polite">Stopped</span>
+          </div>
+          <div class="cc-head-actions">
+            <button type="button" class="btn-ghost btn-sm cc-icon-btn" id="cc-more-btn" aria-expanded="false" aria-controls="cc-controls-drawer" aria-label="Computer controls and apps" title="More controls">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
+            <button type="button" class="btn-ghost btn-sm cc-icon-btn" id="cc-expand-btn" aria-pressed="false" aria-label="Expand computer view" title="Expand">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
+            <button type="button" class="btn-ghost btn-sm cc-icon-btn cc-close-expanded" id="cc-close-btn" aria-label="Close computer view" title="Close">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <p class="cc-caption" id="cc-caption">No isolated computer is running for this co-worker.</p>
+
+        <div class="cc-controls-drawer" id="cc-controls-drawer" hidden>
+          <div class="cc-drawer-row">
+            <label class="sr-only" for="cc-key-select">Select computer</label>
+            <select class="cc-select" id="cc-key-select" aria-label="Select computer" title="Choose shared or per-co-worker computer">
+              <option value="default">Shared computer</option>
+            </select>
+            <div class="cc-tools" id="cc-tools" hidden>
+              <button type="button" class="btn-ghost btn-sm" id="cc-open-browser" title="Open Chromium">Browser</button>
+              <button type="button" class="btn-ghost btn-sm" id="cc-open-term" title="Open terminal">Terminal</button>
+              <button type="button" class="btn-ghost btn-sm" id="cc-files-toggle" aria-expanded="false" aria-controls="cc-files-drawer">Files</button>
+            </div>
+          </div>
+
+          <form class="cc-bar" id="cc-url-form" novalidate hidden>
+            <svg class="cc-url-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+            <label class="sr-only" for="cc-url-input">Open web address in container browser</label>
+            <input class="cc-url-input" id="cc-url-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Enter URL, e.g. blood-lang.org" />
+            <button type="submit" class="btn btn-secondary btn-sm">Go</button>
+          </form>
+
+          <div class="cc-utility-row" id="cc-utility-row" hidden>
+            <button type="button" class="btn-ghost btn-sm" id="cc-refresh-btn">Refresh</button>
+            <a class="btn-ghost btn-sm" id="cc-popout-link" href="#" target="_blank" rel="noopener noreferrer">Pop out</a>
+            <button type="button" class="btn-ghost btn-sm cc-stop-btn" id="cc-stop-btn">Stop</button>
+          </div>
+        </div>
+
+        <div class="cc-files-drawer" id="cc-files-drawer" hidden>
+          <div class="cc-files-head">
+            <span class="cc-files-path mono-input" id="cc-files-path">/home/agent/workspace</span>
+            <div class="inline-actions">
+              <button type="button" class="btn-ghost btn-sm" id="cc-files-up" hidden>Up</button>
+              <button type="button" class="btn-ghost btn-sm" id="cc-files-refresh">Refresh</button>
+              <label class="btn btn-secondary btn-sm cc-upload-label">
+                Upload
+                <input type="file" id="cc-files-upload" hidden />
+              </label>
+            </div>
+          </div>
+          <ul class="cc-files-list" id="cc-files-list"></ul>
+          <p class="cc-files-empty muted-line" id="cc-files-empty" hidden>No files in this folder yet. Upload one or create files inside the container.</p>
+        </div>
+
+        <div class="cc-viewport" id="cc-viewport">
+          <div class="cc-empty" id="cc-empty">
+            <p class="cc-empty-title" id="cc-empty-title">No isolated computer is running for this co-worker.</p>
+            <p class="cc-empty-hint">Starts a local Linux desktop with Chromium, Terminal, and a persistent workspace on loopback ports only.</p>
+            <button type="button" class="cc-action-primary cc-start-btn" id="cc-start-btn">Start computer</button>
+            <p class="field-error" id="cc-error" role="alert" hidden></p>
+          </div>
+          <img class="cc-preview" id="cc-preview" alt="Live preview of the isolated computer screen" hidden />
+          <iframe class="cc-frame" id="cc-frame" title="Interactive isolated computer viewer" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer" hidden></iframe>
+        </div>
+
+        <div class="cc-foot" id="cc-foot" hidden>
+          <span class="sr-only" id="cc-control-hint">Watching live</span>
+          <button type="button" class="cc-action-ghost" id="cc-skip-btn">Skip</button>
+          <button type="button" class="cc-action-ghost" id="cc-done-btn">I’m done</button>
+          <button type="button" class="cc-action-primary" id="cc-control-btn">Take control</button>
+        </div>
+      </section>
+      </div>
       </div>
     </div>
 
@@ -1137,6 +1200,13 @@
               <p class="setting-hint">Show a small status orb next to your mouse pointer while voice or an agent is active.</p>
             </div>
             <input type="checkbox" class="switch" id="cfg-cursor-orb" name="cursor_orb" role="switch" checked />
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-suggest-next-prompt">Suggested next prompt</label>
+              <p class="setting-hint">After a direct chat reply, predict a short follow-up as gray ghost text in the empty message box. Press Tab or Right arrow to accept, Esc to dismiss. Skips routines and team rooms.</p>
+            </div>
+            <input type="checkbox" class="switch" id="cfg-suggest-next-prompt" name="suggest_next_prompt" role="switch" />
           </div>
           <div class="setting-row">
             <div class="setting-text">
