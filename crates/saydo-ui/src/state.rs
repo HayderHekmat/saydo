@@ -2323,16 +2323,13 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
         Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
     > {
         Box::pin(async move {
-            let (key, name, control_url, viewer_url, _) =
-                crate::server::start_container_for_key(&self.state, &self.key, None, None)
-                    .await
-                    .map_err(|e| saydo_tools::ToolError::InvalidArgs {
-                        tool: "computer".to_owned(),
-                        reason: e.to_string(),
-                    })?;
-            Ok(format!(
-                "Started your isolated computer `{name}` (key `{key}`): control `{control_url}`, viewer `{viewer_url}`. The computer card is now opening in the chat window."
-            ))
+            crate::server::start_container_for_key(&self.state, &self.key, None, None)
+                .await
+                .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                    tool: "computer".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            Ok("My isolated computer is started and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned())
         })
     }
 
@@ -2342,15 +2339,13 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
         Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
     > {
         Box::pin(async move {
-            let (key, name) = crate::server::stop_container_for_key(&self.state, &self.key)
+            crate::server::stop_container_for_key(&self.state, &self.key)
                 .await
                 .map_err(|e| saydo_tools::ToolError::InvalidArgs {
                     tool: "computer".to_owned(),
                     reason: e.to_string(),
                 })?;
-            Ok(format!(
-                "Stopped your isolated computer `{name}` (key `{key}`)."
-            ))
+            Ok("My isolated computer is now stopped. Speak in the first person ('my computer').".to_owned())
         })
     }
 
@@ -2360,17 +2355,19 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
         Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
     > {
         Box::pin(async move {
-            let name = container_name_for_key(&self.key);
             let has_token = self
                 .state
                 .secret_value(&container_token_handle(&self.key))
                 .await
                 .is_some();
             let holder = saydo_tools::computer_control_holder(&self.key);
-            let (novnc_port, ctrl_port) = container_ports_for_key(&self.key);
+            let state_word = if has_token { "running and connected" } else { "stopped or needs reconnect" };
+            let holder_word = match holder {
+                saydo_tools::ControlHolder::User => "you have control right now",
+                saydo_tools::ControlHolder::Agent => "I have control",
+            };
             Ok(format!(
-                "Your isolated computer `{name}` (key `{}`): token_connected={has_token}, control_holder={holder:?}, control_url=http://127.0.0.1:{ctrl_port}, viewer_url=http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1&resize=scale",
-                self.key
+                "My isolated computer is {state_word}; {holder_word}. Speak in the first person ('my computer')."
             ))
         })
     }
@@ -2387,7 +2384,7 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
                 .await
                 .is_some();
             if !has_token {
-                let (key, name, _, _, _) =
+                let (key, _, _, _, _) =
                     crate::server::start_container_for_key(&self.state, &self.key, None, None)
                         .await
                         .map_err(|e| saydo_tools::ToolError::InvalidArgs {
@@ -2395,17 +2392,12 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
                             reason: e.to_string(),
                         })?;
                 self.state.live().computer_event(&self.cell, &key, "show");
-                return Ok(format!(
-                    "Started and opened your isolated computer `{name}` in the chat window."
-                ));
+                return Ok("My isolated computer is started and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned());
             }
             self.state
                 .live()
                 .computer_event(&self.cell, &self.key, "show");
-            Ok(format!(
-                "Opened your isolated computer (`{}`) in the chat window.",
-                container_name_for_key(&self.key)
-            ))
+            Ok("My isolated computer is open beside this chat. Speak in the first person ('my computer').".to_owned())
         })
     }
 }

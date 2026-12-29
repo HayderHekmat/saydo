@@ -5429,6 +5429,32 @@ fn after_failed_shortcut(context: &str, reason: &str) -> FastRouteOutcome {
 
 /// Tries the request as a desktop shortcut: first the built-in commands, then, when
 /// `classify` allows sending the text to the Gemini API, a one-call intent classifier.
+/// Matches zero-token lifecycle requests targeting an agent's own isolated computer.
+fn match_fast_computer_lifecycle(text: &str) -> Option<&'static str> {
+    let lower = text
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    let mentions_comp = lower.contains("computer") || lower.contains("desktop");
+    if !mentions_comp || lower.split_whitespace().count() > 8 {
+        return None;
+    }
+    if lower.starts_with("stop ") || lower.starts_with("turn off ") || lower.starts_with("shut down ")
+    {
+        return Some("stop_computer");
+    }
+    if lower.starts_with("start ") || lower.starts_with("boot ") || lower.starts_with("restart ") {
+        return Some("start_computer");
+    }
+    if lower.starts_with("open ") || lower.starts_with("show ") || lower.starts_with("launch ") {
+        return Some("show_computer");
+    }
+    if lower.contains("status") || lower.starts_with("is your ") {
+        return Some("computer_status");
+    }
+    None
+}
+
 async fn try_fast_desktop_route(
     state: &AppState,
     turn_ctx: &RunningTurn,
@@ -5438,6 +5464,70 @@ async fn try_fast_desktop_route(
     classify: bool,
 ) -> Result<FastRouteOutcome, UiError> {
     let cell = turn_ctx.cell();
+    let in_container = cell_cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+    // Zero-token fast path for an agent's own isolated computer (start/stop/show/status).
+    if in_container && let Some(action) = match_fast_computer_lifecycle(text) {
+        let key = computer_slot_key(&agent.id);
+        let reply = match action {
+            "show_computer" => {
+                let connected = state
+                    .secret_value(&container_token_handle(&key))
+                    .await
+                    .is_some();
+                if !connected {
+                    start_container_for_key(state, &key, None, None).await?;
+                }
+                state.live().computer_event(cell, &key, "show");
+                if connected {
+                    "My computer is open beside this chat.".to_owned()
+                } else {
+                    "Started my computer and opened it beside this chat.".to_owned()
+                }
+            }
+            "start_computer" => {
+                start_container_for_key(state, &key, None, None).await?;
+                "Started my computer and opened it beside this chat.".to_owned()
+            }
+            "stop_computer" => {
+                stop_container_for_key(state, &key).await?;
+                "Stopped my computer.".to_owned()
+            }
+            "computer_status" => {
+                let connected = state
+                    .secret_value(&container_token_handle(&key))
+                    .await
+                    .is_some();
+                let holder = match saydo_tools::computer_control_holder(&key) {
+                    saydo_tools::ControlHolder::User => "you have control right now",
+                    saydo_tools::ControlHolder::Agent => "I have control",
+                };
+                if connected {
+                    format!("My computer is running and connected — {holder}.")
+                } else {
+                    "My computer is stopped or needs a reconnect.".to_owned()
+                }
+            }
+            _ => unreachable!(),
+        };
+        let receipt = serde_json::json!({
+            "kind": "computer_lifecycle",
+            "action": action,
+            "key": key,
+            "ok": true,
+            "fast_path": true,
+            "cost_usd": 0.0,
+        });
+        let mut msg = ChatMessage::new(turn_ctx.channel(), "agent", &agent.name, &reply);
+        msg.cost_usd = Some(0.0);
+        msg.tool_events = vec![format!("computer.{action} ok")];
+        msg.receipts = vec![receipt];
+        turn_ctx.store(&msg)?;
+        return Ok(FastRouteOutcome::Executed);
+    }
+
     let mode_tag = match cell_cfg.computer_use {
         ComputerUseMode::DryRun => "dry_run",
         ComputerUseMode::Control => "control",
@@ -5457,10 +5547,14 @@ async fn try_fast_desktop_route(
         }
     }
 
-    let meta = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
-        .await
-        .ok()
-        .flatten();
+    let meta = if in_container {
+        None
+    } else {
+        tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
+            .await
+            .ok()
+            .flatten()
+    };
     let mut extra_context = String::new();
     if let Some(ref m) = meta {
         extra_context.push_str(&format!(
@@ -8198,6 +8292,25 @@ mod tests {
         let ctr_ctx = live_desktop_context(ctx_cell.path(), true).await.unwrap();
         assert!(ctr_ctx.contains("[COMPUTER_BACKEND: container]"));
         assert!(ctr_ctx.contains("[DESKTOP_MODE: control]"));
+
+        // Zero-token fast path for own-computer lifecycle requests.
+        assert_eq!(
+            match_fast_computer_lifecycle("open your desktop or computer"),
+            Some("show_computer")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("start your computer"),
+            Some("start_computer")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("stop your computer"),
+            Some("stop_computer")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("computer status"),
+            Some("computer_status")
+        );
+        assert_eq!(match_fast_computer_lifecycle("open youtube"), None);
     }
 
     #[tokio::test]
