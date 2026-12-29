@@ -25,7 +25,7 @@ Run a sandboxed team of AI coding agents inside one folder on your computer. Age
 </p>
 
 <p align="center">
-One Rust binary (<code>#![forbid(unsafe_code)]</code>). No Node.js, no Docker required, no installer, no Saydo cloud account. Bring your own model across <b>30 backends</b> — cloud APIs, local servers, or CLIs you already pay for.
+One Rust binary with no <code>unsafe</code> code. No Node.js, no Docker required, no installer, no Saydo cloud account. Try it offline in demo mode, or bring your own model across <b>30 backends</b> — cloud APIs, local servers, or CLIs you already pay for.
 </p>
 
 <h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="#quick-start"><ins>Quick start</ins></a> &nbsp;·&nbsp; <a href="#why-saydo"><ins>Why Saydo</ins></a> &nbsp;·&nbsp; <a href="#safety"><ins>Safety</ins></a> &nbsp;·&nbsp; <a href="#supported-models-and-local-clis"><ins>30 Backends</ins></a> &nbsp;·&nbsp; <a href="#known-limits"><ins>Known limits</ins></a></h3>
@@ -36,7 +36,7 @@ One Rust binary (<code>#![forbid(unsafe_code)]</code>). No Node.js, no Docker re
 
 ## What is Saydo?
 
-Saydo is a free, open-source (Apache-2.0) **local AI agent harness** written in Rust. Start one executable, open the browser UI on `127.0.0.1`, pick a project folder, and work with a small team of coding agents inside it:
+Saydo is a free, open-source (Apache-2.0) **local AI agent harness** written in Rust. Start one executable (double-click on Windows or run it from a terminal), open the browser UI on `saydo.localhost:8787` (`127.0.0.1:8787` also works), pick a project folder, and work with a small team of coding agents inside it:
 
 - **Co-workers** read and edit files and run commands from your allowlist.
 - **Advisors** are read-only reviewers that give a second opinion without touching files.
@@ -46,7 +46,7 @@ Saydo is a free, open-source (Apache-2.0) **local AI agent harness** written in 
 
 Everything Saydo stores for a project — chats, notes, skills, plugins, and the activity log — lives as plain files inside that folder (`.saydo/` and `saydo.json`). API keys and secrets stay in memory only.
 
-The left icon rail gives you one-click access to **Team**, **Coder**, **Roam**, **Plans**, **Log**, **Settings**, **Restart**, and **Quit**. Next to it, **Chats** lists teams and agents, **Tools** opens Library, Plugins, Routines, MCP servers, Agents & sub-agents, and the Activity map, and **Workspace** manages your folder, allowed commands, models, shortcuts, and version info. On Windows, restarting or clicking **Start Saydo** from the stopped page uses a local `saydo://` link (`HKCU\Software\Classes\saydo`, no admin required); delete that key to remove it.
+The left icon rail gives you one-click access to **Team**, **Coder**, **Roam**, **Plans**, **Log**, **Settings**, **Restart**, and **Quit**. Next to it, **Chats** lists teams and agents, **Tools** opens Library, Plugins, Routines, MCP servers, Agents & sub-agents, and the Activity map, and **Workspace** manages your folder, allowed commands, models, shortcuts, and version info.
 
 <p align="center">
 <img src="docs/img/team-room.png" alt="Saydo Team Room interface showing the dark obsidian shell, icon rail, Chats/Tools/Workspace tabs, agent roster, and message composer" width="960" />
@@ -202,7 +202,7 @@ Most AI coding tools edit files first and hand you a chat transcript to double-c
 | **Model choice** | Single vendor or single session model | **30 backends**, mixable per agent: cloud APIs, local servers, local CLIs, and ACP coding agents |
 | **Team workflow** | Single chat thread | Co-workers, read-only advisors, Team Room (`@name` / `@all`), and second-opinion review |
 | **Credentials** | Raw env vars exposed to agents | Memory-only vault with `{{SECRET:name}}` placeholders injected only for authorized tools and scrubbed from output |
-| **Runtime footprint** | Node.js, Electron, or Docker | One ~5.9 MB Rust binary (`#![forbid(unsafe_code)]`) with plain files in your project folder |
+| **Runtime footprint** | Node.js, Electron, or Docker | One ~5.9 MB (5.65 MiB) Rust binary with plain files in your project folder |
 
 ## Saydo vs Skydive and Freefall
 
@@ -217,11 +217,11 @@ Most AI coding tools edit files first and hand you a chat transcript to double-c
 | **Concurrency** | Not described | Single agent, no sandbox | Multiple agents share the desktop safely (serialized input lease) or run isolated container desktops |
 | **Control &amp; safety** | Take over with input or double `Esc` | Hold-to-talk | `Observe` / `Dry run` / `Live control`, double-press `Esc` disarm, **Plan first**, destructive-command holds, and receipts |
 
-**Measured footprint:** `target/release/saydo.exe` on Windows 11 is `5,924,352` bytes (~5.65 MiB) with the full web UI and fonts embedded. Idle memory was previously measured at ~13 MB working set on Windows 11 (~12 MB on Linux) with no Python, Node.js, or Electron runtime required.
+**Measured footprint:** `target/release/saydo.exe` on Windows 11 is `5,924,352` bytes (~5.9 MB decimal / 5.65 MiB binary) with the full web UI and fonts embedded. Idle memory was previously measured at ~13 MB working set on Windows 11 (~12 MB on Linux) with no Python, Node.js, or Electron runtime required.
 
 ## Supported models and local CLIs
 
-Connect what you already use — API keys, local inference servers, or signed-in CLI subscriptions. Saydo's prompt caching and automatic tier ladder (`Hydrogen` → `Carbon` → `Neon`) are tuned for Gemini 4, and demo mode runs offline with no account or key.
+Connect what you already use — API keys, local inference servers, or signed-in CLI subscriptions. Saydo's prompt caching and automatic tier ladder (`Hydrogen` → `Carbon` → `Neon`, meaning fast/cheap → balanced → strongest) are tuned for Gemini 4. Demo mode runs offline with no account, API key, or file writes.
 
 | Category | Supported backends (30 total) |
 | :--- | :--- |
@@ -260,17 +260,28 @@ Every tagged release publishes prebuilt binaries via the [Release workflow](.git
    (Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()
    ```
 
-3. Double-click `saydo.exe` to start in the background with a `saydo-cell` folder next to it, or pass a project folder from a terminal:
+3. **Start Saydo** by double-clicking `saydo.exe`. It runs in the background with no console window, creates a `saydo-cell` folder next to it (logs go to `saydo-cell\.saydo\saydo.log`), and opens your browser. You can switch to any project folder inside the UI under **Workspace → Folder**.
+
+   If you prefer to start directly in a specific folder from a terminal, pass `--dir`:
 
    ```powershell
    .\saydo.exe ui --background --dir C:\path\to\your-project
    ```
 
-Binaries are not code-signed yet. On Windows SmartScreen, choose **More info → Run anyway** after verifying the hash.
+> **Windows notes:** Binaries are not code-signed yet — on SmartScreen, choose **More info → Run anyway** after verifying the hash. Restarting or clicking **Start Saydo** from the stopped page uses a local `saydo://` link (`HKCU\Software\Classes\saydo`, no admin required); delete that key to remove it.
 
 **Linux (x64) &amp; macOS (ARM64):**
 
-Download the matching `.tar.gz`, verify with `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on macOS), extract with `tar -xzf`, and run `./saydo ui --dir /path/to/your-project`. On macOS, run `xattr -d com.apple.quarantine ./saydo` after verifying the hash.
+1. Download the matching `.tar.gz` from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest).
+2. Optional: verify the SHA-256 hash against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt` on Linux, or `shasum -a 256 -c SHA256SUMS.txt` on macOS).
+3. Extract with `tar -xzf <archive>.tar.gz`.
+4. On macOS, remove the quarantine flag after verifying the hash:
+
+   ```bash
+   xattr -d com.apple.quarantine ./saydo
+   ```
+
+5. Run `./saydo ui --dir /path/to/your-project` (add `--background` to run detached).
 
 ### Build from source
 
@@ -298,23 +309,40 @@ cargo build --release --locked -p saydo-cli
 
 ### Docker Sandboxes kit
 
-An optional [`sbx-kit/saydo/`](sbx-kit/README.md) workload kit runs Saydo inside isolated Docker Sandboxes with token auth and loopback port publishing. Release history lives in [`CHANGELOG.md`](CHANGELOG.md).
+Optional workload kits run Saydo itself ([`sbx-kit/saydo/`](sbx-kit/README.md)) or an isolated agent desktop ([`sbx-kit/computer/`](sbx-kit/computer/README.md)) inside Docker containers with token auth and loopback-only ports. Release history lives in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Quick start
 
-1. **Launch in your project folder** (created automatically if missing):
+1. **Launch Saydo** — choose whichever feels easier:
 
-   ```powershell
-   .\saydo.exe ui --dir C:\path\to\your-project
-   ```
+   - **Double-click `saydo.exe` (Windows, no terminal needed):** starts in the background, creates a `saydo-cell` folder next to it (logs go to `saydo-cell\.saydo\saydo.log`), and opens your browser. Running it again while Saydo is already up simply re-opens the tab. To work in an existing project, switch folders inside the app under **Workspace → Folder**.
+   - **Or launch directly in a project folder (Windows, Linux &amp; macOS):** the folder is created automatically if missing.
 
-   Saydo opens `http://saydo.localhost:8787/` (`http://127.0.0.1:8787` also works). Add `--background` to run without a console window (logs go to `.saydo/saydo.log`) or `--no-open` to skip opening the browser. Stop it with `Ctrl+C` or **Quit** on the left rail.
+     ```powershell
+     # Windows (PowerShell)
+     .\saydo.exe ui --dir C:\path\to\your-project
+     ```
 
-2. **Try demo mode.** Select **Verifier**, tick **Plan first**, send a prompt, and review the plan card.
+     ```bash
+     # Linux / macOS
+     ./saydo ui --dir /path/to/your-project
+     ```
 
-3. **Approve and inspect.** Click **Approve &amp; run**, then open **Receipt** under the reply (demo mode writes no files).
+     Useful flags: `--background` (run without a console window; logs go to `.saydo/saydo.log`) and `--no-open` (skip opening the browser).
 
-4. **Connect a model.** Click the model chip under the message box (`Ctrl+Shift+M`) or open **Settings → Models**. Paste an API key, use **Sign in** for OpenRouter, click **Continue with ChatGPT** for a ChatGPT plan, point at Ollama/LM Studio/`llama.cpp`, or pick an installed local CLI (`agy`, `claude`, `codex`, `gemini`, `hermes`, `openclaw`). Keys stay in memory only and can also be supplied via env vars (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`, `KILO_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `VERCEL_AI_GATEWAY_API_KEY`, `NVIDIA_API_KEY`, `LMSTUDIO_API_KEY`, `LLAMACPP_API_KEY`).
+   Saydo opens `http://saydo.localhost:8787/` — `http://127.0.0.1:8787` also works (both point straight to your computer). Stop it anytime with **Quit** on the left rail, or `Ctrl+C` if running in a terminal.
+
+2. **Try demo mode.** No API key needed and no files are modified. Select **Verifier**, tick **Plan first**, send a prompt, and review the plan card.
+
+3. **Approve and inspect.** Click **Approve &amp; run**, then open **Receipt** under the reply to see the simulated diff and audit record.
+
+4. **Connect a model.** Click the model chip under the message box (`Ctrl+Shift+M`) or open **Settings → Models**. Pick one option:
+   - Paste an API key (Gemini, Anthropic, OpenAI, OpenRouter, DeepSeek, Mistral, xAI, and more),
+   - Use **Sign in** for OpenRouter or **Continue with ChatGPT** for a ChatGPT plan,
+   - Point at a local server (Ollama, LM Studio, `llama.cpp`, or any OpenAI-compatible URL), or
+   - Choose an installed local CLI (`agy`, `claude`, `codex`, `gemini`, `hermes`, `openclaw`).
+
+   Keys stay in memory only. Environment variables are also supported (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`, `KILO_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `VERCEL_AI_GATEWAY_API_KEY`, `NVIDIA_API_KEY`, `LMSTUDIO_API_KEY`, `LLAMACPP_API_KEY`).
 
 5. **Allow commands.** Open **Settings → Safety** and use quick presets (**+ Rust checks**, **+ Node checks**, **+ Python checks**, **+ Git read-only**) or add custom prefixes. Anything outside the allowlist is refused; destructive forms pause for **Allow once**.
 
@@ -333,17 +361,17 @@ An optional [`sbx-kit/saydo/`](sbx-kit/README.md) workload kit runs Saydo inside
 - **Coder (`Ctrl+Alt+C`):** switch between **Code**, **Ask**, **Debug**, and **Review**. Uses CRLF-safe `fs.edit` writes, optional `.saydo/RULES.md` (or `RULES.md`), and the `vcs` tool (`status`, `diff`, `log`, single-file `restore`).
 - **Live Terminal:** click **Terminal** in the chat header to stream agent `shell.exec` output live, run commands with a 1–60 minute timeout, scrub Vault secrets automatically, and click **Send to chat**.
 - **Library &amp; skills:** save any agent, team, routine, plugin, or message to **Library** for secret-scrubbed JSON import/export. Save any answer as a draft skill with **Save as skill**, or run `saydo dream --dir <cell>` to turn recurring notes and failures into HMAC-signed draft `SKILL.md` / `RULES.md` candidates.
+- **UI Canvas:** open **Plugins → UI Canvas** in Roam to edit sanitized HTML mockups across desktop and mobile (`393×852`) viewports and export `.edits.json` patches for Coder.
+
+### Optional power-user settings and companion tools
+
 - **Lean context &amp; stack detection:** set `"context_profile": "lean@1"` in `saydo.json` to cap the cached prefix at 8,000 tokens (up to 3 eager skills, with `.saydo/skill-triggers.json` routing deferred skills as `[ROUTED_SKILLS]`). `GET /api/state` also returns `detected_stack` for Rust, TypeScript/Next.js/Node.js, Python, Go, and PHP/Symfony.
 - **Large tool output spilling:** oversized shell or MCP outputs are scrubbed, saved to `.saydo/dumps/` (capped at 1 MiB, last 100 kept), and summarized in the prompt with a head/tail preview and inferred JSON/JSONL schema.
-
-### Safety and companion tools
-
 - **GateGuard (`gate_guard`):** enable `"gate_guard": true` (or `SAYDO_GATE_GUARD=1`) so `ExecutionGate` requires a prior search — or code-graph caller check for public symbols — before first-touch edits, and blocks conflicting parallel edits in the same batch.
 - **Destructive shell hard block:** set `"hard_block_destructive_shell": true` (or `SAYDO_HARD_BLOCK_DESTRUCTIVE_SHELL=1`) to refuse destructive shell commands even under allowed prefixes.
 - **Workspace &amp; harness audit:** click **Check setup and privacy** in **Settings → Safety** or run `saydo doctor --dir <cell> --privacy --harness-audit` to inspect sandbox confinement, ledger health, local file sizes, configured endpoints, and external harness configs (`.claude/`, `.cursor/`, `.mcp.json`, skills, hooks).
 - **Zero-config shield:** run `saydo proxy --shield` to put a loopback DLP and destructive-shell firewall in front of Claude Code, Codex, or Cursor.
 - **Saydo as an MCP server:** run `saydo mcp setup <client>` (`claude-code`, `codex`, `cursor`, `claude-desktop`, `vscode`, with `--shell posix|powershell|cmd`) and `saydo mcp serve --dir <cell>` (optional `--desktop-observe`, `--desktop-control`, `--only-app <app>`).
-- **UI Canvas:** open **Plugins → UI Canvas** in Roam to edit sanitized HTML mockups across desktop and mobile (`393×852`) viewports and export `.edits.json` patches for Coder.
 
 ## Provider, model, and effort per agent
 
@@ -527,10 +555,17 @@ Last measured 2026-12-28 on release `v0.16.2` ([run](https://github.com/HayderHe
 By default Saydo binds `127.0.0.1` with no login and rejects cross-origin requests. To reach it from another machine:
 
 ```powershell
+# Windows (PowerShell)
 $env:SAYDO_UI_ALLOW_REMOTE = "1"
 $env:SAYDO_UI_HOSTS = "box.example"
 $env:SAYDO_UI_TOKEN = "at-least-16-characters" # omit to print a random token on start
 saydo ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
+```
+
+```bash
+# Linux / macOS
+SAYDO_UI_ALLOW_REMOTE=1 SAYDO_UI_HOSTS=box.example SAYDO_UI_TOKEN=at-least-16-characters \
+  ./saydo ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
 ```
 
 Open `http://box.example:8787/?token=...` once (or enter the token on the login screen). Saydo speaks plain HTTP, so place a TLS reverse proxy in front on untrusted networks.

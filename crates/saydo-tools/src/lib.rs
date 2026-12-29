@@ -25,7 +25,8 @@ pub mod webhook_tool;
 
 pub use canary::{CanaryProbeResult, DenialCanaryReport, run_denial_canary};
 pub use computer_tool::{
-    CapturedImage, ComputerBackend, ComputerLifecycle, ComputerTool, ControlHolder,
+    CapturedImage, ComputerBackend, ComputerLifecycle, ComputerTool, ContainerResolution,
+    ControlHolder,
     DesktopSnapshotMeta, computer_control_holder, release_computer_control, take_computer_control,
     with_input_stop,
 };

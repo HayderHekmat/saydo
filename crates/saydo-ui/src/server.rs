@@ -15,7 +15,7 @@ use crate::state::{
     build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
     clean_display_path, clear_chat, compute_prefix_frame, compute_prefix_frame_with_profile,
     build_computer_tool_for, computer_slot_key, container_name_for_key, container_ports_for_key,
-    container_token_handle, DEFAULT_COMPUTER_TOKEN_HANDLE,
+    container_token_handle,
     detect_project_stack, git_checkout, has_rules_md, heartbeat_routine, is_coder_agent,
     is_saydoclaw_agent, load_agents, load_cell_config, load_chat_messages, load_saydoclaw_context,
     load_teams, load_workspace_memory_anchor, pinned_memory_anchor, room_memory, roster_writes,
@@ -3478,22 +3478,8 @@ async fn resolve_container_endpoint(
     raw_key: &str,
 ) -> Option<(String, String, String)> {
     let key = computer_slot_key(raw_key);
-    let tok_handle = container_token_handle(&key);
-    let (_, ctrl_port) = container_ports_for_key(&key);
-    if let Some(tok) = state.secret_value(&tok_handle).await {
-        return Some((key, format!("http://127.0.0.1:{ctrl_port}"), tok));
-    }
-    if key != "default" {
-        return None;
-    }
     let cell = state.active_cell().await;
-    let cfg = load_cell_config(&cell).ok()?;
-    let url = cfg
-        .computer_backend
-        .filter(|b| b.mode == ComputerBackendMode::Container)
-        .map(|b| b.control_url.trim_end_matches('/').to_owned())
-        .filter(|u| !u.is_empty())?;
-    let tok = state.secret_value(COMPUTER_CONTROL_TOKEN_HANDLE).await?;
+    let (url, tok) = crate::state::resolve_live_container_endpoint(state, &cell, &key).await?;
     Some((key, url, tok))
 }
 
@@ -3586,6 +3572,12 @@ pub(crate) async fn start_container_for_key(
             "Could not start container `{name}`: {stderr}. Build it first with: docker build -t {DEFAULT_CONTAINER_IMAGE} ./sbx-kit/computer"
         )));
     }
+    if !crate::state::wait_container_health(&control_url, std::time::Duration::from_secs(10)).await
+    {
+        return Err(UiError::BadRequest(format!(
+            "Container `{name}` started, but its control bridge did not respond at {control_url}/health within 10s."
+        )));
+    }
     state
         .upsert_secret(
             container_token_handle(&key),
@@ -3633,6 +3625,7 @@ pub(crate) async fn stop_container_for_key(
             "Could not stop container `{name}`: {stderr}"
         )));
     }
+    state.delete_secret(&container_token_handle(&key)).await;
     let cell = state.active_cell().await;
     state.live().computer_event(&cell, &key, "stop");
     Ok((key, name))
@@ -3769,11 +3762,27 @@ async fn post_computer_open(
     State(state): State<AppState>,
     Json(req): Json<ComputerOpenReq>,
 ) -> Result<Json<serde_json::Value>, UiError> {
-    let Some((key, url, tok)) = resolve_container_endpoint(&state, &req.key).await else {
+    let key = computer_slot_key(&req.key);
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell)?;
+    if cfg.computer_use != ComputerUseMode::Control {
+        let msg = match cfg.computer_use {
+            ComputerUseMode::Off => "Computer control is off. Turn on Control in Settings first.",
+            ComputerUseMode::Observe => {
+                "Computer control is in Observe (read-only) mode. Switch to Control in Settings first."
+            }
+            ComputerUseMode::DryRun => {
+                "Computer control is in Dry run mode. Switch to Control in Settings to open apps or URLs."
+            }
+            ComputerUseMode::Control => unreachable!(),
+        };
+        return Err(UiError::BadRequest(msg.to_owned()));
+    }
+    if saydo_tools::computer_control_holder(&key) == saydo_tools::ControlHolder::User {
         return Err(UiError::BadRequest(
-            "Start this agent's computer first.".to_owned(),
+            "You have control of this computer — click I’m done first.".to_owned(),
         ));
-    };
+    }
     let payload = if let Some(mut target_url) = req
         .url
         .map(|u| u.trim().to_owned())
@@ -3797,29 +3806,8 @@ async fn post_computer_open(
     } else {
         return Err(UiError::BadRequest("provide a url or app name".to_owned()));
     };
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| UiError::BadRequest(format!("http client error: {e}")))?;
-    let resp = client
-        .post(format!("{url}/control"))
-        .bearer_auth(tok)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| UiError::BadRequest(format!("container unreachable: {e}")))?;
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| UiError::BadRequest(format!("invalid container reply: {e}")))?;
-    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        let msg = body
-            .get("error")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("action failed");
-        return Err(UiError::BadRequest(msg.to_owned()));
-    }
+    send_container_control_action(&state, &key, payload).await?;
+    state.live().computer_event(&cell, &key, "show");
     Ok(Json(serde_json::json!({ "ok": true, "key": key })))
 }
 
@@ -5509,21 +5497,14 @@ async fn resolve_computer_tool_for(
     actor_id: &str,
 ) -> ComputerTool {
     let actor_key = computer_slot_key(actor_id);
-    let actor_tok = state
-        .secret_value(&container_token_handle(&actor_key))
-        .await;
-    let (key, tok, url_override) = if actor_tok.is_some() {
-        let (_, ctrl_port) = container_ports_for_key(&actor_key);
-        (
-            actor_key,
-            actor_tok,
-            Some(format!("http://127.0.0.1:{ctrl_port}")),
-        )
-    } else {
-        let def_tok = state.secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE).await;
-        (actor_key, def_tok, None)
-    };
-    build_computer_tool_for(cell, cfg, &key, url_override.as_deref(), tok.as_deref())
+    let ep = crate::state::resolve_live_container_endpoint(state, cell, &actor_key).await;
+    build_computer_tool_for(
+        cell,
+        cfg,
+        &actor_key,
+        ep.as_ref().map(|(u, _)| u.as_str()),
+        ep.as_ref().map(|(_, t)| t.as_str()),
+    )
 }
 
 async fn execute_fast_desktop_action(
@@ -5543,6 +5524,18 @@ async fn execute_fast_desktop_action(
     }
     let sentinel = state.build_sentinel(cell, cfg, false).await?;
     let dry_run = cfg.computer_use == ComputerUseMode::DryRun;
+    let in_container = cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+    if in_container && !dry_run {
+        let key = computer_slot_key(&agent.id);
+        if saydo_tools::computer_control_holder(&key) != saydo_tools::ControlHolder::User
+            && let Err(err) = ensure_container_control_ready(state, &key).await
+        {
+            return Ok(FastAttempt::Failed(err.to_string()));
+        }
+    }
     let tool = resolve_computer_tool_for(state, cell, cfg, &agent.id).await;
     let sent = saydo_tools::with_input_stop(
         turn.stop.watch(),
@@ -5727,30 +5720,314 @@ fn match_fast_computer_lifecycle(text: &str) -> Option<&'static str> {
     None
 }
 
-async fn open_container_app_fast(
-    state: &AppState,
-    cell: &Path,
-    key: &str,
-    app: &str,
-    label: &str,
-) -> Result<String, UiError> {
-    if saydo_tools::computer_control_holder(key) == saydo_tools::ControlHolder::User {
-        return Ok(
-            "You have control of my computer right now — click I’m done and I’ll open it."
-                .to_owned(),
-        );
+/// Matches narrow zero-token questions asking whether the agent can connect to / access email.
+fn match_fast_email_connect(text: &str) -> bool {
+    let lower = text
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    let words = lower.split_whitespace().count();
+    if words == 0 || words > 10 {
+        return false;
     }
-    let endpoint = match resolve_container_endpoint(state, key).await {
-        Some(ep) => ep,
-        None => {
-            start_container_for_key(state, key, None, None).await?;
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-            resolve_container_endpoint(state, key)
+    if !(lower.contains("email") || lower.contains("gmail") || lower.contains("inbox")) {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "connect email"
+            | "connect my email"
+            | "connect to email"
+            | "connect to my email"
+            | "can you connect email"
+            | "can you connect my email"
+            | "can you connect to email"
+            | "can you connect to my email"
+            | "link email"
+            | "link my email"
+            | "can you link my email"
+            | "can you read my email"
+            | "can you access my email"
+            | "can you check my email"
+            | "do you have email access"
+            | "do you have access to my email"
+            | "email status"
+            | "is my email connected"
+            | "connect gmail"
+            | "connect my gmail"
+            | "can you connect my gmail"
+            | "can you connect to my gmail"
+            | "can you check my inbox"
+    )
+}
+
+/// Matches narrow zero-token commands to open a webmail provider (including follow-ups like
+/// `"yes open email provider"`). Returns `(url, label, generic_choice)`.
+fn match_fast_email_open(text: &str) -> Option<(&'static str, &'static str, bool)> {
+    let mut lower = text
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    lower = lower.replace(',', " ");
+    let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stripped = collapsed
+        .strip_prefix("yes ")
+        .or_else(|| collapsed.strip_prefix("yeah "))
+        .or_else(|| collapsed.strip_prefix("yep "))
+        .or_else(|| collapsed.strip_prefix("ok "))
+        .or_else(|| collapsed.strip_prefix("okay "))
+        .or_else(|| collapsed.strip_prefix("sure "))
+        .or_else(|| collapsed.strip_prefix("please "))
+        .unwrap_or(&collapsed);
+    let rest = stripped
+        .strip_prefix("open ")
+        .or_else(|| stripped.strip_prefix("launch "))
+        .or_else(|| stripped.strip_prefix("go to "))?;
+    let target = rest
+        .strip_prefix("the ")
+        .or_else(|| rest.strip_prefix("my "))
+        .unwrap_or(rest)
+        .trim();
+    match target {
+        "email" | "mail" | "email provider" | "mail provider" | "webmail" | "inbox" => {
+            Some(("https://mail.google.com", "Gmail", true))
+        }
+        "gmail" => Some(("https://mail.google.com", "Gmail", false)),
+        "outlook" | "hotmail" => Some(("https://outlook.office.com", "Outlook", false)),
+        "proton" | "proton mail" | "protonmail" => {
+            Some(("https://mail.proton.me", "Proton Mail", false))
+        }
+        "yahoo" | "yahoo mail" => Some(("https://mail.yahoo.com", "Yahoo Mail", false)),
+        "icloud mail" => Some(("https://www.icloud.com/mail", "iCloud Mail", false)),
+        _ => None,
+    }
+}
+
+/// Resolves a short follow-up message against the pending zero-token prompt slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    OpenUrl(&'static str, &'static str, bool),
+    StartComputer,
+}
+
+fn match_pending_followup(
+    pending: crate::state::PendingPrompt,
+    text: &str,
+) -> Option<PendingAction> {
+    let lower = text
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    let norm = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    match pending {
+        crate::state::PendingPrompt::EmailProviderChoice => match norm.as_str() {
+            "gmail" | "google" | "google mail" | "1" | "yes" | "yep" | "yeah" | "sure" | "ok"
+            | "okay" | "go ahead" | "the first one" | "first" | "first one" => {
+                let generic = !matches!(norm.as_str(), "gmail" | "google" | "google mail");
+                Some(PendingAction::OpenUrl(
+                    "https://mail.google.com",
+                    "Gmail",
+                    generic,
+                ))
+            }
+            "outlook" | "hotmail" | "microsoft" | "office 365" | "2" => Some(
+                PendingAction::OpenUrl("https://outlook.office.com", "Outlook", false),
+            ),
+            "proton" | "proton mail" | "protonmail" => Some(PendingAction::OpenUrl(
+                "https://mail.proton.me",
+                "Proton Mail",
+                false,
+            )),
+            "yahoo" | "yahoo mail" => Some(PendingAction::OpenUrl(
+                "https://mail.yahoo.com",
+                "Yahoo Mail",
+                false,
+            )),
+            "icloud" | "icloud mail" => Some(PendingAction::OpenUrl(
+                "https://www.icloud.com/mail",
+                "iCloud Mail",
+                false,
+            )),
+            _ => None,
+        },
+        crate::state::PendingPrompt::ComputerReconnect => match norm.as_str() {
+            "yes" | "yep" | "yeah" | "sure" | "ok" | "okay" | "1" | "reconnect" | "start"
+            | "start it" | "reconnect it" | "go ahead" => Some(PendingAction::StartComputer),
+            _ => None,
+        },
+    }
+}
+
+/// Returns configured MCP server names that appear to be mailbox integrations
+/// (excluding scraper/enrichment connectors such as `apify-youtube-emails`).
+fn email_mcp_servers(cell_cfg: &CellConfig) -> Vec<&str> {
+    const MAILBOX_TERMS: &[&str] = &[
+        "gmail",
+        "imap",
+        "smtp",
+        "outlook",
+        "protonmail",
+        "fastmail",
+        "exchange",
+        "jmap",
+    ];
+    const EXCLUDED_TERMS: &[&str] = &["scraper", "scraping", "enrichment", "finder", "extractor"];
+    cell_cfg
+        .mcp_servers
+        .iter()
+        .filter(|s| {
+            let hay = format!(
+                "{} {} {} {}",
+                s.name,
+                s.command,
+                s.url.as_deref().unwrap_or(""),
+                s.args.join(" ")
+            )
+            .to_ascii_lowercase();
+            if EXCLUDED_TERMS.iter().any(|t| hay.contains(t)) {
+                return false;
+            }
+            MAILBOX_TERMS.iter().any(|t| hay.contains(t))
+        })
+        .map(|s| s.name.as_str())
+        .collect()
+}
+
+/// Builds a concise 1-line capability state header so LLM turns avoid probing unconfigured tools.
+async fn build_state_manifest(
+    state: &AppState,
+    cell_cfg: &CellConfig,
+    actor_id: &str,
+) -> String {
+    let email_mcp = if email_mcp_servers(cell_cfg).is_empty() {
+        "none"
+    } else {
+        "configured"
+    };
+    let inbound = match cell_cfg.inbound_email.as_ref().filter(|c| c.enabled) {
+        Some(_)
+            if state
+                .secret_value(EMAIL_INBOUND_SECRET_HANDLE)
                 .await
-                .ok_or_else(|| UiError::BadRequest("container did not connect".to_owned()))?
+                .is_some() =>
+        {
+            "ready"
+        }
+        Some(_) => "no_secret",
+        None => "off",
+    };
+    let in_container = cell_cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+    let computer = if cell_cfg.computer_use == ComputerUseMode::Off {
+        "off"
+    } else if !in_container {
+        "host"
+    } else {
+        let key = computer_slot_key(actor_id);
+        match resolve_container_endpoint(state, &key).await {
+            Some((_, url, _)) if crate::state::probe_container_health(&url).await => {
+                "container:connected"
+            }
+            Some(_) => "container:reconnect_needed",
+            None => "container:stopped",
         }
     };
-    let (_, url, tok) = endpoint;
+    format!(
+        "\n\n[STATE: email_mcp={email_mcp}, inbound_email={inbound}, computer={computer}]"
+    )
+}
+
+/// Builds a concise, truthful zero-token answer + clickable action chips for `"can you connect to my email"`.
+async fn build_email_status_reply(
+    state: &AppState,
+    cell_cfg: &CellConfig,
+) -> (String, Vec<serde_json::Value>) {
+    let mail_mcp = email_mcp_servers(cell_cfg);
+    if !mail_mcp.is_empty() {
+        return (
+            format!(
+                "Yes — I see email MCP server(s) configured: {}. Ask me what you'd like to search, read, or draft.",
+                mail_mcp.join(", ")
+            ),
+            Vec::new(),
+        );
+    }
+    let mut actions = Vec::new();
+    if cell_cfg.computer_use == ComputerUseMode::Control {
+        actions.push(serde_json::json!({
+            "label": "Open Gmail",
+            "kind": "computer_open",
+            "url": "https://mail.google.com"
+        }));
+        actions.push(serde_json::json!({
+            "label": "Open Outlook",
+            "kind": "computer_open",
+            "url": "https://outlook.office.com"
+        }));
+    }
+    actions.push(serde_json::json!({
+        "label": "Add MCP server",
+        "kind": "open_settings",
+        "tab": "integrations"
+    }));
+    actions.push(serde_json::json!({
+        "label": "Inbound email settings",
+        "kind": "open_settings",
+        "tab": "integrations",
+        "subtab": "webhooks",
+        "scroll_to": "inbound-email-block"
+    }));
+    if let Some(ref inbound) = cell_cfg.inbound_email
+        && inbound.enabled
+        && !inbound.domain.trim().is_empty()
+    {
+        let has_secret = state
+            .secret_value(EMAIL_INBOUND_SECRET_HANDLE)
+            .await
+            .is_some();
+        let secret_note = if has_secret {
+            "and its relay secret is loaded in memory"
+        } else {
+            "but its relay secret is not loaded in memory yet (save it in Settings)"
+        };
+        return (
+            format!(
+                "Inbound email relay is enabled for `@{}` ({secret_note}). That lets forwarded mail trigger me, though I don't have direct access to your personal inbox.\n\nTo connect your inbox directly, add a Gmail/IMAP MCP server in **Tools**, or pick a provider below to sign in on my computer:",
+                inbound.domain.trim()
+            ),
+            actions,
+        );
+    }
+    (
+        "I don't have a direct email integration or your credentials connected yet, so I can't access your inbox directly.\n\nPick an option below (or reply **Gmail** / **Outlook** to open it on my computer):"
+            .to_owned(),
+        actions,
+    )
+}
+
+async fn ensure_container_control_ready(
+    state: &AppState,
+    key: &str,
+) -> Result<(String, String, String), UiError> {
+    if let Some(ep) = resolve_container_endpoint(state, key).await
+        && crate::state::probe_container_health(&ep.1).await
+    {
+        return Ok(ep);
+    }
+    start_container_for_key(state, key, None, None).await?;
+    resolve_container_endpoint(state, key)
+        .await
+        .ok_or_else(|| UiError::BadRequest("container did not connect".to_owned()))
+}
+
+async fn send_container_control_action(
+    state: &AppState,
+    key: &str,
+    payload: serde_json::Value,
+) -> Result<(), UiError> {
+    let (_, url, tok) = ensure_container_control_ready(state, key).await?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
@@ -5759,7 +6036,7 @@ async fn open_container_app_fast(
     let resp = client
         .post(format!("{url}/control"))
         .bearer_auth(tok)
-        .json(&serde_json::json!({ "action": "open_app", "app": app }))
+        .json(&payload)
         .send()
         .await
         .map_err(|e| UiError::BadRequest(format!("container unreachable: {e}")))?;
@@ -5771,11 +6048,86 @@ async fn open_container_app_fast(
         let msg = body
             .get("error")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("could not open app");
+            .unwrap_or("action failed");
         return Err(UiError::BadRequest(msg.to_owned()));
     }
+    Ok(())
+}
+
+async fn open_container_app_fast(
+    state: &AppState,
+    cell: &Path,
+    key: &str,
+    app: &str,
+    label: &str,
+    dry_run: bool,
+) -> Result<FastContainerOpen, UiError> {
+    if saydo_tools::computer_control_holder(key) == saydo_tools::ControlHolder::User {
+        return Ok(FastContainerOpen::Blocked(
+            "You have control of my computer right now — click I’m done and I’ll open it."
+                .to_owned(),
+        ));
+    }
+    if dry_run {
+        return Ok(FastContainerOpen::DryRun(format!(
+            "Dry run: would open {label} on my computer."
+        )));
+    }
+    send_container_control_action(
+        state,
+        key,
+        serde_json::json!({ "action": "open_app", "app": app }),
+    )
+    .await?;
     state.live().computer_event(cell, key, "show");
-    Ok(format!("Opening {label} on my computer."))
+    Ok(FastContainerOpen::Opened(format!(
+        "Opening {label} on my computer."
+    )))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FastContainerOpen {
+    Opened(String),
+    Blocked(String),
+    DryRun(String),
+}
+
+async fn open_container_url_fast(
+    state: &AppState,
+    cell: &Path,
+    key: &str,
+    url: &str,
+    label: &str,
+    generic_choice: bool,
+    dry_run: bool,
+) -> Result<FastContainerOpen, UiError> {
+    if saydo_tools::computer_control_holder(key) == saydo_tools::ControlHolder::User {
+        return Ok(FastContainerOpen::Blocked(
+            "You have control of my computer right now — click I’m done and I’ll open it."
+                .to_owned(),
+        ));
+    }
+    if dry_run {
+        return Ok(FastContainerOpen::DryRun(format!(
+            "Dry run: would open {label} ({url}) on my computer."
+        )));
+    }
+    send_container_control_action(
+        state,
+        key,
+        serde_json::json!({ "action": "open_url", "url": url }),
+    )
+    .await?;
+    state.live().computer_event(cell, key, "show");
+    if generic_choice {
+        Ok(FastContainerOpen::Opened(format!(
+            "Opening {label} on my computer so you can sign in. Let me know if you prefer Outlook or another provider."
+        )))
+    } else {
+        Ok(FastContainerOpen::Opened(format!(
+            "Opening {label} on my computer so you can sign in."
+        )))
+    }
 }
 
 async fn try_fast_desktop_route(
@@ -5791,41 +6143,116 @@ async fn try_fast_desktop_route(
         .computer_backend
         .as_ref()
         .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+    let dry_run = cell_cfg.computer_use == ComputerUseMode::DryRun;
+    // Zero-token fast path for opening a webmail provider on an agent's isolated computer.
+    if in_container && let Some((url, label, generic_choice)) = match_fast_email_open(text) {
+        let key = computer_slot_key(&agent.id);
+        let (ok, is_dry_run, reply) = match open_container_url_fast(
+            state,
+            cell,
+            &key,
+            url,
+            label,
+            generic_choice,
+            dry_run,
+        )
+        .await
+        {
+            Ok(FastContainerOpen::Opened(msg)) => (true, false, msg),
+            Ok(FastContainerOpen::Blocked(msg)) => (false, false, msg),
+            Ok(FastContainerOpen::DryRun(msg)) => (false, true, msg),
+            Err(err) => {
+                state.set_pending_prompt(
+                    cell,
+                    turn_ctx.channel(),
+                    crate::state::PendingPrompt::ComputerReconnect,
+                );
+                let reply = format!(
+                    "I couldn't open {label} on my computer yet: {err}\n\nClick **Reconnect computer** below (or reply **reconnect**) once Docker is ready."
+                );
+                let receipt = serde_json::json!({
+                    "kind": "computer_lifecycle",
+                    "action": "open_url",
+                    "url": url,
+                    "key": key,
+                    "ok": false,
+                    "fast_path": true,
+                    "cost_usd": 0.0,
+                    "actions": [{ "label": "Reconnect computer", "kind": "computer_start" }],
+                });
+                let mut msg = ChatMessage::new(turn_ctx.channel(), "agent", &agent.name, &reply);
+                msg.cost_usd = Some(0.0);
+                msg.receipts = vec![receipt];
+                turn_ctx.store(&msg)?;
+                return Ok(FastRouteOutcome::Executed);
+            }
+        };
+        let mut receipt = serde_json::json!({
+            "kind": "computer_lifecycle",
+            "action": "open_url",
+            "url": url,
+            "key": key,
+            "ok": ok,
+            "fast_path": true,
+            "cost_usd": 0.0,
+        });
+        if is_dry_run {
+            receipt["dry_run"] = serde_json::json!(true);
+        }
+        let mut msg = ChatMessage::new(turn_ctx.channel(), "agent", &agent.name, &reply);
+        msg.cost_usd = Some(0.0);
+        msg.tool_events = if ok {
+            vec!["computer.open_url ok".to_owned()]
+        } else {
+            Vec::new()
+        };
+        msg.receipts = vec![receipt];
+        turn_ctx.store(&msg)?;
+        return Ok(FastRouteOutcome::Executed);
+    }
     // Zero-token fast path for an agent's own isolated computer (lifecycle, apps, workspace info).
     if in_container && let Some(action) = match_fast_computer_lifecycle(text) {
         let key = computer_slot_key(&agent.id);
-        let reply = match action {
+        let (ok, is_dry_run, reply) = match action {
             "show_computer" => {
-                let connected = state
-                    .secret_value(&container_token_handle(&key))
-                    .await
-                    .is_some();
-                if !connected {
+                let healthy = match resolve_container_endpoint(state, &key).await {
+                    Some((_, url, _)) => crate::state::probe_container_health(&url).await,
+                    None => false,
+                };
+                if !healthy {
                     start_container_for_key(state, &key, None, None).await?;
                 }
                 state.live().computer_event(cell, &key, "show");
-                if connected {
+                let msg = if healthy {
                     "My computer is open beside this chat.".to_owned()
                 } else {
                     "Started my computer and opened it beside this chat.".to_owned()
-                }
+                };
+                (true, false, msg)
             }
             "start_computer" => {
                 start_container_for_key(state, &key, None, None).await?;
-                "Started my computer and opened it beside this chat.".to_owned()
+                (
+                    true,
+                    false,
+                    "Started my computer and opened it beside this chat.".to_owned(),
+                )
             }
             "stop_computer" => {
                 stop_container_for_key(state, &key).await?;
-                "Stopped my computer.".to_owned()
+                (true, false, "Stopped my computer.".to_owned())
             }
-            "open_browser" => {
-                open_container_app_fast(state, cell, &key, "chromium", "the browser").await?
-            }
-            "open_terminal" => {
-                open_container_app_fast(state, cell, &key, "xterm", "a terminal").await?
-            }
-            "open_folder" => {
-                open_container_app_fast(state, cell, &key, "pcmanfm", "my workspace folder").await?
+            "open_browser" | "open_terminal" | "open_folder" => {
+                let (app, label) = match action {
+                    "open_browser" => ("chromium", "the browser"),
+                    "open_terminal" => ("xterm", "a terminal"),
+                    _ => ("pcmanfm", "my workspace folder"),
+                };
+                match open_container_app_fast(state, cell, &key, app, label, dry_run).await? {
+                    FastContainerOpen::Opened(msg) => (true, false, msg),
+                    FastContainerOpen::Blocked(msg) => (false, false, msg),
+                    FastContainerOpen::DryRun(msg) => (false, true, msg),
+                }
             }
             "workspace_info" => {
                 let mount = cell_cfg
@@ -5839,39 +6266,49 @@ async fn try_fast_desktop_route(
                     WorkspaceMountMode::Ro => "mounted read-only from your active folder",
                     WorkspaceMountMode::Rw => "mounted read-write from your active folder",
                 };
-                format!(
-                    "On my computer, `/home/agent/workspace` is {container_ws}. My `fs` and `shell` tools work in `{}`.",
-                    clean_display_path(cell)
+                (
+                    true,
+                    false,
+                    format!(
+                        "On my computer, `/home/agent/workspace` is {container_ws}. My `fs` and `shell` tools work in `{}`.",
+                        clean_display_path(cell)
+                    ),
                 )
             }
             "computer_status" => {
-                let connected = state
-                    .secret_value(&container_token_handle(&key))
-                    .await
-                    .is_some();
                 let holder = match saydo_tools::computer_control_holder(&key) {
                     saydo_tools::ControlHolder::User => "you have control right now",
                     saydo_tools::ControlHolder::Agent => "I have control",
                 };
-                if connected {
-                    format!("My computer is running and connected — {holder}.")
-                } else {
-                    "My computer is stopped or needs a reconnect.".to_owned()
-                }
+                let msg = match resolve_container_endpoint(state, &key).await {
+                    Some((_, url, _)) if crate::state::probe_container_health(&url).await => {
+                        format!("My computer is running and connected — {holder}.")
+                    }
+                    Some(_) => "My computer is not responding on its control bridge (it may be stopped or still starting — say **start my computer** to reconnect).".to_owned(),
+                    None => "My computer is stopped or needs a reconnect.".to_owned(),
+                };
+                (true, false, msg)
             }
             _ => unreachable!(),
         };
-        let receipt = serde_json::json!({
+        let mut receipt = serde_json::json!({
             "kind": "computer_lifecycle",
             "action": action,
             "key": key,
-            "ok": true,
+            "ok": ok,
             "fast_path": true,
             "cost_usd": 0.0,
         });
+        if is_dry_run {
+            receipt["dry_run"] = serde_json::json!(true);
+        }
         let mut msg = ChatMessage::new(turn_ctx.channel(), "agent", &agent.name, &reply);
         msg.cost_usd = Some(0.0);
-        msg.tool_events = vec![format!("computer.{action} ok")];
+        msg.tool_events = if ok {
+            vec![format!("computer.{action} ok")]
+        } else {
+            Vec::new()
+        };
         msg.receipts = vec![receipt];
         turn_ctx.store(&msg)?;
         return Ok(FastRouteOutcome::Executed);
@@ -5882,7 +6319,6 @@ async fn try_fast_desktop_route(
         ComputerUseMode::Control => "control",
         ComputerUseMode::Off | ComputerUseMode::Observe => "observe",
     };
-    let dry_run = cell_cfg.computer_use == ComputerUseMode::DryRun;
     // Skip OS window/monitor enumeration completely for window-agnostic single/compound shortcuts.
     // Only when one of them fails is the desktop looked at, for the agent that takes over.
     let mut failed = None;
@@ -6071,6 +6507,176 @@ async fn prompt_extras(
 ) -> Result<Option<String>, UiError> {
     let cell = turn.cell();
     let backend = effective_backend(req.backend, req.simulate);
+    let interactive_single = match (answering, load_cell_config(cell).ok()) {
+        ([agent], Some(cfg))
+            if !matches!(req.mode.as_str(), "plan" | "ask" | "review")
+                && !req.review
+                && !req.unattended
+                && agent.kind != AgentKind::Advisor
+                && backend != ExecutionBackend::Simulate
+                && cfg.fast_decision =>
+        {
+            Some((*agent, cfg))
+        }
+        _ => None,
+    };
+    // Always consume any pending follow-up slot so stale slots never misfire on later turns.
+    let pending_slot = state.take_pending_prompt(cell, turn.channel());
+    if let (Some((agent, cfg)), Some(pending)) = (&interactive_single, pending_slot)
+        && let Some(action) = match_pending_followup(pending, text)
+    {
+        let key = computer_slot_key(&agent.id);
+        let in_container = cfg
+            .computer_backend
+            .as_ref()
+            .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+        let dry_run = cfg.computer_use == ComputerUseMode::DryRun;
+        match action {
+            PendingAction::OpenUrl(url, label, generic_choice)
+                if matches!(
+                    cfg.computer_use,
+                    ComputerUseMode::Control | ComputerUseMode::DryRun
+                ) =>
+            {
+                if in_container {
+                    let (ok, is_dry_run, reply, actions) = match open_container_url_fast(
+                        state,
+                        cell,
+                        &key,
+                        url,
+                        label,
+                        generic_choice,
+                        dry_run,
+                    )
+                    .await
+                    {
+                        Ok(FastContainerOpen::Opened(msg)) => (true, false, msg, Vec::new()),
+                        Ok(FastContainerOpen::Blocked(msg)) => (false, false, msg, Vec::new()),
+                        Ok(FastContainerOpen::DryRun(msg)) => (false, true, msg, Vec::new()),
+                        Err(err) => {
+                            state.set_pending_prompt(
+                                cell,
+                                turn.channel(),
+                                crate::state::PendingPrompt::ComputerReconnect,
+                            );
+                            (
+                                false,
+                                false,
+                                format!("I couldn't open {label} on my computer yet: {err}"),
+                                vec![serde_json::json!({
+                                    "label": "Reconnect computer",
+                                    "kind": "computer_start"
+                                })],
+                            )
+                        }
+                    };
+                    let mut receipt = serde_json::json!({
+                        "kind": "computer_lifecycle",
+                        "action": "open_url",
+                        "url": url,
+                        "key": key,
+                        "ok": ok,
+                        "fast_path": true,
+                        "cost_usd": 0.0,
+                    });
+                    if is_dry_run {
+                        receipt["dry_run"] = serde_json::json!(true);
+                    }
+                    if !actions.is_empty() {
+                        receipt["actions"] = serde_json::json!(actions);
+                    }
+                    let mut msg = ChatMessage::new(turn.channel(), "agent", &agent.name, &reply);
+                    msg.cost_usd = Some(0.0);
+                    msg.tool_events = if ok {
+                        vec!["computer.open_url ok".to_owned()]
+                    } else {
+                        Vec::new()
+                    };
+                    msg.receipts = vec![receipt];
+                    turn.store(&msg)?;
+                    return Ok(None);
+                }
+                let fast = FastDesktopAction {
+                    action: "open_url".to_owned(),
+                    arguments: serde_json::json!({
+                        "action": "open_url",
+                        "url": url,
+                        "new_window": true
+                    }),
+                    reply: format!("Opening {label}."),
+                    route_label: "fast-path",
+                };
+                if matches!(
+                    execute_fast_desktop_action(state, turn, agent, cfg, fast, 0.0, text).await?,
+                    FastAttempt::Done
+                ) {
+                    return Ok(None);
+                }
+            }
+            PendingAction::StartComputer if in_container && cfg.computer_use != ComputerUseMode::Off => {
+                let (ok, reply, actions) =
+                    match start_container_for_key(state, &key, None, None).await {
+                        Ok(_) => (
+                            true,
+                            "Started and reconnected my computer beside this chat.".to_owned(),
+                            Vec::new(),
+                        ),
+                        Err(err) => (
+                            false,
+                            format!("I couldn't start my computer yet: {err}"),
+                            vec![serde_json::json!({
+                                "label": "Reconnect computer",
+                                "kind": "computer_start"
+                            })],
+                        ),
+                    };
+                let mut receipt = serde_json::json!({
+                    "kind": "computer_lifecycle",
+                    "action": "start_computer",
+                    "key": key,
+                    "ok": ok,
+                    "fast_path": true,
+                    "cost_usd": 0.0,
+                });
+                if !actions.is_empty() {
+                    receipt["actions"] = serde_json::json!(actions);
+                }
+                let mut msg = ChatMessage::new(turn.channel(), "agent", &agent.name, &reply);
+                msg.cost_usd = Some(0.0);
+                msg.receipts = vec![receipt];
+                turn.store(&msg)?;
+                return Ok(None);
+            }
+            _ => {}
+        }
+    }
+    // Zero-token fast path for direct email connection/status questions (works even with computer off).
+    if let Some((agent, cfg)) = &interactive_single
+        && match_fast_email_connect(text)
+    {
+        let (reply, actions) = build_email_status_reply(state, cfg).await;
+        if !actions.is_empty() && cfg.computer_use != ComputerUseMode::Off {
+            state.set_pending_prompt(
+                cell,
+                turn.channel(),
+                crate::state::PendingPrompt::EmailProviderChoice,
+            );
+        }
+        let mut receipt = serde_json::json!({
+            "kind": "email_status",
+            "ok": true,
+            "fast_path": true,
+            "cost_usd": 0.0,
+        });
+        if !actions.is_empty() {
+            receipt["actions"] = serde_json::json!(actions);
+        }
+        let mut msg = ChatMessage::new(turn.channel(), "agent", &agent.name, &reply);
+        msg.cost_usd = Some(0.0);
+        msg.receipts = vec![receipt];
+        turn.store(&msg)?;
+        return Ok(None);
+    }
     let fast_route = match (answering, load_cell_config(cell).ok()) {
         ([agent], Some(cfg))
             if !matches!(req.mode.as_str(), "plan" | "ask" | "review")
@@ -6103,6 +6709,9 @@ async fn prompt_extras(
             .await
             .unwrap_or_default(),
     };
+    if let (Some(first), Ok(cfg)) = (answering.first(), load_cell_config(cell)) {
+        extras.push_str(&build_state_manifest(state, &cfg, &first.id).await);
+    }
     if let Some(lang_hint) = voice_lang_context(req.voice_lang.as_deref()) {
         extras.push_str(&lang_hint);
     }
@@ -9429,6 +10038,263 @@ mod tests {
             Some("workspace_info")
         );
         assert_eq!(match_fast_computer_lifecycle("open youtube"), None);
+
+        // Zero-token email connection status and webmail open matching.
+        assert!(match_fast_email_connect("can you connect to my email"));
+        assert!(match_fast_email_connect("Can you connect to my email?"));
+        assert!(match_fast_email_connect("do you have email access"));
+        assert!(!match_fast_email_connect("fix the email validation bug in login"));
+        assert!(!match_fast_email_connect("write an email to connect with Acme"));
+
+        assert_eq!(
+            match_fast_email_open("yes open email provider"),
+            Some(("https://mail.google.com", "Gmail", true))
+        );
+        assert_eq!(
+            match_fast_email_open("open my email"),
+            Some(("https://mail.google.com", "Gmail", true))
+        );
+        assert_eq!(
+            match_fast_email_open("open gmail"),
+            Some(("https://mail.google.com", "Gmail", false))
+        );
+        assert_eq!(
+            match_fast_email_open("open outlook"),
+            Some(("https://outlook.office.com", "Outlook", false))
+        );
+        assert_eq!(match_fast_email_open("open youtube"), None);
+
+        let test_state = AppState::initialize(ctx_cell.path()).unwrap();
+        let email_off_cfg = CellConfig::default();
+        let (reply_off, actions_off) = build_email_status_reply(&test_state, &email_off_cfg).await;
+        assert!(reply_off.contains("Gmail"));
+        assert!(actions_off.iter().any(|a| a["label"] == "Add MCP server"));
+        assert!(actions_off.iter().any(|a| a["label"] == "Inbound email settings"));
+
+        let mut email_in_cfg = CellConfig::default();
+        email_in_cfg.computer_use = ComputerUseMode::Control;
+        email_in_cfg.inbound_email = Some(InboundEmailConfig {
+            enabled: true,
+            domain: "bots.example.com".to_owned(),
+            default_target: None,
+            routes: std::collections::BTreeMap::new(),
+            budget_usd: None,
+        });
+        let (reply_in, actions_in) = build_email_status_reply(&test_state, &email_in_cfg).await;
+        assert!(reply_in.contains("bots.example.com"));
+        assert!(reply_in.contains("not loaded in memory"));
+        assert!(actions_in.iter().any(|a| a["label"] == "Open Gmail"));
+        assert!(actions_in.iter().any(|a| a["label"] == "Open Outlook"));
+        assert_eq!(
+            actions_in
+                .iter()
+                .find(|a| a["label"] == "Inbound email settings")
+                .and_then(|a| a["subtab"].as_str()),
+            Some("webhooks")
+        );
+
+        // Observe and DryRun must NOT expose computer_open chips.
+        for mode in [ComputerUseMode::Observe, ComputerUseMode::DryRun] {
+            let mut restricted = CellConfig::default();
+            restricted.computer_use = mode;
+            let (_, restricted_actions) = build_email_status_reply(&test_state, &restricted).await;
+            assert!(
+                !restricted_actions.iter().any(|a| a["kind"] == "computer_open"),
+                "mode {mode:?} must not emit computer_open chips"
+            );
+        }
+
+        // Email MCP check excludes scrapers like apify-youtube-emails and matches mailbox servers.
+        let mut scraper_cfg = CellConfig::default();
+        scraper_cfg.mcp_servers.push(saydo_tools::McpServerConfig {
+            name: "apify-youtube-emails".to_owned(),
+            url: Some("https://solutionssmart--fast-youtube-email-scraper.apify.actor/mcp".to_owned()),
+            ..Default::default()
+        });
+        assert!(email_mcp_servers(&scraper_cfg).is_empty());
+        scraper_cfg.mcp_servers.push(saydo_tools::McpServerConfig {
+            name: "my-gmail".to_owned(),
+            url: Some("https://example.com/gmail/mcp".to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(email_mcp_servers(&scraper_cfg), vec!["my-gmail"]);
+
+        // post_computer_open refuses Off, Observe, and DryRun without flipping computer_use.
+        for mode in [
+            ComputerUseMode::Off,
+            ComputerUseMode::Observe,
+            ComputerUseMode::DryRun,
+        ] {
+            let mut guard_cfg = CellConfig::default();
+            guard_cfg.computer_use = mode;
+            save_cell_config(ctx_cell.path(), &guard_cfg).unwrap();
+            let err = post_computer_open(
+                State(test_state.clone()),
+                Json(ComputerOpenReq {
+                    key: "coordinator".to_owned(),
+                    url: Some("https://mail.google.com".to_owned()),
+                    app: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert!(!err.to_string().is_empty());
+            assert_eq!(load_cell_config(ctx_cell.path()).unwrap().computer_use, mode);
+        }
+
+        // open_container_url_fast and open_container_app_fast skip network calls for DryRun and user-control blocking.
+        let dry_res = open_container_url_fast(
+            &test_state,
+            ctx_cell.path(),
+            "guard-test-agent",
+            "https://mail.google.com",
+            "Gmail",
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(dry_res, FastContainerOpen::DryRun(_)));
+
+        let dry_app = open_container_app_fast(
+            &test_state,
+            ctx_cell.path(),
+            "guard-test-agent",
+            "chromium",
+            "the browser",
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(dry_app, FastContainerOpen::DryRun(_)));
+
+        saydo_tools::take_computer_control("guard-test-agent");
+        let blocked_res = open_container_url_fast(
+            &test_state,
+            ctx_cell.path(),
+            "guard-test-agent",
+            "https://mail.google.com",
+            "Gmail",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let blocked_app = open_container_app_fast(
+            &test_state,
+            ctx_cell.path(),
+            "guard-test-agent",
+            "chromium",
+            "the browser",
+            false,
+        )
+        .await
+        .unwrap();
+        saydo_tools::release_computer_control("guard-test-agent");
+        assert!(matches!(blocked_res, FastContainerOpen::Blocked(_)));
+        assert!(matches!(blocked_app, FastContainerOpen::Blocked(_)));
+
+        // Pending follow-up matching handles bare "Gmail" / "Outlook" / "1" / "reconnect".
+        assert_eq!(
+            match_pending_followup(crate::state::PendingPrompt::EmailProviderChoice, "Gmail"),
+            Some(PendingAction::OpenUrl("https://mail.google.com", "Gmail", false))
+        );
+        assert_eq!(
+            match_pending_followup(crate::state::PendingPrompt::EmailProviderChoice, "2"),
+            Some(PendingAction::OpenUrl("https://outlook.office.com", "Outlook", false))
+        );
+        assert_eq!(
+            match_pending_followup(crate::state::PendingPrompt::EmailProviderChoice, "fix login bug"),
+            None
+        );
+        assert_eq!(
+            match_pending_followup(crate::state::PendingPrompt::ComputerReconnect, "reconnect"),
+            Some(PendingAction::StartComputer)
+        );
+        test_state.set_pending_prompt(
+            ctx_cell.path(),
+            "coordinator",
+            crate::state::PendingPrompt::EmailProviderChoice,
+        );
+        assert_eq!(
+            test_state.take_pending_prompt(ctx_cell.path(), "coordinator"),
+            Some(crate::state::PendingPrompt::EmailProviderChoice)
+        );
+        assert_eq!(
+            test_state.take_pending_prompt(ctx_cell.path(), "coordinator"),
+            None
+        );
+
+        let manifest = build_state_manifest(&test_state, &email_in_cfg, "coordinator").await;
+        assert!(manifest.contains("[STATE: email_mcp=none, inbound_email=no_secret, computer=host]"));
+
+        // Probe health deterministically against a local ephemeral server (open then closed).
+        let health_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let health_addr = health_listener.local_addr().unwrap();
+        let health_url = format!("http://{health_addr}");
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let health_app = axum::Router::new()
+            .route("/health", axum::routing::get(|| async { axum::http::StatusCode::OK }));
+        let server_task = tokio::spawn(async move {
+            axum::serve(health_listener, health_app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let mut lc_cfg = CellConfig::default();
+        lc_cfg.computer_use = ComputerUseMode::Control;
+        lc_cfg.computer_backend = Some(ComputerBackendConfig {
+            mode: ComputerBackendMode::Container,
+            control_url: health_url.clone(),
+            viewer_url: None,
+            workspace_mount: WorkspaceMountMode::None,
+        });
+        save_cell_config(ctx_cell.path(), &lc_cfg).unwrap();
+        let lc = crate::state::AgentComputerLifecycle {
+            state: test_state.clone(),
+            cell: ctx_cell.path().to_path_buf(),
+            key: "probe-ephemeral-agent".to_owned(),
+        };
+        // No token saved yet -> stopped / unavailable.
+        let stopped_text = saydo_tools::ComputerLifecycle::status(&lc).await.unwrap();
+        assert!(stopped_text.contains("stopped or needs reconnect"));
+        assert!(matches!(
+            saydo_tools::ComputerLifecycle::resolve_container(&lc).await,
+            Some(Err(_))
+        ));
+
+        // Token saved + healthy /health -> running and connected.
+        test_state
+            .upsert_secret(
+                crate::state::DEFAULT_COMPUTER_TOKEN_HANDLE.to_owned(),
+                "test-token-123456".to_owned(),
+                vec!["computer".to_owned()],
+                vec!["container".to_owned()],
+            )
+            .await
+            .unwrap();
+        let live_text = saydo_tools::ComputerLifecycle::status(&lc).await.unwrap();
+        assert!(live_text.contains("running and connected"));
+        assert!(matches!(
+            saydo_tools::ComputerLifecycle::resolve_container(&lc).await,
+            Some(Ok(_))
+        ));
+        // Named agent falls back to the shared default container consistently in server.rs too.
+        let ep = resolve_container_endpoint(&test_state, "probe-ephemeral-agent").await;
+        assert_eq!(
+            ep.as_ref().map(|(_, u, _)| u.as_str()),
+            Some(health_url.as_str())
+        );
+
+        // Shut down health server -> status reports not responding instead of lying.
+        let _ = stop_tx.send(());
+        let _ = server_task.await;
+        let dead_text = saydo_tools::ComputerLifecycle::status(&lc).await.unwrap();
+        assert!(dead_text.contains("not responding"));
+        assert!(!dead_text.contains("running and connected"));
     }
 
     #[tokio::test]

@@ -213,6 +213,10 @@ pub enum ComputerBackend {
 const MAX_CONTAINER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const CONTAINER_TIMEOUT_SECS: u64 = 30;
 
+/// Result of dynamically resolving a container endpoint: `None` means use the static backend,
+/// `Some(Ok((control_url, token)))` connects live, and `Some(Err(reason))` fails closed.
+pub type ContainerResolution = Option<Result<(String, String), String>>;
+
 /// Per-agent lifecycle hook bound strictly to one agent's own isolated computer.
 /// Never accepts a target agent/key from the model, so one agent cannot control another's.
 pub trait ComputerLifecycle: Send + Sync + std::fmt::Debug {
@@ -232,6 +236,13 @@ pub trait ComputerLifecycle: Send + Sync + std::fmt::Debug {
     fn show(
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Resolves this agent's container `(control_url, token)` live on each tool call.
+    /// Returns `None` when no dynamic resolver is attached (use the static `backend`).
+    fn resolve_container(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ContainerResolution> + Send + '_>> {
+        Box::pin(async { None })
+    }
 }
 
 /// Native embedded computer-use tool (screen capture via `xcap`, input simulation via `enigo`),
@@ -293,6 +304,23 @@ impl ComputerTool {
     pub fn with_control_key(mut self, key: impl Into<String>) -> Self {
         self.control_key = key.into();
         self
+    }
+
+    /// Resolves the live container endpoint when a dynamic lifecycle resolver is attached,
+    /// falling back to the static backend configured when this tool was built.
+    async fn resolve_container_backend(&self) -> Result<(String, String), ToolError> {
+        if let Some(lc) = self.lifecycle.as_ref()
+            && let Some(resolved) = lc.resolve_container().await
+        {
+            return resolved.map_err(Self::err);
+        }
+        match &self.backend {
+            ComputerBackend::Container { control_url, token } => {
+                Ok((control_url.clone(), token.clone()))
+            }
+            ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
+            ComputerBackend::Host => Err(Self::err("expected container backend")),
+        }
     }
 
     async fn execute_container(
@@ -2450,11 +2478,12 @@ impl Tool for ComputerTool {
                     sentinel.authorize_computer_observe()?;
                     match &self.backend {
                         ComputerBackend::Host => self.handle_observe(action, &args).await,
-                        ComputerBackend::Container { control_url, token } => {
-                            self.execute_container(action, &args, control_url, token)
+                        ComputerBackend::Container { .. }
+                        | ComputerBackend::ContainerUnavailable { .. } => {
+                            let (control_url, token) = self.resolve_container_backend().await?;
+                            self.execute_container(action, &args, &control_url, &token)
                                 .await
                         }
-                        ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
                     }
                 }
                 "open_url" | "open_app" | "focus_window" | "sequence" | "move" | "click"
@@ -2468,16 +2497,17 @@ impl Tool for ComputerTool {
                     }
                     match &self.backend {
                         ComputerBackend::Host => self.handle_control(action, &args, sentinel).await,
-                        ComputerBackend::Container { control_url, token } => {
+                        ComputerBackend::Container { .. }
+                        | ComputerBackend::ContainerUnavailable { .. } => {
+                            let (control_url, token) = self.resolve_container_backend().await?;
                             if self.dry_run {
                                 return Ok(ToolOutput::ok(format!(
                                     "Dry run: would send `{action}` to container computer."
                                 )));
                             }
-                            self.execute_container(action, &args, control_url, token)
+                            self.execute_container(action, &args, &control_url, &token)
                                 .await
                         }
-                        ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
                     }
                 }
                 other => Err(Self::err(format!("unsupported action `{other}`"))),
@@ -3772,6 +3802,78 @@ mod tests {
                 .unwrap()
                 .content
                 .contains("stopped own")
+        );
+
+        // Dynamic container resolver heals mid-turn unavailable -> connected transitions.
+        #[derive(Debug)]
+        struct DynamicLifecycle(std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>);
+        impl ComputerLifecycle for DynamicLifecycle {
+            fn start(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("started".to_owned()) })
+            }
+            fn stop(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("stopped".to_owned()) })
+            }
+            fn status(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("status".to_owned()) })
+            }
+            fn show(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("shown".to_owned()) })
+            }
+            fn resolve_container(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = ContainerResolution> + Send + '_>> {
+                let current = self.0.lock().unwrap().clone();
+                Box::pin(async move {
+                    Some(current.ok_or_else(|| "dynamic unavailable".to_owned()))
+                })
+            }
+        }
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let dyn_tool = ComputerTool::new(dir.path(), true)
+            .with_control_key("coordinator")
+            .with_container_unavailable("stale turn-start unavailable")
+            .with_lifecycle(Arc::new(DynamicLifecycle(slot.clone())));
+        let err = dyn_tool
+            .execute(
+                json!({ "action": "open_url", "url": "https://mail.google.com" }),
+                &sentinel,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("dynamic unavailable"));
+        *slot.lock().unwrap() = Some(("http://127.0.0.1:6081".to_owned(), "tok123456789".to_owned()));
+        // Dry run succeeds once dynamic resolver returns a live endpoint.
+        let ok = dyn_tool
+            .execute(
+                json!({ "action": "open_url", "url": "https://mail.google.com" }),
+                &sentinel,
+            )
+            .await
+            .unwrap();
+        assert!(ok.content.contains("Dry run"));
+        // And goes back to failing closed if disconnected again mid-turn.
+        *slot.lock().unwrap() = None;
+        assert!(
+            dyn_tool
+                .execute(
+                    json!({ "action": "open_url", "url": "https://mail.google.com" }),
+                    &sentinel,
+                )
+                .await
+                .is_err()
         );
     }
 }
