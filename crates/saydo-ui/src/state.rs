@@ -283,6 +283,36 @@ pub struct CellConfig {
     /// Opt-in ghost-text next-prompt suggestion in the empty composer after direct chat replies.
     #[serde(default)]
     pub suggest_next_prompt: bool,
+    /// Policy for event-driven background memory/skill review (`off`, `ask_first`, `automatic`).
+    #[serde(default)]
+    pub background_review: BackgroundReviewMode,
+    /// Interactive turns elapsed before background review fires (default `12`).
+    #[serde(default = "default_review_after_turns")]
+    pub background_review_turns: u32,
+    /// Idle seconds after the last interactive turn before background review fires (default `900`).
+    #[serde(default = "default_review_idle_secs")]
+    pub background_review_idle_secs: u64,
+}
+
+/// Controls event-driven background Dream/Learning consolidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundReviewMode {
+    /// Manual only (`saydo dream` or Tidy up notes).
+    #[default]
+    Off,
+    /// Posts a chat reminder once the turn/idle threshold is reached.
+    AskFirst,
+    /// Runs `LearningPipeline::consolidate()` automatically (drafts stay quarantined + HMAC-verified).
+    Automatic,
+}
+
+const fn default_review_after_turns() -> u32 {
+    12
+}
+
+const fn default_review_idle_secs() -> u64 {
+    900
 }
 
 const fn default_utp_token_pool() -> u32 {
@@ -341,6 +371,9 @@ impl Default for CellConfig {
             utp_proxy_url: None,
             utp_token_pool: default_utp_token_pool(),
             suggest_next_prompt: false,
+            background_review: BackgroundReviewMode::Off,
+            background_review_turns: default_review_after_turns(),
+            background_review_idle_secs: default_review_idle_secs(),
         }
     }
 }
@@ -802,6 +835,10 @@ pub struct AppState {
     failover_breaker: Arc<saydo_gemini::CircuitBreaker>,
     /// Tracks agents currently running on a backup model so return-to-primary posts one notice.
     failover_active: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    /// Interactive turn count per Cell since the last background or manual Dream review.
+    review_turns: Arc<std::sync::Mutex<HashMap<PathBuf, u32>>>,
+    /// Debounce generation per Cell for the idle-timer background review trigger.
+    review_idle_gen: Arc<std::sync::Mutex<HashMap<PathBuf, u64>>>,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -1011,7 +1048,49 @@ impl AppState {
                 std::time::Duration::from_secs(60),
             )),
             failover_active: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            review_turns: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            review_idle_gen: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Records one completed interactive turn for `cell`, returning `(turns_since_review, idle_epoch)`.
+    #[must_use]
+    pub fn record_turn_for_review(&self, cell: &Path) -> (u32, u64) {
+        let mut turns = self
+            .review_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = turns.entry(cell.to_path_buf()).or_insert(0);
+        *count = count.saturating_add(1);
+        let next_count = *count;
+        drop(turns);
+
+        let mut gens = self
+            .review_idle_gen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let epoch = gens.entry(cell.to_path_buf()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        (next_count, *epoch)
+    }
+
+    /// Current idle-timer generation for `cell`.
+    #[must_use]
+    pub fn review_idle_gen(&self, cell: &Path) -> u64 {
+        self.review_idle_gen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(cell)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Resets the background-review turn counter for `cell`.
+    pub fn reset_review_counter(&self, cell: &Path) {
+        self.review_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(cell);
     }
 
     /// Shared circuit breaker used for ordered backup-model failover.

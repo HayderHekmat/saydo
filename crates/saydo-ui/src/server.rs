@@ -1282,6 +1282,15 @@ struct UpdateConfigReq {
     /// Opt-in ghost-text next-prompt suggestion in the empty composer after direct chat replies.
     #[serde(default)]
     suggest_next_prompt: Option<bool>,
+    /// Policy for event-driven background memory/skill review (`off`, `ask_first`, `automatic`).
+    #[serde(default)]
+    background_review: Option<crate::state::BackgroundReviewMode>,
+    /// Turn count threshold before background review fires.
+    #[serde(default)]
+    background_review_turns: Option<u32>,
+    /// Idle delay in seconds before background review fires.
+    #[serde(default)]
+    background_review_idle_secs: Option<u64>,
     /// When to play an audio chime for finished turns, consents, or routines.
     notify_sound: Option<NotifyMode>,
     /// When to show a desktop notification for finished turns, consents, or routines.
@@ -1422,6 +1431,15 @@ async fn post_config(
     }
     if let Some(suggest) = req.suggest_next_prompt {
         config.suggest_next_prompt = suggest;
+    }
+    if let Some(mode) = req.background_review {
+        config.background_review = mode;
+    }
+    if let Some(turns) = req.background_review_turns {
+        config.background_review_turns = turns.max(1);
+    }
+    if let Some(secs) = req.background_review_idle_secs {
+        config.background_review_idle_secs = secs.max(60);
     }
     if let Some(sound) = req.notify_sound {
         config.notify_sound = sound;
@@ -6378,7 +6396,99 @@ async fn send_to_agent(
             req.api_mode,
         );
     }
+    if !req.unattended && turn.outcome.status == TaskStatus::Completed {
+        maybe_trigger_background_review(
+            state,
+            cell,
+            channel,
+            &cell_cfg_for_failover,
+        );
+    }
     Ok(None)
+}
+
+fn maybe_trigger_background_review(
+    state: &AppState,
+    cell: &Path,
+    channel: &str,
+    cfg: &CellConfig,
+) {
+    let mode = cfg.background_review;
+    if mode == crate::state::BackgroundReviewMode::Off {
+        return;
+    }
+    let (turns, my_gen) = state.record_turn_for_review(cell);
+    let cell_buf = cell.to_path_buf();
+    let ch = channel.to_owned();
+    let st = state.clone();
+    if turns >= cfg.background_review_turns.max(1) {
+        st.reset_review_counter(cell);
+        tokio::spawn(async move {
+            run_background_review(st, cell_buf, ch, mode).await;
+        });
+        return;
+    }
+    let idle_secs = cfg.background_review_idle_secs.max(60);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(idle_secs)).await;
+        if st.review_idle_gen(&cell_buf) != my_gen {
+            return;
+        }
+        st.reset_review_counter(&cell_buf);
+        run_background_review(st, cell_buf, ch, mode).await;
+    });
+}
+
+async fn run_background_review(
+    state: AppState,
+    cell: PathBuf,
+    channel: String,
+    mode: crate::state::BackgroundReviewMode,
+) {
+    match mode {
+        crate::state::BackgroundReviewMode::Off => {}
+        crate::state::BackgroundReviewMode::AskFirst => {
+            let note = ChatMessage::new(
+                &channel,
+                "system",
+                "Saydo",
+                "Background memory review is ready. Click Tidy up notes or run `saydo dream` to consolidate (drafts remain quarantined).",
+            );
+            let _ = append_chat_message(&cell, &note);
+            state.live().state_updated(&cell);
+        }
+        crate::state::BackgroundReviewMode::Automatic => {
+            // Waits for active runs in this Cell; generated drafts stay quarantined & HMAC-verified.
+            let _run = state.run_alone(&cell).await;
+            let Ok(report) = state.learning_pipeline(&cell).consolidate() else {
+                return;
+            };
+            if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))
+                && let Ok(payload) = serde_json::to_value(&report)
+            {
+                let _ = ledger.append(
+                    "background-review",
+                    ledger.last_seq(),
+                    EventKind::MemoryConsolidated,
+                    payload,
+                );
+            }
+            if !report.promoted_facts.is_empty() || !report.drafted_skill_paths.is_empty() {
+                let note = ChatMessage::new(
+                    &channel,
+                    "system",
+                    "Saydo",
+                    &format!(
+                        "Background review consolidated {} promoted fact(s) and {} quarantined skill draft(s).",
+                        report.promoted_facts.len(),
+                        report.drafted_skill_paths.len()
+                    ),
+                );
+                let _ = append_chat_message(&cell, &note);
+                state.live().state_updated(&cell);
+            }
+        }
+    }
 }
 
 const MAX_SUGGESTION_CHARS: usize = 120;
@@ -7496,6 +7606,7 @@ async fn post_dream(State(state): State<AppState>) -> Result<Json<DreamReport>, 
     // Tidying rewrites the shared notes, so it waits for the runs in this Cell to finish.
     let _run = state.run_alone(&cell).await;
     let report = state.learning_pipeline(&cell).consolidate()?;
+    state.reset_review_counter(&cell);
     let mut ledger = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))?;
     ledger.append(
         "dream-cycle",
@@ -13369,6 +13480,9 @@ mod tests {
             desktop_only_apps: None,
             fast_decision: None,
             suggest_next_prompt: None,
+            background_review: None,
+            background_review_turns: None,
+            background_review_idle_secs: None,
             notify_sound: None,
             notify_desktop: None,
             skill_block_threshold: None,
