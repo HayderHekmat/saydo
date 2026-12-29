@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Benchmarks: Proxy Latency &amp; UTP v0.2 Token Savings — Saydo</title>
+	<meta name="description" content="Measured release benchmarks for Saydo: 238 µs p50 loopback proxy overhead, 97.45% UTP v0.2 offline token savings (o200k_base), and 28% live multi-turn cost savings." />
+	<meta name="robots" content="index, follow, max-image-preview:large" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/benchmarks.html" />
+	<meta property="og:site_name" content="Saydo" />
+	<meta property="og:type" content="article" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/benchmarks.html" />
+	<meta property="og:title" content="Benchmarks: Proxy Latency &amp; UTP v0.2 Token Savings — Saydo" />
+	<meta property="og:description" content="Automated release-workflow measurements for saydo proxy latency (µs) and Universal Tablet Protocol (UTP v0.2) token reduction." />
+	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/team-room.png" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<link rel="manifest" href="site.webmanifest" />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
+	<link rel="stylesheet" href="assets/style.css" />
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@type": "BreadcrumbList",
+		"itemListElement": [
+			{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://hayderhekmat.github.io/saydo/"},
+			{"@type": "ListItem", "position": 2, "name": "Benchmarks", "item": "https://hayderhekmat.github.io/saydo/benchmarks.html"}
+		]
+	}
+	</script>
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+			<nav class="site-nav" aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html">Security</a></li>
+					<li><a href="benchmarks.html" aria-current="page">Benchmarks</a></li>
+					<li><a href="models.html">Models</a></li>
+					<li><a href="guide.html">Docs</a></li>
+				</ul>
+			</nav>
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
+					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html">Security</a>
+					<a href="benchmarks.html" aria-current="page">Benchmarks</a>
+					<a href="models.html">Models</a>
+					<a href="compare.html">Compare</a>
+					<a href="guide.html">Getting started</a>
+					<a href="receipts.html">Plans &amp; receipts</a>
+					<a href="voice.html">Voice &amp; desktop</a>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.18.0</a>
+				</nav>
+			</div>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-hero">
+			<div class="wrap">
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <span>Benchmarks</span></nav>
+				<h1>Measured speed &amp; token savings</h1>
+				<p class="lead">Every tagged release runs both the loopback DLP/tool-guard latency suite and the 5-configuration UTP v0.2 offline benchmark. All numbers below were measured on <strong>2026-12-28</strong>.</p>
+			</div>
+		</header>
+
+		<section class="section">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Loopback safety proxy overhead</h2>
+					<p>Measured against the release build of <code>crates/saydo-ui/tests/proxy_benchmark.rs</code>. Sub-millisecond scanning keeps external coding CLIs responsive while checking every request and response.</p>
+				</div>
+				<div class="table-wrap" role="region" aria-label="Saydo proxy latency" tabindex="0">
+					<table>
+						<caption><code>saydo proxy</code> overhead latency (release build, microseconds)</caption>
+						<thead>
+							<tr><th scope="col">Stage</th><th scope="col" class="num">p50 (µs)</th><th scope="col" class="num">p95 (µs)</th><th scope="col" class="num">p99 (µs)</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">Outbound DLP scan (~4 KB)</th><td class="num">63</td><td class="num">93</td><td class="num">167</td></tr>
+							<tr><th scope="row">Inbound JSON tool-call guard</th><td class="num">11</td><td class="num">22</td><td class="num">59</td></tr>
+							<tr><th scope="row">Inbound SSE tool-call guard</th><td class="num">20</td><td class="num">32</td><td class="num">79</td></tr>
+							<tr class="row-highlight"><th scope="row">End-to-end loopback HTTP round-trip</th><td class="num">238</td><td class="num">486</td><td class="num">547</td></tr>
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>UTP v0.2 offline token benchmark</h2>
+					<p>Measured with <code>utp-bench --mode offline</code> using real <code>o200k_base</code> tokenization across <code>N ∈ {5, 10, 20, 40}</code> turns and <code>P ∈ {500, 2000, 8000}</code> byte payloads. Pass-by-reference line slices cut quadratic context growth dramatically.</p>
+				</div>
+
+				<div class="chart-card mb-lg">
+					<h3 style="font-size:1.05rem;font-weight:650">Average total tokens per workload (lower is better)</h3>
+					<div class="chart-bars" role="img" aria-label="Bar chart comparing average total tokens: B1_JSON_INLINE 411,554, B2_JSON_MIN 406,244, UTP_NO_REF 400,729, UTP_NO_PROC 12,012, UTP_FULL 10,509">
+						<div class="bar-row"><span class="bar-label">B1_JSON_INLINE</span><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><span class="bar-val">411,554</span></div>
+						<div class="bar-row"><span class="bar-label">B2_JSON_MIN</span><div class="bar-track"><div class="bar-fill" style="width:98.7%"></div></div><span class="bar-val">406,244</span></div>
+						<div class="bar-row"><span class="bar-label">UTP_NO_REF</span><div class="bar-track"><div class="bar-fill" style="width:97.4%"></div></div><span class="bar-val">400,729</span></div>
+						<div class="bar-row"><span class="bar-label">UTP_NO_PROC</span><div class="bar-track"><div class="bar-fill is-ok" style="width:2.9%"></div></div><span class="bar-val">12,012</span></div>
+						<div class="bar-row"><span class="bar-label">UTP_FULL</span><div class="bar-track"><div class="bar-fill is-best" style="width:2.55%"></div></div><span class="bar-val">10,509</span></div>
+					</div>
+				</div>
+
+				<div class="table-wrap" role="region" aria-label="UTP v0.2 benchmark data" tabindex="0">
+					<table>
+						<caption><code>utp-bench --mode offline</code> (<code>o200k_base</code>)</caption>
+						<thead>
+							<tr>
+								<th scope="col">Configuration</th>
+								<th scope="col" class="num">Avg Input Tok</th>
+								<th scope="col" class="num">Avg Output Tok</th>
+								<th scope="col" class="num">Avg Total Tok</th>
+								<th scope="col" class="num">Savings vs B1</th>
+								<th scope="col" class="num">Parse+Seal (µs)</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row"><code>B1_JSON_INLINE</code></th><td class="num">408,029.2</td><td class="num">3,525.0</td><td class="num">411,554.2</td><td class="num">0.00%</td><td class="num">0.00</td></tr>
+							<tr><th scope="row"><code>B2_JSON_MIN</code></th><td class="num">405,100.0</td><td class="num">1,143.8</td><td class="num">406,243.8</td><td class="num">1.29%</td><td class="num">0.00</td></tr>
+							<tr class="row-highlight"><th scope="row"><code>UTP_FULL</code></th><td class="num">8,882.3</td><td class="num">1,626.7</td><td class="num">10,509.0</td><td class="num">97.45%</td><td class="num">311.31</td></tr>
+							<tr><th scope="row"><code>UTP_NO_REF</code></th><td class="num">399,307.3</td><td class="num">1,421.5</td><td class="num">400,728.8</td><td class="num">2.63%</td><td class="num">298.68</td></tr>
+							<tr><th scope="row"><code>UTP_NO_PROC</code></th><td class="num">9,633.9</td><td class="num">2,377.9</td><td class="num">12,011.8</td><td class="num">97.08%</td><td class="num">404.32</td></tr>
+						</tbody>
+					</table>
+				</div>
+
+				<p class="mt-md" style="color:var(--muted);max-width:74ch">Paired Wilcoxon signed-rank test (<code>B1_JSON_INLINE</code> vs <code>UTP_FULL</code>, <code>n = 12</code> matched tasks): <code>W = 0.00</code>, median diff <code>+111,712.0</code> tokens, Benjamini-Hochberg <code>q = 0.002807</code>. Peak offline scaling at <code>N = 40</code>, <code>P = 8000 B</code>: <strong>81.42×</strong> (98.77% fewer tokens).</p>
+			</div>
+		</section>
+
+		<section class="section">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Live multi-turn Saydo integration</h2>
+					<p>Verified end-to-end inside Saydo using Claude Sonnet 5.6 across 32 tasks, keeping prompt caches and CLI session resume intact.</p>
+				</div>
+				<div class="grid-3">
+					<div class="surface-panel">
+						<span class="proof-value">32 / 32</span>
+						<h3 class="mt-sm">Tasks solved (100%)</h3>
+						<p>Loss-free tool-output references preserved accuracy across every multi-turn test case.</p>
+					</div>
+					<div class="surface-panel">
+						<span class="proof-value">−28%</span>
+						<h3 class="mt-sm">Heavy-chat cost</h3>
+						<p>12-message chat cost dropped from <code>$0.243</code> to <code>$0.175</code>.</p>
+					</div>
+					<div class="surface-panel">
+						<span class="proof-value">47s → 41s</span>
+						<h3 class="mt-sm">Wall-clock latency</h3>
+						<p>Smaller repeated context shortened end-to-end turn completion time.</p>
+					</div>
+				</div>
+				<div class="link-strip">
+					<a href="utp.html">Deep dive: how UTP works &rarr;</a>
+					<a href="https://github.com/HayderHekmat/saydo/blob/main/docs/utp-protocol.md">Read UTP protocol spec &rarr;</a>
+					<a href="security.html">Security CI &amp; proxy rules &rarr;</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
+			</div>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
+		</div>
+	</footer>
+	<script src="assets/site.js" defer></script>
+</body>
+</html>

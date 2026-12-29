@@ -93,6 +93,11 @@ pub enum LiveUpdate {
     Board { version: u64, author: String },
     /// A Saydo plugin was created, updated, approved, or deleted.
     Plugins { id: String },
+    /// An A2UI v1.0 surface message streamed for `channel`.
+    A2ui {
+        channel: String,
+        message: serde_json::Value,
+    },
     /// Agents, teams, config, or connected providers changed; refresh state (and models if true).
     State { models: bool },
     /// Live stdout/stderr/exit update from an agent `shell.exec` or the UI Terminal panel.
@@ -377,6 +382,17 @@ impl LiveTurns {
     /// Tells the open pages that plugins changed.
     pub fn plugins_updated(&self, cell: &Path, id: &str) {
         self.publish(cell, LiveUpdate::Plugins { id: id.to_owned() });
+    }
+
+    /// Streams an A2UI v1.0 surface message to open pages watching `cell`.
+    pub fn a2ui_message(&self, cell: &Path, channel: &str, message: serde_json::Value) {
+        self.publish(
+            cell,
+            LiveUpdate::A2ui {
+                channel: channel.to_owned(),
+                message,
+            },
+        );
     }
 
     /// Tells the open pages that agents, teams, or config changed.

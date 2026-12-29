@@ -1718,8 +1718,16 @@ impl AppState {
         budget_usd: Option<f64>,
         read_only: bool,
     ) -> Result<Orchestrator<A>, UiError> {
+        let actor = actor_name.into();
         self.build_orchestrator_with(
-            cell_dir, cell_dir, actor_name, adapter, budget_usd, read_only, false,
+            cell_dir,
+            cell_dir,
+            actor.clone(),
+            actor,
+            adapter,
+            budget_usd,
+            read_only,
+            false,
         )
         .await
     }
@@ -1727,13 +1735,14 @@ impl AppState {
     /// As [`Self::build_orchestrator`]; an `unattended` run (a Routine) gets desktop live
     /// control lowered to observing, because nobody is there to see it. The agents and teams
     /// tools edit the roster in `roster_dir`, which differs from `cell_dir` for a team that
-    /// works in another folder.
+    /// works in another folder. `channel_id` routes inline A2UI surfaces to the active chat.
     #[allow(clippy::too_many_arguments)]
     pub async fn build_orchestrator_with<A: ModelAdapter + 'static>(
         &self,
         cell_dir: &Path,
         roster_dir: &Path,
         actor_name: impl Into<String>,
+        channel_id: impl Into<String>,
         adapter: Arc<A>,
         budget_usd: Option<f64>,
         read_only: bool,
@@ -1745,6 +1754,7 @@ impl AppState {
         let sentinel = self.build_sentinel(cell_dir, &cell_cfg, read_only).await?;
 
         let actor = actor_name.into();
+        let channel = channel_id.into();
         let allowed_skills = load_agents(roster_dir)
             .ok()
             .and_then(|list| list.into_iter().find(|a| a.id == actor))
@@ -1805,6 +1815,12 @@ impl AppState {
         ));
         tools.register(crate::roam::BoardTool::new(
             cell_dir,
+            Some(actor.clone()),
+            Some(self.live().clone()),
+        ));
+        tools.register(crate::a2ui::A2uiTool::new(
+            cell_dir,
+            channel,
             Some(actor.clone()),
             Some(self.live().clone()),
         ));
@@ -2658,6 +2674,7 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     tools.register(crate::agent_tool::TeamsTool::new(cell_dir, None));
     tools.register(crate::roam::PluginsTool::new(cell_dir, None, None));
     tools.register(crate::roam::BoardTool::new(cell_dir, None, None));
+    tools.register(crate::a2ui::A2uiTool::new(cell_dir, "crew", None, None));
     if config.computer_use != ComputerUseMode::Off {
         tools.register(build_computer_tool(cell_dir, config, None));
     }

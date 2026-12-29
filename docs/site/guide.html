@@ -2,81 +2,109 @@
 <html lang="en">
 <head>
 	<meta charset="utf-8" />
-	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Getting started — Saydo</title>
-	<meta name="description" content="Download Saydo for Windows, Linux, or macOS, pick a sandboxed workspace folder, connect 23 model backends, and run Coder, SaydoClaw, Roam, and Plugins." />
-	<meta property="og:title" content="Getting started — Saydo" />
-	<meta property="og:description" content="Install Saydo in three steps on Windows, Linux, or macOS and run your first plan-and-receipt task." />
-	<meta property="og:type" content="website" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Getting Started &amp; CLI Reference — Saydo</title>
+	<meta name="description" content="Install Saydo v0.18.0 on Windows, Linux, or macOS, verify SHA-256 checksums, launch a sandboxed workspace, connect 30 model backends, and browse the CLI reference." />
+	<meta name="robots" content="index, follow, max-image-preview:large" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/guide.html" />
+	<meta property="og:site_name" content="Saydo" />
+	<meta property="og:type" content="article" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/guide.html" />
+	<meta property="og:title" content="Getting Started &amp; CLI Reference — Saydo" />
+	<meta property="og:description" content="Download Saydo for Windows, Linux, or macOS, build from source, launch your first plan-and-receipt task, and inspect all CLI commands." />
 	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/team-room.png" />
 	<meta name="twitter:card" content="summary_large_image" />
+	<link rel="manifest" href="site.webmanifest" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
 	<link rel="stylesheet" href="assets/style.css" />
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@type": "BreadcrumbList",
+		"itemListElement": [
+			{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://hayderhekmat.github.io/saydo/"},
+			{"@type": "ListItem", "position": 2, "name": "Getting Started", "item": "https://hayderhekmat.github.io/saydo/guide.html"}
+		]
+	}
+	</script>
 </head>
-<body class="page-guide">
+<body>
 	<a class="skip-link" href="#main">Skip to content</a>
-
 	<header class="site-header">
 		<div class="wrap nav-inner">
 			<a class="nav-brand" href="index.html" aria-label="Saydo home">
-				<img src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
 			</a>
-
-			<nav aria-label="Primary">
+			<nav class="site-nav" aria-label="Primary">
 				<ul class="nav-links">
-					<li><a href="index.html">Overview</a></li>
-					<li><a href="guide.html" aria-current="page">Getting started</a></li>
-					<li><a href="receipts.html">Plans &amp; receipts</a></li>
-					<li><a href="voice.html">Voice &amp; desktop</a></li>
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html">Security</a></li>
+					<li><a href="benchmarks.html">Benchmarks</a></li>
+					<li><a href="models.html">Models</a></li>
+					<li><a href="guide.html" aria-current="page">Docs</a></li>
 				</ul>
 			</nav>
-
-			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
-
-			<details class="nav-mobile">
-				<summary aria-label="Toggle navigation menu"><span class="nav-toggle-open">Menu</span><span class="nav-toggle-close">Close</span></summary>
-				<div class="nav-mobile-panel">
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
 					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html">Security</a>
+					<a href="benchmarks.html">Benchmarks</a>
+					<a href="models.html">Models</a>
+					<a href="compare.html">Compare</a>
 					<a href="guide.html" aria-current="page">Getting started</a>
 					<a href="receipts.html">Plans &amp; receipts</a>
 					<a href="voice.html">Voice &amp; desktop</a>
-					<a href="imprint.html">Imprint</a>
-					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
-				</div>
-			</details>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.18.0</a>
+				</nav>
+			</div>
 		</div>
 	</header>
 
 	<main id="main">
-		<header class="page-header">
+		<header class="page-hero">
 			<div class="wrap">
-				<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Guide · Quick start</p>
-				<h1>Getting started</h1>
-				<p>Saydo is one single Rust binary for Windows, Linux, and macOS with no installer, no Node.js, and no Docker. You can be running inside a sandboxed project folder in three steps.</p>
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <span>Getting started</span></nav>
+				<h1>Getting started with Saydo</h1>
+				<p class="lead">One Rust binary for Windows, Linux, and macOS — no Node.js, no Docker, and no installer. Start in demo mode or connect any of 30 model and CLI backends in three steps.</p>
 				<nav class="jump-nav" aria-label="On this page">
 					<span>On this page</span>
-					<a href="#quickstart-heading">Three steps</a>
-					<a href="#models">23 models</a>
-					<a href="#first-run-heading">First request</a>
-					<a href="#coder">Coder</a>
-					<a href="#library">Library &amp; Roam</a>
+					<a href="#quickstart">Install in 3 steps</a>
+					<a href="#source">Build from source</a>
+					<a href="#cli">CLI reference</a>
+					<a href="#files">Workspace files</a>
+					<a href="#remote">Remote access</a>
 				</nav>
 			</div>
 		</header>
 
-		<section class="section" aria-labelledby="quickstart-heading">
+		<section class="section" id="quickstart">
 			<div class="wrap">
-				<div class="section-header">
-					<h2 id="quickstart-heading">Three steps to run Saydo</h2>
-					<p class="section-lead">Saydo runs on your machine and serves its interface locally at <code>http://saydo.localhost:8787/</code> (or <code>http://127.0.0.1:8787</code>).</p>
+				<div class="section-head">
+					<h2>Three steps to run Saydo</h2>
+					<p>Saydo serves its web interface locally at <code>http://saydo.localhost:8787/</code> (or <code>http://127.0.0.1:8787</code>) with all fonts, icons, and assets bundled inside the binary.</p>
 				</div>
 
 				<ol class="step-list">
-					<li class="step-item is-highlight">
+					<li class="step-item">
 						<div class="step-num" aria-hidden="true">01</div>
 						<div class="step-body">
-							<h3>Download Saydo (Windows, Linux, or macOS)</h3>
-							<p>Open the <a href="https://github.com/HayderHekmat/saydo/releases/latest">latest release on GitHub</a> and download the archive for your OS. Each archive includes <code>LICENSE</code> and <code>NOTICE.md</code>, alongside <code>SHA256SUMS.txt</code>.</p>
+							<h3>Download &amp; verify checksum</h3>
+							<p>Grab the archive matching your OS from the <a href="https://github.com/HayderHekmat/saydo/releases/latest">latest release (v0.18.0)</a> along with <code>SHA256SUMS.txt</code>. Each archive ships with <code>LICENSE</code> and <code>NOTICE.md</code>.</p>
 							<div class="os-tabs" data-os-group="install">
 								<div class="os-tablist" role="tablist" aria-label="Operating system">
 									<button type="button" class="os-tab" role="tab" id="tab-dl-win" aria-selected="true" aria-controls="panel-dl-win" data-os="windows">Windows (PowerShell)</button>
@@ -84,32 +112,32 @@
 									<button type="button" class="os-tab" role="tab" id="tab-dl-mac" aria-selected="false" aria-controls="panel-dl-mac" data-os="macos" tabindex="-1">macOS (ARM64)</button>
 								</div>
 								<div class="os-panel" role="tabpanel" id="panel-dl-win" aria-labelledby="tab-dl-win" data-os="windows">
-									<p class="os-panel-label">Windows (PowerShell) · <code>saydo.exe</code> / <code>windows-x64.zip</code> / <code>windows-arm64.zip</code></p>
+									<p class="os-panel-label">Windows x64 / ARM64</p>
 									<div class="code-block">
-										<pre><code>(Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()</code></pre>
-										<button type="button" class="copy-btn" aria-label="Copy Windows SHA-256 verification command">Copy</button>
+										<pre tabindex="0" role="region" aria-label="Windows SHA-256 verification"><code>(Get-FileHash .\saydo.exe -Algorithm SHA256).Hash.ToLower()</code></pre>
+										<button type="button" class="copy-btn" aria-label="Copy Windows checksum command">Copy</button>
 									</div>
-									<p>The binary is not code-signed yet, so Windows SmartScreen may warn on first start. After checking the hash against <code>SHA256SUMS.txt</code>, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+									<p>Binary is not code-signed yet. After verifying the hash, pick <strong>More info</strong> → <strong>Run anyway</strong> if SmartScreen prompts.</p>
 								</div>
 								<div class="os-panel" role="tabpanel" id="panel-dl-linux" aria-labelledby="tab-dl-linux" data-os="linux">
-									<p class="os-panel-label">Linux (x64) · <code>saydo-&lt;tag&gt;-linux-x64.tar.gz</code></p>
+									<p class="os-panel-label">Linux x64 (Ubuntu 24.04 tested headless)</p>
 									<div class="code-block">
-										<pre><code>sha256sum -c SHA256SUMS.txt --ignore-missing
+										<pre tabindex="0" role="region" aria-label="Linux verify and extract"><code>sha256sum -c SHA256SUMS.txt --ignore-missing
 tar -xzf saydo-*-linux-x64.tar.gz
 chmod +x ./saydo</code></pre>
-										<button type="button" class="copy-btn" aria-label="Copy Linux verify and extract commands">Copy</button>
+										<button type="button" class="copy-btn" aria-label="Copy Linux extract commands">Copy</button>
 									</div>
-									<p>Tested headless on Ubuntu 24.04 (x86_64). Shared libraries <code>libgbm</code>, <code>libwayland-client</code>, <code>libxcb</code>, and <code>libdrm</code> are required even with desktop control off.</p>
+									<p>Runtime requires shared libraries <code>libgbm</code>, <code>libwayland-client</code>, <code>libxcb</code>, and <code>libdrm</code> even with desktop control off.</p>
 								</div>
 								<div class="os-panel" role="tabpanel" id="panel-dl-mac" aria-labelledby="tab-dl-mac" data-os="macos">
-									<p class="os-panel-label">macOS (ARM64) · <code>saydo-&lt;tag&gt;-macos-arm64.tar.gz</code></p>
+									<p class="os-panel-label">macOS ARM64 (Apple Silicon, cross-compiled)</p>
 									<div class="code-block">
-										<pre><code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+										<pre tabindex="0" role="region" aria-label="macOS verify and extract"><code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 tar -xzf saydo-*-macos-arm64.tar.gz
 xattr -d com.apple.quarantine ./saydo</code></pre>
-										<button type="button" class="copy-btn" aria-label="Copy macOS verify and extract commands">Copy</button>
+										<button type="button" class="copy-btn" aria-label="Copy macOS extract commands">Copy</button>
 									</div>
-									<p>Because the Apple Silicon binary is unsigned, Gatekeeper may require clearing the quarantine attribute after verifying the SHA-256 hash. Cross-compiled; untested on hardware.</p>
+									<p>Clear the quarantine attribute only after confirming the SHA-256 hash matches the release checksum file.</p>
 								</div>
 							</div>
 						</div>
@@ -118,8 +146,8 @@ xattr -d com.apple.quarantine ./saydo</code></pre>
 					<li class="step-item">
 						<div class="step-num" aria-hidden="true">02</div>
 						<div class="step-body">
-							<h3>Pick a workspace folder</h3>
-							<p>On Windows, double-click <code>saydo.exe</code> to start it in the background with a <code>saydo-cell</code> folder next to it and open your browser. To point it at an existing project folder instead:</p>
+							<h3>Launch inside a workspace folder</h3>
+							<p>Double-click <code>saydo.exe</code> on Windows to start in the background next to a new <code>saydo-cell</code> folder, or point directly at any repository:</p>
 							<div class="os-tabs" data-os-group="install">
 								<div class="os-tablist" role="tablist" aria-label="Operating system">
 									<button type="button" class="os-tab" role="tab" id="tab-run-win" aria-selected="true" aria-controls="panel-run-win" data-os="windows">Windows (PowerShell)</button>
@@ -127,229 +155,157 @@ xattr -d com.apple.quarantine ./saydo</code></pre>
 									<button type="button" class="os-tab" role="tab" id="tab-run-mac" aria-selected="false" aria-controls="panel-run-mac" data-os="macos" tabindex="-1">macOS (ARM64)</button>
 								</div>
 								<div class="os-panel" role="tabpanel" id="panel-run-win" aria-labelledby="tab-run-win" data-os="windows">
-									<p class="os-panel-label">Windows (PowerShell)</p>
 									<div class="code-block">
-										<pre><code>.\saydo.exe ui --background --dir C:\path\to\your-project</code></pre>
+										<pre tabindex="0" role="region" aria-label="Windows launch command"><code>.\saydo.exe ui --background --dir C:\path\to\your-project</code></pre>
 										<button type="button" class="copy-btn" aria-label="Copy Windows launch command">Copy</button>
 									</div>
 								</div>
 								<div class="os-panel" role="tabpanel" id="panel-run-linux" aria-labelledby="tab-run-linux" data-os="linux">
-									<p class="os-panel-label">Linux (x64)</p>
 									<div class="code-block">
-										<pre><code>./saydo ui --dir /path/to/your-project</code></pre>
+										<pre tabindex="0" role="region" aria-label="Linux launch command"><code>./saydo ui --dir /path/to/your-project</code></pre>
 										<button type="button" class="copy-btn" aria-label="Copy Linux launch command">Copy</button>
 									</div>
 								</div>
 								<div class="os-panel" role="tabpanel" id="panel-run-mac" aria-labelledby="tab-run-mac" data-os="macos">
-									<p class="os-panel-label">macOS (ARM64)</p>
 									<div class="code-block">
-										<pre><code>./saydo ui --dir /path/to/your-project</code></pre>
+										<pre tabindex="0" role="region" aria-label="macOS launch command"><code>./saydo ui --dir /path/to/your-project</code></pre>
 										<button type="button" class="copy-btn" aria-label="Copy macOS launch command">Copy</button>
 									</div>
 								</div>
 							</div>
-							<p>Everything Saydo stores about that folder—chats, notes, skills, and the activity log—stays inside it as plain files. Agents cannot leave that folder.</p>
-							<details class="faq-item">
-								<summary>Troubleshooting first start (SmartScreen, Gatekeeper, port 8787)</summary>
-								<p>On Windows, if SmartScreen warns about an unsigned app, verify the SHA-256 hash first, then select <strong>More info</strong> → <strong>Run anyway</strong>. On macOS, run <code>xattr -d com.apple.quarantine ./saydo</code> after checking the hash. If port <code>8787</code> is already in use, pass <code>--port 8790</code> (for example <code>./saydo ui --port 8790 --dir .</code>).</p>
-							</details>
+							<p>Pass <code>--port 8790</code> if port 8787 is busy, and <code>--no-open</code> to skip opening the browser. Everything stays inside that folder as plain files.</p>
 						</div>
 					</li>
 
-					<li class="step-item" id="models">
+					<li class="step-item">
 						<div class="step-num" aria-hidden="true">03</div>
 						<div class="step-body">
-							<h3>Connect a model or local CLI</h3>
-							<p>Click the model chip under the message box (<code>Ctrl+Shift+M</code>) and choose <strong>Connect a model…</strong>, or open <strong>Settings → Models</strong>. Bring your own key, local server, or installed CLI (23 backends total):</p>
-							<div class="provider-groups">
-								<div>
-									<p class="provider-group-label">Cloud APIs &amp; subscriptions (12)</p>
-									<ul class="pill-list" aria-label="Cloud API model providers">
-										<li class="pill">Gemini API</li>
-										<li class="pill">Claude (Anthropic)</li>
-										<li class="pill">OpenAI</li>
-										<li class="pill">ChatGPT plan</li>
-										<li class="pill">OpenRouter</li>
-										<li class="pill">OpenCode</li>
-										<li class="pill">Kilo Code</li>
-										<li class="pill">DeepSeek</li>
-										<li class="pill">Mistral</li>
-										<li class="pill">xAI</li>
-										<li class="pill">Vercel AI Gateway</li>
-										<li class="pill">NVIDIA NIM</li>
-									</ul>
-								</div>
-								<div>
-									<p class="provider-group-label">Local servers (4)</p>
-									<ul class="pill-list" aria-label="Local model servers">
-										<li class="pill">Ollama</li>
-										<li class="pill">LM Studio</li>
-										<li class="pill">llama.cpp</li>
-										<li class="pill">OpenAI-compatible</li>
-									</ul>
-								</div>
-								<div>
-									<p class="provider-group-label">Local CLIs (7)</p>
-									<ul class="pill-list" aria-label="Local agent CLIs">
-										<li class="pill">Antigravity CLI</li>
-										<li class="pill">Gemini CLI</li>
-										<li class="pill">Claude Code CLI</li>
-										<li class="pill">Codex CLI</li>
-										<li class="pill">Hermes Agent</li>
-										<li class="pill">OpenClaw</li>
-										<li class="pill">Custom CLI</li>
-									</ul>
-								</div>
-							</div>
-							<p class="mt-md">Keys stay in memory only and are never written to disk. Sign in with OpenRouter or ChatGPT directly from the UI, set the matching provider env var before launch (e.g. <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, <code>NVIDIA_API_KEY</code>), or use auto-detected local CLIs (<code>agy</code>, <code>gemini</code>, <code>claude</code>, <code>codex</code>, <code>hermes</code>, <code>openclaw</code>).</p>
+							<h3>Try demo mode, then connect a model</h3>
+							<p>Pick <strong>Verifier</strong>, tick <strong>Plan first</strong>, approve the proposed plan card, and inspect the <strong>Receipt</strong>. When ready for live work, press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> to connect an API key (kept in memory only), sign in with OpenRouter or ChatGPT plan, point at Ollama / LM Studio / llama.cpp, or pick an auto-detected local CLI. See all <a href="models.html">30 supported backends</a>.</p>
+							<p>Under <strong>Settings → Safety</strong>, add allowed command prefixes or click a preset (<strong>+ Rust checks</strong>, <strong>+ Node checks</strong>, <strong>+ Python checks</strong>, <strong>+ Git read-only</strong>).</p>
 						</div>
 					</li>
 				</ol>
 			</div>
 		</section>
 
-		<section class="section" aria-labelledby="first-run-heading">
+		<section class="section section-subtle" id="source">
 			<div class="wrap">
-				<div class="section-header">
-					<h2 id="first-run-heading">Walkthrough: your first request</h2>
-					<p class="section-lead">You can try the full plan-and-receipt loop immediately in demo mode, without connecting an API key.</p>
+				<div class="section-head">
+					<h2>Build from source</h2>
+					<p>Requires Git and a stable Rust toolchain (tested on Rust 1.98, 2024 edition). An optional Docker Sandboxes kit also lives in <code>sbx-kit/saydo/</code>.</p>
 				</div>
+				<div class="code-block">
+					<pre tabindex="0" role="region" aria-label="Build Saydo from source"><code># Linux build dependencies first:
+# sudo apt-get install build-essential pkg-config libwayland-dev libpipewire-0.3-dev libegl-dev libgbm-dev libclang-dev
 
-				<div class="grid grid-2 grid-mb">
-					<div class="card">
-						<h3>1. Try demo mode with Plan first</h3>
-						<p>Pick <strong>Verifier</strong> in the sidebar, tick <strong>Plan first</strong>, type a request, and press <strong>Send</strong>. The agent inspects read-only and returns a plan card waiting for your approval.</p>
-					</div>
-					<div class="card">
-						<h3>2. Approve and inspect the receipt</h3>
-						<p>Press <strong>Approve &amp; run</strong>, then open <strong>Receipt</strong> beneath the reply. Demo mode writes no files, while real runs record SHA-256 hashes, diffs, and command exit codes.</p>
-					</div>
-					<div class="card">
-						<h3>3. Set allowed commands</h3>
-						<p>Under <strong>Settings → Safety</strong>, list the commands agents may run—or click a one-click preset (<strong>+ Rust checks</strong>, <strong>+ Node checks</strong>, <strong>+ Python checks</strong>, <strong>+ Git read-only</strong>). Anything else is refused, and destructive forms are held for <strong>Allow once</strong>.</p>
-					</div>
-					<div class="card">
-						<h3>4. Work with one agent or a team</h3>
-						<p>Send a task directly to one co-worker, or open the <strong>Team Room</strong> and mention several with <code>@name</code> or <code>@all</code> to compare their responses side by side.</p>
-					</div>
+git clone https://github.com/HayderHekmat/saydo.git
+cd saydo
+cargo build --release --locked -p saydo-cli</code></pre>
+					<button type="button" class="copy-btn" aria-label="Copy source build commands">Copy</button>
 				</div>
+			</div>
+		</section>
 
-				<figure class="fig">
-					<div class="window-frame">
-						<div class="window-bar">
-							<span class="window-address"><span class="win-host">http://saydo.localhost:8787 · </span>Team Room</span>
-							<span class="window-badge">Local workspace</span>
-						</div>
-						<div class="window-body">
-							<img src="img/team-room.png" onerror="this.onerror=null;this.src='../img/team-room.png'" alt="The Saydo team room in the browser showing the sidebar navigation, workspace switcher, list of agents, opening question, and message box" width="1280" height="800" loading="lazy" decoding="async" />
-						</div>
-					</div>
-					<figcaption class="figure-caption">The Saydo interface showing the workspace sidebar, agent list, Team Room, and message composer.</figcaption>
-				</figure>
-
-				<div class="section-header mt-section" id="coder">
-					<h2>Embedded Coder agent</h2>
-					<p class="section-lead">Coder is built in for focused coding inside your folder without adding extra runtime dependencies.</p>
+		<section class="section" id="cli">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>CLI command reference</h2>
+					<p>Run headless tasks, verify the hash-chained ledger, probe the OS sandbox, scan skills, or start the loopback safety proxy from one binary.</p>
 				</div>
-
-				<div class="grid grid-2 grid-mb">
-					<div class="card">
-						<h3>Open or create Coder</h3>
-						<p>Click <strong>Coder</strong> in the sidebar or left icon rail, press <code>Ctrl+Alt+C</code>, or choose <strong>Coder</strong> under <strong>Type</strong> in <strong>+ Agent</strong>. Existing folders without Coder show an <strong>Add Coder</strong> row directly in the sidebar.</p>
-					</div>
-					<div class="card">
-						<h3>Four coding modes</h3>
-						<p>Pick <strong>Code</strong> (targeted file edits with a single verify-after-edit nudge), <strong>Ask</strong> (read-only), <strong>Debug</strong> (root cause first), or <strong>Review</strong> (read-only). <strong>Ask</strong> and <strong>Review</strong> are enforced read-only by Saydo's policy.</p>
-					</div>
-					<div class="card">
-						<h3>Folder rules (<code>RULES.md</code>)</h3>
-						<p>Add an optional <code>.saydo/RULES.md</code> or <code>RULES.md</code> to pin folder-specific rules into the prompt prefix. When present, the <strong>RULES.md</strong> pill appears in Coder's bar.</p>
-					</div>
-					<div class="card">
-						<h3>Lightweight git &amp; chat Terminal</h3>
-						<p>Inside a git repository, the <code>vcs</code> tool supports <code>status</code>, <code>diff</code>, <code>log</code>, and single-file <code>restore</code>. Click <strong>Terminal</strong> in the chat header to watch live-streamed shell output, run commands in the active folder with a selectable timeout (1–60 min), and click <strong>Send to chat</strong> to share output with Coder.</p>
-					</div>
+				<div class="table-wrap" role="region" aria-label="Saydo CLI commands" tabindex="0">
+					<table>
+						<caption>Core <code>saydo</code> subcommands</caption>
+						<thead>
+							<tr><th scope="col">Command</th><th scope="col">Purpose</th></tr>
+						</thead>
+						<tbody>
+							<tr><td><code>saydo ui --dir &lt;cell&gt;</code></td><td>Start local browser UI on <code>127.0.0.1:8787</code> (add <code>--background</code> or <code>--port</code>).</td></tr>
+							<tr><td><code>saydo run "&lt;task&gt;" --dir &lt;cell&gt;</code></td><td>Run one task headless (<code>--simulate</code>, <code>--byoa &lt;cli&gt;</code>, <code>--model</code>, <code>--effort</code>).</td></tr>
+							<tr><td><code>saydo fork "&lt;a&gt;" "&lt;b&gt;" --dir &lt;cell&gt;</code></td><td>Run parallel workers sharing one prompt prefix.</td></tr>
+							<tr><td><code>saydo proxy --shield --upstream &lt;url&gt;</code></td><td>Start the zero-CA loopback DLP &amp; tool-call firewall proxy on <code>127.0.0.1:8788</code>.</td></tr>
+							<tr><td><code>saydo ledger verify --dir &lt;cell&gt;</code></td><td>Verify the SHA-256 chain in <code>.saydo/ledger.jsonl</code> against the external checkpoint.</td></tr>
+							<tr><td><code>saydo canary --dir &lt;cell&gt;</code></td><td>Probe OS sandbox outside-workspace read/write and network egress denial.</td></tr>
+							<tr><td><code>saydo skill scan &lt;path&gt;</code></td><td>Audit <code>SKILL.md</code> files offline (<code>--threshold 60</code>, <code>--json</code>).</td></tr>
+							<tr><td><code>saydo doctor --dir &lt;cell&gt; --privacy</code></td><td>Run health, sandbox, storage size, and endpoint privacy audit (add <code>--harness-audit</code>).</td></tr>
+							<tr><td><code>saydo mcp setup &lt;client&gt;</code> / <code>serve</code></td><td>Configure and serve Sentinel-gated Saydo tools over stdio MCP.</td></tr>
+							<tr><td><code>saydo library list|apply|export|import</code></td><td>Manage portable, secret-scrubbed agent, team, goal, workflow, and plugin templates.</td></tr>
+							<tr><td><code>saydo dream --dir &lt;cell&gt;</code></td><td>Consolidate notes and repeated failures into HMAC-signed draft skills.</td></tr>
+							<tr><td><code>saydo status --dir &lt;cell&gt;</code></td><td>Show workspace health, ledger status, skills count, and memory summary.</td></tr>
+						</tbody>
+					</table>
 				</div>
+			</div>
+		</section>
 
-				<figure class="fig">
-					<div class="window-frame">
-						<div class="window-bar">
-							<span class="window-address"><span class="win-host">http://saydo.localhost:8787 · </span>Coder</span>
-							<span class="window-badge">Embedded agent</span>
-						</div>
-						<div class="window-body">
-							<img src="img/coder.jpg" onerror="this.onerror=null;this.src='../img/coder.jpg'" alt="The embedded Coder agent inside Saydo showing Code, Ask, Debug, and Review modes, git status pill, RULES.md pill, and inline diff preview" width="1280" height="800" loading="lazy" decoding="async" />
-						</div>
-					</div>
-					<figcaption class="figure-caption">Coder shows its coding modes, git status pill, optional <code>RULES.md</code> indicator, and inline diff preview right inside the composer.</figcaption>
-				</figure>
-
-				<div class="section-header mt-section" id="library">
-					<h2>Library, SaydoClaw, Roam &amp; Plugins</h2>
-					<p class="section-lead">Reuse setups across folders, sketch together on a shared canvas, and run human-approved live UI extensions powered by real Saydo APIs.</p>
+		<section class="section section-subtle" id="files">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Workspace file layout</h2>
+					<p>Every piece of workspace state is a plain, readable file inside the folder you chose — easy to inspect, back up, version in Git, or delete completely.</p>
 				</div>
-
-				<div class="grid grid-2 grid-mb">
-					<div class="card">
-						<h3>SaydoClaw (OpenClaw style)</h3>
-						<p>Direct, concise workspace assistant that loads optional <code>.saydo/IDENTITY.md</code>, <code>USER.md</code>, and <code>HEARTBEAT.md</code> notes on demand. A <code>HEARTBEAT.md</code> file becomes an automatic safety-gated scheduled routine (<code>cron: &lt;expr&gt;</code> first line, or hourly).</p>
-					</div>
-					<div class="card">
-						<h3>Library templates &amp; Automation</h3>
-						<p>Open <strong>Library</strong> for 31 built-in templates across agents, teams, goals (6 <strong>Apify &amp; Scraping</strong> presets), workflows, plugins, and <strong>Automation</strong> (<code>SaydoN8n</code>, <code>SaydoZ</code>, and <strong>Lead Team</strong>). Exported JSON scrubs raw secrets and strips provider pins; custom skills land as drafts and custom plugins wait for approval.</p>
-					</div>
-					<div class="card card-span">
-						<h3>MCP client &amp; server, webhooks &amp; diagnostics</h3>
-						<p>Connect <strong>Zapier</strong>, <strong>n8n</strong>, and <strong>Apify</strong> in <strong>Settings → Integrations</strong> (session-only tokens), or expose Saydo's own safety-gated tools to Claude Code, Codex, Cursor, Claude Desktop, and VS Code with <code>saydo mcp setup</code> and <code>saydo mcp serve</code>. Add outbound/inbound webhooks, and click <strong>Check setup and privacy</strong> under <strong>Settings → Safety</strong> (or run <code>saydo doctor --privacy</code>) anytime to verify sandbox health and inspect local storage and configured endpoints.</p>
-					</div>
-					<div class="card">
-						<h3>Roam shared whiteboard</h3>
-						<p>Click <strong>Roam</strong> in the left rail to sketch with pen, circle, rect, arrow, and text tools, undo/redo, zoom, and export PNG. Click <strong>Ask Team to Draw</strong> so agents collaborate live on <code>.saydo/board.json</code>, or <strong>Call Roam</strong> to talk by voice.</p>
-					</div>
-					<div class="card">
-						<h3>Plugins &amp; live extensions</h3>
-						<p>Ask agents to build plugins inside <code>.saydo/plugins/&lt;id&gt;/</code> with <code>panel</code>, <code>sidebar</code>, <code>widget</code>, or <code>overlay</code> mounts. Nothing runs until you press <strong>Approve</strong>. Starter examples <strong>CodeBurn</strong>, <strong>ProxyWatch</strong>, and <strong>Snow Overlay</strong> ship built in.</p>
-					</div>
-					<div class="card card-span">
-						<h3>Skill security scanner &amp; per-agent skills</h3>
-						<p>Every <code>SKILL.md</code> draft is scanned offline in <strong>Settings → Skills</strong> (configurable <strong>Block threshold</strong> <code>1–100</code>, default <code>60</code>) with line-level findings, hard-blocked critical drafts, warning confirmation, one-click <strong>Remove</strong> for active skills, and per-agent skill selection (<strong>All active</strong>, <strong>Selected only</strong>, or <strong>None</strong>) in the Agent dialog.</p>
-					</div>
+				<div class="table-wrap" role="region" aria-label="Workspace files" tabindex="0">
+					<table>
+						<caption>Files inside a Saydo workspace folder</caption>
+						<thead>
+							<tr><th scope="col">Path</th><th scope="col">Contents</th></tr>
+						</thead>
+						<tbody>
+							<tr><td><code>saydo.json</code></td><td>Allowed commands, spending limit, advisor mode, MCP servers, webhooks, routines, <code>context_profile</code>.</td></tr>
+							<tr><td><code>.saydo/agents.json</code></td><td>Agent roster: name, role, type, model pin, spending limit, avatar.</td></tr>
+							<tr><td><code>.saydo/chats/&lt;id&gt;.jsonl</code></td><td>Conversation history per agent (<code>crew.jsonl</code> for Team Room).</td></tr>
+							<tr><td><code>.saydo/ledger.jsonl</code></td><td>Tamper-evident SHA-256 hash-chained activity log.</td></tr>
+							<tr><td><code>.saydo/blobs/</code></td><td>Content-addressed pre-edit snapshots backing one-click Revert.</td></tr>
+							<tr><td><code>.saydo/board.json</code></td><td>Roam shared whiteboard state (up to 2,000 most recent items).</td></tr>
+							<tr><td><code>.saydo/plugins/&lt;id&gt;/</code></td><td>Human-approved UI plugins (<code>plugin.json</code> and static assets).</td></tr>
+							<tr><td><code>.saydo/dumps/</code></td><td>Spilled oversized tool outputs (1 MiB cap, 100 most recent files).</td></tr>
+							<tr><td><code>.saydo/MEMORY.md</code>, <code>USER.md</code></td><td>Shared workspace notes and user preferences.</td></tr>
+							<tr><td><code>IDENTITY.md</code>, <code>HEARTBEAT.md</code>, <code>RULES.md</code></td><td>Optional SaydoClaw / folder rules (<code>.saydo/</code> or repo root).</td></tr>
+							<tr><td><code>skills/&lt;name&gt;/SKILL.md</code></td><td>Active skills (drafts wait under <code>skills/drafts/</code>).</td></tr>
+						</tbody>
+					</table>
 				</div>
+			</div>
+		</section>
 
-				<figure class="fig">
-					<div class="window-frame">
-						<div class="window-bar">
-							<span class="window-address"><span class="win-host">http://saydo.localhost:8787 · </span>Roam Plugins</span>
-							<span class="window-badge">Approval gated</span>
-						</div>
-						<div class="window-body">
-							<img src="img/plugins.png" onerror="this.onerror=null;this.src='../img/plugins.png'" alt="Saydo Plugins drawer inside Roam showing CodeBurn enabled, Release Checklist awaiting human approval, and CodeBurn running against sample ledger data" width="1280" height="800" loading="lazy" decoding="async" />
-						</div>
-					</div>
-					<figcaption class="figure-caption">The Plugins drawer inside Roam shows approval badges, mount targets, and live previews. CodeBurn figures use sample hash-chained ledger entries.</figcaption>
-				</figure>
-
+		<section class="section" id="remote">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Remote access</h2>
+					<p>By default, Saydo binds strictly to loopback with no login and blocks cross-host requests. To reach it from another device, set an explicit host allowlist and token (put a TLS proxy in front on untrusted networks):</p>
+				</div>
+				<div class="code-block">
+					<pre tabindex="0" role="region" aria-label="Remote access environment variables"><code>$env:SAYDO_UI_ALLOW_REMOTE = "1"
+$env:SAYDO_UI_HOSTS = "box.example"
+$env:SAYDO_UI_TOKEN = "at-least-16-characters"
+.\saydo.exe ui --host 0.0.0.0 --port 8787 --dir .\my-cell --no-open</code></pre>
+					<button type="button" class="copy-btn" aria-label="Copy remote access commands">Copy</button>
+				</div>
 				<div class="link-strip">
-					<a href="receipts.html">Next: Plans &amp; receipts &rarr;</a>
-					<a href="voice.html">Voice &amp; desktop &rarr;</a>
-					<a href="https://github.com/HayderHekmat/saydo/releases/latest">Download latest release &rarr;</a>
+					<a href="features.html">Explore features &rarr;</a>
+					<a href="receipts.html">Plans &amp; receipts &rarr;</a>
+					<a href="security.html">Security &amp; proxy &rarr;</a>
 				</div>
 			</div>
 		</section>
 	</main>
 
 	<footer class="site-footer">
-		<div class="wrap footer-inner">
-			<div class="footer-legal">
-				Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
 			</div>
-			<nav class="footer-nav" aria-label="Footer">
-				<a href="guide.html">Getting started</a>
-				<a href="receipts.html">Plans &amp; receipts</a>
-				<a href="voice.html">Voice &amp; desktop</a>
-				<a href="imprint.html#privacy">Privacy</a>
-				<a href="imprint.html#imprint">Imprint</a>
-			</nav>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
 		</div>
 	</footer>
 	<script src="assets/site.js" defer></script>

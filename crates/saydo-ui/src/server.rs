@@ -257,6 +257,14 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/plugins/{id}/enable", post(post_plugin_enable))
         .route("/api/plugins/{id}", delete(delete_plugin_route))
         .route("/api/plugins/{id}/files/{*path}", get(get_plugin_file))
+        .route("/api/plugins/{id}/a2ui", get(get_plugin_a2ui))
+        .route("/api/a2ui/capabilities", get(get_a2ui_capabilities))
+        .route("/api/a2ui/surfaces", get(get_a2ui_surfaces))
+        .route(
+            "/api/a2ui/surfaces/{id}",
+            get(get_a2ui_surface).delete(delete_a2ui_surface),
+        )
+        .route("/api/a2ui/action", post(post_a2ui_action))
         .route("/api/board", get(get_board).post(post_board))
         .route("/api/terminal/run", post(post_terminal_run))
         .route("/api/workflow/verify-step", post(post_workflow_verify_step))
@@ -6919,6 +6927,7 @@ async fn send_to_agent(
             cell,
             cell,
             agent.id.clone(),
+            channel,
             adapter,
             budget,
             read_only,
@@ -7442,6 +7451,7 @@ async fn send_to_team(
             &work,
             cell,
             "coordinator",
+            channel,
             adapter,
             req.budget_usd,
             false,
@@ -8937,6 +8947,8 @@ struct SavePluginReq {
     #[serde(default)]
     mount: Option<String>,
     #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
     files: std::collections::HashMap<String, String>,
 }
 
@@ -8946,13 +8958,14 @@ async fn post_plugin(
 ) -> Result<Json<crate::roam::PluginManifest>, UiError> {
     let cell = state.active_cell().await;
     // Human-created plugins from the UI are approved by the human directly.
-    let manifest = crate::roam::save_plugin(
+    let manifest = crate::roam::save_plugin_with_kind(
         &cell,
         &req.id,
         req.title.as_deref(),
         req.description.as_deref(),
         req.entry.as_deref(),
         req.mount.as_deref(),
+        req.kind.as_deref(),
         &req.files,
         "human",
         true,
@@ -9045,16 +9058,17 @@ async fn post_plugin_import(
 ) -> Result<Json<crate::roam::PluginManifest>, UiError> {
     let cell = state.active_cell().await;
     // Accepts either a Saydo LibraryTemplate JSON (`kind: "plugin", spec: {...}`)
-    // or a direct plugin bundle `{ id, title, description, entry, mount, files }`.
+    // or a direct plugin bundle `{ id, title, description, entry, mount, kind, files }`.
     type PluginBundleFields = (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
         std::collections::HashMap<String, String>,
     );
-    let (id, title, description, entry, mount, files): PluginBundleFields =
+    let (id, title, description, entry, mount, kind, files): PluginBundleFields =
         if val.get("kind").and_then(|v| v.as_str()) == Some("plugin") {
             let tpl: LibraryTemplate = serde_json::from_value(val)?;
             match tpl.payload {
@@ -9068,6 +9082,7 @@ async fn post_plugin_import(
                     Some(tpl.summary),
                     Some(bp.entry),
                     Some(bp.mount),
+                    Some(bp.kind),
                     bp.files,
                 ),
                 _ => return Err(UiError::BadRequest("expected a plugin template".to_owned())),
@@ -9093,23 +9108,63 @@ async fn post_plugin_import(
                     .map(str::to_owned),
                 val.get("entry").and_then(|v| v.as_str()).map(str::to_owned),
                 val.get("mount").and_then(|v| v.as_str()).map(str::to_owned),
+                val.get("kind").and_then(|v| v.as_str()).map(str::to_owned),
                 files,
             )
         };
     // Uploaded/shared plugins always require human approval before running.
-    let manifest = crate::roam::save_plugin(
+    let manifest = crate::roam::save_plugin_with_kind(
         &cell,
         &id,
         title.as_deref(),
         description.as_deref(),
         entry.as_deref(),
         mount.as_deref(),
+        kind.as_deref(),
         &files,
         "import",
         false,
     )?;
     state.live().plugins_updated(&cell, &manifest.id);
     Ok(Json(manifest))
+}
+
+fn patch_overlay_html(bytes: &[u8], theme: Option<&str>) -> Vec<u8> {
+    let scheme = match theme.map(str::trim) {
+        Some("dark") => "dark",
+        _ => "light",
+    };
+    let patch = format!(
+        "<meta name=\"color-scheme\" content=\"{scheme}\" /><style data-saydo-overlay-scheme>:root,html,body{{color-scheme:{scheme}!important;background:transparent!important;}}</style>"
+    );
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    let mut search_from = 0usize;
+    while let Some(rel_start) = text[search_from..].to_ascii_lowercase().find("<meta") {
+        let meta_start = search_from + rel_start;
+        let Some(rel_end) = text[meta_start..].find('>') else {
+            break;
+        };
+        let meta_end = meta_start + rel_end;
+        let compact: String = text[meta_start..=meta_end]
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if compact.contains("name=\"color-scheme\"")
+            || compact.contains("name='color-scheme'")
+            || compact.contains("name=color-scheme")
+        {
+            text.replace_range(meta_start..=meta_end, "");
+        } else {
+            search_from = meta_end + 1;
+        }
+    }
+    let patched = if let Some(pos) = text.to_ascii_lowercase().find("</head>") {
+        format!("{}{patch}{}", &text[..pos], &text[pos..])
+    } else {
+        format!("{patch}{text}")
+    };
+    patched.into_bytes()
 }
 
 async fn get_plugin_file(
@@ -9124,41 +9179,22 @@ async fn get_plugin_file(
     match crate::roam::read_approved_plugin_file(&cell, &id, &path) {
         Ok((mut bytes, mime)) => {
             // In Chromium/Edge, a mismatched `color-scheme` between the `<iframe class="saydo-ext-overlay">`
-            // element (`light`) and the embedded HTML document (e.g. `<meta name="color-scheme" content="dark light">`
-            // resolving to `dark` under OS dark mode) paints an opaque backdrop (`rgb(18,18,18)` or white) even with
-            // `background: transparent`. Strip any color-scheme meta tag and force `color-scheme: light` to match.
-            if mount == "overlay" && mime.starts_with("text/html") {
-                let _ = params.get("theme");
-                let patch = "<meta name=\"color-scheme\" content=\"light\" /><style data-saydo-overlay-scheme>html,body{color-scheme:light!important;background:transparent!important;}</style>";
-                let raw = String::from_utf8_lossy(&bytes);
-                let mut text = raw.into_owned();
-                let mut search_from = 0usize;
-                while let Some(rel_start) = text[search_from..].to_ascii_lowercase().find("<meta") {
-                    let meta_start = search_from + rel_start;
-                    let Some(rel_end) = text[meta_start..].find('>') else {
-                        break;
-                    };
-                    let meta_end = meta_start + rel_end;
-                    let tag = text[meta_start..=meta_end].to_ascii_lowercase();
-                    if tag.contains("name=\"color-scheme\"")
-                        || tag.contains("name='color-scheme'")
-                        || tag.contains("name=color-scheme")
-                    {
-                        text.replace_range(meta_start..=meta_end, "");
-                    } else {
-                        search_from = meta_end + 1;
-                    }
-                }
-                let patched = if let Some(pos) = text.to_ascii_lowercase().find("</head>") {
-                    format!("{}{patch}{}", &text[..pos], &text[pos..])
-                } else {
-                    format!("{patch}{text}")
-                };
-                bytes = patched.into_bytes();
+            // element and the embedded HTML document paints an opaque backdrop even with
+            // `background: transparent`. Match the document's `color-scheme` to `?theme=` (matching
+            // `:root[data-theme=...]` in app.css) and force transparent roots so on-disk plugins stay clear.
+            let is_overlay_html = mount == "overlay" && mime.starts_with("text/html");
+            if is_overlay_html {
+                bytes = patch_overlay_html(&bytes, params.get("theme").map(String::as_str));
             }
+            let cache_control = if is_overlay_html {
+                "no-store"
+            } else {
+                "private, no-cache"
+            };
             (
                 [
                     (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, cache_control),
                     (
                         header::CONTENT_SECURITY_POLICY,
                         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self'",
@@ -9205,11 +9241,142 @@ async fn post_board(
     Ok(Json(board))
 }
 
+// ---------------------------------------------------------------------------
+// A2UI v1.0 Surfaces & Actions
+// ---------------------------------------------------------------------------
+
+async fn get_a2ui_capabilities() -> Json<crate::a2ui::ClientCapabilities> {
+    Json(crate::a2ui::client_capabilities())
+}
+
+#[derive(Deserialize)]
+struct A2uiSurfacesQuery {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+async fn get_a2ui_surfaces(
+    State(state): State<AppState>,
+    Query(q): Query<A2uiSurfacesQuery>,
+) -> Result<Json<Vec<crate::a2ui::A2uiSurfaceState>>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).unwrap_or_default();
+    let mut surfaces = crate::a2ui::load_surfaces(&cell, q.channel.as_deref())?;
+    let ledger_summary = surfaces
+        .iter()
+        .any(crate::a2ui::surface_has_metrics)
+        .then(|| crate::a2ui::load_ledger_summary(&cell));
+    for s in &mut surfaces {
+        crate::a2ui::hydrate_saydo_widgets_with_ledger(&cell, &cfg, s, ledger_summary).await;
+    }
+    Ok(Json(surfaces))
+}
+
+async fn get_a2ui_surface(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<crate::a2ui::A2uiSurfaceState>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).unwrap_or_default();
+    let mut surface = crate::a2ui::load_surface(&cell, &id)?;
+    crate::a2ui::hydrate_saydo_widgets(&cell, &cfg, &mut surface).await;
+    Ok(Json(surface))
+}
+
+async fn delete_a2ui_surface(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let channel = crate::a2ui::load_surface(&cell, &id)
+        .map(|s| s.channel_id)
+        .unwrap_or_else(|_| "crew".to_owned());
+    let deleted = crate::a2ui::delete_surface(&cell, &id)?;
+    if deleted {
+        state.live().a2ui_message(
+            &cell,
+            &channel,
+            serde_json::json!({
+                "version": crate::a2ui::A2UI_PROTOCOL_VERSION,
+                "deleteSurface": { "surfaceId": id }
+            }),
+        );
+    }
+    Ok(Json(serde_json::json!({ "deleted": deleted, "surface_id": id })))
+}
+
+async fn get_plugin_a2ui(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<crate::a2ui::A2uiSurfaceState>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).unwrap_or_default();
+    let mut surface = crate::roam::read_a2ui_plugin_surface(&cell, &id)?;
+    crate::a2ui::hydrate_saydo_widgets(&cell, &cfg, &mut surface).await;
+    Ok(Json(surface))
+}
+
+#[derive(Deserialize)]
+struct PostA2uiActionReq {
+    message: crate::a2ui::ClientMessage,
+    #[serde(default)]
+    data_model: Option<serde_json::Value>,
+}
+
+async fn post_a2ui_action(
+    State(state): State<AppState>,
+    Json(req): Json<PostA2uiActionReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let (surface_id, channel, summary) =
+        crate::a2ui::record_client_action(&cell, &req.message, req.data_model.as_ref())?;
+    if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
+        let _ = ledger.append(
+            "human",
+            None,
+            EventKind::SteeringInjected,
+            serde_json::json!({
+                "kind": "a2ui_action",
+                "surface_id": surface_id,
+                "summary": summary,
+            }),
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "surface_id": surface_id,
+        "channel_id": channel,
+        "summary": summary,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn overlay_html_matches_requested_theme_and_strips_conflicting_meta() {
+        let src = br#"<!doctype html><html><head><meta name="color-scheme" content="light" /><style>:root{color-scheme:light;}</style></head><body></body></html>"#;
+
+        let dark = String::from_utf8(patch_overlay_html(src, Some("dark"))).unwrap();
+        assert!(!dark.contains("content=\"light\""));
+        assert!(dark.contains("<meta name=\"color-scheme\" content=\"dark\" />"));
+        assert!(dark.contains(":root,html,body{color-scheme:dark!important;background:transparent!important;}"));
+
+        let light = String::from_utf8(patch_overlay_html(src, Some("light"))).unwrap();
+        assert!(light.contains("<meta name=\"color-scheme\" content=\"light\" />"));
+        assert!(light.contains(":root,html,body{color-scheme:light!important;background:transparent!important;}"));
+
+        let default = String::from_utf8(patch_overlay_html(src, None)).unwrap();
+        assert!(default.contains("<meta name=\"color-scheme\" content=\"light\" />"));
+
+        let no_head = br#"<meta name = 'color-scheme' content='dark light'><div>snow</div>"#;
+        let patched_no_head = String::from_utf8(patch_overlay_html(no_head, Some("dark"))).unwrap();
+        assert!(!patched_no_head.contains("dark light"));
+        assert!(patched_no_head.starts_with("<meta name=\"color-scheme\" content=\"dark\" />"));
+    }
 
     #[test]
     fn a_folder_lists_the_teams_other_folders_hold_that_work_in_it() {

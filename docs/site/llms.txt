@@ -1,0 +1,31 @@
+# Saydo
+
+> Safe, local-first AI agent harness written in Rust (`#![forbid(unsafe_code)]`, Apache-2.0) for Windows, Linux, and macOS. Runs OS-sandboxed coding agents inside one jailed folder with plan-first approval, SHA-256 receipts, one-click revert, a hash-chained audit log, and an embedded zero-CA loopback safety & DLP proxy (`saydo proxy`).
+
+Latest release: v0.18.0 (2026-12-28)
+Source: https://github.com/HayderHekmat/saydo
+Releases: https://github.com/HayderHekmat/saydo/releases/latest
+License: Apache-2.0 (free, open source, bring your own model, zero telemetry)
+
+## Key Facts
+- Single Rust 2024 binary (`unsafe_code = "forbid"`), no Node.js, Docker, or installer required.
+- Default-on OS sandbox (`rightkit-sandbox`: Windows AppContainer + Job Object, Linux Landlock + seccomp, macOS Seatbelt) plus `saydo canary` self-test.
+- Formally verified `saydo-sentinel` policy core: 5/5 Kani proofs verified in CI.
+- Embedded loopback proxy (`saydo proxy`): 32/32 adversarial TPR, 0% FPR (17/17 benign), 238 µs p50 loopback round-trip.
+- UTP v0.2 offline benchmark: 97.45% average token savings vs inline JSON (`o200k_base`), 28% live heavy-chat cost reduction (32/32 tasks verified).
+- 30 model & CLI backends: 12 cloud APIs/subscriptions, 4 local servers (Ollama, LM Studio, llama.cpp, OpenAI-compatible), 7 local CLIs (agy, gemini, claude, codex, hermes, openclaw, custom), and 7 ACP coding-agent presets (pi, claude-agent, cline, bob, kilo-cli, cursor, opencode-cli).
+- Hands-free Saydo voice, Call Roam, Cursor Companion orb, and tree-first UI Automation are Windows-only.
+
+## Documentation Pages
+- [Overview](https://hayderhekmat.github.io/saydo/): Product summary, interactive workspace preview, verified proofs, and FAQ.
+- [Features & Ecosystem](https://hayderhekmat.github.io/saydo/features.html): Team Room, Embedded Coder, SaydoClaw, Roam whiteboard, approval-gated Plugins, Library, MCP & webhooks.
+- [Agents, Teams & Desktop Setup](https://hayderhekmat.github.io/saydo/teams.html): Four agent types, starter roster, TeamProfile JSON, git worktrees, Windows desktop computer use setup, and comparison vs Grok Bot, OpenBot, and Rakazo.
+- [Security, Sandbox & Proxy](https://hayderhekmat.github.io/saydo/security.html): OS sandboxing, Kani proofs, SKILL.md scanner, `saydo proxy` DLP/tool-call firewall, CI results, GDPR readiness.
+- [Benchmarks & UTP v0.2](https://hayderhekmat.github.io/saydo/benchmarks.html): Measured proxy latency, UTP v0.2 offline token savings, Wilcoxon stats, and live multi-turn results.
+- [Universal Tablet Protocol (UTP)](https://hayderhekmat.github.io/saydo/utp.html): Deep dive on UTP's 5-field LL(1) frame, Mesopotamian clay-tablet abstraction, Base-60 budgets, 60-opcode dictionary, STS-360 SHAKE256 hash-chain sealing, 4 math guarantees, and peak 98.77% token-reduction benchmark.
+- [Models, CLIs & ACP Backends](https://hayderhekmat.github.io/saydo/models.html): Complete 30-backend matrix, per-agent pinning, effort levels, and cost controls.
+- [Getting Started & CLI](https://hayderhekmat.github.io/saydo/guide.html): Prebuilt binaries, build from source, quick start, remote access, CLI reference, workspace files.
+- [Plans & Receipts](https://hayderhekmat.github.io/saydo/receipts.html): Plan-first approval, SHA-256 receipts, one-click Revert, `.saydo/ledger.jsonl` verification.
+- [Compare Saydo](https://hayderhekmat.github.io/saydo/compare.html): Saydo vs typical coding agents, vs Skydive and Freefall, known limits.
+- [Voice & Desktop Control](https://hayderhekmat.github.io/saydo/voice.html): Windows-only voice agent, Cursor Companion orb, trust tiers, privacy redaction, double-Esc disarm.
+- [Imprint & Privacy](https://hayderhekmat.github.io/saydo/imprint.html): Legal notice (§ 5 DDG), zero-cookie privacy statement, GDPR technical measures.

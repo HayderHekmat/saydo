@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Universal Tablet Protocol (UTP): Deterministic Multi-Agent Wire Format — Saydo</title>
+	<meta name="description" content="How the Universal Tablet Protocol (UTP) uses a 5-field LL(1) frame, Base-60 budgets, pass-by-reference slices, and STS-360 SHAKE256 sealing to cut multi-agent tokens by 98.77%." />
+	<meta name="robots" content="index, follow, max-image-preview:large" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/utp.html" />
+	<meta name="theme-color" content="#f6f6f3" media="(prefers-color-scheme: light)" />
+	<meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
+	<meta property="og:site_name" content="Saydo" />
+	<meta property="og:locale" content="en_US" />
+	<meta property="og:type" content="article" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/utp.html" />
+	<meta property="og:title" content="The Universal Tablet Protocol (UTP) — From Clay Tablets to Deterministic Multi-Agent AI" />
+	<meta property="og:description" content="A 5-field LL(1) wire format with pass-by-reference slices, Base-60 exact budgets, and STS-360 SHAKE256 hash-chain sealing — cutting peak context tokens by 98.77%." />
+	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/utp-architecture.jpg" />
+	<meta property="og:image:alt" content="Universal Tablet Protocol architecture flow from Mesopotamian clay tablet inspiration through Sender Agent, Deterministic Proxy, STS-360 Sealer, Immutable Ledger, and Receiver Agent" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Universal Tablet Protocol (UTP) — Saydo" />
+	<meta name="twitter:description" content="Deterministic 5-field multi-agent wire format cutting peak tokens from 2,761,298 to 33,913 (98.77% reduction)." />
+	<meta name="twitter:image" content="https://hayderhekmat.github.io/saydo/img/utp-architecture.jpg" />
+	<link rel="manifest" href="site.webmanifest" />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
+	<link rel="stylesheet" href="assets/style.css" />
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@graph": [
+			{
+				"@type": "BreadcrumbList",
+				"itemListElement": [
+					{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://hayderhekmat.github.io/saydo/"},
+					{"@type": "ListItem", "position": 2, "name": "Benchmarks", "item": "https://hayderhekmat.github.io/saydo/benchmarks.html"},
+					{"@type": "ListItem", "position": 3, "name": "Universal Tablet Protocol (UTP)", "item": "https://hayderhekmat.github.io/saydo/utp.html"}
+				]
+			},
+			{
+				"@type": "TechArticle",
+				"headline": "The Universal Tablet Protocol (UTP): From Mesopotamian Clay Tablets to Deterministic Multi-Agent AI",
+				"description": "Technical overview of UTP's 5-field LL(1) frame, Base-60 exact budgets, pass-by-reference context slices, STS-360 SHAKE256 hash-chain sealing, and benchmark results.",
+				"url": "https://hayderhekmat.github.io/saydo/utp.html",
+				"image": "https://hayderhekmat.github.io/saydo/img/utp-architecture.jpg",
+				"dateModified": "2026-12-29",
+				"author": {
+					"@type": "Person",
+					"name": "Hayder Al-Khalissi"
+				},
+				"publisher": {
+					"@type": "Organization",
+					"name": "Saydo"
+				}
+			}
+		]
+	}
+	</script>
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+			<nav class="site-nav" aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html">Security</a></li>
+					<li><a href="benchmarks.html" aria-current="page">Benchmarks</a></li>
+					<li><a href="models.html">Models</a></li>
+					<li><a href="guide.html">Docs</a></li>
+				</ul>
+			</nav>
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
+					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html">Security</a>
+					<a href="benchmarks.html">Benchmarks</a>
+					<a href="utp.html" aria-current="page">UTP Protocol</a>
+					<a href="models.html">Models</a>
+					<a href="compare.html">Compare</a>
+					<a href="guide.html">Getting started</a>
+					<a href="receipts.html">Plans &amp; receipts</a>
+					<a href="voice.html">Voice &amp; desktop</a>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.18.0</a>
+				</nav>
+			</div>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-hero">
+			<div class="wrap">
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <a href="benchmarks.html">Benchmarks</a> <span aria-hidden="true">/</span> <span>UTP Protocol</span></nav>
+				<h1>Universal Tablet Protocol (UTP)</h1>
+				<p class="lead">From Mesopotamian clay tablets to deterministic multi-agent AI. A bounded 5-field wire format with Base-60 exact budgets, pass-by-reference line slices, and <code>STS-360</code> hash-chain sealing — cutting peak context tokens by <strong>98.77%</strong>.</p>
+				<nav class="jump-nav" aria-label="On this page">
+					<span>On this page</span>
+					<a href="#why">Why UTP</a>
+					<a href="#clay-tablet">Clay tablet</a>
+					<a href="#proxy-flow">Proxy flow</a>
+					<a href="#frame">5-field frame</a>
+					<a href="#sts360">STS-360 sealing</a>
+					<a href="#guarantees">Guarantees</a>
+					<a href="#results">Benchmarks</a>
+					<a href="#limits">Limitations</a>
+				</nav>
+			</div>
+		</header>
+
+		<section class="section">
+			<div class="wrap">
+				<figure class="fig">
+					<div class="window-frame">
+						<img src="img/utp-architecture.jpg" onerror="this.onerror=null;this.src='../img/utp-architecture.jpg'" alt="Visual architecture of the Universal Tablet Protocol showing a Mesopotamian clay tablet transforming into a digital Sender Agent, passing through the Deterministic Proxy with LL(1) Validator, Base-60 Quota, Reference Resolver, and STS-360 Sealer backed by an Immutable Ledger, into the Receiver Agent with the 5-field H, B, R, P, S structure and 98.77% token reduction" width="1408" height="768" fetchpriority="high" />
+					</div>
+					<figcaption>Overview of UTP: every inter-agent message flows through a non-LLM Deterministic Proxy that validates the 5-field frame, enforces Base-60 quotas, resolves reference slices, and seals the chain into an immutable ledger.</figcaption>
+				</figure>
+			</div>
+		</section>
+
+		<section class="section section-subtle" id="why">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Why multi-agent AI needs a new wire format</h2>
+					<p>Most LLM harnesses coordinate agents using free-form prose and verbose JSON. As teams scale across turns and files, three compounding bottlenecks take over.</p>
+				</div>
+				<div class="grid-3">
+					<article class="surface-panel">
+						<h3>The serialization tax</h3>
+						<p>JSON was built for deterministic parsers, not BPE tokenizers. Repeated key names, quotes, braces, and escaping burn context window space on every single turn.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>Schema proliferation</h3>
+						<p>Every new role or tool tends to introduce a custom JSON schema, multiplying maintenance overhead and inviting subtle formatting failures from models.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>Quadratic growth &amp; drift</h3>
+						<p>Inlining full files and logs across <code>N</code> turns grows cumulative input tokens quadratically — <code>Θ(N²P)</code> — with no fast cryptographic check against silent state drift.</p>
+					</article>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="clay-tablet">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>The clay tablet abstraction</h2>
+					<p>Instead of maintaining dozens of divergent JSON schemas, every interaction inside the harness — planning, coding, reviewing, testing, or exception handling — uses one uniform format: the <strong>Tablet</strong>.</p>
+				</div>
+				<div class="table-wrap" role="region" aria-label="Mesopotamian principles mapped to UTP" tabindex="0">
+					<table>
+						<caption>Four administrative principles adapted into UTP</caption>
+						<thead>
+							<tr><th scope="col">Mesopotamian principle</th><th scope="col">UTP architectural equivalent</th><th scope="col">Engineering impact</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">Bounded clay tablet</th><td>Single fixed-order 5-field frame</td><td>Eliminates conversational filler between agents</td></tr>
+							<tr><th scope="row">Procedural / algorithmic style</th><td>Step-by-step procedural IR (<code>P:</code>)</td><td>Narrows output entropy and reduces hallucination</td></tr>
+							<tr><th scope="row">Sexagesimal system (Base-60)</th><td>Exact fractional budgets (<code>Q:x/60</code>) &amp; 60 opcodes</td><td>Eliminates decimal rounding drift across agent splits</td></tr>
+							<tr><th scope="row">Ur III audit seals</th><td>Deterministic <code>STS-360</code> hash chain via proxy</td><td>Guarantees immutability and blocks malformed messages</td></tr>
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle" id="proxy-flow">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Deterministic proxy &amp; message flow</h2>
+					<p>Agents never talk directly to one another. Every tablet passes through a non-LLM Rust proxy (<code>utp-proxy</code> / <code>utp-core</code>) before reaching the receiving model.</p>
+				</div>
+
+				<div class="diagram-box mb-lg">
+					<svg class="proxy-svg-desktop" viewBox="0 0 960 320" width="960" height="320" role="img" aria-labelledby="utp-flow-title utp-flow-desc">
+						<title id="utp-flow-title">UTP Deterministic Proxy message flow</title>
+						<desc id="utp-flow-desc">Sender agent emits a 5-field tablet into the deterministic proxy which runs LL(1) validation (rejecting invalid frames with OP:51 at zero token cost to the receiver), Base-60 quota enforcement, reference slice resolution, and STS-360 sealing into an immutable ledger before forwarding the sealed tablet and 11-character handle to the receiver agent.</desc>
+						<defs>
+							<marker id="u-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a1a1aa"/></marker>
+							<marker id="u-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/></marker>
+							<marker id="u-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ff2d38"/></marker>
+						</defs>
+						<!-- Proxy outer box -->
+						<rect x="230" y="14" width="500" height="232" rx="14" fill="#131317" stroke="#2c2c34" stroke-width="1.5"/>
+						<text x="250" y="38" fill="#ff5a63" font-family="Inter, sans-serif" font-size="11.5" font-weight="600">Deterministic Proxy (utp-proxy / utp-core)</text>
+
+						<!-- Sender -->
+						<rect x="16" y="76" width="166" height="96" rx="12" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
+						<text x="99" y="114" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="14" font-weight="600">Sender Agent</text>
+						<text x="99" y="136" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11.5">Emits 5-field tablet</text>
+						<text x="99" y="154" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">T#14 · H/B/R/P/S</text>
+
+						<!-- 4 stages inside proxy -->
+						<rect x="252" y="56" width="212" height="68" rx="9" fill="#1a1a21" stroke="#32323c"/>
+						<text x="266" y="79" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">1. LL(1) Validator</text>
+						<text x="266" y="99" fill="#a1a1aa" font-family="JetBrains Mono, monospace" font-size="10.5">O(|T|) linear parse</text>
+						<text x="266" y="114" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10.5">Zero backtracking</text>
+
+						<rect x="496" y="56" width="212" height="68" rx="9" fill="#1a1a21" stroke="#32323c"/>
+						<text x="510" y="79" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">2. Quota Enforcer</text>
+						<text x="510" y="99" fill="#fb923c" font-family="JetBrains Mono, monospace" font-size="10.5">Q:x/60 → max_tokens</text>
+						<text x="510" y="114" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10.5">Exact integer split</text>
+
+						<rect x="496" y="152" width="212" height="68" rx="9" fill="#1a1a21" stroke="#32323c"/>
+						<text x="510" y="175" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">3. Reference Resolver</text>
+						<text x="510" y="195" fill="#60a5fa" font-family="JetBrains Mono, monospace" font-size="10.5">#f1[10..48] → slice</text>
+						<text x="510" y="210" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10.5">Minimal content injected</text>
+
+						<rect x="252" y="152" width="212" height="68" rx="9" fill="#1a1a21" stroke="#4ade80" stroke-opacity="0.45"/>
+						<text x="266" y="175" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">4. STS-360 Sealer</text>
+						<text x="266" y="195" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">SHAKE256(T || Prev)</text>
+						<text x="266" y="210" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10.5">61-char seal / 11-char SIG</text>
+
+						<!-- Local reject -->
+						<rect x="252" y="264" width="212" height="42" rx="9" fill="#1d1113" stroke="#ff2d38" stroke-opacity="0.55"/>
+						<text x="358" y="284" text-anchor="middle" fill="#ff6b72" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">OP:51 Local Reject</text>
+						<text x="358" y="298" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10">0 tokens to receiver</text>
+
+						<!-- Immutable Ledger -->
+						<rect x="496" y="264" width="212" height="42" rx="9" fill="#111914" stroke="#4ade80" stroke-opacity="0.5"/>
+						<text x="602" y="284" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">Immutable Ledger</text>
+						<text x="602" y="298" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10">61-char Base-60 chain</text>
+
+						<!-- Receiver -->
+						<rect x="778" y="76" width="166" height="96" rx="12" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
+						<text x="861" y="114" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="14" font-weight="600">Receiver Agent</text>
+						<text x="861" y="136" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11.5">Sealed tablet + slice</text>
+						<text x="861" y="154" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">SIG:7kM9pQ2x8a1</text>
+
+						<!-- Arrows -->
+						<line x1="182" y1="124" x2="246" y2="90" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#u-arr)"/>
+						<line x1="464" y1="90" x2="490" y2="90" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#u-arr)"/>
+						<line x1="602" y1="124" x2="602" y2="146" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#u-arr)"/>
+						<line x1="496" y1="186" x2="470" y2="186" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#u-arr)"/>
+						<line x1="464" y1="204" x2="492" y2="262" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#u-ok)"/>
+						<line x1="358" y1="124" x2="358" y2="258" stroke="#ff2d38" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#u-red)"/>
+						<line x1="708" y1="186" x2="772" y2="132" stroke="#4ade80" stroke-width="1.75" marker-end="url(#u-ok)"/>
+					</svg>
+					<ol class="proxy-flow-mobile" aria-label="Deterministic proxy stages">
+						<li class="proxy-flow-node"><strong>1. Sender Agent emits Tablet</strong><span>Fixed-order 5-field frame (<code>T#</code>, <code>H:</code>, <code>B:</code>, <code>R:</code>, <code>P:</code>, <code>S:</code>).</span></li>
+						<li class="proxy-flow-node"><strong>2. LL(1) Validator</strong><span>Linear <code>O(|T|)</code> parse; invalid tablets reject locally with <code>OP:51</code> at 0 receiver tokens.</span></li>
+						<li class="proxy-flow-node"><strong>3. Quota Enforcer</strong><span>Converts <code>Q:x/60</code> fractions into hard <code>max_tokens</code> and latency limits.</span></li>
+						<li class="proxy-flow-node"><strong>4. Reference Resolver</strong><span>Replaces <code>#f1[10..48]</code> handles with minimal line slices at execution time.</span></li>
+						<li class="proxy-flow-node"><strong>5. STS-360 Sealer &amp; Ledger</strong><span>Computes SHAKE256 360-bit seal, logs 61-char Base-60 seal, injects 11-char <code>SIG:</code> handle.</span></li>
+					</ol>
+				</div>
+
+				<div class="grid-2">
+					<div class="surface-panel">
+						<h3>Zero-token local rejection</h3>
+						<p>Any grammar or range error fails locally with <code>OP:51</code> (<code>SCHEMA_ERR</code>), and missing or out-of-bounds references fail with <code>OP:52</code> — never burning tokens on the receiving agent.</p>
+					</div>
+					<div class="surface-panel">
+						<h3>Minimal execution slices</h3>
+						<p>Full files and long tool dumps live once inside the reference store. Chat history holds only short slice handles like <code>#f1[10..48]</code> instead of repeating megabytes every turn.</p>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="frame">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Inside the 5-field uniform frame</h2>
+					<p>Every UTP tablet starts with a tablet ID (<code>T#&lt;id&gt;</code>) followed by five mandatory fields in fixed order — parseable with 1–2 byte lookahead and zero backtracking.</p>
+				</div>
+
+				<div class="split mb-lg">
+					<div class="split-copy">
+						<h3>Canonical v0.1 example</h3>
+						<div class="code-block">
+							<pre tabindex="0" role="region" aria-label="Canonical UTP v0.1 tablet example"><code>T#14
+H:P-&gt;C OP:20
+B:Q:20/60 PRI:45/60
+R:#f1[10..48] #T13
+P:
+  1. READ_REF #f1[10..48]
+  2. PATCH_CODE target=auth_check
+S:COMPILE+RUN_TEST SIG:7kM9pQ2x8a1</code></pre>
+							<button type="button" class="copy-btn" aria-label="Copy UTP v0.1 example">Copy</button>
+						</div>
+						<p class="mt-md"><strong>Roles:</strong> <code>P</code> Planner · <code>C</code> Coder · <code>R</code> Reviewer · <code>T</code> Tester · <code>V</code> Video/Media · <code>X</code> Proxy.</p>
+						<p class="mt-sm"><strong>In UTP v0.2 (in Saydo):</strong> procedural steps add a 1-char epistemic stance prefix — <code>@</code> assert, <code>~#&lt;ref&gt;</code> attribute to peer/source, or <code>?</code> open question — preserving strict LL(1) lookahead. See <a href="https://github.com/HayderHekmat/saydo/blob/main/docs/utp-protocol.md"><code>docs/utp-protocol.md</code></a>.</p>
+					</div>
+					<div class="split-media">
+						<div class="table-wrap" role="region" aria-label="UTP 5-field grammar" tabindex="0">
+							<table>
+								<caption>Field definitions</caption>
+								<thead>
+									<tr><th scope="col">Field</th><th scope="col">Role</th></tr>
+								</thead>
+								<tbody>
+									<tr><th scope="row"><code>H:</code></th><td><code>sender-&gt;receiver</code> role pair plus opcode <code>OP:00</code>–<code>59</code>.</td></tr>
+									<tr><th scope="row"><code>B:</code></th><td>Exact Base-60 token quota (<code>Q:x/60</code>) and priority (<code>PRI:x/60</code>).</td></tr>
+									<tr><th scope="row"><code>R:</code></th><td>Space-separated handles (<code>#id[start..end]</code>) or <code>NONE</code>.</td></tr>
+									<tr><th scope="row"><code>P:</code></th><td>Compact numbered procedural steps (<code>VERB</code> + args) — no prose.</td></tr>
+									<tr><th scope="row"><code>S:</code></th><td>Deterministic verification predicates (<code>COMPILE+RUN_TEST</code>) + proxy <code>SIG:</code> handle.</td></tr>
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+
+				<div class="table-wrap" role="region" aria-label="UTP 60-opcode dictionary" tabindex="0">
+					<table>
+						<caption>The 60-opcode dictionary across six domains (<code>OP:00</code>–<code>59</code>)</caption>
+						<thead>
+							<tr><th scope="col">Range</th><th scope="col">Domain</th><th scope="col">Representative opcodes</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row" class="tabular"><code>00–09</code></th><td>Control &amp; planning</td><td><code>PLAN</code>, <code>DECOMPOSE</code>, <code>DELEGATE</code>, <code>SYNC</code>, <code>HALT</code></td></tr>
+							<tr><th scope="row" class="tabular"><code>10–19</code></th><td>Reading &amp; retrieval</td><td><code>READ_REF</code>, <code>DIFF_REF</code>, <code>SEARCH_IDX</code>, <code>SUMMARIZE_REF</code></td></tr>
+							<tr><th scope="row" class="tabular"><code>20–29</code></th><td>Execution &amp; generation</td><td><code>PATCH_CODE</code>, <code>CREATE_FILE</code>, <code>GEN_SPEC</code>, <code>GEN_MEDIA_SCRIPT</code></td></tr>
+							<tr><th scope="row" class="tabular"><code>30–39</code></th><td>Verification &amp; testing</td><td><code>COMPILE</code>, <code>RUN_TEST</code>, <code>LINT</code>, <code>AUDIT_SEC</code></td></tr>
+							<tr><th scope="row" class="tabular"><code>40–49</code></th><td>Review &amp; correction</td><td><code>APPROVE</code>, <code>REJECT</code>, <code>REQUEST_FIX</code>, <code>ROLLBACK</code></td></tr>
+							<tr><th scope="row" class="tabular"><code>50–59</code></th><td>System exceptions</td><td><code>BUDGET_EXCEEDED</code>, <code>SCHEMA_ERR</code>, <code>HASH_MISMATCH</code>, <code>CUSTOM_EXT</code></td></tr>
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle" id="sts360">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>STS-360 cryptographic sealing &amp; hash chain</h2>
+					<p>Rather than inventing an untested hash function, UTP uses NIST FIPS 202 <strong>SHAKE256</strong> configured for <strong>360 bits</strong> (<code>45 bytes = 6 × 60 bits</code>), chained to the previous tablet's seal and split between ledger storage and LLM context.</p>
+				</div>
+
+				<div class="diagram-box mb-lg">
+					<svg class="proxy-svg-desktop" viewBox="0 0 960 220" width="960" height="220" role="img" aria-labelledby="sts-title sts-desc">
+						<title id="sts-title">STS-360 hash-chain split storage and context diagram</title>
+						<desc id="sts-desc">Canonical tablet T_i and previous 360-bit seal feed SHAKE256 producing a 360-bit digest. The full 61-character Base-60 seal is stored in the immutable proxy ledger, while only the first 60 bits encoded as an 11-character Base-60 handle enter the LLM prompt context window.</desc>
+						<defs>
+							<marker id="s-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a1a1aa"/></marker>
+							<marker id="s-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/></marker>
+						</defs>
+						<rect x="20" y="34" width="180" height="62" rx="10" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
+						<text x="110" y="62" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="13" font-weight="600">Canonical Tablet</text>
+						<text x="110" y="80" text-anchor="middle" fill="#a1a1aa" font-family="JetBrains Mono, monospace" font-size="11">T_i</text>
+
+						<rect x="20" y="124" width="180" height="62" rx="10" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
+						<text x="110" y="152" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="13" font-weight="600">Previous Seal</text>
+						<text x="110" y="170" text-anchor="middle" fill="#a1a1aa" font-family="JetBrains Mono, monospace" font-size="11">PrevSeal_360</text>
+
+						<rect x="256" y="66" width="230" height="88" rx="12" fill="#1a1a21" stroke="#ff2d38" stroke-opacity="0.55" stroke-width="1.5"/>
+						<text x="371" y="102" text-anchor="middle" fill="#ff5a63" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600">SHAKE256 (FIPS 202)</text>
+						<text x="371" y="124" text-anchor="middle" fill="#f4f4f5" font-family="JetBrains Mono, monospace" font-size="11">T_i || PrevSeal_360</text>
+						<text x="371" y="142" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10.5">360-bit output (45 bytes)</text>
+
+						<rect x="546" y="24" width="194" height="76" rx="10" fill="#111914" stroke="#4ade80" stroke-opacity="0.5"/>
+						<text x="643" y="52" text-anchor="middle" fill="#4ade80" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">Full 360-bit Seal</text>
+						<text x="643" y="72" text-anchor="middle" fill="#f4f4f5" font-family="JetBrains Mono, monospace" font-size="11">61 Base-60 chars</text>
+						<text x="643" y="88" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10">180-bit coll. / 256-bit pre.</text>
+
+						<rect x="546" y="120" width="194" height="76" rx="10" fill="#1a1a21" stroke="#60a5fa" stroke-opacity="0.5"/>
+						<text x="643" y="148" text-anchor="middle" fill="#60a5fa" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">First 60-bit Handle</text>
+						<text x="643" y="168" text-anchor="middle" fill="#f4f4f5" font-family="JetBrains Mono, monospace" font-size="11">11 Base-60 chars</text>
+						<text x="643" y="184" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="10">P_coll &lt; 4.34e-11 (10k)</text>
+
+						<rect x="786" y="24" width="154" height="76" rx="10" fill="#19191f" stroke="#3f3f46"/>
+						<text x="863" y="58" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">Immutable Ledger</text>
+						<text x="863" y="78" text-anchor="middle" fill="#4ade80" font-family="Inter, sans-serif" font-size="10.5">Full verification</text>
+
+						<rect x="786" y="120" width="154" height="76" rx="10" fill="#19191f" stroke="#3f3f46"/>
+						<text x="863" y="154" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5" font-weight="600">LLM Context</text>
+						<text x="863" y="174" text-anchor="middle" fill="#60a5fa" font-family="Inter, sans-serif" font-size="10.5">Zero BPE bloat</text>
+
+						<line x1="200" y1="65" x2="250" y2="96" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#s-arr)"/>
+						<line x1="200" y1="155" x2="250" y2="124" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#s-arr)"/>
+						<line x1="486" y1="92" x2="540" y2="62" stroke="#4ade80" stroke-width="1.75" marker-end="url(#s-ok)"/>
+						<line x1="486" y1="128" x2="540" y2="158" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#s-arr)"/>
+						<line x1="740" y1="62" x2="780" y2="62" stroke="#4ade80" stroke-width="1.75" marker-end="url(#s-ok)"/>
+						<line x1="740" y1="158" x2="780" y2="158" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#s-arr)"/>
+					</svg>
+					<ol class="proxy-flow-mobile" aria-label="STS-360 sealing flow">
+						<li class="proxy-flow-node"><strong>Input</strong><span>Canonical tablet <code>T_i</code> concatenated with <code>PrevSeal_360</code>.</span></li>
+						<li class="proxy-flow-node"><strong>SHAKE256 (360-bit)</strong><span>Outputs 45 bytes (<code>6 × 60 bits</code>) using standard FIPS 202.</span></li>
+						<li class="proxy-flow-node"><strong>61-char Base-60 ledger seal</strong><span>Stored and verified by the proxy ledger (180-bit collision / 256-bit preimage resistance).</span></li>
+						<li class="proxy-flow-node"><strong>11-char Base-60 prompt handle</strong><span>Only the 60-bit prefix enters the LLM prompt, avoiding BPE token inflation.</span></li>
+					</ol>
+				</div>
+				<p style="color:var(--muted);max-width:74ch">The unambiguous 60-character alphabet omits <code>0</code>, <code>I</code>, <code>O</code>, and <code>l</code>: <code>123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz-_</code>.</p>
+			</div>
+		</section>
+
+		<section class="section" id="guarantees">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>The four mathematical guarantees</h2>
+					<p>Every property in UTP follows directly from its fixed frame, Base-60 arithmetic, and SHAKE256 hash chaining.</p>
+				</div>
+				<div class="grid-2">
+					<article class="surface-panel">
+						<h3>1. Asymptotic context complexity</h3>
+						<p>Inline JSON accumulates payload <code>P</code> across <code>N</code> turns at <code>Θ(N²P)</code>. Storing <code>P</code> in the proxy and injecting only active slices <code>αP</code> reduces large-payload scaling to <code>O(N)</code>.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>2. Sexagesimal exactness</h3>
+						<p>Base-10 has only 4 divisors (<code>{1, 2, 5, 10}</code>), causing rounding drift on 3-, 6-, or 12-agent splits. Base-60 has <strong>12 divisors</strong> (<code>{1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60}</code>) for zero rounding error (<code>ε = 0</code>) and ~<code>73.8%</code> bit-per-byte density vs <code>50%</code> for hex.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>3. Cryptographic integrity</h3>
+						<p><code>STS-360</code> delivers 180-bit collision resistance and 256-bit preimage resistance. Flipping one bit in tablet <code>T_k</code> invalidates every subsequent seal with probability <code>1 − 2⁻³⁶⁰</code>.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>4. Linear-time LL(1) parsing</h3>
+						<p>Fixed line prefixes (<code>T#</code>, <code>H:</code>, <code>B:</code>, <code>R:</code>, <code>P:</code>, <code>S:</code>) parse in strict <code>O(|T|)</code> time and <code>O(1)</code> stack space with 1–2 byte lookahead and zero backtracking.</p>
+					</article>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle" id="results">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Peak scaling benchmark (40 steps, 8,000 B payloads)</h2>
+					<p>From <code>utp-workspace/bench_results.csv</code> (<code>o200k_base</code>): every configuration achieved a <strong>1.0 (100%) first-pass validity rate and Pass@1 score</strong> with zero retries. At maximum load, pass-by-reference cuts tokens by <strong>98.77%</strong> (81.42×) and wall-clock latency from 13.2s to 172ms.</p>
+				</div>
+
+				<div class="chart-card mb-lg">
+					<h3 style="font-size:1.05rem;font-weight:650">Peak total tokens at N = 40, P = 8,000 B (lower is better)</h3>
+					<div class="chart-bars" role="img" aria-label="Peak total tokens: B1_JSON_INLINE 2,761,298, B2_JSON_MIN 2,749,500, UTP_NO_REF 2,695,911, UTP_NO_PROC 37,124, UTP_FULL 33,913">
+						<div class="bar-row"><span class="bar-label">B1_JSON_INLINE</span><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><span class="bar-val">2,761,298</span></div>
+						<div class="bar-row"><span class="bar-label">B2_JSON_MIN</span><div class="bar-track"><div class="bar-fill" style="width:99.6%"></div></div><span class="bar-val">2,749,500</span></div>
+						<div class="bar-row"><span class="bar-label">UTP_NO_REF</span><div class="bar-track"><div class="bar-fill" style="width:97.6%"></div></div><span class="bar-val">2,695,911</span></div>
+						<div class="bar-row"><span class="bar-label">UTP_NO_PROC</span><div class="bar-track"><div class="bar-fill is-ok" style="width:1.34%"></div></div><span class="bar-val">37,124</span></div>
+						<div class="bar-row"><span class="bar-label">UTP_FULL</span><div class="bar-track"><div class="bar-fill is-best" style="width:1.23%"></div></div><span class="bar-val">33,913</span></div>
+					</div>
+				</div>
+
+				<div class="table-wrap" role="region" aria-label="UTP peak benchmark results" tabindex="0">
+					<table>
+						<caption><code>offline_N40_P8000</code> results (<code>utp-workspace/bench_results.csv</code>)</caption>
+						<thead>
+							<tr>
+								<th scope="col">Configuration</th>
+								<th scope="col" class="num">Total Tokens</th>
+								<th scope="col" class="num">Compression vs B1</th>
+								<th scope="col" class="num">Wall-Clock Latency</th>
+								<th scope="col" class="num">Parse (µs)</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row"><code>B1_JSON_INLINE</code></th><td class="num">2,761,298</td><td class="num">0.00%</td><td class="num">13,163 ms</td><td class="num">0.0</td></tr>
+							<tr><th scope="row"><code>B2_JSON_MIN</code></th><td class="num">2,749,500</td><td class="num">0.43%</td><td class="num">13,373 ms</td><td class="num">0.0</td></tr>
+							<tr><th scope="row"><code>UTP_NO_REF</code></th><td class="num">2,695,911</td><td class="num">2.37%</td><td class="num">12,571 ms</td><td class="num">221.8</td></tr>
+							<tr><th scope="row"><code>UTP_NO_PROC</code></th><td class="num">37,124</td><td class="num">98.66%</td><td class="num">204 ms</td><td class="num">329.4</td></tr>
+							<tr class="row-highlight"><th scope="row"><code>UTP_FULL</code></th><td class="num">33,913</td><td class="num">98.77%</td><td class="num">172 ms</td><td class="num">252.8</td></tr>
+						</tbody>
+					</table>
+				</div>
+
+				<p class="mt-md" style="color:var(--muted);max-width:74ch">The <code>UTP_NO_REF</code> ablation proves pass-by-reference drives the bulk of compression, while the procedural <code>P:</code> constraint trims output tokens and latency further (<code>172 ms</code> vs <code>204 ms</code>, <code>252.8 µs</code> parse latency).</p>
+				<div class="link-strip">
+					<a href="benchmarks.html">Averaged 12-task &amp; live Claude Sonnet results &rarr;</a>
+					<a href="https://github.com/HayderHekmat/saydo/blob/main/docs/utp-protocol.md">Full v0.1/v0.2 spec &amp; Saydo bridge &rarr;</a>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="limits">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Known limitations &amp; trade-offs</h2>
+					<p>UTP is engineered for structured agent execution, not general prose.</p>
+				</div>
+				<div class="grid-3">
+					<article class="surface-panel">
+						<h3>Prompt overhead</h3>
+						<p>Teaching an agent UTP's grammar and opcodes adds ~300–500 system tokens, amortized via prompt caching after 3–4 turns.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>Small-model compliance</h3>
+						<p>Very small models can struggle with strict EBNF syntax at first, requiring local proxy retries (<code>OP:51</code>) or grammar-constrained decoding.</p>
+					</article>
+					<article class="surface-panel">
+						<h3>Task fit</h3>
+						<p>Optimized for coding, planning, reviewing, and build/test loops — not open-ended creative writing or casual chat.</p>
+					</article>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
+			</div>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
+		</div>
+	</footer>
+	<script src="assets/site.js" defer></script>
+</body>
+</html>

@@ -41,6 +41,10 @@ pub struct PluginManifest {
     pub title: String,
     pub description: String,
     pub entry: String,
+    /// Plugin runtime kind: `"html"` (default, requires approval before scripts run)
+    /// or `"a2ui"` (declarative A2UI v1.0 JSON/JSONL, zero arbitrary JS).
+    #[serde(default = "default_plugin_kind")]
+    pub kind: String,
     /// Where the plugin mounts when enabled: `"panel"` (drawer/tab/window),
     /// `"widget"` (live dockable card over Saydo UI), or `"overlay"` (transparent pass-through layer).
     pub mount: String,
@@ -60,6 +64,7 @@ impl Default for PluginManifest {
             title: String::new(),
             description: String::new(),
             entry: "index.html".to_owned(),
+            kind: default_plugin_kind(),
             mount: "panel".to_owned(),
             created_by: "human".to_owned(),
             collaborators: Vec::new(),
@@ -67,6 +72,18 @@ impl Default for PluginManifest {
             enabled: false,
             updated_at_ms: 0,
         }
+    }
+}
+
+fn default_plugin_kind() -> String {
+    "html".to_owned()
+}
+
+fn normalize_kind(raw: Option<&str>) -> Option<String> {
+    let k = raw?.trim().to_ascii_lowercase();
+    match k.as_str() {
+        "html" | "a2ui" => Some(k),
+        _ => None,
     }
 }
 
@@ -221,6 +238,7 @@ pub fn seed_builtin_plugins(cell_dir: &Path, force: bool) -> Result<usize, UiErr
             title: title.to_owned(),
             description: description.to_owned(),
             entry: "index.html".to_owned(),
+            kind: default_plugin_kind(),
             mount: mount.to_owned(),
             created_by: "saydo".to_owned(),
             collaborators: vec!["saydo".to_owned()],
@@ -253,7 +271,7 @@ pub fn load_plugin(cell_dir: &Path, id: &str) -> Result<PluginManifest, UiError>
     Ok(m)
 }
 
-/// Creates or updates a plugin manifest and optional files.
+/// Creates or updates a plugin manifest and optional files (defaults to `kind: "html"`).
 #[allow(clippy::too_many_arguments)]
 pub fn save_plugin(
     cell_dir: &Path,
@@ -266,6 +284,36 @@ pub fn save_plugin(
     actor: &str,
     approved: bool,
 ) -> Result<PluginManifest, UiError> {
+    save_plugin_with_kind(
+        cell_dir,
+        id,
+        title,
+        description,
+        entry,
+        mount,
+        None,
+        files,
+        actor,
+        approved,
+    )
+}
+
+/// Creates or updates a plugin manifest with explicit `kind` (`"html"` or `"a2ui"`).
+/// Declarative `"a2ui"` plugins are validated against Saydo's approved A2UI catalog and
+/// execute zero arbitrary JavaScript.
+#[allow(clippy::too_many_arguments)]
+pub fn save_plugin_with_kind(
+    cell_dir: &Path,
+    id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    entry: Option<&str>,
+    mount: Option<&str>,
+    kind: Option<&str>,
+    files: &HashMap<String, String>,
+    actor: &str,
+    approved: bool,
+) -> Result<PluginManifest, UiError> {
     let _guard = roam_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -273,19 +321,31 @@ pub fn save_plugin(
     let dir = plugins_root(cell_dir).join(&clean_id);
     std::fs::create_dir_all(&dir)?;
 
-    let mut manifest = load_plugin(cell_dir, &clean_id).unwrap_or_else(|_| PluginManifest {
-        id: clean_id.clone(),
-        title: title.unwrap_or(&clean_id).trim().to_owned(),
-        description: description.unwrap_or("").trim().to_owned(),
-        entry: "index.html".to_owned(),
-        mount: normalize_mount(mount).unwrap_or_else(|| "panel".to_owned()),
-        created_by: actor.to_owned(),
-        collaborators: vec![actor.to_owned()],
-        approved,
-        enabled: false,
-        updated_at_ms: now_ms(),
+    let resolved_kind = normalize_kind(kind);
+    let mut manifest = load_plugin(cell_dir, &clean_id).unwrap_or_else(|_| {
+        let k = resolved_kind.clone().unwrap_or_else(default_plugin_kind);
+        PluginManifest {
+            id: clean_id.clone(),
+            title: title.unwrap_or(&clean_id).trim().to_owned(),
+            description: description.unwrap_or("").trim().to_owned(),
+            entry: if k == "a2ui" {
+                "surface.jsonl".to_owned()
+            } else {
+                "index.html".to_owned()
+            },
+            kind: k,
+            mount: normalize_mount(mount).unwrap_or_else(|| "panel".to_owned()),
+            created_by: actor.to_owned(),
+            collaborators: vec![actor.to_owned()],
+            approved,
+            enabled: false,
+            updated_at_ms: now_ms(),
+        }
     });
 
+    if let Some(k) = resolved_kind {
+        manifest.kind = k;
+    }
     if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
         manifest.title = t.to_owned();
     }
@@ -295,9 +355,16 @@ pub fn save_plugin(
     if let Some(e) = entry.map(str::trim).filter(|s| !s.is_empty()) {
         let rel = safe_plugin_rel_path(e)?;
         manifest.entry = rel.to_string_lossy().replace('\\', "/");
+    } else if manifest.kind == "a2ui" && manifest.entry == "index.html" && !files.contains_key("index.html") {
+        manifest.entry = "surface.jsonl".to_owned();
     }
     if let Some(m) = normalize_mount(mount) {
         manifest.mount = m;
+    }
+    if manifest.kind == "a2ui" && manifest.mount == "overlay" {
+        return Err(UiError::BadRequest(
+            "A2UI plugins support mounts: panel, sidebar, or widget (not overlay)".to_owned(),
+        ));
     }
     if !manifest.collaborators.iter().any(|c| c == actor) {
         manifest.collaborators.push(actor.to_owned());
@@ -327,6 +394,9 @@ pub fn save_plugin(
                 "plugin.json is managed by Saydo and cannot be overwritten directly".to_owned(),
             ));
         }
+        if manifest.kind == "a2ui" && rel.to_string_lossy().replace('\\', "/") == manifest.entry {
+            let _ = crate::a2ui::validate_a2ui_plugin_file(content)?;
+        }
         validated.push((dir.join(&rel), content.as_str()));
     }
     let entry_path = dir.join(safe_plugin_rel_path(&manifest.entry)?);
@@ -339,19 +409,37 @@ pub fn save_plugin(
     }
 
     if !entry_path.exists() {
-        let escape_html = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&#39;")
-        };
-        let default_html = format!(
-            "<!doctype html><html><body style=\"font-family:system-ui;background:#0b0d12;color:#e5e7eb;padding:16px\"><h2>{}</h2><p>{}</p></body></html>",
-            escape_html(&manifest.title),
-            escape_html(&manifest.description),
-        );
-        std::fs::write(entry_path, default_html)?;
+        if manifest.kind == "a2ui" {
+            let starter = serde_json::json!({
+                "version": crate::a2ui::A2UI_PROTOCOL_VERSION,
+                "createSurface": {
+                    "surfaceId": manifest.id,
+                    "catalogId": crate::a2ui::BASIC_CATALOG_ID,
+                    "components": [
+                        { "id": "root", "component": "Card", "child": "col" },
+                        { "id": "col", "component": "Column", "children": ["title", "desc"] },
+                        { "id": "title", "component": "Text", "text": manifest.title, "variant": "h3" },
+                        { "id": "desc", "component": "Text", "text": manifest.description }
+                    ],
+                    "dataModel": {}
+                }
+            });
+            std::fs::write(entry_path, serde_json::to_string_pretty(&starter)?)?;
+        } else {
+            let escape_html = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;")
+                    .replace('\'', "&#39;")
+            };
+            let default_html = format!(
+                "<!doctype html><html><body style=\"font-family:system-ui;background:#0b0d12;color:#e5e7eb;padding:16px\"><h2>{}</h2><p>{}</p></body></html>",
+                escape_html(&manifest.title),
+                escape_html(&manifest.description),
+            );
+            std::fs::write(entry_path, default_html)?;
+        }
     }
 
     std::fs::write(
@@ -407,6 +495,72 @@ pub fn set_plugin_enabled(
         serde_json::to_string_pretty(&manifest)?,
     )?;
     Ok(manifest)
+}
+
+/// Reads and validates a declarative `kind: "a2ui"` plugin's entry surface.
+/// Because declarative A2UI executes zero arbitrary JavaScript, this is safe to preview before approval.
+pub fn read_a2ui_plugin_surface(
+    cell_dir: &Path,
+    id: &str,
+) -> Result<crate::a2ui::A2uiSurfaceState, UiError> {
+    let manifest = load_plugin(cell_dir, id)?;
+    if manifest.kind != "a2ui" {
+        return Err(UiError::BadRequest(format!(
+            "plugin `{id}` is not a declarative A2UI plugin"
+        )));
+    }
+    let dir = plugin_dir(cell_dir, &manifest.id)?;
+    let rel = safe_plugin_rel_path(&manifest.entry)?;
+    let raw = std::fs::read_to_string(dir.join(&rel))
+        .map_err(|_| UiError::NotFound(format!("plugin entry `{}` not found", manifest.entry)))?;
+    let msgs = crate::a2ui::parse_and_validate_messages(&raw)?;
+    let mut surface = crate::a2ui::A2uiSurfaceState {
+        schema_version: crate::a2ui::A2UI_PROTOCOL_VERSION.to_owned(),
+        surface_id: manifest.id.clone(),
+        channel_id: String::new(),
+        actor: manifest.created_by.clone(),
+        catalog_id: crate::a2ui::BASIC_CATALOG_ID.to_owned(),
+        components: Vec::new(),
+        data_model: serde_json::json!({}),
+        send_data_model: false,
+        updated_at_ms: manifest.updated_at_ms,
+        saydo_state: None,
+    };
+    for msg in &msgs {
+        match &msg.payload {
+            crate::a2ui::A2uiPayload::CreateSurface(p) => {
+                surface.surface_id = p.create_surface.surface_id.clone();
+                if !p.create_surface.catalog_id.trim().is_empty() {
+                    surface.catalog_id = p.create_surface.catalog_id.clone();
+                }
+                if let Some(c) = &p.create_surface.components {
+                    surface.components = c.clone();
+                }
+                if let Some(dm) = &p.create_surface.data_model {
+                    surface.data_model = dm.clone();
+                }
+            }
+            crate::a2ui::A2uiPayload::UpdateComponents(p) => {
+                crate::a2ui::merge_components(
+                    &mut surface.components,
+                    &p.update_components.components,
+                );
+            }
+            crate::a2ui::A2uiPayload::UpdateDataModel(p) => {
+                let target = p.update_data_model.path.as_deref().unwrap_or("/");
+                crate::a2ui::apply_json_pointer(
+                    &mut surface.data_model,
+                    target,
+                    p.update_data_model.value.clone(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if !surface.components.is_empty() {
+        crate::a2ui::validate_merged_components(&surface.components)?;
+    }
+    Ok(surface)
 }
 
 /// Reads all text files in `<cell>/.saydo/plugins/<id>/` (excluding `plugin.json`) for Library snapshots.
@@ -553,7 +707,7 @@ impl Tool for PluginsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "plugins".to_owned(),
-            description: "List, read, create, or collaborate on real Saydo plugins/extensions inside `.saydo/plugins/<id>/`. Plugins run against the REAL Saydo UI and live HTTP APIs (GET /api/ledger, GET /api/state, GET /api/agents, GET /api/models, GET /api/board) — never simulate fake chat boxes or hardcode fake metrics. Set `mount`: `sidebar` for docked right-hand panels/dashboards (e.g. cost trackers like CodeBurn), `widget` for compact floating corner cards, `overlay` for transparent pass-through visual effects over the real Saydo UI (use `background: transparent` and avoid `<meta name=\"color-scheme\" content=\"dark light\">`, which causes an opaque backdrop in Chromium dark mode), or `panel` for standalone apps/reports that also open in a tab/window. Human approval is required before a plugin runs or can be enabled.".to_owned(),
+            description: "List, read, create, or collaborate on real Saydo plugins/extensions inside `.saydo/plugins/<id>/`. Plugins run against the REAL Saydo UI and live HTTP APIs (GET /api/ledger, GET /api/state, GET /api/agents, GET /api/models, GET /api/board) — never simulate fake chat boxes or hardcode fake metrics. Set `mount`: `sidebar` for docked right-hand panels/dashboards (e.g. cost trackers like CodeBurn), `widget` for compact floating corner cards, `overlay` (HTML plugins only) for transparent pass-through visual effects over the real Saydo UI (use `background: transparent` and omit `<meta name=\"color-scheme\">` / `:root { color-scheme: ... }` so Saydo matches the active theme automatically), or `panel` for standalone apps/reports that also open in a tab/window. Human approval is required before a plugin runs or can be enabled.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -568,9 +722,14 @@ impl Tool for PluginsTool {
                     "mount": {
                         "type": "string",
                         "enum": ["panel", "widget", "sidebar", "overlay"],
-                        "description": "Extension mount target in the real Saydo UI (`panel` default, `sidebar` docked right panel, `widget` floating live card, `overlay` transparent full-UI layer)."
+                        "description": "Extension mount target in the real Saydo UI (`panel` default, `sidebar` docked right panel, `widget` floating live card, `overlay` transparent full-UI layer, HTML plugins only)."
                     },
-                    "entry": { "type": "string", "description": "Entry HTML file (default `index.html`)." },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["html", "a2ui"],
+                        "description": "Runtime format: `html` (default, sandboxed iframe) or `a2ui` (declarative A2UI v1.0 JSON/JSONL, zero arbitrary JS, safe to preview immediately)."
+                    },
+                    "entry": { "type": "string", "description": "Entry file (`index.html` for html, `surface.jsonl` for a2ui)." },
                     "path": { "type": "string", "description": "Relative file path inside the plugin for `read` or `write_file`." },
                     "content": { "type": "string", "description": "File content for `create` (entry file) or `write_file`." }
                 },
@@ -657,22 +816,29 @@ impl Tool for PluginsTool {
                         .and_then(Value::as_str)
                         .ok_or_else(|| Self::err("`id` is required"))?;
                     let mut files = HashMap::new();
+                    let kind = args.get("kind").and_then(Value::as_str);
                     let entry = args.get("entry").and_then(Value::as_str);
                     if let Some(content) = args.get("content").and_then(Value::as_str) {
+                        let default_entry = if kind == Some("a2ui") {
+                            "surface.jsonl"
+                        } else {
+                            "index.html"
+                        };
                         let path = args
                             .get("path")
                             .and_then(Value::as_str)
                             .or(entry)
-                            .unwrap_or("index.html");
+                            .unwrap_or(default_entry);
                         files.insert(path.to_owned(), content.to_owned());
                     }
-                    let manifest = save_plugin(
+                    let manifest = save_plugin_with_kind(
                         &self.cell_dir,
                         id,
                         args.get("title").and_then(Value::as_str),
                         args.get("description").and_then(Value::as_str),
                         entry,
                         args.get("mount").and_then(Value::as_str),
+                        kind,
                         &files,
                         actor,
                         false,
@@ -1277,10 +1443,8 @@ pub(crate) const SNOW_OVERLAY_PLUGIN_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="color-scheme" content="light" />
 <title>Snow Overlay</title>
 <style>
-  :root { color-scheme: light; }
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent !important; overflow: hidden; pointer-events: none; }
   canvas { display: block; width: 100%; height: 100%; pointer-events: none; background: transparent; }
 </style>
@@ -1332,7 +1496,6 @@ pub(crate) const SANTA_MODE_PLUGIN_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="color-scheme" content="light">
 <title>Santa mode</title>
 <style>
 html,body{margin:0;width:100%;height:100%;background:transparent!important;overflow:hidden;pointer-events:none}

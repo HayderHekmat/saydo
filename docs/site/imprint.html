@@ -2,112 +2,130 @@
 <html lang="en">
 <head>
 	<meta charset="utf-8" />
-	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Imprint &amp; Privacy — Saydo</title>
-	<meta name="description" content="Legal notice (§ 5 DDG) and privacy statement for the Saydo static site and local program for Windows, Linux, and macOS." />
-	<meta property="og:title" content="Imprint &amp; Privacy — Saydo" />
-	<meta property="og:description" content="Legal information according to § 5 DDG and how Saydo handles data locally." />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Imprint &amp; Privacy (GDPR) — Saydo</title>
+	<meta name="description" content="Legal notice (§ 5 DDG), zero-cookie privacy statement, and GDPR technical measures for Saydo's website and local-first Rust application." />
+	<meta name="robots" content="index, follow" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/imprint.html" />
+	<meta property="og:site_name" content="Saydo" />
 	<meta property="og:type" content="website" />
-	<meta name="twitter:card" content="summary" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/imprint.html" />
+	<meta property="og:title" content="Imprint &amp; Privacy — Saydo" />
+	<meta property="og:description" content="Legal notice (§ 5 DDG) and GDPR-oriented local-first privacy architecture." />
+	<link rel="manifest" href="site.webmanifest" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
 	<link rel="stylesheet" href="assets/style.css" />
 </head>
 <body>
 	<a class="skip-link" href="#main">Skip to content</a>
-
 	<header class="site-header">
 		<div class="wrap nav-inner">
 			<a class="nav-brand" href="index.html" aria-label="Saydo home">
-				<img src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
 			</a>
-
-			<nav aria-label="Primary">
+			<nav class="site-nav" aria-label="Primary">
 				<ul class="nav-links">
-					<li><a href="index.html">Overview</a></li>
-					<li><a href="guide.html">Getting started</a></li>
-					<li><a href="receipts.html">Plans &amp; receipts</a></li>
-					<li><a href="voice.html">Voice &amp; desktop</a></li>
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html">Security</a></li>
+					<li><a href="benchmarks.html">Benchmarks</a></li>
+					<li><a href="models.html">Models</a></li>
+					<li><a href="guide.html">Docs</a></li>
 				</ul>
 			</nav>
-
-			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
-
-			<details class="nav-mobile">
-				<summary aria-label="Toggle navigation menu"><span class="nav-toggle-open">Menu</span><span class="nav-toggle-close">Close</span></summary>
-				<div class="nav-mobile-panel">
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
 					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html">Security</a>
+					<a href="benchmarks.html">Benchmarks</a>
+					<a href="models.html">Models</a>
+					<a href="compare.html">Compare</a>
 					<a href="guide.html">Getting started</a>
 					<a href="receipts.html">Plans &amp; receipts</a>
 					<a href="voice.html">Voice &amp; desktop</a>
-					<a href="imprint.html" aria-current="page">Imprint</a>
-					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
-				</div>
-			</details>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html" aria-current="page">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.18.0</a>
+				</nav>
+			</div>
 		</div>
 	</header>
 
 	<main id="main">
-		<header class="page-header">
+		<header class="page-hero">
 			<div class="wrap">
-				<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Legal · Transparency</p>
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <span>Imprint &amp; Privacy</span></nav>
 				<h1>Imprint &amp; Privacy</h1>
-				<p>Legal information according to § 5 DDG and how both this website and the local Saydo program handle data.</p>
+				<p class="lead">Legal information according to § 5 DDG and how both this static website and the local Saydo program handle your data.</p>
 			</div>
 		</header>
 
 		<section class="section" id="privacy">
-			<div class="wrap">
-				<div class="prose">
-					<h2>Privacy</h2>
-					<p>This page sets no cookies and loads no analytics, fonts or scripts from other sites. It is hosted on GitHub Pages; GitHub logs visitors' IP addresses for security, see the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>.</p>
-					<p>The Saydo program runs on your computer. It sends your requests only to the model provider you configure, with your own key or sign-in, and stores its data as plain files in the folder you choose. Voice mode uses your browser's built-in speech recognition and speech output; Chrome and Edge may send the microphone audio to Google's or Microsoft's speech service.</p>
+			<div class="wrap-narrow prose">
+				<h2>Privacy statement</h2>
+				<p>This website sets no cookies and loads no analytics, fonts, or scripts from external servers. Only your optional light/dark theme choice is stored in your browser's <code>localStorage</code>. The site is hosted on GitHub Pages; GitHub logs visitors' IP addresses for security — see the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>.</p>
+				<p>The Saydo program runs locally on your computer. It sends requests only to the model provider you configure with your own key or sign-in, and stores workspace data as plain files in the folder you choose. Voice mode uses your browser's built-in speech recognition and output; Chrome and Edge may transmit microphone audio to Google's or Microsoft's speech service.</p>
 
-					<h3>GDPR readiness</h3>
-					<p>Saydo is built to support technical and organizational measures under the EU General Data Protection Regulation (GDPR). Overall compliance still depends on your legal basis and any external model provider you connect (and its DPA).</p>
-					<ul>
-						<li><strong>Privacy by design &amp; data minimization (Art. 5, Art. 25):</strong> Local-first binary with no Saydo cloud, no accounts, no cookies, and no telemetry; API keys and Vault secrets live in memory only, and agents are jailed to one folder.</li>
-						<li><strong>Data residency (Art. 44–49):</strong> Use local servers (<code>Ollama</code>, <code>LM Studio</code>, <code>llama.cpp</code>) for zero external data transfers, or connect a cloud provider directly under your own contract.</li>
-						<li><strong>Security of processing (Art. 32):</strong> <code>saydo proxy</code> scans outbound requests on <code>127.0.0.1</code> for leaked secrets and custom <code>--block-keyword</code> terms before they leave your machine; Vault secrets are scrubbed from prompts, terminal output, and logs.</li>
-						<li><strong>Erasure &amp; portability (Art. 17, Art. 20):</strong> All state lives in plain JSON, Markdown, and JSONL files inside one folder (<code>.saydo/</code>, <code>saydo.json</code>)—inspect, export, forget individual notes, clear chats, or delete <code>.saydo/</code> at any time.</li>
-						<li><strong>Accountability &amp; audit trail (Art. 5(2), Art. 30):</strong> Every model call, tool call, approval, revert, and refusal is logged in the SHA-256 hash-chained <code>.saydo/ledger.jsonl</code> (verifiable offline with <code>saydo ledger verify</code>).</li>
-					</ul>
-				</div>
+				<h3>GDPR readiness</h3>
+				<p>Saydo is engineered to support technical and organizational measures under the EU General Data Protection Regulation (GDPR). Overall compliance still depends on your legal basis and any external provider you connect (and its DPA).</p>
+				<ul>
+					<li><strong>Privacy by design &amp; data minimization (Art. 5, Art. 25):</strong> Local-first binary with no Saydo cloud, no accounts, no cookies, and no telemetry; API keys and Vault secrets stay in memory only and zeroize on drop.</li>
+					<li><strong>Data residency (Art. 44–49):</strong> Use local servers (<code>Ollama</code>, <code>LM Studio</code>, <code>llama.cpp</code>) for zero external data transfers, or connect directly to a provider under your own agreement.</li>
+					<li><strong>Security of processing (Art. 32):</strong> <code>saydo proxy</code> scans outbound requests on <code>127.0.0.1</code> for leaked secrets and custom <code>--block-keyword</code> terms before egress; Vault values are scrubbed from prompts, terminals, and logs.</li>
+					<li><strong>Erasure &amp; portability (Art. 17, Art. 20):</strong> All state lives as plain JSON, Markdown, and JSONL files inside one folder — inspect, export, forget individual notes, clear chats, or delete <code>.saydo/</code> anytime.</li>
+					<li><strong>Accountability &amp; audit trail (Art. 5(2), Art. 30):</strong> Every model call, tool call, approval, revert, and refusal records in the SHA-256 hash-chained <code>.saydo/ledger.jsonl</code>.</li>
+				</ul>
 			</div>
 		</section>
 
-		<section class="section" id="imprint">
-			<div class="wrap">
-				<div class="prose">
-					<h2>Imprint (Impressum)</h2>
-					<p>Information according to § 5 DDG:</p>
-					<address class="address-block">
-						Hayder Al-Khalissi<br />
-						TODO street and number<br />
-						TODO postcode and city<br />
-						Germany
-					</address>
-					<p>Email: <a href="mailto:solutionssmart2026@gmail.com">solutionssmart2026@gmail.com</a></p>
+		<section class="section section-subtle" id="imprint">
+			<div class="wrap-narrow prose">
+				<h2>Imprint (Impressum)</h2>
+				<p>Information according to § 5 DDG:</p>
+				<address class="address-block">
+					Hayder Al-Khalissi<br />
+					TODO street and number<br />
+					TODO postcode and city<br />
+					Germany
+				</address>
+				<p>Email: <a href="mailto:solutionssmart2026@gmail.com">solutionssmart2026@gmail.com</a></p>
 
-					<h3>Open-source license &amp; trademark</h3>
-					<p>Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.</p>
-				</div>
+				<h3>Open-source license &amp; trademark</h3>
+				<p>Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</p>
 			</div>
 		</section>
 	</main>
 
 	<footer class="site-footer">
-		<div class="wrap footer-inner">
-			<div class="footer-legal">
-				Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
 			</div>
-			<nav class="footer-nav" aria-label="Footer">
-				<a href="guide.html">Getting started</a>
-				<a href="receipts.html">Plans &amp; receipts</a>
-				<a href="voice.html">Voice &amp; desktop</a>
-				<a href="imprint.html#privacy">Privacy</a>
-				<a href="imprint.html#imprint">Imprint</a>
-			</nav>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
 		</div>
 	</footer>
+	<script src="assets/site.js" defer></script>
 </body>
 </html>

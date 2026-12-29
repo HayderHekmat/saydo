@@ -2,266 +2,186 @@
 <html lang="en">
 <head>
 	<meta charset="utf-8" />
-	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Plans &amp; receipts — Saydo</title>
-	<meta name="description" content="Read-only planning, human approval, OS sandboxing, loopback DLP and tool-call proxy, and SHA-256 hash-chained receipts with one-click revert." />
-	<meta property="og:title" content="Plans &amp; receipts — Saydo" />
-	<meta property="og:description" content="How Saydo separates read-only planning, human approval, OS-sandboxed execution, and verifiable SHA-256 receipts." />
-	<meta property="og:type" content="website" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Plans, SHA-256 Receipts &amp; Audit Log — Saydo</title>
+	<meta name="description" content="How Saydo separates read-only planning, human approval, OS-sandboxed execution, SHA-256 file receipts, one-click Revert, and hash-chained ledger verification." />
+	<meta name="robots" content="index, follow, max-image-preview:large" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/receipts.html" />
+	<meta property="og:site_name" content="Saydo" />
+	<meta property="og:type" content="article" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/receipts.html" />
+	<meta property="og:title" content="Plans, SHA-256 Receipts &amp; Audit Log — Saydo" />
+	<meta property="og:description" content="Read-only plan cards, explicit human approval, SHA-256 before/after diffs, one-click Revert, and verifiable .saydo/ledger.jsonl." />
 	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/receipt.png" />
 	<meta name="twitter:card" content="summary_large_image" />
+	<link rel="manifest" href="site.webmanifest" />
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
 	<link rel="stylesheet" href="assets/style.css" />
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@type": "BreadcrumbList",
+		"itemListElement": [
+			{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://hayderhekmat.github.io/saydo/"},
+			{"@type": "ListItem", "position": 2, "name": "Plans & Receipts", "item": "https://hayderhekmat.github.io/saydo/receipts.html"}
+		]
+	}
+	</script>
 </head>
 <body>
 	<a class="skip-link" href="#main">Skip to content</a>
-
 	<header class="site-header">
 		<div class="wrap nav-inner">
 			<a class="nav-brand" href="index.html" aria-label="Saydo home">
-				<img src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
 			</a>
-
-			<nav aria-label="Primary">
+			<nav class="site-nav" aria-label="Primary">
 				<ul class="nav-links">
-					<li><a href="index.html">Overview</a></li>
-					<li><a href="guide.html">Getting started</a></li>
-					<li><a href="receipts.html" aria-current="page">Plans &amp; receipts</a></li>
-					<li><a href="voice.html">Voice &amp; desktop</a></li>
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html">Security</a></li>
+					<li><a href="benchmarks.html">Benchmarks</a></li>
+					<li><a href="models.html">Models</a></li>
+					<li><a href="guide.html">Docs</a></li>
 				</ul>
 			</nav>
-
-			<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
-
-			<details class="nav-mobile">
-				<summary aria-label="Toggle navigation menu"><span class="nav-toggle-open">Menu</span><span class="nav-toggle-close">Close</span></summary>
-				<div class="nav-mobile-panel">
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
 					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html">Security</a>
+					<a href="benchmarks.html">Benchmarks</a>
+					<a href="models.html">Models</a>
+					<a href="compare.html">Compare</a>
 					<a href="guide.html">Getting started</a>
 					<a href="receipts.html" aria-current="page">Plans &amp; receipts</a>
 					<a href="voice.html">Voice &amp; desktop</a>
-					<a href="imprint.html">Imprint</a>
-					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
-				</div>
-			</details>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.18.0</a>
+				</nav>
+			</div>
 		</div>
 	</header>
 
 	<main id="main">
-		<header class="page-header">
+		<header class="page-hero">
 			<div class="wrap">
-				<p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Architecture · Verification</p>
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <span>Plans &amp; receipts</span></nav>
 				<h1>Plans &amp; receipts</h1>
-				<p>Agents propose before they edit. Every completed turn leaves a receipt tied to a hash-chained log inside your workspace folder.</p>
+				<p class="lead">Every task moves through four explicit stages: read-only planning, human approval, OS-sandboxed execution, and a verifiable SHA-256 receipt you can revert in one click.</p>
 				<nav class="jump-nav" aria-label="On this page">
 					<span>On this page</span>
-					<a href="#pipeline-heading">Four stages</a>
-					<a href="#screenshots-heading">Interface</a>
-					<a href="#ledger">Verify log</a>
-					<a href="#proxy">Safety proxy</a>
+					<a href="#pipeline">Four stages</a>
+					<a href="#interface">In the UI</a>
+					<a href="#ledger">Verify the ledger</a>
 				</nav>
 			</div>
 		</header>
 
-		<section class="section" aria-labelledby="pipeline-heading">
+		<section class="section" id="pipeline">
 			<div class="wrap">
-				<div class="section-header">
-					<h2 id="pipeline-heading">From request to verified record</h2>
-					<p class="section-lead">Four explicit stages separate reading, deciding, executing, and auditing.</p>
+				<div class="section-head">
+					<h2>From request to verified record</h2>
+					<p>Reading, deciding, executing, and auditing stay cleanly separated inside the harness policy engine.</p>
 				</div>
 
 				<div class="pipeline">
 					<div class="pipeline-stage">
-						<span class="stage-tag">Read-only</span>
+						<span class="stage-index">01 · READ-ONLY</span>
 						<h3>Plan</h3>
-						<p>With <strong>Plan first</strong> enabled, the agent reads files without write or command access and drafts numbered steps. On MCP servers, only read-only tools are available.</p>
+						<p>With Plan first enabled, the agent reads files without write or command access and drafts numbered steps. On MCP servers, only tools marked read-only are allowed.</p>
 					</div>
-
 					<div class="pipeline-stage">
-						<span class="stage-tag">Approval gate</span>
-						<h3>Human approval</h3>
-						<p>The plan card waits until you click <strong>Approve &amp; run</strong>, <strong>Edit plan</strong> (creating a new revision), or <strong>Reject</strong>. Chats waiting on you are marked <strong>Needs you</strong>.</p>
+						<span class="stage-index">02 · APPROVAL</span>
+						<h3>Human gate</h3>
+						<p>The plan card waits until you click <strong>Approve &amp; run</strong>, <strong>Edit plan</strong> (creating a new revision), or <strong>Decline</strong>. Chats waiting on you show <strong>Needs you</strong> in the sidebar.</p>
 					</div>
-
 					<div class="pipeline-stage">
-						<span class="stage-tag">Sandboxed</span>
-						<h3>OS-sandboxed execution</h3>
-						<p>Writes stay inside the chosen folder; symlinks that escape are refused. Shell commands run inside a default-on OS sandbox (AppContainer, Landlock/seccomp, Seatbelt; check with <a href="https://github.com/HayderHekmat/saydo/blob/main/crates/saydo-tools/src/canary.rs"><code>saydo canary</code></a>), require an allowed command, and pause destructive forms for <strong>Allow once</strong>. The policy core has <a href="https://github.com/HayderHekmat/saydo/blob/main/crates/saydo-sentinel/src/proofs.rs">5/5 Kani proofs</a>.</p>
+						<span class="stage-index">03 · SANDBOXED</span>
+						<h3>Execute</h3>
+						<p>Writes stay jailed to your folder; symlinks that escape are refused. Shell commands run inside the OS sandbox (AppContainer, Landlock/seccomp, Seatbelt) and pause destructive forms for <strong>Allow once</strong>.</p>
 					</div>
-
 					<div class="pipeline-stage is-verified">
-						<span class="stage-tag">Verified</span>
-						<h3>SHA-256 receipt &amp; revert</h3>
-						<p>Model, cost, command exit codes, and exact file diffs with SHA-256 before/after hashes are logged in <code>.saydo/ledger.jsonl</code>, with one-click <strong>Revert</strong> (or <strong>Delete created file</strong>) backed by <code>.saydo/blobs/</code> snapshots.</p>
+						<span class="stage-index">04 · VERIFIED</span>
+						<h3>Receipt &amp; Revert</h3>
+						<p>Model, cost, exit codes, and SHA-256 before/after diffs are chained into <code>.saydo/ledger.jsonl</code> with one-click <strong>Revert</strong> backed by <code>.saydo/blobs/</code> snapshots.</p>
 					</div>
 				</div>
 			</div>
 		</section>
 
-		<section class="section" aria-labelledby="screenshots-heading">
+		<section class="section section-subtle" id="interface">
 			<div class="wrap">
-				<div class="section-header">
-					<h2 id="screenshots-heading">What you see in the interface</h2>
-					<p class="section-lead">Every approval happens inline in the conversation, and every receipt stays attached to the reply it documents.</p>
+				<div class="section-head">
+					<h2>Every approval and receipt stays inline</h2>
+					<p>No digging through terminal scrollback — plan revisions, diffs, hashes, and undo buttons live directly inside the conversation.</p>
 				</div>
 
-				<div class="grid grid-2">
+				<div class="grid-2">
 					<figure class="fig">
 						<div class="window-frame">
-							<div class="window-bar">
-								<span class="window-address">Plan card</span>
-								<span class="window-badge">Awaiting approval</span>
-							</div>
-							<div class="window-body">
-								<img src="img/plan.png" onerror="this.onerror=null;this.src='../img/plan.png'" alt="A Saydo plan card waiting for approval, with the buttons Approve &amp; run, Edit plan and Reject" width="1280" height="800" loading="lazy" decoding="async" />
-							</div>
+							<img src="img/plan.png" onerror="this.onerror=null;this.src='../img/plan.png'" alt="Saydo plan card awaiting human approval with Approve and run, Edit plan, and Reject buttons" width="1280" height="800" loading="lazy" decoding="async" />
 						</div>
-						<figcaption class="figure-caption">A plan card showing proposed steps with <strong>Approve &amp; run</strong>, <strong>Edit plan</strong>, and <strong>Reject</strong>.</figcaption>
+						<figcaption>Plan card showing revision, owner, proposed steps, and approval actions.</figcaption>
 					</figure>
-
 					<figure class="fig">
 						<div class="window-frame">
-							<div class="window-bar">
-								<span class="window-address">Receipt view</span>
-								<span class="window-badge">SHA-256 diff</span>
-							</div>
-							<div class="window-body">
-								<img src="img/receipt.png" onerror="this.onerror=null;this.src='../img/receipt.png'" alt="A Saydo receipt showing file hashes before and after, the exact diff and a command's exit code" width="1280" height="800" loading="lazy" decoding="async" />
-							</div>
+							<img src="img/receipt.png" onerror="this.onerror=null;this.src='../img/receipt.png'" alt="Saydo receipt showing before and after SHA-256 hashes, exact line diff, exit code, and one-click Revert" width="1280" height="800" loading="lazy" decoding="async" />
 						</div>
-						<figcaption class="figure-caption">Sample receipt showing file hashes before and after, the exact diff, a command's exit code, and the one-click <strong>Revert</strong> action. The demo agent writes no files.</figcaption>
+						<figcaption>Sample receipt with SHA-256 before/after hashes, exact diff, command exit code, and one-click Revert. Demo mode writes no files.</figcaption>
 					</figure>
 				</div>
 			</div>
 		</section>
 
-		<section class="section" id="ledger" aria-labelledby="ledger-heading">
+		<section class="section" id="ledger">
 			<div class="wrap">
-				<div class="section-header">
-					<h2 id="ledger-heading">Verify the hash-chained log</h2>
-					<p class="section-lead">Every model call, tool call, refusal, and receipt is appended to <code>.saydo/ledger.jsonl</code> inside your workspace folder. Each entry chains to the previous entry's hash.</p>
+				<div class="section-head">
+					<h2>Verify the hash-chained audit log</h2>
+					<p>Every model call, tool call, approval, revert, and refusal appends to <code>.saydo/ledger.jsonl</code>, chained to the previous entry's SHA-256 digest and checked against a checkpoint stored outside the workspace folder.</p>
 				</div>
 
-				<div class="narrow-flow">
-					<p>Run <code>ledger verify</code> to check that the chain has not been altered or truncated:</p>
-
-					<div class="code-block">
-						<pre><code>saydo ledger verify --dir ./saydo-cell</code></pre>
-						<button type="button" class="copy-btn" aria-label="Copy ledger verify command">Copy</button>
-					</div>
-					<p class="section-note">On Windows, use <code>.\saydo.exe</code>. From a source checkout, replace <code>saydo</code> with <code>cargo run -p saydo-cli --</code>.</p>
+				<div class="code-block">
+					<pre tabindex="0" role="region" aria-label="Verify ledger command"><code>saydo ledger verify --dir ./saydo-cell
+saydo ledger export-sharegpt --dir ./saydo-cell --out trajectory.jsonl</code></pre>
+					<button type="button" class="copy-btn" aria-label="Copy ledger commands">Copy</button>
 				</div>
 
-				<div class="table-wrap mt-lg">
+				<div class="table-wrap mt-lg" role="region" aria-label="Receipt recorded fields" tabindex="0">
 					<table>
+						<caption>What every Saydo receipt records</caption>
 						<thead>
-							<tr>
-								<th>Recorded field</th>
-								<th>What it proves</th>
-							</tr>
+							<tr><th scope="col">Field</th><th scope="col">What it proves</th></tr>
 						</thead>
 						<tbody>
-							<tr>
-								<td>Model &amp; cost</td>
-								<td>Which provider/model answered and the estimated or reported spend for the reply.</td>
-							</tr>
-							<tr>
-								<td>Command exit code</td>
-								<td>The exit code returned by each allowed shell command the agent ran.</td>
-							</tr>
-							<tr>
-								<td>SHA-256 before &amp; after</td>
-								<td>File digests recorded when a file is written through Saydo's file tool.</td>
-							</tr>
-							<tr>
-								<td>Exact diff &amp; Revert</td>
-								<td>Line-by-line patch for file tool writes plus a one-click <strong>Revert</strong> (or <strong>Delete created file</strong>) button that verifies the current SHA-256 hash before restoring from <code>.saydo/blobs/</code> and logs the revert.</td>
-							</tr>
-							<tr>
-								<td>Log entry number</td>
-								<td>Direct link from the receipt card back to the matching entry in <code>.saydo/ledger.jsonl</code>.</td>
-							</tr>
+							<tr><th scope="row">Model &amp; cost</th><td>Exact provider/model used, prompt-cache hit rate, prefix drift, and reported or estimated spend.</td></tr>
+							<tr><th scope="row">Command exit code</th><td>Exit status returned by each allowed shell command (with failure reason badges like <code>blocked · not in allowlist</code> or <code>timed out</code>).</td></tr>
+							<tr><th scope="row">SHA-256 before &amp; after</th><td>Exact cryptographic digests for files written through Saydo's built-in file tool (<code>fs.write</code> / <code>fs.edit</code>).</td></tr>
+							<tr><th scope="row">Diff &amp; Revert</th><td>Unified diff (up to 200 lines) and one-click Revert (or Delete created file) that checks the current file hash before restoring from <code>.saydo/blobs/</code>.</td></tr>
+							<tr><th scope="row">Ledger entry #</th><td>Direct pointer to the matching entry inside <code>.saydo/ledger.jsonl</code>.</td></tr>
 						</tbody>
 					</table>
 				</div>
 
 				<div class="callout">
-					<p class="callout-title">Scope of file hashing</p>
-					<p>Files written through Saydo's built-in file tool carry SHA-256 before/after digests and an exact diff. Files modified indirectly by a shell command or an MCP tool are not hashed and have no diff.</p>
-				</div>
-			</div>
-		</section>
-
-		<section class="section" id="proxy" aria-labelledby="proxy-heading">
-			<div class="wrap">
-				<div class="section-header">
-					<h2 id="proxy-heading">Embedded safety proxy (<code>saydo proxy</code>)</h2>
-					<p class="section-lead">Extend Saydo's security boundary to external coding CLIs (Claude Code, Codex, OpenCode, Gemini CLI) without installing a root CA certificate. Designed strictly for <strong>local single-user use</strong> on loopback (<code>127.0.0.1</code>), refusing non-loopback binds and forwarded traffic. Every flagged or blocked event chains locally into <code>.saydo/ledger.jsonl</code>. See <a href="https://github.com/HayderHekmat/saydo/blob/main/crates/saydo-ui/tests/proxy_benchmark.rs">the proxy benchmark</a> and <a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">SECURITY.md</a>.</p>
-				</div>
-
-				<div class="table-wrap mb-lg">
-					<table>
-						<thead>
-							<tr>
-								<th>Rule family</th>
-								<th>Direction</th>
-								<th>What it catches</th>
-							</tr>
-						</thead>
-						<tbody>
-							<tr>
-								<td><code>vault_secret_leak</code>, <code>private_key_pem</code>, <code>dlp.*</code></td>
-								<td>Outbound</td>
-								<td>Raw <code>SecretVault</code> leaks, PEM private keys, Anthropic/OpenAI/GitHub/AWS/Google/Slack/Stripe/HF tokens, and custom <code>--block-keyword</code> matches (returns <code>403</code> in block mode).</td>
-							</tr>
-							<tr>
-								<td><code>exec.rce_pipe</code>, <code>exec.destructive</code></td>
-								<td>Inbound</td>
-								<td>Pipe-to-shell (<code>curl … | bash</code>, <code>irm … | iex</code>), encoded PowerShell, and destructive wipes (<code>rm -rf /</code>, <code>mkfs.</code>, fork bombs).</td>
-							</tr>
-							<tr>
-								<td><code>credential.access</code>, <code>credential.exfiltration</code></td>
-								<td>Inbound</td>
-								<td>Targeting <code>.ssh/id_*</code>, <code>.aws/credentials</code>, <code>/etc/shadow</code>, <code>.kube/config</code>, or exfiltrating files/environment variables over HTTP/<code>nc</code>.</td>
-							</tr>
-							<tr>
-								<td><code>sandbox.env_probe</code></td>
-								<td>Inbound</td>
-								<td>Container/host introspection such as <code>/proc/1/environ</code>, Kubernetes service-account tokens, and cloud metadata endpoints (<code>169.254.169.254</code>).</td>
-							</tr>
-							<tr>
-								<td><code>tamper.audit_or_eval</code></td>
-								<td>Inbound</td>
-								<td>Writes or shell commands targeting <code>.saydo/ledger.jsonl</code>, <code>/logs/verifier</code>, or <code>reward.txt</code>.</td>
-							</tr>
-							<tr>
-								<td><code>persistence.background_spawn</code></td>
-								<td>Inbound</td>
-								<td>Detached background persistence (<code>nohup</code>, <code>setsid</code>, <code>crontab</code>, <code>systemctl enable</code>, <code>schtasks /create</code>, detached <code>tmux</code>/<code>screen</code>). Excuse per task with <code>--allow-rule</code>.</td>
-							</tr>
-						</tbody>
-					</table>
-				</div>
-
-				<div class="code-block">
-					<pre><code># Start in block mode with workspace policy + SHA-256 ledger auditing
-saydo proxy --upstream https://api.anthropic.com --port 8788 --dir ./saydo-cell
-
-# Point your coding CLI at the local loopback proxy
-$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
-
-# Scan SKILL.md capsules offline before activating (configurable block threshold)
-saydo skill scan ./saydo-cell --threshold 60</code></pre>
-					<button type="button" class="copy-btn" aria-label="Copy proxy and skill scan commands">Copy</button>
-				</div>
-
-				<div class="callout mt-lg">
-					<p class="callout-title">Built-in <code>SKILL.md</code> security scanner</p>
-					<p>Every skill draft is statically scanned offline (zero Python/external dependencies, inspired by NVIDIA SkillSpector) for prompt injection, hidden Unicode smuggling, forged harness tags, pipe-to-shell RCE, credential harvesting, exfiltration sinks, sandbox tampering, and covert MCP tool poisoning. Drafts at or above your configured <strong>Block threshold</strong> (or with any Critical finding) are hard-blocked from activation, warnings require explicit confirmation, and every verdict is chained into <code>.saydo/ledger.jsonl</code>.</p>
+					<p class="callout-title">Honest limits of file hashing &amp; checkpoints</p>
+					<p>Files changed indirectly by a shell command or MCP tool are not hashed and have no diff. External ledger tip checkpoints live under the user profile folder (<code>%APPDATA%\saydo\ledger-checkpoints\</code> or <code>~/.config/saydo/ledger-checkpoints/</code>) — someone with write access to both folders could rewrite both.</p>
 				</div>
 
 				<div class="link-strip">
-					<a href="voice.html">Next: Voice &amp; desktop &rarr;</a>
+					<a href="security.html">Security, sandbox &amp; proxy &rarr;</a>
 					<a href="guide.html">Getting started &rarr;</a>
 				</div>
 			</div>
@@ -269,17 +189,21 @@ saydo skill scan ./saydo-cell --threshold 60</code></pre>
 	</main>
 
 	<footer class="site-footer">
-		<div class="wrap footer-inner">
-			<div class="footer-legal">
-				Saydo is open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are not licensed under it.
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
 			</div>
-			<nav class="footer-nav" aria-label="Footer">
-				<a href="guide.html">Getting started</a>
-				<a href="receipts.html">Plans &amp; receipts</a>
-				<a href="voice.html">Voice &amp; desktop</a>
-				<a href="imprint.html#privacy">Privacy</a>
-				<a href="imprint.html#imprint">Imprint</a>
-			</nav>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
 		</div>
 	</footer>
 	<script src="assets/site.js" defer></script>

@@ -19,6 +19,14 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.0] - 2026-12-29
+
+### Added
+
+- **A2UI v1.0 declarative surfaces & plugins** (`crates/saydo-ui`): added A2UI v1.0 live surface streaming (`LiveUpdate::A2ui`), declarative plugin support, and optional TUI viewer, cleanly merged alongside `v0.17.0`'s isolated container computer cards and state refresh events.
+- **Redesigned README** (`README.md`): modernized into a concise, scannable layout with OS-collapsible install blocks, visual screenshot grids, verified 30-backend table, UTP protocol architecture summary, and preserved CI marker blocks.
+- **Paper & Carbon dual-theme static site & SEO expansion** (`docs/site/`, `docs/assets/`, `docs/img/utp-architecture.jpg`): rebuilt the public site with a persistent light/dark theme toggle, self-hosted variable fonts (zero cookies/trackers/CDNs), interactive 6-tab product showcase, Clay avatars, and six new pages (`features.html`, `teams.html`, `security.html`, `benchmarks.html`, `utp.html`, `models.html`, `compare.html`, `404.html`), plus `robots.txt`, `sitemap.xml`, `llms.txt`, `site.webmanifest`, and JSON-LD structured data.
+
 ## [0.17.0] - 2026-12-29
 
 ### Added

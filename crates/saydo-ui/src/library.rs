@@ -235,6 +235,8 @@ pub struct PluginBlueprint {
     pub entry: String,
     #[serde(default = "default_plugin_mount")]
     pub mount: String,
+    #[serde(default = "default_plugin_kind")]
+    pub kind: String,
     #[serde(default)]
     pub files: std::collections::HashMap<String, String>,
 }
@@ -245,6 +247,10 @@ fn default_plugin_entry() -> String {
 
 fn default_plugin_mount() -> String {
     "panel".to_owned()
+}
+
+fn default_plugin_kind() -> String {
+    "html".to_owned()
 }
 
 /// Kind-tagged specification carried by a [`LibraryTemplate`].
@@ -1514,6 +1520,7 @@ pub fn template_from_plugin(
             slug: manifest.id.clone(),
             entry: manifest.entry.clone(),
             mount: manifest.mount.clone(),
+            kind: manifest.kind.clone(),
             files,
         }),
     }
@@ -1962,13 +1969,14 @@ pub fn apply_template(
             // Built-in templates shipped in saydo.exe install ready to enable;
             // custom/imported templates require human approval in Roam first.
             let approved = template.origin == TemplateOrigin::BuiltIn;
-            let manifest = crate::roam::save_plugin(
+            let manifest = crate::roam::save_plugin_with_kind(
                 cell,
                 &slug,
                 Some(&template.title),
                 Some(&template.summary),
                 Some(&bp.entry),
                 Some(&bp.mount),
+                Some(&bp.kind),
                 &bp.files,
                 "library",
                 approved,
@@ -2901,6 +2909,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 slug: "codeburn".to_owned(),
                 entry: "index.html".to_owned(),
                 mount: "sidebar".to_owned(),
+                kind: "html".to_owned(),
                 files: std::collections::HashMap::from([(
                     "index.html".to_owned(),
                     crate::roam::CODEBURN_PLUGIN_HTML.to_owned(),
@@ -2921,6 +2930,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 slug: "proxywatch".to_owned(),
                 entry: "index.html".to_owned(),
                 mount: "sidebar".to_owned(),
+                kind: "html".to_owned(),
                 files: std::collections::HashMap::from([(
                     "index.html".to_owned(),
                     crate::roam::PROXYWATCH_PLUGIN_HTML.to_owned(),
@@ -2941,6 +2951,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 slug: "snow-overlay".to_owned(),
                 entry: "index.html".to_owned(),
                 mount: "overlay".to_owned(),
+                kind: "html".to_owned(),
                 files: std::collections::HashMap::from([(
                     "index.html".to_owned(),
                     crate::roam::SNOW_OVERLAY_PLUGIN_HTML.to_owned(),
@@ -2961,6 +2972,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
                 slug: "santa-mode".to_owned(),
                 entry: "index.html".to_owned(),
                 mount: "overlay".to_owned(),
+                kind: "html".to_owned(),
                 files: std::collections::HashMap::from([(
                     "index.html".to_owned(),
                     crate::roam::SANTA_MODE_PLUGIN_HTML.to_owned(),
@@ -3294,6 +3306,39 @@ mod tests {
         assert!(!installed.approved);
         assert!(!installed.enabled);
         assert_eq!(installed.mount, "widget");
+        assert_eq!(installed.kind, "html");
+
+        // Declarative A2UI plugins preserve `kind: "a2ui"` across Library save/apply.
+        let a2ui_files = std::collections::HashMap::from([(
+            "surface.jsonl".to_owned(),
+            r#"{"version":"1.0","createSurface":{"surfaceId":"lib_a2ui","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","components":[{"id":"root","component":"Text","text":"ok"}]}}"#.to_owned(),
+        )]);
+        let a2ui_saved = crate::roam::save_plugin_with_kind(
+            cell_a.path(),
+            "lib-a2ui",
+            Some("Library A2UI"),
+            Some("Declarative card"),
+            Some("surface.jsonl"),
+            Some("sidebar"),
+            Some("a2ui"),
+            &a2ui_files,
+            "coder",
+            false,
+        )
+        .unwrap();
+        let a2ui_tpl = template_from_plugin(&a2ui_saved, a2ui_files, &SaveFromEntityReq::default());
+        let a2ui_stored = upsert_custom_template(&lib, a2ui_tpl, None, &[]).unwrap();
+        apply_template(
+            cell_b.path(),
+            &lib,
+            &a2ui_stored.id,
+            ApplyTemplateReq::default(),
+        )
+        .unwrap();
+        let a2ui_installed = crate::roam::load_plugin(cell_b.path(), "lib-a2ui").unwrap();
+        assert_eq!(a2ui_installed.kind, "a2ui");
+        assert_eq!(a2ui_installed.entry, "surface.jsonl");
+        assert_eq!(a2ui_installed.mount, "sidebar");
 
         // Built-in plugin template installs approved and ready to enable.
         let bi =
@@ -3327,6 +3372,7 @@ mod tests {
             title: "My Widget".to_owned(),
             description: "First description".to_owned(),
             entry: "index.html".to_owned(),
+            kind: "html".to_owned(),
             mount: "widget".to_owned(),
             created_by: "coder".to_owned(),
             collaborators: Vec::new(),

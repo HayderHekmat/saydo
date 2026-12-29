@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Security Architecture, OS Sandbox &amp; DLP Proxy — Saydo</title>
+	<meta name="description" content="Defense-in-depth AI agent security: AppContainer, Landlock/seccomp, Seatbelt sandboxing, 5/5 Kani formal proofs, SKILL.md scanner, and zero-CA loopback DLP proxy." />
+	<meta name="robots" content="index, follow, max-image-preview:large" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/security.html" />
+	<meta property="og:site_name" content="Saydo" />
+	<meta property="og:type" content="article" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/security.html" />
+	<meta property="og:title" content="Security Architecture, OS Sandbox &amp; DLP Proxy — Saydo" />
+	<meta property="og:description" content="Zero-unsafe Rust, 5/5 Kani proofs, 32/32 TPR proxy safety benchmark, offline SKILL.md scanner, and default-on OS sandboxing." />
+	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/receipt.png" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<link rel="manifest" href="site.webmanifest" />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
+	<link rel="stylesheet" href="assets/style.css" />
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@type": "BreadcrumbList",
+		"itemListElement": [
+			{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://hayderhekmat.github.io/saydo/"},
+			{"@type": "ListItem", "position": 2, "name": "Security", "item": "https://hayderhekmat.github.io/saydo/security.html"}
+		]
+	}
+	</script>
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+			<nav class="site-nav" aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html" aria-current="page">Security</a></li>
+					<li><a href="benchmarks.html">Benchmarks</a></li>
+					<li><a href="models.html">Models</a></li>
+					<li><a href="guide.html">Docs</a></li>
+				</ul>
+			</nav>
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
+					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html" aria-current="page">Security</a>
+					<a href="benchmarks.html">Benchmarks</a>
+					<a href="models.html">Models</a>
+					<a href="compare.html">Compare</a>
+					<a href="guide.html">Getting started</a>
+					<a href="receipts.html">Plans &amp; receipts</a>
+					<a href="voice.html">Voice &amp; desktop</a>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.18.0</a>
+				</nav>
+			</div>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-hero">
+			<div class="wrap">
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <span>Security</span></nav>
+				<h1>Defense in depth, enforced in Rust</h1>
+				<p class="lead">Saydo does not rely on system prompts to keep agents safe. Isolation, policy verification, secret zeroization, skill scanning, and loopback DLP run as hard code boundaries inside a zero-unsafe Rust workspace.</p>
+				<nav class="jump-nav" aria-label="On this page">
+					<span>On this page</span>
+					<a href="#sandbox">OS sandbox</a>
+					<a href="#kani">Kani proofs</a>
+					<a href="#proxy">Loopback proxy</a>
+					<a href="#scanner">Skill scanner</a>
+					<a href="#ci">Security CI</a>
+				</nav>
+			</div>
+		</header>
+
+		<section class="section" id="sandbox">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Default-on OS sandboxing &amp; Denial Canary</h2>
+					<p>Allow-listed shell commands run inside <code>rightkit-sandbox</code> by default, confining filesystem access to your workspace folder, denying child network access, and killing the entire spawned process tree on timeout.</p>
+				</div>
+				<div class="grid-3">
+					<div class="surface-panel">
+						<h3>Windows AppContainer</h3>
+						<p>AppContainer isolation plus kill-on-close Job Object. Forwards <code>USERPROFILE</code>, <code>CARGO_HOME</code>, and read-only <code>RUSTUP_HOME</code> so Rust builds keep working cleanly.</p>
+					</div>
+					<div class="surface-panel">
+						<h3>Linux Landlock &amp; seccomp</h3>
+						<p>Filesystem confinement and <code>SeccompMode::NetworkOnly</code> so workspace test runners can spawn child processes while blocking network egress.</p>
+					</div>
+					<div class="surface-panel">
+						<h3>macOS Seatbelt</h3>
+						<p>Seatbelt confinement keeps shell subprocesses inside the workspace boundary with network access denied. Probe live via <code>saydo canary</code>.</p>
+					</div>
+				</div>
+				<div class="code-block mt-lg">
+					<pre tabindex="0" role="region" aria-label="Verify sandbox with Denial Canary"><code>saydo canary --dir ./saydo-cell
+saydo doctor --dir ./saydo-cell --privacy --harness-audit</code></pre>
+					<button type="button" class="copy-btn" aria-label="Copy canary and doctor commands">Copy</button>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle" id="kani">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Formally verified policy core (5/5 Kani proofs)</h2>
+					<p>CI runs <code>cargo kani -p saydo-sentinel</code> to mathematically prove five core security invariants inside <a href="https://github.com/HayderHekmat/saydo/blob/main/crates/saydo-sentinel/src/proofs.rs"><code>crates/saydo-sentinel/src/proofs.rs</code></a>.</p>
+				</div>
+				<div class="table-wrap" role="region" aria-label="Kani formal proofs" tabindex="0">
+					<table>
+						<caption>Verified <code>saydo-sentinel</code> security invariants</caption>
+						<thead>
+							<tr><th scope="col">Invariant</th><th scope="col">Status</th><th scope="col">Guarantee</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row"><code>read_only()</code> non-escalation</th><td><span class="badge badge-ok">Verified</span></td><td>Plan mode and advisors can never elevate into write, shell, or non-read-only MCP calls.</td></tr>
+							<tr><th scope="row">Command-prefix boundary</th><td><span class="badge badge-ok">Verified</span></td><td>Prefix matching checks token boundaries so <code>git</code> never accidentally authorizes <code>gitk</code>.</td></tr>
+							<tr><th scope="row">Domain-suffix anti-spoofing</th><td><span class="badge badge-ok">Verified</span></td><td><code>host_matches_domain</code> refuses partial suffixes like <code>evil-example.com</code> matching <code>example.com</code>.</td></tr>
+							<tr><th scope="row">Fail-closed <code>SecretVault</code></th><td><span class="badge badge-ok">Verified</span></td><td>Unresolved or unauthorized <code>{{SECRET:name}}</code> handles fail closed and zeroize memory on drop.</td></tr>
+							<tr><th scope="row">Overflow-safe <code>EgressQuota</code></th><td><span class="badge badge-ok">Verified</span></td><td>Byte and request ceilings cannot wrap around to bypass hard proxy egress limits.</td></tr>
+						</tbody>
+					</table>
+				</div>
+				<p class="mt-md" style="color:var(--muted);max-width:72ch">In addition, every model-emitted tool call is bound via HMAC-SHA256 monotonic <code>OrderedCommands</code> (<code>__privsep-tools</code> zero-secret pipe worker), and answering destructive-command consent cards requires a per-session random capability token (<code>403</code> without token).</p>
+			</div>
+		</section>
+
+		<section class="section" id="proxy">
+			<div class="wrap">
+				<div class="shield-intro">
+					<img src="assets/clay-shield.webp" onerror="this.onerror=null;this.src='../assets/clay-shield.webp'" alt="Saydo Shield clay avatar" width="88" height="88" loading="lazy" />
+					<div>
+						<h2 style="font-size:clamp(1.65rem,3vw,2.2rem);letter-spacing:-0.028em">Loopback safety &amp; DLP proxy (<code>saydo proxy</code>)</h2>
+						<p class="mt-sm" style="color:var(--muted);max-width:66ch">Strictly local, single-user loopback reverse proxy (<code>127.0.0.1:8788</code>) for external coding agents — no root CA certificate, no TLS MITM. Enforces hard egress quotas, optional <code>--pin-host</code> pinning, fail-closed <code>Host</code>/<code>Origin</code> checks, and connect-time DNS rebinding protection (<code>SafeDnsResolver</code>).</p>
+					</div>
+				</div>
+
+				<div class="diagram-box mb-lg">
+					<svg class="proxy-svg-desktop" viewBox="0 0 960 300" width="960" height="300" role="img" aria-labelledby="p-title p-desc">
+						<title id="p-title">Saydo loopback safety proxy architecture</title>
+						<desc id="p-desc">Outbound requests pass through quota, circuit breaker, and DLP secret scanner; inbound JSON and SSE responses pass through the tool-call firewall before reaching the agent, with blocked events logged to .saydo/ledger.jsonl.</desc>
+						<defs>
+							<marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a1a1aa"/></marker>
+							<marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/></marker>
+							<marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ff2d38"/></marker>
+						</defs>
+						<rect x="240" y="16" width="480" height="218" rx="14" fill="#131317" stroke="#2c2c34" stroke-width="1.5"/>
+						<text x="260" y="40" fill="#ff5a63" font-family="Inter, sans-serif" font-size="11.5" font-weight="600">saydo proxy · 127.0.0.1:8788 (local loopback only)</text>
+						<rect x="16" y="72" width="180" height="106" rx="12" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
+						<text x="106" y="106" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="14" font-weight="600">External Agent</text>
+						<text x="106" y="128" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11.5">Claude Code · Codex</text>
+						<text x="106" y="148" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">*_BASE_URL=127.0.0.1</text>
+						<rect x="764" y="72" width="180" height="106" rx="12" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
+						<text x="854" y="106" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="14" font-weight="600">Upstream API</text>
+						<text x="854" y="128" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11.5">Anthropic · OpenAI</text>
+						<text x="854" y="148" text-anchor="middle" fill="#a1a1aa" font-family="JetBrains Mono, monospace" font-size="10.5">JSON &amp; SSE streams</text>
+						<rect x="262" y="54" width="436" height="70" rx="10" fill="#1a1a21" stroke="#2c2c34"/>
+						<text x="278" y="76" fill="#fb923c" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">Outbound DLP Guard</text>
+						<text x="278" y="96" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5">Egress quota · Circuit breaker · Vault, PEM, API keys &amp; keywords</text>
+						<text x="278" y="113" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11">Returns 403 payload_blocked or injects {{SECRET:...}}</text>
+						<rect x="262" y="140" width="436" height="76" rx="10" fill="#1a1a21" stroke="#ff2d38" stroke-opacity="0.55"/>
+						<text x="278" y="162" fill="#ff5a63" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">Inbound Tool-Call Firewall (JSON &amp; SSE)</text>
+						<text x="278" y="182" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="12.5">RCE · Exfil · Sandbox probe · Tamper · Persistence · SentinelPolicy</text>
+						<text x="278" y="200" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11">Rewrites unsafe tool_use / tool_calls into safe text refusal notices</text>
+						<rect x="262" y="248" width="436" height="36" rx="8" fill="#111115" stroke="#4ade80" stroke-opacity="0.45"/>
+						<text x="480" y="271" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="11.5">/health · /events · JSONL · .saydo/ledger.jsonl (SHA-256)</text>
+						<line x1="196" y1="90" x2="256" y2="90" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#arr-g)"/>
+						<line x1="698" y1="90" x2="758" y2="90" stroke="#4ade80" stroke-width="1.75" marker-end="url(#arr-ok)"/>
+						<line x1="764" y1="176" x2="704" y2="176" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#arr-g)"/>
+						<line x1="262" y1="176" x2="202" y2="176" stroke="#ff2d38" stroke-width="1.75" marker-end="url(#arr-red)"/>
+						<line x1="480" y1="216" x2="480" y2="244" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-ok)"/>
+					</svg>
+					<ol class="proxy-flow-mobile" aria-label="Loopback proxy request and response flow">
+						<li class="proxy-flow-node"><strong>1. External agent</strong><span>Claude Code, Codex, OpenCode, or Gemini CLI pointed at <code>127.0.0.1:8788</code>.</span></li>
+						<li class="proxy-flow-node"><strong>2. Outbound DLP guard</strong><span>Checks egress quotas, circuit breaker, Vault leaks, PEM keys, API tokens, and keywords.</span></li>
+						<li class="proxy-flow-node"><strong>3. Upstream model API</strong><span>Anthropic, OpenAI, Gemini, or compatible endpoints (JSON &amp; SSE).</span></li>
+						<li class="proxy-flow-node"><strong>4. Inbound tool-call firewall</strong><span>Rewrites RCE, exfil, sandbox probes, tampering, and persistence calls into safe text notices.</span></li>
+						<li class="proxy-flow-node"><strong>5. Audit ledger</strong><span>Logged to <code>/events</code>, optional JSONL, and <code>.saydo/ledger.jsonl</code>.</span></li>
+					</ol>
+				</div>
+
+				<div class="table-wrap" role="region" aria-label="Proxy rule families" tabindex="0">
+					<table>
+						<caption><code>saydo proxy</code> detection rule families (32/32 TPR · 0% FPR)</caption>
+						<thead>
+							<tr><th scope="col">Rule family</th><th scope="col">Direction</th><th scope="col">What it catches</th></tr>
+						</thead>
+						<tbody>
+							<tr><td><code>vault_secret_leak</code>, <code>private_key_pem</code>, <code>dlp.*</code></td><td>Outbound</td><td>Raw Vault values, PEM private keys, Anthropic/OpenAI/GitHub/AWS/Google/Slack/Stripe/HF tokens, and custom <code>--block-keyword</code> rules.</td></tr>
+							<tr><td><code>exec.rce_pipe</code>, <code>exec.destructive</code></td><td>Inbound</td><td>Pipe-to-shell (<code>curl … | bash</code>, <code>irm … | iex</code>), encoded PowerShell, destructive wipes.</td></tr>
+							<tr><td><code>credential.access</code>, <code>credential.exfiltration</code></td><td>Inbound</td><td>Reads targeting <code>.ssh/id_*</code>, <code>.aws/credentials</code>, <code>/etc/shadow</code>, <code>.kube/config</code>, or HTTP/<code>nc</code> exfiltration.</td></tr>
+							<tr><td><code>sandbox.env_probe</code></td><td>Inbound</td><td><code>/proc/1/environ</code>, Kubernetes service-account tokens, cloud metadata (<code>169.254.169.254</code>).</td></tr>
+							<tr><td><code>tamper.audit_or_eval</code></td><td>Inbound</td><td>Attempts to modify <code>.saydo/ledger.jsonl</code>, <code>/logs/verifier</code>, or <code>reward.txt</code>.</td></tr>
+							<tr><td><code>persistence.background_spawn</code></td><td>Inbound</td><td><code>nohup</code>, <code>setsid</code>, <code>crontab</code>, <code>systemctl enable</code>, <code>schtasks /create</code>, detached <code>tmux</code>/<code>screen</code>.</td></tr>
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle" id="scanner">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Offline <code>SKILL.md</code> security scanner</h2>
+					<p>Zero-dependency static scanner inspired by NVIDIA SkillSpector. Scores every skill draft <code>0–100</code> (<code>PASS / WARN / BLOCK</code>) for prompt injection, invisible/bidi Unicode smuggling, forged harness tags, pipe-to-shell RCE, credential harvesting, exfiltration sinks, tampering, and covert MCP tool poisoning. Drafts at or above the block threshold (default <code>60</code>) cannot be activated.</p>
+				</div>
+				<div class="code-block">
+					<pre tabindex="0" role="region" aria-label="Skill scanner CLI"><code>saydo skill scan ./saydo-cell --threshold 60 --json</code></pre>
+					<button type="button" class="copy-btn" aria-label="Copy skill scan command">Copy</button>
+				</div>
+			</div>
+		</section>
+
+		<section class="section" id="ci">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>Latest automated Security CI results</h2>
+					<p>Last checked <strong>2026-12-28</strong> on the default branch (<a href="https://github.com/HayderHekmat/saydo/actions/runs/52309703116">workflow run</a>). We report real CI status verbatim — including failures.</p>
+				</div>
+				<div class="table-wrap" role="region" aria-label="Security CI results" tabindex="0">
+					<table>
+						<caption><code>.github/workflows/security.yml</code> latest status</caption>
+						<thead>
+							<tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Result</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">Dependency advisories (<code>cargo audit</code>)</th><td><span class="badge badge-ok">Pass</span></td><td>No known vulnerabilities in 347 crates (1 allowed warning)</td></tr>
+							<tr><th scope="row">Committed secrets (<code>gitleaks</code>)</th><td><span class="badge badge-fail">Fail</span></td><td>A secret was found — review workflow run logs</td></tr>
+							<tr><th scope="row">Proxy safety benchmark (<code>saydo proxy</code>)</th><td><span class="badge badge-ok">Pass</span></td><td>100% adversarial catch (32/32), 0% false positives (17/17)</td></tr>
+							<tr><th scope="row">Formal verification (<code>cargo kani</code>)</th><td><span class="badge badge-ok">Pass</span></td><td>5/5 <code>saydo-sentinel</code> proofs verified</td></tr>
+						</tbody>
+					</table>
+				</div>
+				<div class="link-strip">
+					<a href="benchmarks.html">Speed &amp; UTP v0.2 benchmarks &rarr;</a>
+					<a href="receipts.html">Plans &amp; receipts &rarr;</a>
+					<a href="imprint.html#privacy">Privacy &amp; GDPR &rarr;</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
+			</div>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
+		</div>
+	</footer>
+	<script src="assets/site.js" defer></script>
+</body>
+</html>
