@@ -3461,17 +3461,27 @@ async fn resolve_container_endpoint(
 
 fn docker_bin() -> std::path::PathBuf {
     if cfg!(windows) {
+        let mut candidates = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(
+                std::path::PathBuf::from(local)
+                    .join("Kiri")
+                    .join("bin")
+                    .join("docker.exe"),
+            );
+        }
         let pf = std::env::var_os("ProgramFiles")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
-        let candidate = pf
-            .join("Docker")
-            .join("Docker")
-            .join("resources")
-            .join("bin")
-            .join("docker.exe");
-        if candidate.is_file() {
-            return candidate;
+        candidates.push(
+            pf.join("Docker")
+                .join("Docker")
+                .join("resources")
+                .join("bin")
+                .join("docker.exe"),
+        );
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return found;
         }
     }
     std::path::PathBuf::from("docker")
