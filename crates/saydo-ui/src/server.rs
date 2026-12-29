@@ -5429,14 +5429,49 @@ fn after_failed_shortcut(context: &str, reason: &str) -> FastRouteOutcome {
 
 /// Tries the request as a desktop shortcut: first the built-in commands, then, when
 /// `classify` allows sending the text to the Gemini API, a one-call intent classifier.
-/// Matches zero-token lifecycle requests targeting an agent's own isolated computer.
+/// Matches zero-token commands targeting an agent's own isolated computer.
 fn match_fast_computer_lifecycle(text: &str) -> Option<&'static str> {
     let lower = text
         .trim()
         .trim_end_matches(['.', '!', '?'])
         .to_ascii_lowercase();
+    let words = lower.split_whitespace().count();
+    if words == 0 || words > 10 {
+        return None;
+    }
+    if lower.contains("workspace")
+        && (lower.starts_with("what")
+            || lower.starts_with("where")
+            || lower.contains("which workspace")
+            || lower.contains("your workspace"))
+        && !lower.starts_with("open ")
+        && !lower.starts_with("launch ")
+    {
+        return Some("workspace_info");
+    }
+    let starts_open = lower.starts_with("open ")
+        || lower.starts_with("launch ")
+        || lower.starts_with("start ")
+        || lower.starts_with("show ");
+    if starts_open {
+        if lower.contains("browser") || lower.contains("chromium") || lower.contains("chrome") {
+            return Some("open_browser");
+        }
+        if lower.contains("terminal") || lower.contains("xterm") || lower.contains("console") {
+            return Some("open_terminal");
+        }
+        if lower.contains("folder")
+            || lower.contains("files")
+            || lower.contains("file manager")
+            || lower.contains("explorer")
+            || lower.contains("pcmanfm")
+            || lower.contains("workspace")
+        {
+            return Some("open_folder");
+        }
+    }
     let mentions_comp = lower.contains("computer") || lower.contains("desktop");
-    if !mentions_comp || lower.split_whitespace().count() > 8 {
+    if !mentions_comp || words > 8 {
         return None;
     }
     if lower.starts_with("stop ") || lower.starts_with("turn off ") || lower.starts_with("shut down ")
@@ -5455,6 +5490,57 @@ fn match_fast_computer_lifecycle(text: &str) -> Option<&'static str> {
     None
 }
 
+async fn open_container_app_fast(
+    state: &AppState,
+    cell: &Path,
+    key: &str,
+    app: &str,
+    label: &str,
+) -> Result<String, UiError> {
+    if saydo_tools::computer_control_holder(key) == saydo_tools::ControlHolder::User {
+        return Ok(
+            "You have control of my computer right now — click I’m done and I’ll open it."
+                .to_owned(),
+        );
+    }
+    let endpoint = match resolve_container_endpoint(state, key).await {
+        Some(ep) => ep,
+        None => {
+            start_container_for_key(state, key, None, None).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            resolve_container_endpoint(state, key)
+                .await
+                .ok_or_else(|| UiError::BadRequest("container did not connect".to_owned()))?
+        }
+    };
+    let (_, url, tok) = endpoint;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| UiError::BadRequest(format!("http client error: {e}")))?;
+    let resp = client
+        .post(format!("{url}/control"))
+        .bearer_auth(tok)
+        .json(&serde_json::json!({ "action": "open_app", "app": app }))
+        .send()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("container unreachable: {e}")))?;
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("invalid container reply: {e}")))?;
+    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        let msg = body
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("could not open app");
+        return Err(UiError::BadRequest(msg.to_owned()));
+    }
+    state.live().computer_event(cell, key, "show");
+    Ok(format!("Opening {label} on my computer."))
+}
+
 async fn try_fast_desktop_route(
     state: &AppState,
     turn_ctx: &RunningTurn,
@@ -5468,7 +5554,7 @@ async fn try_fast_desktop_route(
         .computer_backend
         .as_ref()
         .is_some_and(|b| b.mode == ComputerBackendMode::Container);
-    // Zero-token fast path for an agent's own isolated computer (start/stop/show/status).
+    // Zero-token fast path for an agent's own isolated computer (lifecycle, apps, workspace info).
     if in_container && let Some(action) = match_fast_computer_lifecycle(text) {
         let key = computer_slot_key(&agent.id);
         let reply = match action {
@@ -5494,6 +5580,32 @@ async fn try_fast_desktop_route(
             "stop_computer" => {
                 stop_container_for_key(state, &key).await?;
                 "Stopped my computer.".to_owned()
+            }
+            "open_browser" => {
+                open_container_app_fast(state, cell, &key, "chromium", "the browser").await?
+            }
+            "open_terminal" => {
+                open_container_app_fast(state, cell, &key, "xterm", "a terminal").await?
+            }
+            "open_folder" => {
+                open_container_app_fast(state, cell, &key, "pcmanfm", "my workspace folder").await?
+            }
+            "workspace_info" => {
+                let mount = cell_cfg
+                    .computer_backend
+                    .as_ref()
+                    .map_or(WorkspaceMountMode::None, |b| b.workspace_mount);
+                let container_ws = match mount {
+                    WorkspaceMountMode::None => {
+                        "an isolated persistent volume (not mounted to your host drive)"
+                    }
+                    WorkspaceMountMode::Ro => "mounted read-only from your active folder",
+                    WorkspaceMountMode::Rw => "mounted read-write from your active folder",
+                };
+                format!(
+                    "On my computer, `/home/agent/workspace` is {container_ws}. My `fs` and `shell` tools work in `{}`.",
+                    clean_display_path(cell)
+                )
             }
             "computer_status" => {
                 let connected = state
@@ -8309,6 +8421,22 @@ mod tests {
         assert_eq!(
             match_fast_computer_lifecycle("computer status"),
             Some("computer_status")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("open browser"),
+            Some("open_browser")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("open terminal"),
+            Some("open_terminal")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("open folder"),
+            Some("open_folder")
+        );
+        assert_eq!(
+            match_fast_computer_lifecycle("what is your workspace?"),
+            Some("workspace_info")
         );
         assert_eq!(match_fast_computer_lifecycle("open youtube"), None);
     }
