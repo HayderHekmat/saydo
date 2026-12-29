@@ -2103,11 +2103,12 @@ function syncExtraEmailAndComputerSettings(data, setField) {
       : "Off";
   }
 
-  const backend = (data && data.config && data.config.computer_backend) || { mode: "host", control_url: "", viewer_url: "" };
+  const backend = (data && data.config && data.config.computer_backend) || { mode: "host", control_url: "", viewer_url: "", workspace_mount: "none" };
   const isContainer = backend.mode === "container";
   setField("cfg-computer-backend", "value", isContainer ? "container" : "host");
   setField("cfg-container-url", "value", backend.control_url || "");
   setField("cfg-container-viewer", "value", backend.viewer_url || "");
+  setField("cfg-container-mount", "value", backend.workspace_mount || "none");
   const fields = document.getElementById("container-computer-fields");
   if (fields) fields.hidden = !isContainer;
   const viewerLink = document.getElementById("cfg-container-viewer-link");
@@ -2133,7 +2134,8 @@ function bindExtraEmailAndComputerSettings(on) {
     const mode = (document.getElementById("cfg-computer-backend")?.value) || "host";
     const control_url = String(document.getElementById("cfg-container-url")?.value || "").trim();
     const viewer_url = String(document.getElementById("cfg-container-viewer")?.value || "").trim() || null;
-    saveConfig({ computer_backend: { mode, control_url, viewer_url } }, mode === "container" ? "Container backend saved" : "Using this computer");
+    const workspace_mount = (document.getElementById("cfg-container-mount")?.value) || "none";
+    saveConfig({ computer_backend: { mode, control_url, viewer_url, workspace_mount } }, mode === "container" ? "Container backend saved" : "Using this computer");
   };
   on("cfg-computer-backend", "change", (e) => {
     const fields = document.getElementById("container-computer-fields");
@@ -2142,6 +2144,7 @@ function bindExtraEmailAndComputerSettings(on) {
   });
   on("cfg-container-url", "change", saveContainerBackend);
   on("cfg-container-viewer", "change", saveContainerBackend);
+  on("cfg-container-mount", "change", saveContainerBackend);
   on("cfg-container-start", "click", async () => {
     const status = document.getElementById("cfg-container-status");
     if (status) status.textContent = "Starting container…";

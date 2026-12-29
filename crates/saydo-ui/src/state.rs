@@ -112,6 +112,19 @@ pub enum ComputerBackendMode {
     Container,
 }
 
+/// Optional host workspace mount mode for isolated container computers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMountMode {
+    /// Do not mount the host workspace folder into the container (default, most isolated).
+    #[default]
+    None,
+    /// Mount the active folder read-only at `/home/agent/workspace`.
+    Ro,
+    /// Mount the active folder read-write at `/home/agent/workspace`.
+    Rw,
+}
+
 /// Optional container computer connection stored in `saydo.json`.
 /// The bearer token lives strictly in the in-memory vault (`computer_control_token`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +137,9 @@ pub struct ComputerBackendConfig {
     /// Optional noVNC viewer URL (e.g. `http://127.0.0.1:6080/vnc.html?autoconnect=1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer_url: Option<String>,
+    /// Whether to mount the active folder into `/home/agent/workspace`.
+    #[serde(default)]
+    pub workspace_mount: WorkspaceMountMode,
 }
 
 /// Operator-configured inbound email relay (`POST /api/email/inbound?to=<addr>`).

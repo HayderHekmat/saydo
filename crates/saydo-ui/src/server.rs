@@ -19,7 +19,7 @@ use crate::state::{
     is_saydoclaw_agent, load_agents, load_cell_config, load_chat_messages, load_saydoclaw_context,
     load_teams, load_workspace_memory_anchor, pinned_memory_anchor, room_memory, roster_writes,
     routed_skills_hint, sanitize_identifier, save_agents, save_cell_config, save_teams,
-    team_members, team_worktree, teams_sharing,
+    team_members, team_worktree, teams_sharing, WorkspaceMountMode,
 };
 use crate::viz::{VisualizationSnapshot, build_visualization_snapshot};
 use axum::extract::{Path as AxumPath, Query, Request, State};
@@ -3322,6 +3322,22 @@ struct ContainerActionReq {
     key: String,
     #[serde(default)]
     start_url: Option<String>,
+    #[serde(default)]
+    workspace_mount: Option<WorkspaceMountMode>,
+}
+
+fn docker_workspace_mount_arg(cell: &std::path::Path, mode: WorkspaceMountMode) -> Option<String> {
+    let suffix = match mode {
+        WorkspaceMountMode::None => return None,
+        WorkspaceMountMode::Ro => "ro",
+        WorkspaceMountMode::Rw => "rw",
+    };
+    let raw = cell.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    Some(format!("{trimmed}:/home/agent/workspace:{suffix}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -3422,6 +3438,15 @@ async fn post_container_start(
         .map(|u| u.trim().to_owned())
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
 
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    let mount_mode = req.workspace_mount.unwrap_or_else(|| {
+        config
+            .computer_backend
+            .as_ref()
+            .map_or(WorkspaceMountMode::None, |b| b.workspace_mount)
+    });
+
     let docker = docker_bin();
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let _ = tokio::process::Command::new(&docker)
@@ -3441,6 +3466,9 @@ async fn post_container_start(
         "-e",
         &format!("SAYDO_COMPUTER_CONTROL_TOKEN={token}"),
     ]);
+    if let Some(mount_arg) = docker_workspace_mount_arg(&cell, mount_mode) {
+        cmd.args(["-v", &mount_arg]);
+    }
     if let Some(ref url) = start_url {
         cmd.args(["-e", &format!("SAYDO_START_URL={url}")]);
     }
@@ -3464,13 +3492,12 @@ async fn post_container_start(
             vec![key.clone()],
         )
         .await?;
-    let cell = state.active_cell().await;
-    let mut config = load_cell_config(&cell)?;
     if key == "default" || config.computer_backend.is_none() {
         config.computer_backend = Some(ComputerBackendConfig {
             mode: ComputerBackendMode::Container,
             control_url: control_url.clone(),
             viewer_url: Some(viewer_url.clone()),
+            workspace_mount: mount_mode,
         });
         save_cell_config(&cell, &config)?;
     }
@@ -3481,6 +3508,7 @@ async fn post_container_start(
         "name": name,
         "control_url": control_url,
         "viewer_url": viewer_url,
+        "workspace_mount": mount_mode,
         "state": app_state,
     })))
 }
@@ -7775,6 +7803,7 @@ mod tests {
             mode: ComputerBackendMode::Container,
             control_url: "http://127.0.0.1:6081".to_owned(),
             viewer_url: None,
+            workspace_mount: WorkspaceMountMode::None,
         });
         assert_eq!(
             crate::state::unattended_config(ctr_cfg, true).computer_use,
@@ -7838,6 +7867,18 @@ mod tests {
                 .unwrap()
                 .status(),
             404
+        );
+
+        // Workspace mount formatting defaults to none and supports ro/rw.
+        let p = std::path::Path::new("/tmp/project");
+        assert!(docker_workspace_mount_arg(p, WorkspaceMountMode::None).is_none());
+        assert_eq!(
+            docker_workspace_mount_arg(p, WorkspaceMountMode::Ro).as_deref(),
+            Some("/tmp/project:/home/agent/workspace:ro")
+        );
+        assert_eq!(
+            docker_workspace_mount_arg(p, WorkspaceMountMode::Rw).as_deref(),
+            Some("/tmp/project:/home/agent/workspace:rw")
         );
     }
 

@@ -1265,6 +1265,12 @@
             <input type="url" class="input" id="cfg-container-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:6081" />
             <label class="field-label" for="cfg-container-viewer">Viewer URL (optional noVNC link)</label>
             <input type="url" class="input" id="cfg-container-viewer" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:6080/vnc.html?autoconnect=1" />
+            <label class="field-label" for="cfg-container-mount">Workspace folder mount (applies on container start)</label>
+            <select class="input" id="cfg-container-mount" name="workspace_mount">
+              <option value="none">Do not mount (isolated)</option>
+              <option value="ro">Read-only (/home/agent/workspace)</option>
+              <option value="rw">Read-write (/home/agent/workspace)</option>
+            </select>
             <label class="field-label" for="cfg-container-token">Control token (kept in memory only)</label>
             <div class="inline-actions">
               <input type="password" class="input" id="cfg-container-token" autocomplete="new-password" placeholder="At least 12 characters" />
