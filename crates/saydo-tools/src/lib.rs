@@ -25,8 +25,9 @@ pub mod webhook_tool;
 
 pub use canary::{CanaryProbeResult, DenialCanaryReport, run_denial_canary};
 pub use computer_tool::{
-    CapturedImage, ComputerBackend, ComputerTool, ControlHolder, DesktopSnapshotMeta,
-    computer_control_holder, release_computer_control, take_computer_control, with_input_stop,
+    CapturedImage, ComputerBackend, ComputerLifecycle, ComputerTool, ControlHolder,
+    DesktopSnapshotMeta, computer_control_holder, release_computer_control, take_computer_control,
+    with_input_stop,
 };
 pub use cursor_overlay::{
     CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,

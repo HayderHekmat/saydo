@@ -104,6 +104,8 @@ pub enum LiveUpdate {
         #[serde(skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
     },
+    /// An agent started, stopped, or asked to show its own isolated computer card.
+    Computer { key: String, action: String },
 }
 
 /// An update and the Cell it belongs to.
@@ -341,6 +343,17 @@ impl LiveTurns {
                 stream: stream.into(),
                 chunk: chunk.into(),
                 exit_code,
+            },
+        );
+    }
+
+    /// Notifies open pages when an agent starts, stops, or asks to show its own computer card.
+    pub fn computer_event(&self, cell: &Path, key: impl Into<String>, action: impl Into<String>) {
+        self.publish(
+            cell,
+            LiveUpdate::Computer {
+                key: key.into(),
+                action: action.into(),
             },
         );
     }

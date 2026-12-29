@@ -11,7 +11,7 @@ use saydo_sentinel::{DesktopActionContext, Sentinel, is_denied_desktop_window};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use xcap::{Monitor, Window};
@@ -213,6 +213,27 @@ pub enum ComputerBackend {
 const MAX_CONTAINER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const CONTAINER_TIMEOUT_SECS: u64 = 30;
 
+/// Per-agent lifecycle hook bound strictly to one agent's own isolated computer.
+/// Never accepts a target agent/key from the model, so one agent cannot control another's.
+pub trait ComputerLifecycle: Send + Sync + std::fmt::Debug {
+    /// Starts or reconnects this agent's own isolated computer container.
+    fn start(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Stops this agent's own isolated computer container.
+    fn stop(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Returns the status of this agent's own isolated computer container.
+    fn status(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Opens this agent's own Computer card in the user's open chat window.
+    fn show(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+}
+
 /// Native embedded computer-use tool (screen capture via `xcap`, input simulation via `enigo`),
 /// or remote isolated container backend (`sbx-kit/computer/`).
 #[derive(Debug, Clone)]
@@ -221,6 +242,7 @@ pub struct ComputerTool {
     dry_run: bool,
     backend: ComputerBackend,
     control_key: String,
+    lifecycle: Option<Arc<dyn ComputerLifecycle>>,
 }
 
 impl ComputerTool {
@@ -232,7 +254,15 @@ impl ComputerTool {
             dry_run,
             backend: ComputerBackend::Host,
             control_key: "default".to_owned(),
+            lifecycle: None,
         }
+    }
+
+    /// Attaches a lifecycle hook strictly scoped to this agent's own isolated computer.
+    #[must_use]
+    pub fn with_lifecycle(mut self, lifecycle: Arc<dyn ComputerLifecycle>) -> Self {
+        self.lifecycle = Some(lifecycle);
+        self
     }
 
     /// Routes actions to an isolated container computer running `sbx-kit/computer/control.py`.
@@ -2310,6 +2340,7 @@ impl Tool for ComputerTool {
                     "action": {
                         "type": "string",
                         "enum": [
+                            "start_computer", "stop_computer", "computer_status", "show_computer",
                             "open_url", "open_app", "focus_window", "sequence",
                             "move", "click", "click_element", "type_element", "double_click", "right_click", "drag",
                             "scroll", "type_text", "key", "hotkey", "wait", "wait_settle",
@@ -2372,6 +2403,48 @@ impl Tool for ComputerTool {
                 .and_then(Value::as_str)
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
             match action {
+                "computer_status" => {
+                    sentinel.authorize_computer_observe()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Ok(ToolOutput::ok(match &self.backend {
+                            ComputerBackend::Host => {
+                                "Backend: host desktop (no isolated container attached).".to_owned()
+                            }
+                            ComputerBackend::Container { control_url, .. } => {
+                                format!("Backend: isolated container connected at {control_url}.")
+                            }
+                            ComputerBackend::ContainerUnavailable { reason } => reason.clone(),
+                        }));
+                    };
+                    return Ok(ToolOutput::ok(lc.status().await?));
+                }
+                "show_computer" => {
+                    sentinel.authorize_computer_observe()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Err(Self::err(
+                            "No isolated computer lifecycle is attached for this agent.",
+                        ));
+                    };
+                    return Ok(ToolOutput::ok(lc.show().await?));
+                }
+                "start_computer" => {
+                    sentinel.authorize_computer_control()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Err(Self::err(
+                            "No isolated computer lifecycle is attached for this agent.",
+                        ));
+                    };
+                    return Ok(ToolOutput::ok(lc.start().await?));
+                }
+                "stop_computer" => {
+                    sentinel.authorize_computer_control()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Err(Self::err(
+                            "No isolated computer lifecycle is attached for this agent.",
+                        ));
+                    };
+                    return Ok(ToolOutput::ok(lc.stop().await?));
+                }
                 "snapshot" | "screenshot" | "controls" | "wait_settle" | "windows"
                 | "screen_info" | "cursor_position" | "annotate" | "battery" => {
                     sentinel.authorize_computer_observe()?;
@@ -3638,6 +3711,67 @@ mod tests {
                 .execute(json!({ "action": "click", "x": 10, "y": 20 }), &sentinel)
                 .await
                 .is_err()
+        );
+
+        // Per-agent lifecycle hook handles start/stop/status/show strictly for this agent.
+        #[derive(Debug)]
+        struct MockLifecycle;
+        impl ComputerLifecycle for MockLifecycle {
+            fn start(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("started own".to_owned()) })
+            }
+            fn stop(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("stopped own".to_owned()) })
+            }
+            fn status(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("status own".to_owned()) })
+            }
+            fn show(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("shown own".to_owned()) })
+            }
+        }
+        let own = ComputerTool::new(dir.path(), false)
+            .with_control_key("coordinator")
+            .with_lifecycle(Arc::new(MockLifecycle));
+        assert!(
+            own.execute(json!({ "action": "start_computer" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("started own")
+        );
+        assert!(
+            own.execute(json!({ "action": "computer_status" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("status own")
+        );
+        assert!(
+            own.execute(json!({ "action": "show_computer" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("shown own")
+        );
+        assert!(
+            own.execute(json!({ "action": "stop_computer" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("stopped own")
         );
     }
 }

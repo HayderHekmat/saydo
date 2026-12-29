@@ -1593,21 +1593,29 @@ impl AppState {
             let (key, tok, url_override) = if actor_tok.is_some() {
                 let (_, ctrl_port) = container_ports_for_key(&actor_key);
                 (
-                    actor_key,
+                    actor_key.clone(),
                     actor_tok,
                     Some(format!("http://127.0.0.1:{ctrl_port}")),
                 )
             } else {
                 let def_tok = self.secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE).await;
-                (actor_key, def_tok, None)
+                (actor_key.clone(), def_tok, None)
             };
-            tools.register(build_computer_tool_for(
-                cell_dir,
-                &cell_cfg,
-                &key,
-                url_override.as_deref(),
-                tok.as_deref(),
-            ));
+            let lifecycle = AgentComputerLifecycle {
+                state: self.clone(),
+                cell: cell_dir.to_path_buf(),
+                key: actor_key,
+            };
+            tools.register(
+                build_computer_tool_for(
+                    cell_dir,
+                    &cell_cfg,
+                    &key,
+                    url_override.as_deref(),
+                    tok.as_deref(),
+                )
+                .with_lifecycle(Arc::new(lifecycle)),
+            );
         }
         tools.register(SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()));
         let frame = compute_prefix_frame_for_skills(cell_dir, &tools, allowed_skills.as_deref())?;
@@ -2297,6 +2305,109 @@ pub fn build_computer_tool(
     container_token: Option<&str>,
 ) -> ComputerTool {
     build_computer_tool_for(cell_dir, config, "default", None, container_token)
+}
+
+/// Strictly scoped lifecycle handle bound to a single agent's own `key`.
+/// Another agent can never invoke start/stop/show/status on this container.
+#[derive(Debug, Clone)]
+pub struct AgentComputerLifecycle {
+    pub state: AppState,
+    pub cell: PathBuf,
+    pub key: String,
+}
+
+impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
+    fn start(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let (key, name, control_url, viewer_url, _) =
+                crate::server::start_container_for_key(&self.state, &self.key, None, None)
+                    .await
+                    .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                        tool: "computer".to_owned(),
+                        reason: e.to_string(),
+                    })?;
+            Ok(format!(
+                "Started your isolated computer `{name}` (key `{key}`): control `{control_url}`, viewer `{viewer_url}`. The computer card is now opening in the chat window."
+            ))
+        })
+    }
+
+    fn stop(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let (key, name) = crate::server::stop_container_for_key(&self.state, &self.key)
+                .await
+                .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                    tool: "computer".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            Ok(format!(
+                "Stopped your isolated computer `{name}` (key `{key}`)."
+            ))
+        })
+    }
+
+    fn status(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let name = container_name_for_key(&self.key);
+            let has_token = self
+                .state
+                .secret_value(&container_token_handle(&self.key))
+                .await
+                .is_some();
+            let holder = saydo_tools::computer_control_holder(&self.key);
+            let (novnc_port, ctrl_port) = container_ports_for_key(&self.key);
+            Ok(format!(
+                "Your isolated computer `{name}` (key `{}`): token_connected={has_token}, control_holder={holder:?}, control_url=http://127.0.0.1:{ctrl_port}, viewer_url=http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1&resize=scale",
+                self.key
+            ))
+        })
+    }
+
+    fn show(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let has_token = self
+                .state
+                .secret_value(&container_token_handle(&self.key))
+                .await
+                .is_some();
+            if !has_token {
+                let (key, name, _, _, _) =
+                    crate::server::start_container_for_key(&self.state, &self.key, None, None)
+                        .await
+                        .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                            tool: "computer".to_owned(),
+                            reason: e.to_string(),
+                        })?;
+                self.state.live().computer_event(&self.cell, &key, "show");
+                return Ok(format!(
+                    "Started and opened your isolated computer `{name}` in the chat window."
+                ));
+            }
+            self.state
+                .live()
+                .computer_event(&self.cell, &self.key, "show");
+            Ok(format!(
+                "Opened your isolated computer (`{}`) in the chat window.",
+                container_name_for_key(&self.key)
+            ))
+        })
+    }
 }
 
 /// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.

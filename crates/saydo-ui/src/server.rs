@@ -3487,25 +3487,25 @@ fn docker_bin() -> std::path::PathBuf {
     std::path::PathBuf::from("docker")
 }
 
-/// Starts (or replaces) an isolated `saydo-computer` Docker container for `key` (or `"default"`).
-async fn post_container_start(
-    State(state): State<AppState>,
-    body: Option<Json<ContainerActionReq>>,
-) -> Result<Json<serde_json::Value>, UiError> {
-    let req = body.map(|Json(v)| v).unwrap_or_default();
-    let key = computer_slot_key(&req.key);
+/// Starts (or replaces) an isolated `saydo-computer` Docker container for `raw_key` (or `"default"`).
+pub(crate) async fn start_container_for_key(
+    state: &AppState,
+    raw_key: &str,
+    start_url: Option<String>,
+    mount_override: Option<WorkspaceMountMode>,
+) -> Result<(String, String, String, String, WorkspaceMountMode), UiError> {
+    let key = computer_slot_key(raw_key);
     let name = container_name_for_key(&key);
     let (novnc_port, ctrl_port) = container_ports_for_key(&key);
     let control_url = format!("http://127.0.0.1:{ctrl_port}");
     let viewer_url = format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1&resize=scale");
-    let start_url = req
-        .start_url
+    let start_url = start_url
         .map(|u| u.trim().to_owned())
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
 
     let cell = state.active_cell().await;
     let mut config = load_cell_config(&cell)?;
-    let mount_mode = req.workspace_mount.unwrap_or_else(|| {
+    let mount_mode = mount_override.unwrap_or_else(|| {
         config
             .computer_backend
             .as_ref()
@@ -3539,7 +3539,7 @@ async fn post_container_start(
     cmd.arg(DEFAULT_CONTAINER_IMAGE);
     let out = cmd.output().await.map_err(|e| {
         UiError::BadRequest(format!(
-            "Could not run docker ({e}). Install Docker Desktop or Engine, then try again."
+            "Could not run docker ({e}). Install Docker Desktop or Kiri, then try again."
         ))
     })?;
     if !out.status.success() {
@@ -3573,6 +3573,41 @@ async fn post_container_start(
     if changed {
         save_cell_config(&cell, &config)?;
     }
+    state.live().computer_event(&cell, &key, "start");
+    Ok((key, name, control_url, viewer_url, mount_mode))
+}
+
+/// Stops the isolated `saydo-computer` Docker container for `raw_key` (or `"default"`).
+pub(crate) async fn stop_container_for_key(
+    state: &AppState,
+    raw_key: &str,
+) -> Result<(String, String), UiError> {
+    let key = computer_slot_key(raw_key);
+    let name = container_name_for_key(&key);
+    let out = tokio::process::Command::new(docker_bin())
+        .args(["stop", &name])
+        .output()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("Could not run docker: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(UiError::BadRequest(format!(
+            "Could not stop container `{name}`: {stderr}"
+        )));
+    }
+    let cell = state.active_cell().await;
+    state.live().computer_event(&cell, &key, "stop");
+    Ok((key, name))
+}
+
+/// Starts (or replaces) an isolated `saydo-computer` Docker container for `key` (or `"default"`).
+async fn post_container_start(
+    State(state): State<AppState>,
+    body: Option<Json<ContainerActionReq>>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let (key, name, control_url, viewer_url, mount_mode) =
+        start_container_for_key(&state, &req.key, req.start_url, req.workspace_mount).await?;
     let app_state = build_state_response(&state).await?;
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -3589,21 +3624,8 @@ async fn post_container_stop(
     State(state): State<AppState>,
     body: Option<Json<ContainerActionReq>>,
 ) -> Result<Json<serde_json::Value>, UiError> {
-    let key = body
-        .map(|Json(v)| computer_slot_key(&v.key))
-        .unwrap_or_else(|| "default".to_owned());
-    let name = container_name_for_key(&key);
-    let out = tokio::process::Command::new(docker_bin())
-        .args(["stop", &name])
-        .output()
-        .await
-        .map_err(|e| UiError::BadRequest(format!("Could not run docker: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(UiError::BadRequest(format!(
-            "Could not stop container `{name}`: {stderr}"
-        )));
-    }
+    let raw_key = body.map(|Json(v)| v.key).unwrap_or_default();
+    let (key, name) = stop_container_for_key(&state, &raw_key).await?;
     let app_state = build_state_response(&state).await?;
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -4831,7 +4853,7 @@ async fn live_desktop_context(cell: &Path, unattended: bool) -> Option<String> {
             }
         };
         return Some(format!(
-            "\n\n[DESKTOP_MODE: {mode_tag}]\n[COMPUTER_BACKEND: container]\nYour `computer` tool runs inside an isolated Linux Docker container (Fluxbox, Chromium, xterm, pcmanfm/explorer for files). It does NOT control the user's host Windows desktop. {ws_note} Your `fs` and `shell` tools still run in the jailed host workspace folder."
+            "\n\n[DESKTOP_MODE: {mode_tag}]\n[COMPUTER_BACKEND: container]\nYour `computer` tool runs inside your own isolated Linux Docker container (Fluxbox, Chromium, xterm, pcmanfm/explorer for files). It does NOT control the user's host Windows desktop or any other co-worker's computer. When asked to open, show, start, stop, or check your computer/desktop, call `computer` with `show_computer`, `start_computer`, `stop_computer`, or `computer_status` (do NOT press Win+D or minimize windows). {ws_note} Your `fs` and `shell` tools still run in the jailed host workspace folder."
         ));
     }
     let summary = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
