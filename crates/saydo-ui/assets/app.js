@@ -1738,6 +1738,29 @@ const MCP_PRESETS = [
     help: "https://docs.n8n.io/advanced-ai/accessing-n8n-mcp-server/",
     hint: "Provide your n8n MCP server URL and Bearer token. Note: Tokens are currently session-only.",
   },
+  {
+    id: "composio",
+    name: "Composio",
+    url: "",
+    urlPlaceholder: "https://mcp.composio.dev/composio/server/<id>/mcp",
+    desc: "Connect Gmail, Slack, Notion, Linear, Calendar, and more via one MCP gateway",
+    auth: "bearer",
+    tokenLabel: "API key or token",
+    help: "https://app.composio.dev",
+    link: "https://app.composio.dev",
+    hint: "Paste your Composio MCP URL and API key. OAuth redirects can use /mcp/oauth/callback on this server.",
+  },
+  {
+    id: "gmail-mcp",
+    name: "Gmail (MCP)",
+    url: "",
+    urlPlaceholder: "https://<your-gmail-mcp-host>/mcp",
+    desc: "Read, search, and draft Gmail messages via an external Gmail MCP server",
+    auth: "bearer",
+    tokenLabel: "Bearer token",
+    help: "https://modelcontextprotocol.io",
+    hint: "Use any Streamable HTTP Gmail MCP server. Redirect URI: /mcp/oauth/callback. Tokens stay in memory only.",
+  },
 ];
 const mcpTests = {};
 let mcpToolsOpen = null;
@@ -2068,7 +2091,7 @@ function webhookHostOf(url) {
   }
 }
 
-function syncExtraEmailAndComputerSettings(data) {
+function syncExtraEmailAndComputerSettings(data, setField) {
   const email = data && data.config && data.config.inbound_email;
   const haveEmailSecret = ((data && data.secrets) || []).some((s) => s.handle === "email_inbound_secret");
   setField("inemail-domain", "value", (email && email.domain) || "");
@@ -2088,14 +2111,24 @@ function syncExtraEmailAndComputerSettings(data) {
   const fields = document.getElementById("container-computer-fields");
   if (fields) fields.hidden = !isContainer;
   const viewerLink = document.getElementById("cfg-container-viewer-link");
+  const viewerToggle = document.getElementById("cfg-container-viewer-toggle");
+  const viewerDrawer = document.getElementById("container-viewer-drawer");
+  const viewerFrame = document.getElementById("container-viewer-frame");
+  const safeViewerUrl = /^https?:\/\//i.test(String(backend.viewer_url || "").trim())
+    ? String(backend.viewer_url).trim()
+    : "";
   if (viewerLink) {
-    const url = String(backend.viewer_url || "").trim();
-    viewerLink.hidden = !url;
-    if (url) viewerLink.href = url;
+    viewerLink.hidden = !safeViewerUrl;
+    if (safeViewerUrl) viewerLink.href = safeViewerUrl;
+  }
+  if (viewerToggle) viewerToggle.hidden = !safeViewerUrl;
+  if (!safeViewerUrl && viewerDrawer) {
+    viewerDrawer.hidden = true;
+    if (viewerFrame) viewerFrame.removeAttribute("src");
   }
 }
 
-function bindExtraEmailAndComputerSettings() {
+function bindExtraEmailAndComputerSettings(on) {
   const saveContainerBackend = () => {
     const mode = (document.getElementById("cfg-computer-backend")?.value) || "host";
     const control_url = String(document.getElementById("cfg-container-url")?.value || "").trim();
@@ -2109,6 +2142,38 @@ function bindExtraEmailAndComputerSettings() {
   });
   on("cfg-container-url", "change", saveContainerBackend);
   on("cfg-container-viewer", "change", saveContainerBackend);
+  on("cfg-container-start", "click", async () => {
+    const status = document.getElementById("cfg-container-status");
+    if (status) status.textContent = "Starting container…";
+    try {
+      renderAppState(await post("/api/computer/container/start", {}));
+      if (status) status.textContent = "Running on 127.0.0.1:6081";
+      showToast("Container started");
+    } catch (err) {
+      if (status) status.textContent = err.message || "Could not start container";
+    }
+  });
+  on("cfg-container-stop", "click", async () => {
+    const status = document.getElementById("cfg-container-status");
+    try {
+      renderAppState(await post("/api/computer/container/stop", {}));
+      if (status) status.textContent = "Stopped";
+      showToast("Container stopped");
+    } catch (err) {
+      if (status) status.textContent = err.message || "Could not stop container";
+    }
+  });
+  on("cfg-container-viewer-toggle", "click", (e) => {
+    const drawer = document.getElementById("container-viewer-drawer");
+    const frame = document.getElementById("container-viewer-frame");
+    const url = String(document.getElementById("cfg-container-viewer")?.value || "").trim();
+    if (!drawer || !frame || !/^https?:\/\//i.test(url)) return;
+    const open = drawer.hidden;
+    drawer.hidden = !open;
+    e.currentTarget.textContent = open ? "Hide viewer" : "Embed viewer";
+    if (open) frame.src = url;
+    else frame.removeAttribute("src");
+  });
   on("cfg-container-token-save", "click", async () => {
     const input = document.getElementById("cfg-container-token");
     const token = String(input?.value || "").trim();
@@ -2116,9 +2181,9 @@ function bindExtraEmailAndComputerSettings() {
     try {
       renderAppState(await post("/api/integrations/computer-token", { token }));
       if (input) input.value = "";
-      toast("Container token saved in memory");
+      showToast("Container token saved in memory");
     } catch (err) {
-      toast(err.message || "Could not save token");
+      showToast(err.message || "Could not save token", true);
     }
   });
 
@@ -2143,7 +2208,7 @@ function bindExtraEmailAndComputerSettings() {
       const res = await post("/api/computer/control", { key: "default", holder: next });
       renderControlHolder(res.holder);
     } catch (err) {
-      toast(err.message || "Could not update control state");
+      showToast(err.message || "Could not update control state", true);
     }
   });
 
@@ -2158,7 +2223,7 @@ function bindExtraEmailAndComputerSettings() {
       renderAppState(await post("/api/integrations/inbound-email", { enabled: true, domain, default_target, secret }));
       const secretInput = document.getElementById("inemail-secret");
       if (secretInput) secretInput.value = "";
-      toast("Inbound email saved");
+      showToast("Inbound email saved");
     } catch (err) {
       if (errEl) {
         errEl.textContent = err.message || "Could not save inbound email";
@@ -2169,9 +2234,9 @@ function bindExtraEmailAndComputerSettings() {
   on("inemail-remove-btn", "click", async () => {
     try {
       renderAppState(await api("/api/integrations/inbound-email", { method: "DELETE" }));
-      toast("Inbound email removed");
+      showToast("Inbound email removed");
     } catch (err) {
-      toast(err.message || "Could not remove inbound email");
+      showToast(err.message || "Could not remove inbound email", true);
     }
   });
 }
@@ -3111,7 +3176,7 @@ ${location.host}`;
   setField("cfg-byoa-bin", "value", data.config.byoa_binary || "");
   setField("cfg-codegraph", "checked", Boolean(data.code_graph_enabled));
   setField("cfg-computer-use", "value", data.config.computer_use || "off");
-  syncExtraEmailAndComputerSettings(data);
+  syncExtraEmailAndComputerSettings(data, setField);
   setField(
     "cfg-desktop-only-apps",
     "value",
@@ -10058,7 +10123,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
   on("cfg-advisor", "change", (e) => saveConfig({ advisor: e.currentTarget.value }));
   on("cfg-codegraph", "change", (e) => saveConfig({ code_graph: e.currentTarget.checked }));
   on("cfg-computer-use", "change", (e) => saveConfig({ computer_use: e.currentTarget.value }));
-  bindExtraEmailAndComputerSettings();
+  bindExtraEmailAndComputerSettings(on);
   on("cfg-desktop-only-apps", "change", (e) => {
     const apps = String(e.currentTarget.value || "")
       .split(",")

@@ -1202,6 +1202,11 @@
             </select>
           </div>
           <div id="container-computer-fields" class="stack-form" hidden>
+            <div class="inline-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="cfg-container-start">Start container</button>
+              <button type="button" class="btn-ghost btn-sm" id="cfg-container-stop">Stop container</button>
+              <span class="muted-line" id="cfg-container-status" aria-live="polite"></span>
+            </div>
             <label class="field-label" for="cfg-container-url">Control URL</label>
             <input type="url" class="input" id="cfg-container-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:6081" />
             <label class="field-label" for="cfg-container-viewer">Viewer URL (optional noVNC link)</label>
@@ -1210,7 +1215,11 @@
             <div class="inline-actions">
               <input type="password" class="input" id="cfg-container-token" autocomplete="new-password" placeholder="At least 12 characters" />
               <button type="button" class="btn btn-secondary btn-sm" id="cfg-container-token-save">Save token</button>
-              <a class="btn-ghost btn-sm" id="cfg-container-viewer-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open viewer</a>
+              <button type="button" class="btn-ghost btn-sm" id="cfg-container-viewer-toggle" hidden>Embed viewer</button>
+              <a class="btn-ghost btn-sm" id="cfg-container-viewer-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open in tab</a>
+            </div>
+            <div id="container-viewer-drawer" hidden>
+              <iframe id="container-viewer-frame" title="Isolated container desktop viewer" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer" style="width:100%;height:420px;border:1px solid var(--border);border-radius:10px;background:#09090b"></iframe>
             </div>
           </div>
           <div class="setting-row">

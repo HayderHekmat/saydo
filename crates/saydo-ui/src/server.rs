@@ -193,6 +193,9 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
             "/api/integrations/computer-token",
             post(post_computer_token).delete(delete_computer_token),
         )
+        .route("/api/computer/container/start", post(post_container_start))
+        .route("/api/computer/container/stop", post(post_container_stop))
+        .route("/mcp/oauth/callback", get(get_mcp_oauth_callback))
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
         .route("/api/agents/{id}/model", post(post_agent_model))
@@ -1367,6 +1370,13 @@ async fn post_config(
         {
             return Err(UiError::BadRequest(
                 "control URL must start with http:// or https://".to_owned(),
+            ));
+        }
+        if let Some(viewer) = backend.viewer_url.as_deref()
+            && !(viewer.starts_with("http://") || viewer.starts_with("https://"))
+        {
+            return Err(UiError::BadRequest(
+                "viewer URL must start with http:// or https://".to_owned(),
             ));
         }
         config.computer_backend = Some(backend);
@@ -3298,6 +3308,127 @@ async fn delete_computer_token(
 ) -> Result<Json<StateResponse>, UiError> {
     state.delete_secret(COMPUTER_CONTROL_TOKEN_HANDLE).await;
     Ok(Json(build_state_response(&state).await?))
+}
+
+const DEFAULT_CONTAINER_NAME: &str = "saydo-computer";
+const DEFAULT_CONTAINER_IMAGE: &str = "saydo-computer";
+const DEFAULT_CONTAINER_CONTROL_URL: &str = "http://127.0.0.1:6081";
+const DEFAULT_CONTAINER_VIEWER_URL: &str = "http://127.0.0.1:6080/vnc.html?autoconnect=1";
+
+/// Starts (or replaces) the local `saydo-computer` Docker container bound strictly to loopback.
+async fn post_container_start(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let _ = tokio::process::Command::new("docker")
+        .args(["rm", "-f", DEFAULT_CONTAINER_NAME])
+        .output()
+        .await;
+    let out = tokio::process::Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--name",
+            DEFAULT_CONTAINER_NAME,
+            "-p",
+            "127.0.0.1:6080:6080",
+            "-p",
+            "127.0.0.1:6081:6081",
+            "-e",
+            &format!("SAYDO_COMPUTER_CONTROL_TOKEN={token}"),
+            DEFAULT_CONTAINER_IMAGE,
+        ])
+        .output()
+        .await
+        .map_err(|e| {
+            UiError::BadRequest(format!(
+                "Could not run docker ({e}). Install Docker Desktop or Engine, then try again."
+            ))
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(UiError::BadRequest(format!(
+            "Could not start container `{DEFAULT_CONTAINER_IMAGE}`: {stderr}. Build it first with: docker build -t {DEFAULT_CONTAINER_IMAGE} ./sbx-kit/computer"
+        )));
+    }
+    state
+        .upsert_secret(
+            COMPUTER_CONTROL_TOKEN_HANDLE.to_owned(),
+            token,
+            vec!["computer".to_owned()],
+            vec!["container".to_owned()],
+        )
+        .await?;
+    let cell = state.active_cell().await;
+    let mut config = load_cell_config(&cell)?;
+    config.computer_backend = Some(ComputerBackendConfig {
+        mode: ComputerBackendMode::Container,
+        control_url: DEFAULT_CONTAINER_CONTROL_URL.to_owned(),
+        viewer_url: Some(DEFAULT_CONTAINER_VIEWER_URL.to_owned()),
+    });
+    save_cell_config(&cell, &config)?;
+    Ok(Json(build_state_response(&state).await?))
+}
+
+async fn post_container_stop(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
+    let out = tokio::process::Command::new("docker")
+        .args(["stop", DEFAULT_CONTAINER_NAME])
+        .output()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("Could not run docker: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(UiError::BadRequest(format!(
+            "Could not stop container `{DEFAULT_CONTAINER_NAME}`: {stderr}"
+        )));
+    }
+    Ok(Json(build_state_response(&state).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct McpOauthCallbackQuery {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    error_description: String,
+}
+
+fn escape_html_minimal(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Redirect endpoint for remote MCP OAuth flows (`<origin>/mcp/oauth/callback`).
+async fn get_mcp_oauth_callback(Query(q): Query<McpOauthCallbackQuery>) -> Html<String> {
+    let (title, body) = if !q.error.is_empty() {
+        let desc = if q.error_description.is_empty() {
+            q.error.clone()
+        } else {
+            format!("{}: {}", q.error, q.error_description)
+        };
+        (
+            "Sign-in was not completed",
+            format!("<p>{}</p><p>Close this tab and try again from Settings &rarr; Integrations.</p>", escape_html_minimal(&desc)),
+        )
+    } else if !q.code.is_empty() {
+        (
+            "Authorization code received",
+            format!(
+                "<p>Copy this code back into Saydo to finish connecting your MCP server, then close this tab.</p><pre style=\"padding:12px;background:#16161a;border:1px solid #27272a;border-radius:8px;overflow:auto\">{}</pre>",
+                escape_html_minimal(&q.code)
+            ),
+        )
+    } else {
+        (
+            "Missing authorization code",
+            "<p>No authorization code was returned. Close this tab and try connecting again.</p>".to_owned(),
+        )
+    };
+    Html(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title} — Saydo</title></head><body style=\"font-family:system-ui,-apple-system,sans-serif;background:#09090b;color:#f4f4f5;max-width:520px;margin:64px auto;padding:0 20px;line-height:1.5\"><h1 style=\"font-size:1.25rem;font-weight:600\">{title}</h1>{body}</body></html>"
+    ))
 }
 
 /// Public-facing trigger endpoint for Zapier, Make, n8n, or external services.
@@ -7354,6 +7485,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rel["holder"], "agent");
+
+        // Unattended runs downgrade host Control -> Observe, but keep Container Control.
+        let mut host_cfg = CellConfig::default();
+        host_cfg.computer_use = ComputerUseMode::Control;
+        assert_eq!(
+            crate::state::unattended_config(host_cfg.clone(), true).computer_use,
+            ComputerUseMode::Observe
+        );
+        let mut ctr_cfg = host_cfg;
+        ctr_cfg.computer_backend = Some(ComputerBackendConfig {
+            mode: ComputerBackendMode::Container,
+            control_url: "http://127.0.0.1:6081".to_owned(),
+            viewer_url: None,
+        });
+        assert_eq!(
+            crate::state::unattended_config(ctr_cfg, true).computer_use,
+            ComputerUseMode::Control
+        );
+
+        // OAuth callback renders escaped code without crashing.
+        let cb = client
+            .get(format!("{base}/mcp/oauth/callback?code=abc-123"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(cb.contains("abc-123"));
+        assert!(cb.contains("Authorization code received"));
+
+        // Rejects javascript: viewer URLs in config.
+        let bad_viewer = client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0,
+                "exec_allowlist": ["cargo --version"],
+                "computer_backend": {
+                    "mode": "container",
+                    "control_url": "http://127.0.0.1:6081",
+                    "viewer_url": "javascript:alert(1)"
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_viewer.status(), 400);
     }
 
     #[tokio::test]

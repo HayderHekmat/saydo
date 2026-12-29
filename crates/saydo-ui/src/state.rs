@@ -2011,11 +2011,15 @@ pub fn has_rules_md(cell_dir: &Path) -> bool {
     !load_rules_md(cell_dir).trim().is_empty()
 }
 
-/// The settings an `unattended` run (a Routine) works with: desktop live control lowered to
-/// observing, because nobody is there to see it.
+/// The settings an `unattended` run (a Routine, webhook, or inbound email) works with:
+/// live control on the host desktop is lowered to observing unless running in an isolated container.
 #[must_use]
 pub fn unattended_config(mut cfg: CellConfig, unattended: bool) -> CellConfig {
-    if unattended && cfg.computer_use == ComputerUseMode::Control {
+    let in_container = cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container && !b.control_url.trim().is_empty());
+    if unattended && cfg.computer_use == ComputerUseMode::Control && !in_container {
         cfg.computer_use = ComputerUseMode::Observe;
     }
     cfg
