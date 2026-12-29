@@ -202,6 +202,11 @@ pub enum ComputerBackend {
         /// Bearer token matching `SAYDO_COMPUTER_CONTROL_TOKEN`.
         token: String,
     },
+    /// Container mode is selected, but no URL/token is connected; fails closed without touching the host.
+    ContainerUnavailable {
+        /// Clear explanation returned to the caller instead of falling back to the host desktop.
+        reason: String,
+    },
 }
 
 /// Maximum response body accepted from a container computer control server (16 MiB).
@@ -240,6 +245,15 @@ impl ComputerTool {
         self.backend = ComputerBackend::Container {
             control_url: control_url.into().trim_end_matches('/').to_owned(),
             token: token.into(),
+        };
+        self
+    }
+
+    /// Fails closed whenever container mode is selected without an active URL/token.
+    #[must_use]
+    pub fn with_container_unavailable(mut self, reason: impl Into<String>) -> Self {
+        self.backend = ComputerBackend::ContainerUnavailable {
+            reason: reason.into(),
         };
         self
     }
@@ -2367,6 +2381,7 @@ impl Tool for ComputerTool {
                             self.execute_container(action, &args, control_url, token)
                                 .await
                         }
+                        ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
                     }
                 }
                 "open_url" | "open_app" | "focus_window" | "sequence" | "move" | "click"
@@ -2389,6 +2404,7 @@ impl Tool for ComputerTool {
                             self.execute_container(action, &args, control_url, token)
                                 .await
                         }
+                        ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
                     }
                 }
                 other => Err(Self::err(format!("unsupported action `{other}`"))),
@@ -3607,5 +3623,21 @@ mod tests {
         assert!(out.content.contains("Container desktop"));
         assert!(!out.images.is_empty());
         server.await.unwrap();
+
+        // Fail-closed: container unavailable refuses both observe and control without touching host.
+        let closed = ComputerTool::new(dir.path(), false)
+            .with_container_unavailable("container token missing");
+        assert!(
+            closed
+                .execute(json!({ "action": "screenshot" }), &sentinel)
+                .await
+                .is_err()
+        );
+        assert!(
+            closed
+                .execute(json!({ "action": "click", "x": 10, "y": 20 }), &sentinel)
+                .await
+                .is_err()
+        );
     }
 }

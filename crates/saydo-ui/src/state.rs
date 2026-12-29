@@ -2246,16 +2246,29 @@ pub fn build_computer_tool_for(
 ) -> ComputerTool {
     let dry_run = config.computer_use != ComputerUseMode::Control;
     let tool = ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
-    let url = control_url_override.map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
-        config
+    let wants_container = control_url_override.is_some()
+        || config
             .computer_backend
             .as_ref()
-            .filter(|b| b.mode == ComputerBackendMode::Container)
-            .map(|b| b.control_url.trim())
-            .filter(|s| !s.is_empty())
-    });
-    if let (Some(url), Some(token)) = (url, container_token.filter(|t| !t.trim().is_empty())) {
-        return tool.with_container(url, token.trim());
+            .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+    let url = control_url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            config
+                .computer_backend
+                .as_ref()
+                .filter(|b| b.mode == ComputerBackendMode::Container)
+                .map(|b| b.control_url.trim())
+                .filter(|s| !s.is_empty())
+        });
+    if wants_container {
+        if let (Some(url), Some(token)) = (url, container_token.filter(|t| !t.trim().is_empty())) {
+            return tool.with_container(url, token.trim());
+        }
+        return tool.with_container_unavailable(
+            "Isolated container mode is selected, but the container is not connected (start it or save its control token in memory). Refusing to fall back to the local desktop.",
+        );
     }
     tool
 }
