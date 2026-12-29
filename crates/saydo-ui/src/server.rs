@@ -3244,6 +3244,7 @@ async fn post_inbound_email(
         voice_lang: None,
         unattended: true,
         sender: Some(format!("Email · {from}")),
+        model_override: None,
     };
     tokio::spawn(async move {
         if let Err(err) = chat_send_in(state, cell, target, req).await {
@@ -4051,6 +4052,7 @@ async fn post_inbound_webhook(
         voice_lang: None,
         unattended: true,
         sender: Some(sender),
+        model_override: None,
     };
     let target = hook.target.clone();
     let hook_id = hook.id.clone();
@@ -4669,6 +4671,9 @@ struct ChatSendReq {
     /// Who the message is from, when not the person at the keyboard.
     #[serde(skip)]
     sender: Option<String>,
+    /// Optional per-routine model override (internal only, never from HTTP JSON).
+    #[serde(skip)]
+    model_override: Option<ModelChoice>,
 }
 
 #[derive(Debug, Serialize)]
@@ -4995,11 +5000,20 @@ async fn chat_send_in(
     }
     // Read again now that the turn before this one is over: it may have added an agent this
     // message mentions, or turned one into an advisor.
-    let agents = load_agents(&cell)?;
+    let mut agents = load_agents(&cell)?;
     let teams = load_teams(&cell)?;
     let active_team = teams.iter().find(|t| t.id == channel);
     if active_team.is_none() && !agents.iter().any(|a| a.id == channel) {
         return Err(UiError::NotFound(format!("chat `{channel}` not found")));
+    }
+    if let Some(ref pinned) = req.model_override
+        && (pinned.provider.is_some() || pinned.model.is_some())
+    {
+        for a in &mut agents {
+            if active_team.is_some() || a.id == channel {
+                a.choice.clone_from(pinned);
+            }
+        }
     }
     let turn = state.live().begin(&cell, &channel);
     let history = load_chat_messages(&cell, &channel)?;
@@ -7113,6 +7127,12 @@ struct SaveRoutineReq {
     enabled: bool,
     #[serde(default)]
     budget_usd: Option<f64>,
+    #[serde(default)]
+    check_script: Option<String>,
+    #[serde(default)]
+    ends_at: Option<chrono::DateTime<Utc>>,
+    #[serde(default)]
+    choice: Option<ModelChoice>,
 }
 
 const fn default_on() -> bool {
@@ -7156,6 +7176,16 @@ async fn post_routine(
     let paused_reason = old
         .filter(|_| !req.enabled)
         .and_then(|r| r.paused_reason.clone());
+    let check_script = req
+        .check_script
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref script) = check_script {
+        routines::resolve_check_script(&cell, script)?;
+    }
+    let choice = req
+        .choice
+        .filter(|c| c.provider.is_some() || c.model.is_some());
     let routine = Routine {
         id: id.clone(),
         name: name.to_owned(),
@@ -7165,6 +7195,9 @@ async fn post_routine(
         enabled: req.enabled,
         budget_usd: req.budget_usd,
         paused_reason,
+        check_script,
+        ends_at: req.ends_at,
+        choice,
     };
     match config.routines.iter_mut().find(|r| r.id == id) {
         Some(slot) => *slot = routine,
@@ -7235,7 +7268,20 @@ async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
     let Ok(config) = load_cell_config(&cell) else {
         return;
     };
-    let mut scheduled = config.routines;
+    let now_utc = Utc::now();
+    let mut active_routines = Vec::with_capacity(config.routines.len());
+    for r in config.routines {
+        if r.enabled && routines::is_expired(&r, now_utc) {
+            let reason = match r.ends_at {
+                Some(end) => format!("Ended at {}", end.to_rfc3339()),
+                None => "Ended".to_owned(),
+            };
+            pause_routines(&state, &cell, Some(&r.id), &reason);
+            continue;
+        }
+        active_routines.push(r);
+    }
+    let mut scheduled = active_routines;
     if !scheduled.iter().any(|r| r.id == "heartbeat-md")
         && let Ok(agents) = load_agents(&cell)
         && let Some(target) = agents.into_iter().find(is_saydoclaw_agent).map(|a| a.id)
@@ -7253,9 +7299,121 @@ async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
     }
 }
 
-/// One Routine Run: the task goes into the target chat as a scheduled message, the way a
-/// typed one would, then the run is recorded and the open pages are told.
+/// Runs a routine pre-check script strictly inside `<cell>/.saydo/scripts/` with a 15s timeout.
+/// Returns `Ok(true)` to wake the agent or `Ok(false)` when the last stdout line is `{"wakeAgent": false}`.
+// shortcut: path-jailed to `.saydo/scripts/` with 15s timeout; wrap with `rightkit_sandbox` OS policy when untrusted scripts are allowed.
+async fn run_routine_check_script(cell: &Path, script: &str) -> Result<bool, String> {
+    let path = routines::resolve_check_script(cell, script).map_err(|e| e.to_string())?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut cmd = match ext.as_str() {
+        "py" => {
+            let py = if cfg!(windows) { "python" } else { "python3" };
+            let mut c = tokio::process::Command::new(py);
+            c.arg(&path);
+            c
+        }
+        "ps1" => {
+            let mut c = tokio::process::Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&path);
+            c
+        }
+        "sh" => {
+            let mut c = tokio::process::Command::new("sh");
+            c.arg(&path);
+            c
+        }
+        _ => tokio::process::Command::new(&path),
+    };
+    cmd.current_dir(cell)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
+        .await
+        .map_err(|_| "check script timed out after 15s".to_owned())?
+        .map_err(|e| format!("failed to run check script: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        };
+        return Err(format!("check script failed: {detail}"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(routines::should_wake_agent(&stdout))
+}
+
+/// One Routine Run: enforces `ends_at`, runs optional zero-token `check_script`, then sends the
+/// task into the target chat (with optional pinned `choice`) and records the run.
 async fn run_routine(state: AppState, cell: PathBuf, routine: Routine, run: routines::ActiveRun) {
+    if routines::is_expired(&routine, Utc::now()) {
+        let reason = routine
+            .ends_at
+            .map_or_else(|| "Ended".to_owned(), |end| format!("Ended at {}", end.to_rfc3339()));
+        pause_routines(&state, &cell, Some(&routine.id), &reason);
+        let _ = routines::finish_run(
+            &cell,
+            &routine.id,
+            run.id(),
+            RunStatus::Done,
+            Some(0.0),
+            Some("auto-paused at ends_at ($0.00)".to_owned()),
+        )
+        .await;
+        state
+            .live()
+            .routine_finished(&cell, &routine.target, &routine.name, true);
+        return;
+    }
+
+    if let Some(ref script) = routine.check_script {
+        match run_routine_check_script(&cell, script).await {
+            Ok(false) => {
+                let _ = routines::finish_run(
+                    &cell,
+                    &routine.id,
+                    run.id(),
+                    RunStatus::Done,
+                    Some(0.0),
+                    Some("skipped by check script (wakeAgent: false)".to_owned()),
+                )
+                .await;
+                state
+                    .live()
+                    .routine_finished(&cell, &routine.target, &routine.name, true);
+                return;
+            }
+            Ok(true) => {}
+            Err(err) => {
+                let pause = routines::finish_run(
+                    &cell,
+                    &routine.id,
+                    run.id(),
+                    RunStatus::Failed,
+                    Some(0.0),
+                    Some(err),
+                )
+                .await
+                .unwrap_or(false);
+                if pause {
+                    let reason =
+                        format!("Paused after {} failed runs", routines::FAILURES_TO_PAUSE);
+                    pause_routines(&state, &cell, Some(&routine.id), &reason);
+                }
+                state
+                    .live()
+                    .routine_finished(&cell, &routine.target, &routine.name, false);
+                return;
+            }
+        }
+    }
+
     let sender = format!("Routine · {}", routine.name);
     let req = ChatSendReq {
         message: routine.task.clone(),
@@ -7268,6 +7426,7 @@ async fn run_routine(state: AppState, cell: PathBuf, routine: Routine, run: rout
         voice_lang: None,
         unattended: true,
         sender: Some(sender.clone()),
+        model_override: routine.choice.clone(),
     };
     let sent = chat_send_in(state.clone(), cell.clone(), routine.target.clone(), req).await;
     let (status, cost, note) = match sent {
@@ -8439,6 +8598,21 @@ mod tests {
             Some("workspace_info")
         );
         assert_eq!(match_fast_computer_lifecycle("open youtube"), None);
+    }
+
+    #[tokio::test]
+    async fn routine_check_script_skips_model_at_zero_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join(".saydo").join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let py = scripts.join("noop.py");
+        std::fs::write(&py, "print('checking...')\nprint('{\"wakeAgent\": false}')\n").unwrap();
+        let wake = run_routine_check_script(dir.path(), "noop.py").await.unwrap();
+        assert!(!wake);
+
+        let wake_py = scripts.join("wake.py");
+        std::fs::write(&wake_py, "print('{\"wakeAgent\": true}')\n").unwrap();
+        assert!(run_routine_check_script(dir.path(), "wake.py").await.unwrap());
     }
 
     #[tokio::test]
@@ -11844,6 +12018,7 @@ mod tests {
             voice_lang: None,
             unattended: false,
             sender: None,
+            model_override: None,
         };
 
         // Using `work_dir` + coordinator's allowlist (`None`) injects `[ROUTED_SKILLS]`.

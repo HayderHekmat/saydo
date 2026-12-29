@@ -1332,6 +1332,9 @@ fn install_paused_routine(
         enabled: false,
         budget_usd: rt.budget_usd,
         paused_reason: Some(PAUSED_FROM_LIBRARY.to_owned()),
+        check_script: None,
+        ends_at: None,
+        choice: None,
     });
     save_cell_config(cell, &config)?;
     Ok(id)

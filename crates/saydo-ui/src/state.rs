@@ -2040,6 +2040,9 @@ pub fn heartbeat_routine(cell_dir: &Path, target: &str) -> Option<crate::routine
         enabled: true,
         budget_usd: None,
         paused_reason: None,
+        check_script: None,
+        ends_at: None,
+        choice: None,
     })
 }
 
