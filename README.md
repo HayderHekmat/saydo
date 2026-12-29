@@ -317,10 +317,10 @@ The [Security workflow](.github/workflows/security.yml) runs on every push, PR, 
 | :--- | :--- |
 | Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 390 crates (1 allowed warning) |
 | Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
-| Proxy safety & DLP benchmark (`saydo proxy`) | Did not finish, see the run |
-| Formal verification (`cargo kani -p saydo-sentinel`) | Did not finish, see the run |
+| Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
+| Formal verification (`cargo kani -p saydo-sentinel`) | Pass: 5/5 `saydo-sentinel` proofs verified |
 
-Last checked 2026-12-29 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52637654475)).
+Last checked 2026-12-29 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52638550504)).
 <!-- security-results:end -->
 
 ---
