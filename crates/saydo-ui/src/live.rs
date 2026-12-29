@@ -106,6 +106,11 @@ pub enum LiveUpdate {
     },
     /// An agent started, stopped, or asked to show its own isolated computer card.
     Computer { key: String, action: String },
+    /// Optional ghost-text next-prompt suggestion for an empty composer (`None` clears it).
+    Suggestion {
+        channel: String,
+        text: Option<String>,
+    },
 }
 
 /// An update and the Cell it belongs to.
@@ -382,6 +387,24 @@ impl LiveTurns {
     /// Tells the open pages that providers, sign-ins, or model config changed.
     pub fn models_updated(&self, cell: &Path) {
         self.publish(cell, LiveUpdate::State { models: true });
+    }
+
+    /// True when `channel` currently has a running turn.
+    #[must_use]
+    pub fn is_working(&self, cell: &Path, channel: &str) -> bool {
+        self.turns()
+            .contains_key(&(cell.to_path_buf(), channel.to_owned()))
+    }
+
+    /// Publishes or clears a ghost-text next-prompt suggestion for `channel`.
+    pub fn suggest(&self, cell: &Path, channel: &str, text: Option<String>) {
+        self.publish(
+            cell,
+            LiveUpdate::Suggestion {
+                channel: channel.to_owned(),
+                text,
+            },
+        );
     }
 
     /// The chats of `cell` working now, sorted, each with its steps so far, and the feed of

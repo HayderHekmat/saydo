@@ -1279,6 +1279,9 @@ struct UpdateConfigReq {
     desktop_only_apps: Option<Vec<String>>,
     /// Toggle for zero-token + Decision 2 fast desktop command routing.
     fast_decision: Option<bool>,
+    /// Opt-in ghost-text next-prompt suggestion in the empty composer after direct chat replies.
+    #[serde(default)]
+    suggest_next_prompt: Option<bool>,
     /// When to play an audio chime for finished turns, consents, or routines.
     notify_sound: Option<NotifyMode>,
     /// When to show a desktop notification for finished turns, consents, or routines.
@@ -1416,6 +1419,9 @@ async fn post_config(
     }
     if let Some(fast) = req.fast_decision {
         config.fast_decision = fast;
+    }
+    if let Some(suggest) = req.suggest_next_prompt {
+        config.suggest_next_prompt = suggest;
     }
     if let Some(sound) = req.notify_sound {
         config.notify_sound = sound;
@@ -6236,6 +6242,7 @@ async fn send_to_agent(
     session_anchor: Option<&str>,
 ) -> Result<Option<bool>, UiError> {
     let (cell, channel, stop) = (turn_ctx.cell(), turn_ctx.channel(), &turn_ctx.stop);
+    state.live().suggest(cell, channel, None);
     let agent = agents
         .iter()
         .find(|a| a.id == channel)
@@ -6349,7 +6356,185 @@ async fn send_to_agent(
             timestamp: Utc::now(),
         })
         .await;
+
+    // Ghost-text next-prompt suggestion: opt-in, interactive single-agent turns only.
+    if cell_cfg_for_failover.suggest_next_prompt
+        && !req.unattended
+        && !plan
+        && req.sender.is_none()
+        && backend != ExecutionBackend::Simulate
+        && turn.outcome.status == TaskStatus::Completed
+    {
+        spawn_next_prompt_suggestion(
+            state.clone(),
+            cell.to_path_buf(),
+            channel.to_owned(),
+            orch.prefix_frame().render_system_prefix(),
+            orch.prefix_frame().fingerprint.clone(),
+            agent.choice.clone(),
+            text.to_owned(),
+            last.answer.clone(),
+            backend,
+            req.api_mode,
+        );
+    }
     Ok(None)
+}
+
+const MAX_SUGGESTION_CHARS: usize = 120;
+const SUGGEST_NEXT_PROMPT_INSTRUCTION: &str = "Predict the single short message the user is most likely to send next. \
+Reply with only that plain message (no quotes, no bullets, at most 12 words), matching the user's language and script. \
+If nothing obvious follows, reply NONE.";
+
+fn script_family(ch: char) -> Option<&'static str> {
+    let c = ch as u32;
+    match c {
+        0x0041..=0x007A | 0x00C0..=0x024F => Some("latin"),
+        0x0370..=0x03FF => Some("greek"),
+        0x0400..=0x04FF => Some("cyrillic"),
+        0x0590..=0x05FF => Some("hebrew"),
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF => Some("arabic"),
+        0x0900..=0x097F => Some("devanagari"),
+        0x0E00..=0x0E7F => Some("thai"),
+        0x3040..=0x30FF => Some("kana"),
+        0xAC00..=0xD7AF => Some("hangul"),
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF => Some("han"),
+        _ => None,
+    }
+}
+
+fn dominant_script(text: &str) -> Option<&'static str> {
+    let mut counts: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
+    for ch in text.chars() {
+        if let Some(s) = script_family(ch) {
+            *counts.entry(s).or_insert(0) += 1;
+        }
+    }
+    counts.into_iter().max_by_key(|(_, n)| *n).map(|(s, _)| s)
+}
+
+/// Cleans a predicted next-prompt suggestion, rejects secrets (vault values + built-in patterns),
+/// and rejects script-mismatch hallucinations relative to `reference`.
+fn sanitize_next_prompt_suggestion(
+    raw: &str,
+    reference: &str,
+    vault_secrets: &[String],
+) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let mut s = first_line
+        .trim_start_matches(['-', '*', '•', '>', ' '])
+        .trim();
+    for prefix in ["Suggested:", "Next prompt:", "Suggestion:"] {
+        if let Some(rest) = s
+            .get(..prefix.len())
+            .filter(|p| p.eq_ignore_ascii_case(prefix))
+            .map(|_| s[prefix.len()..].trim())
+        {
+            s = rest;
+        }
+    }
+    let clean = s
+        .trim_matches(['"', '\'', '`', '“', '”'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() || clean.eq_ignore_ascii_case("none") || clean.eq_ignore_ascii_case("n/a") {
+        return None;
+    }
+    let clean = if clean.chars().count() > MAX_SUGGESTION_CHARS {
+        return None;
+    } else {
+        clean
+    };
+    if vault_secrets
+        .iter()
+        .any(|secret| secret.len() >= 4 && clean.contains(secret.as_str()))
+    {
+        return None;
+    }
+    let findings = crate::proxy_guard::scan_outbound_payload(
+        clean.as_bytes(),
+        &saydo_sentinel::SecretVault::new(),
+        &crate::proxy_guard::ProxyGuardConfig::strict(),
+    );
+    if !findings.is_empty() {
+        return None;
+    }
+    if let (Some(ref_script), Some(sug_script)) =
+        (dominant_script(reference), dominant_script(&clean))
+    {
+        // Allow Kana/Han mix for Japanese, otherwise require matching dominant script.
+        let jp_mix = matches!((ref_script, sug_script), ("kana", "han") | ("han", "kana"));
+        if ref_script != sug_script && !jp_mix {
+            return None;
+        }
+    }
+    Some(clean)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_next_prompt_suggestion(
+    state: AppState,
+    cell: PathBuf,
+    channel: String,
+    system_prefix: String,
+    prefix_fingerprint: String,
+    mut choice: ModelChoice,
+    user_text: String,
+    assistant_text: String,
+    backend: ExecutionBackend,
+    api_mode: saydo_gemini::GeminiApiMode,
+) {
+    // Keep the cached provider/model for warm sessions while dropping reasoning effort to Low.
+    choice.effort = Some(ThinkingLevel::Low);
+    tokio::spawn(async move {
+        let Ok(adapter) = state.resolve_adapter(&cell, backend, None, api_mode).await else {
+            return;
+        };
+        let user_clip: String = user_text.chars().take(400).collect();
+        let reply_clip: String = assistant_text.chars().take(800).collect();
+        let req = saydo_gemini::ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix,
+            prefix_fingerprint,
+            messages: vec![
+                saydo_gemini::Message::text(saydo_gemini::Role::User, user_clip.clone()),
+                saydo_gemini::Message::text(saydo_gemini::Role::Model, reply_clip.clone()),
+                saydo_gemini::Message::text(
+                    saydo_gemini::Role::User,
+                    SUGGEST_NEXT_PROMPT_INSTRUCTION,
+                ),
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: true,
+            choice,
+        };
+        let resp = match tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            adapter.generate(&req),
+        )
+        .await
+        {
+            Ok(Ok(r)) => r,
+            _ => return,
+        };
+        let secrets = state.raw_secret_values().await;
+        let reference = if dominant_script(&user_clip).is_some() {
+            user_clip.as_str()
+        } else {
+            reply_clip.as_str()
+        };
+        if state.live().is_working(&cell, &channel) {
+            return;
+        }
+        if let Some(suggestion) = sanitize_next_prompt_suggestion(&resp.text, reference, &secrets) {
+            state.live().suggest(&cell, &channel, Some(suggestion));
+        }
+    });
 }
 
 /// Agents that answer a room message: the mentioned ones; without a mention, the agents whose
@@ -13143,6 +13328,7 @@ mod tests {
             computer_backend: None,
             desktop_only_apps: None,
             fast_decision: None,
+            suggest_next_prompt: None,
             notify_sound: None,
             notify_desktop: None,
             skill_block_threshold: None,
@@ -13151,6 +13337,59 @@ mod tests {
             utp_proxy_url: None,
             utp_token_pool: None,
         }
+    }
+
+    #[test]
+    fn sanitize_next_prompt_scrubs_secrets_and_rejects_script_mismatch() {
+        let secrets = vec!["super-secret-value".to_owned()];
+        assert_eq!(
+            sanitize_next_prompt_suggestion(
+                "\"Run the tests next\"",
+                "Fix the login handler please",
+                &secrets
+            )
+            .as_deref(),
+            Some("Run the tests next")
+        );
+        assert_eq!(
+            sanitize_next_prompt_suggestion("NONE", "Fix the login handler", &secrets),
+            None
+        );
+        assert_eq!(
+            sanitize_next_prompt_suggestion(
+                "Check super-secret-value in env",
+                "Fix the login handler",
+                &secrets
+            ),
+            None
+        );
+        assert_eq!(
+            sanitize_next_prompt_suggestion(
+                "Use sk-proj-1234567890abcdefghijklmnop",
+                "Fix the login handler",
+                &secrets
+            ),
+            None
+        );
+        // Script mismatch: English prompt, CJK/Arabic hallucination rejected.
+        assert_eq!(
+            sanitize_next_prompt_suggestion(
+                "运行测试并提交更改",
+                "Fix the login handler",
+                &secrets
+            ),
+            None
+        );
+        // Matching Arabic script passes.
+        assert_eq!(
+            sanitize_next_prompt_suggestion(
+                "شغل الاختبارات الآن",
+                "أصلح مشكلة تسجيل الدخول",
+                &secrets
+            )
+            .as_deref(),
+            Some("شغل الاختبارات الآن")
+        );
     }
 
     #[test]

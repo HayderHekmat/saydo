@@ -280,6 +280,9 @@ pub struct CellConfig {
     /// Session token pool used for Base-60 quota partitioning `(pool * Q) / 60`.
     #[serde(default = "default_utp_token_pool")]
     pub utp_token_pool: u32,
+    /// Opt-in ghost-text next-prompt suggestion in the empty composer after direct chat replies.
+    #[serde(default)]
+    pub suggest_next_prompt: bool,
 }
 
 const fn default_utp_token_pool() -> u32 {
@@ -337,6 +340,7 @@ impl Default for CellConfig {
             utp_proxy_enabled: false,
             utp_proxy_url: None,
             utp_token_pool: default_utp_token_pool(),
+            suggest_next_prompt: false,
         }
     }
 }
