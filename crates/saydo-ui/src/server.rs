@@ -1269,6 +1269,9 @@ struct UpdateConfigReq {
     code_graph: Option<bool>,
     /// Embedded desktop computer-use mode (`off`, `observe`, `dry_run`, `control`).
     computer_use: Option<ComputerUseMode>,
+    /// Optional ordered backup models for automatic failover.
+    #[serde(default)]
+    backup_models: Option<Vec<ModelChoice>>,
     /// Optional isolated container computer backend config (token lives in memory only).
     #[serde(default)]
     computer_backend: Option<ComputerBackendConfig>,
@@ -1367,6 +1370,12 @@ async fn post_config(
             }
             config.mcp_servers.push(preset);
         }
+    }
+    if let Some(backups) = req.backup_models {
+        config.backup_models = backups
+            .into_iter()
+            .filter(|c| c.provider.is_some() || c.model.is_some())
+            .collect();
     }
     if let Some(mode) = req.computer_use {
         config.computer_use = mode;
@@ -4377,6 +4386,7 @@ async fn post_agent(
         choice,
         skills,
         allowed_write_paths,
+        backup_models: Vec::new(),
     };
     // An edit keeps the agent's place in the list.
     match agents.iter_mut().find(|a| a.id == id) {
@@ -6076,6 +6086,146 @@ async fn prompt_extras(
     Ok(Some(extras))
 }
 
+fn choice_label(choice: &ModelChoice) -> String {
+    match (&choice.provider, &choice.model) {
+        (Some(p), Some(m)) => format!("{p:?}/{m}"),
+        (None, Some(m)) => m.clone(),
+        (Some(p), None) => format!("{p:?}"),
+        (None, None) => "default".to_owned(),
+    }
+}
+
+fn choice_acct_key(choice: &ModelChoice) -> String {
+    let id = match (&choice.provider, &choice.model) {
+        (Some(p), _) => format!("{p:?}").to_ascii_lowercase(),
+        (None, Some(m)) => m.to_ascii_lowercase(),
+        (None, None) => "default".to_owned(),
+    };
+    format!("acct:{id}")
+}
+
+fn choice_turn_key(agent_id: &str, choice: &ModelChoice) -> String {
+    format!("turn:{agent_id}:{}", choice_label(choice).to_ascii_lowercase())
+}
+
+/// Returns ordered deduplicated `[primary, ...backups]` for an agent turn.
+fn effective_backup_chain(agent: &AgentProfile, cfg: &CellConfig) -> Vec<ModelChoice> {
+    let primary = if agent.choice.provider.is_some() || agent.choice.model.is_some() {
+        agent.choice.clone()
+    } else {
+        cfg.main_model.clone()
+    };
+    let backups = if !agent.backup_models.is_empty() {
+        &agent.backup_models
+    } else {
+        &cfg.backup_models
+    };
+    let mut chain = vec![primary];
+    for b in backups {
+        if (b.provider.is_some() || b.model.is_some()) && !chain.contains(b) {
+            chain.push(b.clone());
+        }
+    }
+    chain
+}
+
+/// Runs `task` across `[primary, ...backup_models]` using `CircuitBreaker::select_next`.
+/// Returns `(AgentTurn, optional_inline_status_note)`.
+async fn run_agent_turn_with_failover<A: ModelAdapter + 'static>(
+    state: &AppState,
+    orch: &mut Orchestrator<A>,
+    agent: &AgentProfile,
+    cfg: &CellConfig,
+    base_task: &TaskSpec,
+    reviewer: Option<&AgentProfile>,
+) -> Result<(AgentTurn, Option<String>), UiError> {
+    let chain = effective_backup_chain(agent, cfg);
+    if chain.len() <= 1 {
+        let turn = run_agent_turn(orch, base_task, reviewer).await?;
+        return Ok((turn, None));
+    }
+
+    let now = std::time::Instant::now();
+    let breaker = state.failover_breaker();
+    // Keep only candidates healthy on both account-level and turn-level circuits.
+    let key_pairs: Vec<(String, String)> = chain
+        .iter()
+        .map(|c| (choice_acct_key(c), choice_turn_key(&agent.id, c)))
+        .collect();
+    let healthy_acct_keys: Vec<&str> = chain
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            breaker.allow(&key_pairs[*i].0, now) && breaker.allow(&key_pairs[*i].1, now)
+        })
+        .map(|(i, _)| key_pairs[i].0.as_str())
+        .collect();
+    let start_idx = breaker
+        .select_next(&healthy_acct_keys, now)
+        .and_then(|chosen| {
+            key_pairs
+                .iter()
+                .position(|(acct, turn)| {
+                    acct == chosen && breaker.allow(acct, now) && breaker.allow(turn, now)
+                })
+        })
+        .unwrap_or(0);
+
+    // Order candidates starting from `select_next`, then remaining backups.
+    let mut order = Vec::with_capacity(chain.len());
+    order.push(start_idx);
+    for idx in 0..chain.len() {
+        if idx != start_idx {
+            order.push(idx);
+        }
+    }
+
+    let primary_label = choice_label(&chain[0]);
+    let mut last_err = None;
+    for idx in order {
+        let choice = &chain[idx];
+        let (acct_key, turn_key) = &key_pairs[idx];
+        let mut attempt_task = base_task.clone();
+        attempt_task.choice.clone_from(choice);
+        match run_agent_turn(orch, &attempt_task, reviewer).await {
+            Ok(turn) => {
+                breaker.record_success(acct_key);
+                breaker.record_success(turn_key);
+                let note = if idx == 0 {
+                    state.clear_failover_switch(&agent.id).map(|_| {
+                        format!(
+                            "Returned to primary model {primary_label} after recovery check passed."
+                        )
+                    })
+                } else {
+                    let backup_label = choice_label(choice);
+                    state
+                        .note_failover_switch(&agent.id, &backup_label)
+                        .then(|| {
+                            format!(
+                                "Switched from {primary_label} to backup model {backup_label}."
+                            )
+                        })
+                };
+                return Ok((turn, note));
+            }
+            Err(err) => {
+                let scope = saydo_orchestrator::classify_failover_error(&err.to_string());
+                match scope {
+                    saydo_orchestrator::FailoverScope::Account => {
+                        breaker.record_failure(acct_key, now);
+                    }
+                    saydo_orchestrator::FailoverScope::Turn => {
+                        breaker.record_failure(turn_key, now);
+                    }
+                }
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| UiError::BadRequest("all models in failover chain failed".to_owned())))
+}
+
 async fn send_to_agent(
     state: &AppState,
     turn_ctx: &RunningTurn,
@@ -6151,8 +6301,20 @@ async fn send_to_agent(
         orch.sentinel_mut()
             .restrict_write_paths(agent.allowed_write_paths.clone());
     }
-    let turn = run_agent_turn(&mut orch, &task, reviewer).await?;
+    let cell_cfg_for_failover = load_cell_config(cell).unwrap_or_default();
+    let (turn, failover_note) = run_agent_turn_with_failover(
+        state,
+        &mut orch,
+        agent,
+        &cell_cfg_for_failover,
+        &task,
+        reviewer,
+    )
+    .await?;
 
+    if let Some(note) = failover_note {
+        turn_ctx.store(&ChatMessage::new(channel, "system", "Saydo", &note))?;
+    }
     turn_ctx.store(&chat_reply(channel, agent, &turn.outcome, plan))?;
     let mut cost_usd = turn.outcome.total_cost_usd;
     if let (Some(review), Some(reviewer)) = (&turn.review, reviewer) {
@@ -8623,6 +8785,33 @@ mod tests {
         assert!(formatted.contains("<untrusted_webhook_payload>"));
         assert!(formatted.contains(saydo_tools::SPILLED_OUTPUT_PREFIX));
         assert!(spill_dir.path().join(".saydo").join("dumps").exists());
+
+        // Backup model failover chain and account-vs-turn circuit isolation.
+        let mut cell_cfg = CellConfig::default();
+        cell_cfg.main_model = ModelChoice {
+            provider: Some(Provider::GeminiApi),
+            model: Some("primary-model".to_owned()),
+            effort: None,
+        };
+        cell_cfg.backup_models = vec![ModelChoice {
+            provider: Some(Provider::OpenAi),
+            model: Some("backup-model".to_owned()),
+            effort: None,
+        }];
+        let agent = AgentProfile {
+            id: "alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            ..AgentProfile::default()
+        };
+        let chain = effective_backup_chain(&agent, &cell_cfg);
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].model.as_deref(), Some("primary-model"));
+        assert_eq!(chain[1].model.as_deref(), Some("backup-model"));
+        assert_ne!(
+            choice_turn_key("alpha", &chain[0]),
+            choice_turn_key("beta", &chain[0])
+        );
+        assert_eq!(choice_acct_key(&chain[0]), "acct:geminiapi");
 
         // Deleting removes config and secret.
         assert_eq!(
@@ -12950,6 +13139,7 @@ mod tests {
             byoa_binary: byoa_binary.map(str::to_owned),
             code_graph: None,
             computer_use: None,
+            backup_models: None,
             computer_backend: None,
             desktop_only_apps: None,
             fast_decision: None,

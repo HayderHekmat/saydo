@@ -1436,6 +1436,7 @@ pub fn agent_profile_from_blueprint(id: String, name: String, bp: &AgentBlueprin
         },
         skills: None,
         allowed_write_paths: bp.allowed_write_paths.clone(),
+        backup_models: Vec::new(),
     }
 }
 
@@ -2888,6 +2889,7 @@ mod tests {
             },
             skills: None,
             allowed_write_paths: Vec::new(),
+            backup_models: Vec::new(),
         });
         save_agents(cell_a.path(), &agents_a).unwrap();
         let team_a = TeamProfile {

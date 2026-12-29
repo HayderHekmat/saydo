@@ -233,6 +233,9 @@ pub struct CellConfig {
     /// The folder's main model. Agents without their own provider use it; empty keeps the
     /// automatic choice (Gemini key, then the local CLI).
     pub main_model: ModelChoice,
+    /// Ordered backup models used automatically if the primary model fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backup_models: Vec<ModelChoice>,
     /// Addresses of local or self-hosted providers (Ollama, OpenAI-compatible). No keys here:
     /// keys live in memory only.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -320,6 +323,7 @@ impl Default for CellConfig {
             mcp_servers: Vec::new(),
             code_graph_project: None,
             main_model: ModelChoice::default(),
+            backup_models: Vec::new(),
             base_urls: HashMap::new(),
             routines: Vec::new(),
             webhooks: Vec::new(),
@@ -536,6 +540,9 @@ pub struct AgentProfile {
     /// A pinned model stays in place when the tier escalates.
     #[serde(flatten)]
     pub choice: ModelChoice,
+    /// Optional ordered backup models for this agent (falls back to `CellConfig::backup_models`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backup_models: Vec<ModelChoice>,
     /// Optional list of active skill names enabled for this agent.
     /// `None` (default) enables all active skills in the folder; `Some([])` disables all skills;
     /// `Some(names)` limits this agent's prompt prefix and `skill` tool to only those skills.
@@ -561,6 +568,7 @@ impl Default for AgentProfile {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         }
@@ -786,6 +794,10 @@ pub struct AppState {
     prefix_drift: Arc<saydo_gemini::PrefixDriftGuard>,
     /// In-process UTP v0.1 proxy bridge, STS-360 hash-chain ledger, and A/B telemetry store.
     utp_bridge: crate::utp_bridge::UtpBridge,
+    /// Shared circuit breaker tracking account-wide and per-agent model failover health.
+    failover_breaker: Arc<saydo_gemini::CircuitBreaker>,
+    /// Tracks agents currently running on a backup model so return-to-primary posts one notice.
+    failover_active: Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -990,7 +1002,38 @@ impl AppState {
             consent_token,
             prefix_drift: Arc::new(saydo_gemini::PrefixDriftGuard::new()),
             utp_bridge: crate::utp_bridge::UtpBridge::open(utp_ledger_path),
+            failover_breaker: Arc::new(saydo_gemini::CircuitBreaker::new(
+                1,
+                std::time::Duration::from_secs(60),
+            )),
+            failover_active: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Shared circuit breaker used for ordered backup-model failover.
+    #[must_use]
+    pub fn failover_breaker(&self) -> &saydo_gemini::CircuitBreaker {
+        &self.failover_breaker
+    }
+
+    /// Marks `agent_id` as failed over onto `backup_label`; returns `true` only on transition.
+    #[must_use]
+    pub fn note_failover_switch(&self, agent_id: &str, backup_label: &str) -> bool {
+        let mut map = self
+            .failover_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = map.insert(agent_id.to_owned(), backup_label.to_owned());
+        prev.as_deref() != Some(backup_label)
+    }
+
+    /// Clears `agent_id`'s failed-over flag after primary recovery succeeds.
+    #[must_use]
+    pub fn clear_failover_switch(&self, agent_id: &str) -> Option<String> {
+        self.failover_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(agent_id)
     }
 
     /// Returns the shared UTP v0.1 proxy bridge and A/B telemetry store.
@@ -1797,6 +1840,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1814,6 +1858,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1831,6 +1876,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1848,6 +1894,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1864,6 +1911,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1890,6 +1938,7 @@ pub fn saydoclaw_agent_profile() -> AgentProfile {
         choice: ModelChoice::default(),
         skills: None,
         allowed_write_paths: Vec::new(),
+        backup_models: Vec::new(),
     }
 }
 
@@ -1917,6 +1966,7 @@ pub fn coder_agent_profile() -> AgentProfile {
         choice: ModelChoice::default(),
         skills: None,
         allowed_write_paths: Vec::new(),
+        backup_models: Vec::new(),
     }
 }
 
