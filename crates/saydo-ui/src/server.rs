@@ -3486,7 +3486,7 @@ async fn post_container_start(
     let name = container_name_for_key(&key);
     let (novnc_port, ctrl_port) = container_ports_for_key(&key);
     let control_url = format!("http://127.0.0.1:{ctrl_port}");
-    let viewer_url = format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1");
+    let viewer_url = format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1&resize=scale");
     let start_url = req
         .start_url
         .map(|u| u.trim().to_owned())
@@ -3638,7 +3638,7 @@ async fn get_computer_containers(State(state): State<AppState>) -> Json<serde_js
                 "name": name,
                 "state": cstate,
                 "control_url": format!("http://127.0.0.1:{ctrl_port}"),
-                "viewer_url": format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1"),
+                "viewer_url": format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1&resize=scale"),
                 "holder": saydo_tools::computer_control_holder(&key),
                 "has_token": has_token,
             }));
@@ -3703,15 +3703,18 @@ async fn post_computer_open(
             "Start this agent's computer first.".to_owned(),
         ));
     };
-    let payload = if let Some(target_url) = req
+    let payload = if let Some(mut target_url) = req
         .url
         .map(|u| u.trim().to_owned())
         .filter(|u| !u.is_empty())
     {
         if !(target_url.starts_with("http://") || target_url.starts_with("https://")) {
-            return Err(UiError::BadRequest(
-                "URL must start with http:// or https://".to_owned(),
-            ));
+            if target_url.contains("://") || target_url.contains(' ') {
+                return Err(UiError::BadRequest(
+                    "URL must start with http:// or https://".to_owned(),
+                ));
+            }
+            target_url = format!("https://{target_url}");
         }
         serde_json::json!({ "action": "open_url", "url": target_url })
     } else if let Some(app) = req

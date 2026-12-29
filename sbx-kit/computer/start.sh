@@ -69,7 +69,7 @@ HOME=/tmp/fluxbox-home fluxbox -rc /tmp/fluxbox-home/.fluxbox/init >/tmp/saydo/f
 # Optional start URL (e.g. https://blood-lang.org) opened in Chromium on boot.
 if [[ -n "${SAYDO_START_URL:-}" ]]; then
   sleep 0.6
-  setsid chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --start-maximized "$SAYDO_START_URL" >/tmp/saydo/chromium.log 2>&1 &
+  setsid chromium --no-sandbox --test-type --disable-dev-shm-usage --disable-gpu --no-first-run --disable-infobars --start-maximized "$SAYDO_START_URL" >/tmp/saydo/chromium.log 2>&1 &
 fi
 
 x11vnc -display "$DISPLAY" -forever -shared -nopw -listen 127.0.0.1 -rfbport 5900 -xkb -ncache 0 >/tmp/saydo/x11vnc.log 2>&1 &

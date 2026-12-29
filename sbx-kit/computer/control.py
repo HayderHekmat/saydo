@@ -166,14 +166,18 @@ def handle_action(payload):
         return {"ok": True, "windows": items}
     if action == "open_url":
         url = str(payload.get("url", "")).strip()
+        if url and not (url.startswith("http://") or url.startswith("https://")):
+            url = f"https://{url}"
         if not (url.startswith("http://") or url.startswith("https://")):
             return {"ok": False, "error": "url must start with http:// or https://"}
         spawn_detached([
             "chromium",
             "--no-sandbox",
+            "--test-type",
             "--disable-dev-shm-usage",
             "--disable-gpu",
             "--no-first-run",
+            "--disable-infobars",
             "--start-maximized",
             url,
         ])
@@ -184,9 +188,11 @@ def handle_action(payload):
             spawn_detached([
                 "chromium",
                 "--no-sandbox",
+                "--test-type",
                 "--disable-dev-shm-usage",
                 "--disable-gpu",
                 "--no-first-run",
+                "--disable-infobars",
                 "--start-maximized",
             ])
             return {"ok": True, "action": action, "app": "chromium"}
