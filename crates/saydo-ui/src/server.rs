@@ -14,7 +14,8 @@ use crate::state::{
     SecretPublicInfo, TeamProfile, append_chat_message, build_simulated_agent_adapter,
     build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
     clean_display_path, clear_chat, compute_prefix_frame, compute_prefix_frame_with_profile,
-    computer_slot_key, container_name_for_key, container_ports_for_key, container_token_handle,
+    build_computer_tool_for, computer_slot_key, container_name_for_key, container_ports_for_key,
+    container_token_handle, DEFAULT_COMPUTER_TOKEN_HANDLE,
     detect_project_stack, git_checkout, has_rules_md, heartbeat_routine, is_coder_agent,
     is_saydoclaw_agent, load_agents, load_cell_config, load_chat_messages, load_saydoclaw_context,
     load_teams, load_workspace_memory_anchor, pinned_memory_anchor, room_memory, roster_writes,
@@ -5232,6 +5233,30 @@ enum FastAttempt {
     Failed(String),
 }
 
+async fn resolve_computer_tool_for(
+    state: &AppState,
+    cell: &Path,
+    cfg: &CellConfig,
+    actor_id: &str,
+) -> ComputerTool {
+    let actor_key = computer_slot_key(actor_id);
+    let actor_tok = state
+        .secret_value(&container_token_handle(&actor_key))
+        .await;
+    let (key, tok, url_override) = if actor_tok.is_some() {
+        let (_, ctrl_port) = container_ports_for_key(&actor_key);
+        (
+            actor_key,
+            actor_tok,
+            Some(format!("http://127.0.0.1:{ctrl_port}")),
+        )
+    } else {
+        let def_tok = state.secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE).await;
+        (actor_key, def_tok, None)
+    };
+    build_computer_tool_for(cell, cfg, &key, url_override.as_deref(), tok.as_deref())
+}
+
 async fn execute_fast_desktop_action(
     state: &AppState,
     turn: &RunningTurn,
@@ -5249,7 +5274,7 @@ async fn execute_fast_desktop_action(
     }
     let sentinel = state.build_sentinel(cell, cfg, false).await?;
     let dry_run = cfg.computer_use == ComputerUseMode::DryRun;
-    let tool = ComputerTool::new(cell, dry_run);
+    let tool = resolve_computer_tool_for(state, cell, cfg, &agent.id).await;
     let sent = saydo_tools::with_input_stop(
         turn.stop.watch(),
         tool.execute(action.arguments.clone(), &sentinel),
@@ -5448,8 +5473,12 @@ async fn try_fast_desktop_route(
             .await
             .ok()
     };
+    let in_container = cell_cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container);
     let shot_fut = async {
-        if !speculative {
+        if !speculative || in_container {
             return None;
         }
         let tool = ComputerTool::new(cell, dry_run);
@@ -5487,7 +5516,7 @@ async fn try_fast_desktop_route(
 
     // Tree-first fast path: try the warm UI Automation spatial control map (~15-30ms, zero pixels)
     // before falling back to a JPEG screenshot.
-    let controls_map = if want_shot {
+    let controls_map = if want_shot && !in_container {
         tokio::task::spawn_blocking(|| ComputerTool::quick_desktop_controls_map(5))
             .await
             .ok()
@@ -5500,7 +5529,7 @@ async fn try_fast_desktop_route(
         extra_context.push_str(&format!(
             "\n\n[DESKTOP_CONTROLS_MAP]\n{map}\nPrefer `click_element` / `type_element` with the `eN` IDs above (no screenshot needed unless a target is missing)."
         ));
-    } else {
+    } else if !in_container {
         if want_shot && shot_opt.is_none() {
             let tool = ComputerTool::new(cell, dry_run);
             shot_opt =
