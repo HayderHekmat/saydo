@@ -3315,14 +3315,33 @@ const DEFAULT_CONTAINER_IMAGE: &str = "saydo-computer";
 const DEFAULT_CONTAINER_CONTROL_URL: &str = "http://127.0.0.1:6081";
 const DEFAULT_CONTAINER_VIEWER_URL: &str = "http://127.0.0.1:6080/vnc.html?autoconnect=1";
 
+fn docker_bin() -> std::path::PathBuf {
+    if cfg!(windows) {
+        let pf = std::env::var_os("ProgramFiles")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
+        let candidate = pf
+            .join("Docker")
+            .join("Docker")
+            .join("resources")
+            .join("bin")
+            .join("docker.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from("docker")
+}
+
 /// Starts (or replaces) the local `saydo-computer` Docker container bound strictly to loopback.
 async fn post_container_start(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
+    let docker = docker_bin();
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let _ = tokio::process::Command::new("docker")
+    let _ = tokio::process::Command::new(&docker)
         .args(["rm", "-f", DEFAULT_CONTAINER_NAME])
         .output()
         .await;
-    let out = tokio::process::Command::new("docker")
+    let out = tokio::process::Command::new(&docker)
         .args([
             "run",
             "-d",
@@ -3369,7 +3388,7 @@ async fn post_container_start(State(state): State<AppState>) -> Result<Json<Stat
 }
 
 async fn post_container_stop(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
-    let out = tokio::process::Command::new("docker")
+    let out = tokio::process::Command::new(docker_bin())
         .args(["stop", DEFAULT_CONTAINER_NAME])
         .output()
         .await
