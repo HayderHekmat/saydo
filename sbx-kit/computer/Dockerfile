@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation \
     fonts-noto-core \
     novnc \
+    pcmanfm \
     python3 \
     scrot \
     x11-utils \

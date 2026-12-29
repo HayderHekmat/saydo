@@ -199,7 +199,11 @@ def handle_action(payload):
         if app in ("xterm", "terminal", "shell", "console"):
             spawn_detached(["xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-bg", "#09090b", "-fg", "#f4f4f5"])
             return {"ok": True, "action": action, "app": "xterm"}
-        return {"ok": False, "error": f"app `{app}` is not installed in this container (available: chromium, xterm)"}
+        if app in ("explorer", "files", "file_manager", "file-manager", "pcmanfm", "computer"):
+            os.makedirs(WORKSPACE_ROOT, exist_ok=True)
+            spawn_detached(["pcmanfm", WORKSPACE_ROOT])
+            return {"ok": True, "action": action, "app": "pcmanfm", "path": WORKSPACE_ROOT}
+        return {"ok": False, "error": f"app `{app}` is not installed in this container (available: chromium, xterm, pcmanfm/explorer)"}
     if action == "cursor_position":
         out = run(["xdotool", "getmouselocation", "--shell"]).stdout.decode("utf-8", errors="replace")
         kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)

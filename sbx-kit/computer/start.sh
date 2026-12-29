@@ -23,7 +23,8 @@ EOF
 
 cat > /tmp/fluxbox-home/.fluxbox/menu <<'EOF'
 [begin] (Saydo Computer)
-  [exec] (Browser) {chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --start-maximized}
+  [exec] (Browser) {chromium --no-sandbox --test-type --disable-dev-shm-usage --disable-gpu --no-first-run --disable-infobars --start-maximized}
+  [exec] (Files) {pcmanfm /home/agent/workspace}
   [exec] (Terminal) {xterm -fa "DejaVu Sans Mono" -fs 11 -bg "#09090b" -fg "#f4f4f5"}
   [separator]
   [restart] (Restart Fluxbox)

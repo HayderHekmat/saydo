@@ -4821,7 +4821,7 @@ async fn live_desktop_context(cell: &Path, unattended: bool) -> Option<String> {
             }
         };
         return Some(format!(
-            "\n\n[DESKTOP_MODE: {mode_tag}]\n[COMPUTER_BACKEND: container]\nYour `computer` tool runs inside an isolated Linux Docker container (Fluxbox, Chromium, xterm). It does NOT control the user's host Windows desktop. {ws_note} Your `fs` and `shell` tools still run in the jailed host workspace folder."
+            "\n\n[DESKTOP_MODE: {mode_tag}]\n[COMPUTER_BACKEND: container]\nYour `computer` tool runs inside an isolated Linux Docker container (Fluxbox, Chromium, xterm, pcmanfm/explorer for files). It does NOT control the user's host Windows desktop. {ws_note} Your `fs` and `shell` tools still run in the jailed host workspace folder."
         ));
     }
     let summary = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
