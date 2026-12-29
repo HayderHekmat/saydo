@@ -14,6 +14,7 @@ use crate::state::{
     SecretPublicInfo, TeamProfile, append_chat_message, build_simulated_agent_adapter,
     build_simulated_fork_adapter, build_simulated_plan_adapter, cell_tools, chat_memory,
     clean_display_path, clear_chat, compute_prefix_frame, compute_prefix_frame_with_profile,
+    computer_slot_key, container_name_for_key, container_ports_for_key, container_token_handle,
     detect_project_stack, git_checkout, has_rules_md, heartbeat_routine, is_coder_agent,
     is_saydoclaw_agent, load_agents, load_cell_config, load_chat_messages, load_saydoclaw_context,
     load_teams, load_workspace_memory_anchor, pinned_memory_anchor, room_memory, roster_writes,
@@ -195,6 +196,9 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         )
         .route("/api/computer/container/start", post(post_container_start))
         .route("/api/computer/container/stop", post(post_container_stop))
+        .route("/api/computer/containers", get(get_computer_containers))
+        .route("/api/computer/screenshot", get(get_computer_screenshot))
+        .route("/api/computer/open", post(post_computer_open))
         .route("/mcp/oauth/callback", get(get_mcp_oauth_callback))
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
@@ -3310,10 +3314,79 @@ async fn delete_computer_token(
     Ok(Json(build_state_response(&state).await?))
 }
 
-const DEFAULT_CONTAINER_NAME: &str = "saydo-computer";
 const DEFAULT_CONTAINER_IMAGE: &str = "saydo-computer";
-const DEFAULT_CONTAINER_CONTROL_URL: &str = "http://127.0.0.1:6081";
-const DEFAULT_CONTAINER_VIEWER_URL: &str = "http://127.0.0.1:6080/vnc.html?autoconnect=1";
+
+#[derive(Debug, Default, Deserialize)]
+struct ContainerActionReq {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    start_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ComputerOpenReq {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    app: Option<String>,
+}
+
+fn decode_b64_png(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val: u8 = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1_u32 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+async fn resolve_container_endpoint(
+    state: &AppState,
+    raw_key: &str,
+) -> Option<(String, String, String)> {
+    let key = computer_slot_key(raw_key);
+    let tok_handle = container_token_handle(&key);
+    let (_, ctrl_port) = container_ports_for_key(&key);
+    if let Some(tok) = state.secret_value(&tok_handle).await {
+        return Some((key, format!("http://127.0.0.1:{ctrl_port}"), tok));
+    }
+    if key != "default" {
+        return None;
+    }
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).ok()?;
+    let url = cfg
+        .computer_backend
+        .filter(|b| b.mode == ComputerBackendMode::Container)
+        .map(|b| b.control_url.trim_end_matches('/').to_owned())
+        .filter(|u| !u.is_empty())?;
+    let tok = state.secret_value(COMPUTER_CONTROL_TOKEN_HANDLE).await?;
+    Some((key, url, tok))
+}
 
 fn docker_bin() -> std::path::PathBuf {
     if cfg!(windows) {
@@ -3333,73 +3406,258 @@ fn docker_bin() -> std::path::PathBuf {
     std::path::PathBuf::from("docker")
 }
 
-/// Starts (or replaces) the local `saydo-computer` Docker container bound strictly to loopback.
-async fn post_container_start(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
+/// Starts (or replaces) an isolated `saydo-computer` Docker container for `key` (or `"default"`).
+async fn post_container_start(
+    State(state): State<AppState>,
+    body: Option<Json<ContainerActionReq>>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let key = computer_slot_key(&req.key);
+    let name = container_name_for_key(&key);
+    let (novnc_port, ctrl_port) = container_ports_for_key(&key);
+    let control_url = format!("http://127.0.0.1:{ctrl_port}");
+    let viewer_url = format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1");
+    let start_url = req
+        .start_url
+        .map(|u| u.trim().to_owned())
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+
     let docker = docker_bin();
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let _ = tokio::process::Command::new(&docker)
-        .args(["rm", "-f", DEFAULT_CONTAINER_NAME])
+        .args(["rm", "-f", &name])
         .output()
         .await;
-    let out = tokio::process::Command::new(&docker)
-        .args([
-            "run",
-            "-d",
-            "--name",
-            DEFAULT_CONTAINER_NAME,
-            "-p",
-            "127.0.0.1:6080:6080",
-            "-p",
-            "127.0.0.1:6081:6081",
-            "-e",
-            &format!("SAYDO_COMPUTER_CONTROL_TOKEN={token}"),
-            DEFAULT_CONTAINER_IMAGE,
-        ])
-        .output()
-        .await
-        .map_err(|e| {
-            UiError::BadRequest(format!(
-                "Could not run docker ({e}). Install Docker Desktop or Engine, then try again."
-            ))
-        })?;
+    let mut cmd = tokio::process::Command::new(&docker);
+    cmd.args([
+        "run",
+        "-d",
+        "--name",
+        &name,
+        "-p",
+        &format!("127.0.0.1:{novnc_port}:6080"),
+        "-p",
+        &format!("127.0.0.1:{ctrl_port}:6081"),
+        "-e",
+        &format!("SAYDO_COMPUTER_CONTROL_TOKEN={token}"),
+    ]);
+    if let Some(ref url) = start_url {
+        cmd.args(["-e", &format!("SAYDO_START_URL={url}")]);
+    }
+    cmd.arg(DEFAULT_CONTAINER_IMAGE);
+    let out = cmd.output().await.map_err(|e| {
+        UiError::BadRequest(format!(
+            "Could not run docker ({e}). Install Docker Desktop or Engine, then try again."
+        ))
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         return Err(UiError::BadRequest(format!(
-            "Could not start container `{DEFAULT_CONTAINER_IMAGE}`: {stderr}. Build it first with: docker build -t {DEFAULT_CONTAINER_IMAGE} ./sbx-kit/computer"
+            "Could not start container `{name}`: {stderr}. Build it first with: docker build -t {DEFAULT_CONTAINER_IMAGE} ./sbx-kit/computer"
         )));
     }
     state
         .upsert_secret(
-            COMPUTER_CONTROL_TOKEN_HANDLE.to_owned(),
+            container_token_handle(&key),
             token,
             vec!["computer".to_owned()],
-            vec!["container".to_owned()],
+            vec![key.clone()],
         )
         .await?;
     let cell = state.active_cell().await;
     let mut config = load_cell_config(&cell)?;
-    config.computer_backend = Some(ComputerBackendConfig {
-        mode: ComputerBackendMode::Container,
-        control_url: DEFAULT_CONTAINER_CONTROL_URL.to_owned(),
-        viewer_url: Some(DEFAULT_CONTAINER_VIEWER_URL.to_owned()),
-    });
-    save_cell_config(&cell, &config)?;
-    Ok(Json(build_state_response(&state).await?))
+    if key == "default" || config.computer_backend.is_none() {
+        config.computer_backend = Some(ComputerBackendConfig {
+            mode: ComputerBackendMode::Container,
+            control_url: control_url.clone(),
+            viewer_url: Some(viewer_url.clone()),
+        });
+        save_cell_config(&cell, &config)?;
+    }
+    let app_state = build_state_response(&state).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "key": key,
+        "name": name,
+        "control_url": control_url,
+        "viewer_url": viewer_url,
+        "state": app_state,
+    })))
 }
 
-async fn post_container_stop(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
+async fn post_container_stop(
+    State(state): State<AppState>,
+    body: Option<Json<ContainerActionReq>>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let key = body
+        .map(|Json(v)| computer_slot_key(&v.key))
+        .unwrap_or_else(|| "default".to_owned());
+    let name = container_name_for_key(&key);
     let out = tokio::process::Command::new(docker_bin())
-        .args(["stop", DEFAULT_CONTAINER_NAME])
+        .args(["stop", &name])
         .output()
         .await
         .map_err(|e| UiError::BadRequest(format!("Could not run docker: {e}")))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         return Err(UiError::BadRequest(format!(
-            "Could not stop container `{DEFAULT_CONTAINER_NAME}`: {stderr}"
+            "Could not stop container `{name}`: {stderr}"
         )));
     }
-    Ok(Json(build_state_response(&state).await?))
+    let app_state = build_state_response(&state).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "key": key,
+        "name": name,
+        "state": app_state,
+    })))
+}
+
+async fn get_computer_containers(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let mut rows = Vec::new();
+    if let Ok(out) = tokio::process::Command::new(docker_bin())
+        .args([
+            "ps",
+            "-a",
+            "--filter",
+            "name=^saydo-computer",
+            "--format",
+            "{{.Names}}\t{{.State}}",
+        ])
+        .output()
+        .await
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((name, cstate)) = line.split_once('\t') else {
+                continue;
+            };
+            let key = if name == "saydo-computer" {
+                "default".to_owned()
+            } else if let Some(rest) = name.strip_prefix("saydo-computer-") {
+                rest.to_owned()
+            } else {
+                continue;
+            };
+            let (novnc_port, ctrl_port) = container_ports_for_key(&key);
+            let has_token = state
+                .secret_value(&container_token_handle(&key))
+                .await
+                .is_some();
+            rows.push(serde_json::json!({
+                "key": key,
+                "name": name,
+                "state": cstate,
+                "control_url": format!("http://127.0.0.1:{ctrl_port}"),
+                "viewer_url": format!("http://127.0.0.1:{novnc_port}/vnc.html?autoconnect=1"),
+                "holder": saydo_tools::computer_control_holder(&key),
+                "has_token": has_token,
+            }));
+        }
+    }
+    Json(serde_json::json!({ "containers": rows }))
+}
+
+async fn get_computer_screenshot(
+    State(state): State<AppState>,
+    Query(q): Query<ComputerControlQuery>,
+) -> Response {
+    let Some((_, url, tok)) = resolve_container_endpoint(&state, &q.key).await else {
+        return (StatusCode::NOT_FOUND, "container not connected").into_response();
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "http client error").into_response();
+    };
+    let Ok(resp) = client
+        .post(format!("{url}/control"))
+        .bearer_auth(tok)
+        .json(&serde_json::json!({ "action": "screenshot" }))
+        .send()
+        .await
+    else {
+        return (StatusCode::BAD_GATEWAY, "container unreachable").into_response();
+    };
+    if !resp.status().is_success() {
+        return (StatusCode::BAD_GATEWAY, "screenshot failed").into_response();
+    }
+    let Ok(body) = resp.json::<serde_json::Value>().await else {
+        return (StatusCode::BAD_GATEWAY, "invalid screenshot response").into_response();
+    };
+    let Some(png) = body
+        .get("image_base64")
+        .and_then(serde_json::Value::as_str)
+        .and_then(decode_b64_png)
+    else {
+        return (StatusCode::BAD_GATEWAY, "missing screenshot data").into_response();
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        png,
+    )
+        .into_response()
+}
+
+async fn post_computer_open(
+    State(state): State<AppState>,
+    Json(req): Json<ComputerOpenReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let Some((key, url, tok)) = resolve_container_endpoint(&state, &req.key).await else {
+        return Err(UiError::BadRequest(
+            "Start this agent's computer first.".to_owned(),
+        ));
+    };
+    let payload = if let Some(target_url) = req
+        .url
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty())
+    {
+        if !(target_url.starts_with("http://") || target_url.starts_with("https://")) {
+            return Err(UiError::BadRequest(
+                "URL must start with http:// or https://".to_owned(),
+            ));
+        }
+        serde_json::json!({ "action": "open_url", "url": target_url })
+    } else if let Some(app) = req
+        .app
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+    {
+        serde_json::json!({ "action": "open_app", "app": app })
+    } else {
+        return Err(UiError::BadRequest("provide a url or app name".to_owned()));
+    };
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| UiError::BadRequest(format!("http client error: {e}")))?;
+    let resp = client
+        .post(format!("{url}/control"))
+        .bearer_auth(tok)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("container unreachable: {e}")))?;
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("invalid container reply: {e}")))?;
+    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        let msg = body
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("action failed");
+        return Err(UiError::BadRequest(msg.to_owned()));
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "key": key })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -7551,6 +7809,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_viewer.status(), 400);
+
+        // Multi-agent computer key/port mapping stays deterministic and separate from default.
+        assert_eq!(computer_slot_key("crew"), "default");
+        assert_eq!(computer_slot_key("Researcher"), "researcher");
+        assert_eq!(container_name_for_key("default"), "saydo-computer");
+        assert_eq!(container_name_for_key("researcher"), "saydo-computer-researcher");
+        assert_eq!(container_ports_for_key("default"), (6080, 6081));
+        assert_ne!(container_ports_for_key("researcher"), (6080, 6081));
+        assert_eq!(
+            container_token_handle("researcher"),
+            "computer_control_token_researcher"
+        );
+        let containers: serde_json::Value = client
+            .get(format!("{base}/api/computer/containers"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(containers["containers"].is_array());
+        assert_eq!(
+            client
+                .get(format!("{base}/api/computer/screenshot?key=missing-agent"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
     }
 
     #[tokio::test]

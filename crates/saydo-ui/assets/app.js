@@ -2146,9 +2146,11 @@ function bindExtraEmailAndComputerSettings(on) {
     const status = document.getElementById("cfg-container-status");
     if (status) status.textContent = "Starting container…";
     try {
-      renderAppState(await post("/api/computer/container/start", {}));
-      if (status) status.textContent = "Running on 127.0.0.1:6081";
+      const res = await post("/api/computer/container/start", { key: "default" });
+      renderAppState(res.state || res);
+      if (status) status.textContent = `Running on ${res.control_url || "127.0.0.1:6081"}`;
       showToast("Container started");
+      if (typeof window.__saydoRefreshComputer === "function") window.__saydoRefreshComputer();
     } catch (err) {
       if (status) status.textContent = err.message || "Could not start container";
     }
@@ -2156,13 +2158,16 @@ function bindExtraEmailAndComputerSettings(on) {
   on("cfg-container-stop", "click", async () => {
     const status = document.getElementById("cfg-container-status");
     try {
-      renderAppState(await post("/api/computer/container/stop", {}));
+      const res = await post("/api/computer/container/stop", { key: "default" });
+      renderAppState(res.state || res);
       if (status) status.textContent = "Stopped";
       showToast("Container stopped");
+      if (typeof window.__saydoRefreshComputer === "function") window.__saydoRefreshComputer();
     } catch (err) {
       if (status) status.textContent = err.message || "Could not stop container";
     }
   });
+  bindChatComputerCard(on);
   on("cfg-container-viewer-toggle", "click", (e) => {
     const drawer = document.getElementById("container-viewer-drawer");
     const frame = document.getElementById("container-viewer-frame");
@@ -2237,6 +2242,274 @@ function bindExtraEmailAndComputerSettings(on) {
       showToast("Inbound email removed");
     } catch (err) {
       showToast(err.message || "Could not remove inbound email", true);
+    }
+  });
+}
+
+function computerKeyFromChannel(ch) {
+  if (!ch || ch === "crew" || ch === "default") return "default";
+  const slug = String(ch).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return !slug || slug === "crew" || slug === "default" ? "default" : slug.slice(0, 24).replace(/-+$/, "");
+}
+
+function bindChatComputerCard(on) {
+  const panel = document.getElementById("chat-computer");
+  const toggleBtn = document.getElementById("computer-toggle-btn");
+  const navDot = document.getElementById("computer-nav-dot");
+  const selectEl = document.getElementById("cc-key-select");
+  const titleEl = document.getElementById("cc-title");
+  const pillEl = document.getElementById("cc-status-pill");
+  const urlForm = document.getElementById("cc-url-form");
+  const urlInput = document.getElementById("cc-url-input");
+  const emptyEl = document.getElementById("cc-empty");
+  const emptyTitle = document.getElementById("cc-empty-title");
+  const errEl = document.getElementById("cc-error");
+  const previewEl = document.getElementById("cc-preview");
+  const frameEl = document.getElementById("cc-frame");
+  const footEl = document.getElementById("cc-foot");
+  const popoutEl = document.getElementById("cc-popout-link");
+  const controlBtn = document.getElementById("cc-control-btn");
+  const doneBtn = document.getElementById("cc-done-btn");
+  const startBtn = document.getElementById("cc-start-btn");
+  if (!panel || !toggleBtn) return;
+
+  let activeKey = "default";
+  let containers = [];
+  let pollTimer = null;
+
+  const stopPoll = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const labelForKey = (key) => {
+    if (key === "default") return "Shared computer";
+    const agents = (state.app && state.app.agents) || [];
+    const found = agents.find((a) => computerKeyFromChannel(a.id) === key);
+    return found ? `${found.name || found.id}’s computer` : key;
+  };
+
+  const populateSelector = () => {
+    if (!selectEl) return;
+    const agents = (state.app && state.app.agents) || [];
+    const opts = [{ value: "default", label: "Shared computer" }];
+    for (const a of agents) {
+      const k = computerKeyFromChannel(a.id);
+      if (k !== "default" && !opts.some((o) => o.value === k)) {
+        opts.push({ value: k, label: `${a.name || a.id}’s computer` });
+      }
+    }
+    for (const c of containers) {
+      if (c.key && !opts.some((o) => o.value === c.key)) {
+        opts.push({ value: c.key, label: labelForKey(c.key) });
+      }
+    }
+    if (!opts.some((o) => o.value === activeKey)) {
+      opts.push({ value: activeKey, label: labelForKey(activeKey) });
+    }
+    const sig = JSON.stringify(opts);
+    if (selectEl.dataset.sig !== sig) {
+      selectEl.dataset.sig = sig;
+      selectEl.innerHTML = opts
+        .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
+        .join("");
+    }
+    selectEl.value = activeKey;
+  };
+
+  const currentInfo = () => containers.find((c) => c.key === activeKey) || null;
+
+  const refreshPreview = () => {
+    if (panel.hidden || !previewEl) return;
+    const info = currentInfo();
+    if (!info || info.state !== "running" || info.holder === "user") return;
+    previewEl.src = `/api/computer/screenshot?key=${encodeURIComponent(activeKey)}&t=${Date.now()}`;
+  };
+
+  const renderCard = () => {
+    populateSelector();
+    const info = currentInfo();
+    const running = Boolean(info && info.state === "running");
+    const userHasControl = Boolean(info && info.holder === "user");
+
+    const anyRunning = containers.some((c) => c.state === "running");
+    const anyUser = containers.some((c) => c.holder === "user");
+    if (navDot) {
+      navDot.hidden = !anyRunning && !anyUser;
+      navDot.classList.toggle("is-user", anyUser);
+    }
+
+    if (titleEl) titleEl.textContent = labelForKey(activeKey);
+    if (pillEl) {
+      pillEl.textContent = userHasControl ? "You have control" : running ? "Running" : "Stopped";
+      pillEl.classList.toggle("is-running", running && !userHasControl);
+      pillEl.classList.toggle("is-user", userHasControl);
+    }
+    panel.classList.toggle("is-user-control", userHasControl);
+
+    if (urlForm) urlForm.hidden = !running;
+    if (footEl) footEl.hidden = !running;
+    if (emptyEl) emptyEl.hidden = running;
+    if (emptyTitle) {
+      emptyTitle.textContent = running
+        ? ""
+        : `No isolated computer is running for ${labelForKey(activeKey).toLowerCase()}.`;
+    }
+
+    const viewerUrl = (info && info.viewer_url && /^https?:\/\//i.test(info.viewer_url)) ? info.viewer_url : "";
+    if (popoutEl) {
+      popoutEl.hidden = !viewerUrl;
+      if (viewerUrl) popoutEl.href = viewerUrl;
+    }
+    if (doneBtn) doneBtn.hidden = !userHasControl;
+    if (controlBtn) controlBtn.hidden = userHasControl;
+
+    if (!running) {
+      stopPoll();
+      if (previewEl) previewEl.hidden = true;
+      if (frameEl) {
+        frameEl.hidden = true;
+        frameEl.removeAttribute("src");
+      }
+      return;
+    }
+
+    if (userHasControl) {
+      stopPoll();
+      if (previewEl) previewEl.hidden = true;
+      if (frameEl) {
+        frameEl.hidden = false;
+        if (viewerUrl && frameEl.dataset.loadedKey !== activeKey) {
+          frameEl.src = viewerUrl;
+          frameEl.dataset.loadedKey = activeKey;
+        }
+      }
+    } else {
+      if (frameEl) {
+        frameEl.hidden = true;
+        frameEl.removeAttribute("src");
+        delete frameEl.dataset.loadedKey;
+      }
+      if (previewEl) previewEl.hidden = false;
+      refreshPreview();
+      if (!panel.hidden && !pollTimer) {
+        pollTimer = setInterval(refreshPreview, 2500);
+      }
+    }
+  };
+
+  const refreshContainers = async () => {
+    try {
+      const res = await api("/api/computer/containers");
+      containers = Array.isArray(res && res.containers) ? res.containers : [];
+    } catch {
+      containers = [];
+    }
+    renderCard();
+  };
+
+  window.__saydoRefreshComputer = refreshContainers;
+  refreshContainers();
+
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    toggleBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      activeKey = computerKeyFromChannel(state.activeChannel);
+      refreshContainers();
+    } else {
+      stopPoll();
+      if (frameEl) {
+        frameEl.removeAttribute("src");
+        delete frameEl.dataset.loadedKey;
+      }
+    }
+  };
+
+  on("computer-toggle-btn", "click", () => setOpen(panel.hidden));
+  on("cc-close-btn", "click", () => setOpen(false));
+  on("cc-skip-btn", "click", () => setOpen(false));
+  on("cc-key-select", "change", (e) => {
+    activeKey = e.currentTarget.value || "default";
+    renderCard();
+  });
+  on("cc-refresh-btn", "click", () => {
+    refreshContainers();
+    refreshPreview();
+  });
+  on("cc-start-btn", "click", async () => {
+    if (errEl) errEl.hidden = true;
+    if (startBtn) {
+      startBtn.disabled = true;
+      startBtn.textContent = "Starting…";
+    }
+    try {
+      const res = await post("/api/computer/container/start", { key: activeKey });
+      if (res && res.state) renderAppState(res.state);
+      showToast(`${labelForKey(activeKey)} started`);
+      await new Promise((r) => setTimeout(r, 1200));
+      await refreshContainers();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || "Could not start container";
+        errEl.hidden = false;
+      }
+    } finally {
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = "Start computer";
+      }
+    }
+  });
+  on("cc-stop-btn", "click", async () => {
+    try {
+      const res = await post("/api/computer/container/stop", { key: activeKey });
+      if (res && res.state) renderAppState(res.state);
+      showToast(`${labelForKey(activeKey)} stopped`);
+      await refreshContainers();
+    } catch (err) {
+      showToast(err.message || "Could not stop computer", true);
+    }
+  });
+  const setHolder = async (holder) => {
+    try {
+      await post("/api/computer/control", { key: activeKey, holder });
+      await refreshContainers();
+    } catch (err) {
+      showToast(err.message || "Could not update control state", true);
+    }
+  };
+  on("cc-control-btn", "click", () => setHolder("user"));
+  on("cc-done-btn", "click", () => setHolder("agent"));
+
+  on("cc-url-form", "submit", async (e) => {
+    e.preventDefault();
+    const url = String(urlInput?.value || "").trim();
+    if (!url) return;
+    try {
+      await post("/api/computer/open", { key: activeKey, url });
+      showToast("Opened in Chromium");
+      setTimeout(refreshPreview, 900);
+    } catch (err) {
+      showToast(err.message || "Could not open URL", true);
+    }
+  });
+  on("cc-open-browser", "click", async () => {
+    try {
+      await post("/api/computer/open", { key: activeKey, app: "chromium" });
+      setTimeout(refreshPreview, 900);
+    } catch (err) {
+      showToast(err.message || "Could not open Chromium", true);
+    }
+  });
+  on("cc-open-term", "click", async () => {
+    try {
+      await post("/api/computer/open", { key: activeKey, app: "xterm" });
+      setTimeout(refreshPreview, 700);
+    } catch (err) {
+      showToast(err.message || "Could not open terminal", true);
     }
   });
 }

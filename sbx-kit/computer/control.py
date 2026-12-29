@@ -93,6 +93,17 @@ def map_key(name):
     return KEY_MAP.get(low, str(name).strip())
 
 
+def spawn_detached(argv):
+    subprocess.Popen(
+        argv,
+        env=child_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 def handle_action(payload):
     action = payload.get("action", "")
     if action in ("screenshot", "snapshot"):
@@ -100,6 +111,50 @@ def handle_action(payload):
     if action == "screen_info":
         w, h = screen_size()
         return {"ok": True, "width": w, "height": h, "display": DISPLAY}
+    if action == "windows":
+        try:
+            ids = run(["xdotool", "search", "--onlyvisible", "--name", "."]).stdout.decode("utf-8", errors="replace").splitlines()
+        except subprocess.CalledProcessError:
+            ids = []
+        items = []
+        for wid in ids[:30]:
+            try:
+                title = run(["xdotool", "getwindowname", wid]).stdout.decode("utf-8", errors="replace").strip()
+                if title:
+                    items.append({"id": wid, "title": title})
+            except subprocess.CalledProcessError:
+                continue
+        return {"ok": True, "windows": items}
+    if action == "open_url":
+        url = str(payload.get("url", "")).strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            return {"ok": False, "error": "url must start with http:// or https://"}
+        spawn_detached([
+            "chromium",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--no-first-run",
+            "--start-maximized",
+            url,
+        ])
+        return {"ok": True, "action": action, "url": url}
+    if action == "open_app":
+        app = str(payload.get("app", "")).strip().lower()
+        if app in ("chromium", "chrome", "browser", "edge"):
+            spawn_detached([
+                "chromium",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--no-first-run",
+                "--start-maximized",
+            ])
+            return {"ok": True, "action": action, "app": "chromium"}
+        if app in ("xterm", "terminal", "shell", "console"):
+            spawn_detached(["xterm", "-fa", "DejaVu Sans Mono", "-fs", "11", "-bg", "#09090b", "-fg", "#f4f4f5"])
+            return {"ok": True, "action": action, "app": "xterm"}
+        return {"ok": False, "error": f"app `{app}` is not installed in this container (available: chromium, xterm)"}
     if action == "cursor_position":
         out = run(["xdotool", "getmouselocation", "--shell"]).stdout.decode("utf-8", errors="replace")
         kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)

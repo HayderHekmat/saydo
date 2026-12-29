@@ -9,6 +9,27 @@ NOVNC_PORT="${SAYDO_NOVNC_PORT:-6080}"
 
 mkdir -p "$HOME" /tmp/saydo /tmp/fluxbox-home/.fluxbox
 
+# Silence fbsetbg wallpaper popup and give Fluxbox a clean dark desktop.
+cat > /tmp/fluxbox-home/.fluxbox/init <<'EOF'
+session.screen0.rootCommand: true
+session.screen0.toolbar.visible: true
+session.screen0.toolbar.placement: BottomCenter
+session.screen0.toolbar.widthPercent: 100
+session.screen0.toolbar.height: 28
+session.screen0.workspaces: 1
+session.menuFile: /tmp/fluxbox-home/.fluxbox/menu
+session.styleFile: /usr/share/fluxbox/styles/Shade
+EOF
+
+cat > /tmp/fluxbox-home/.fluxbox/menu <<'EOF'
+[begin] (Saydo Computer)
+  [exec] (Browser) {chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --start-maximized}
+  [exec] (Terminal) {xterm -fa "DejaVu Sans Mono" -fs 11 -bg "#09090b" -fg "#f4f4f5"}
+  [separator]
+  [restart] (Restart Fluxbox)
+[end]
+EOF
+
 XVFB_PID=""
 shutdown() {
   trap - TERM INT
@@ -43,9 +64,14 @@ if [[ "$ready" -ne 1 ]]; then
 fi
 
 xsetroot -solid "#09090b" >/dev/null 2>&1 || true
-HOME=/tmp/fluxbox-home fluxbox >/tmp/saydo/fluxbox.log 2>&1 &
+HOME=/tmp/fluxbox-home fluxbox -rc /tmp/fluxbox-home/.fluxbox/init >/tmp/saydo/fluxbox.log 2>&1 &
 
-# View-only by default; human input stays behind Saydo's auth proxy.
+# Optional start URL (e.g. https://blood-lang.org) opened in Chromium on boot.
+if [[ -n "${SAYDO_START_URL:-}" ]]; then
+  sleep 0.6
+  setsid chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --start-maximized "$SAYDO_START_URL" >/tmp/saydo/chromium.log 2>&1 &
+fi
+
 x11vnc -display "$DISPLAY" -forever -shared -nopw -listen 127.0.0.1 -rfbport 5900 -xkb -ncache 0 >/tmp/saydo/x11vnc.log 2>&1 &
 
 if [[ -d /usr/share/novnc ]]; then

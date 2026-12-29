@@ -220,6 +220,11 @@
             <svg class="bot-pill-edit" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
           </button>
           <div class="summary-strip" id="summary-strip" role="status"></div>
+          <button type="button" class="btn-ghost btn-sm computer-toggle-btn" id="computer-toggle-btn" aria-expanded="false" aria-controls="chat-computer" title="Open isolated computer">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span>Computer</span>
+            <span class="computer-nav-dot" id="computer-nav-dot" hidden aria-hidden="true"></span>
+          </button>
           <button type="button" class="btn-ghost btn-sm term-toggle-btn" id="term-toggle-btn" aria-expanded="false" aria-controls="chat-terminal" title="Toggle terminal">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <span>Terminal</span>
@@ -262,6 +267,55 @@
         </button>
       </div>
       <p class="sr-only" id="chat-live" role="status" aria-live="polite"></p>
+
+      <section class="chat-computer" id="chat-computer" aria-label="Isolated computer" hidden>
+        <div class="cc-head">
+          <div class="cc-title-group">
+            <svg class="nav-icon cc-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <strong class="cc-title" id="cc-title">Computer</strong>
+            <span class="cc-pill" id="cc-status-pill" aria-live="polite">Stopped</span>
+          </div>
+          <div class="cc-head-actions">
+            <label class="sr-only" for="cc-key-select">Select computer</label>
+            <select class="voice-select cc-select" id="cc-key-select" aria-label="Select computer" title="Choose shared or per-co-worker computer">
+              <option value="default">Shared computer</option>
+            </select>
+            <button type="button" class="btn-ghost btn-sm" id="cc-close-btn" aria-label="Close computer panel">Close</button>
+          </div>
+        </div>
+
+        <form class="cc-bar" id="cc-url-form" novalidate hidden>
+          <label class="sr-only" for="cc-url-input">Open web address in container browser</label>
+          <input class="input cc-url-input" id="cc-url-input" type="url" autocomplete="off" spellcheck="false" placeholder="Open URL in Chromium, e.g. https://blood-lang.org" />
+          <button type="submit" class="btn btn-secondary btn-sm">Open</button>
+          <button type="button" class="btn-ghost btn-sm" id="cc-open-browser">Browser</button>
+          <button type="button" class="btn-ghost btn-sm" id="cc-open-term">Terminal</button>
+        </form>
+
+        <div class="cc-viewport" id="cc-viewport">
+          <div class="cc-empty" id="cc-empty">
+            <p class="cc-empty-title" id="cc-empty-title">No isolated computer is running for this co-worker.</p>
+            <p class="cc-empty-hint">Starts a local Docker desktop with Chromium, Terminal, and live screen preview on loopback ports only.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="cc-start-btn">Start computer</button>
+            <p class="field-error" id="cc-error" role="alert" hidden></p>
+          </div>
+          <img class="cc-preview" id="cc-preview" alt="Live preview of the isolated computer screen" hidden />
+          <iframe class="cc-frame" id="cc-frame" title="Interactive isolated computer viewer" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer" hidden></iframe>
+        </div>
+
+        <div class="cc-foot" id="cc-foot" hidden>
+          <div class="inline-actions">
+            <button type="button" class="btn-ghost btn-sm" id="cc-refresh-btn">Refresh</button>
+            <a class="btn-ghost btn-sm" id="cc-popout-link" href="#" target="_blank" rel="noopener noreferrer">Open in tab</a>
+            <button type="button" class="btn-ghost btn-sm" id="cc-stop-btn">Stop</button>
+          </div>
+          <div class="inline-actions">
+            <button type="button" class="btn-ghost btn-sm" id="cc-skip-btn">Close</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="cc-done-btn" hidden>I’m done</button>
+            <button type="button" class="btn btn-primary btn-sm" id="cc-control-btn">Take control</button>
+          </div>
+        </div>
+      </section>
 
       <section class="chat-terminal" id="chat-terminal" aria-label="Terminal" hidden>
         <div class="chat-terminal-head">

@@ -1572,11 +1572,25 @@ impl AppState {
             .and_then(|a| a.skills);
         let mut tools = cell_tools(cell_dir, &cell_cfg);
         if cell_cfg.computer_use != ComputerUseMode::Off {
-            let container_tok = self.secret_value("computer_control_token").await;
-            tools.register(build_computer_tool(
+            let actor_key = computer_slot_key(&actor);
+            let actor_tok = self.secret_value(&container_token_handle(&actor_key)).await;
+            let (key, tok, url_override) = if actor_tok.is_some() {
+                let (_, ctrl_port) = container_ports_for_key(&actor_key);
+                (
+                    actor_key,
+                    actor_tok,
+                    Some(format!("http://127.0.0.1:{ctrl_port}")),
+                )
+            } else {
+                let def_tok = self.secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE).await;
+                (actor_key, def_tok, None)
+            };
+            tools.register(build_computer_tool_for(
                 cell_dir,
                 &cell_cfg,
-                container_tok.as_deref(),
+                &key,
+                url_override.as_deref(),
+                tok.as_deref(),
             ));
         }
         tools.register(SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()));
@@ -2165,6 +2179,87 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
     members
 }
 
+pub const DEFAULT_COMPUTER_TOKEN_HANDLE: &str = "computer_control_token";
+
+/// Sanitizes an agent/room identifier into a deterministic container key (`"default"` if empty).
+#[must_use]
+pub fn computer_slot_key(raw: &str) -> String {
+    let slug: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() || trimmed == "default" || trimmed == "crew" {
+        return "default".to_owned();
+    }
+    trimmed.chars().take(24).collect::<String>().trim_end_matches('-').to_owned()
+}
+
+/// Docker container name for a given computer key.
+#[must_use]
+pub fn container_name_for_key(key: &str) -> String {
+    let clean = computer_slot_key(key);
+    if clean == "default" {
+        "saydo-computer".to_owned()
+    } else {
+        format!("saydo-computer-{clean}")
+    }
+}
+
+/// In-memory vault handle storing the container bearer token for `key`.
+#[must_use]
+pub fn container_token_handle(key: &str) -> String {
+    let clean = computer_slot_key(key);
+    if clean == "default" {
+        DEFAULT_COMPUTER_TOKEN_HANDLE.to_owned()
+    } else {
+        format!("{DEFAULT_COMPUTER_TOKEN_HANDLE}_{clean}")
+    }
+}
+
+/// Deterministic loopback `(novnc_port, control_port)` pair for `key`.
+#[must_use]
+pub fn container_ports_for_key(key: &str) -> (u16, u16) {
+    let clean = computer_slot_key(key);
+    if clean == "default" {
+        return (6080, 6081);
+    }
+    let mut hash: u32 = 2_166_136_261;
+    for b in clean.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let slot = (hash % 49 + 1) as u16;
+    (6080 + slot * 2, 6081 + slot * 2)
+}
+
+/// Builds `ComputerTool` for a specific agent `control_key` and optional per-agent container URL.
+#[must_use]
+pub fn build_computer_tool_for(
+    cell_dir: &Path,
+    config: &CellConfig,
+    control_key: &str,
+    control_url_override: Option<&str>,
+    container_token: Option<&str>,
+) -> ComputerTool {
+    let dry_run = config.computer_use != ComputerUseMode::Control;
+    let tool = ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
+    let url = control_url_override.map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
+        config
+            .computer_backend
+            .as_ref()
+            .filter(|b| b.mode == ComputerBackendMode::Container)
+            .map(|b| b.control_url.trim())
+            .filter(|s| !s.is_empty())
+    });
+    if let (Some(url), Some(token)) = (url, container_token.filter(|t| !t.trim().is_empty())) {
+        return tool.with_container(url, token.trim());
+    }
+    tool
+}
+
 /// Builds `ComputerTool` using either the host desktop or the configured container backend.
 #[must_use]
 pub fn build_computer_tool(
@@ -2172,16 +2267,7 @@ pub fn build_computer_tool(
     config: &CellConfig,
     container_token: Option<&str>,
 ) -> ComputerTool {
-    let dry_run = config.computer_use != ComputerUseMode::Control;
-    let tool = ComputerTool::new(cell_dir, dry_run);
-    if let Some(backend) = config.computer_backend.as_ref()
-        && backend.mode == ComputerBackendMode::Container
-        && !backend.control_url.trim().is_empty()
-        && let Some(token) = container_token.filter(|t| !t.trim().is_empty())
-    {
-        return tool.with_container(backend.control_url.trim(), token.trim());
-    }
-    tool
+    build_computer_tool_for(cell_dir, config, "default", None, container_token)
 }
 
 /// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.

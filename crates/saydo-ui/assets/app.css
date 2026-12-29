@@ -11020,6 +11020,240 @@ textarea.input::placeholder {
   display: none;
 }
 
+/* Inline multi-agent isolated computer card (Obsidian Workbench tokens). */
+.computer-toggle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.computer-nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--emerald);
+  flex-shrink: 0;
+}
+
+.computer-nav-dot.is-user {
+  background: var(--amber);
+}
+
+.chat-computer {
+  margin: 0 16px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  animation: cc-reveal 180ms var(--ease);
+}
+
+.chat-computer[hidden] {
+  display: none;
+}
+
+.chat-computer.is-user-control {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--border));
+}
+
+@keyframes cc-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.cc-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cc-icon {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.cc-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cc-pill {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--elevated);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cc-pill.is-running {
+  background: var(--ok-tint);
+  color: var(--on-ok-tint);
+}
+
+.cc-pill.is-user {
+  background: var(--warn-tint);
+  color: var(--on-warn-tint);
+}
+
+.cc-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cc-select {
+  max-width: 190px;
+}
+
+.cc-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--elevated);
+}
+
+.cc-bar[hidden] {
+  display: none;
+}
+
+.cc-url-input {
+  flex: 1 1 auto;
+  min-width: 140px;
+  height: 30px;
+  font-size: var(--text-xs);
+}
+
+.cc-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 460px;
+  background: #09090b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.cc-empty {
+  max-width: 420px;
+  padding: 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.cc-empty[hidden] {
+  display: none;
+}
+
+.cc-empty-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--shell-ink);
+}
+
+.cc-empty-hint {
+  margin: 0 0 4px;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--shell-muted);
+}
+
+.cc-preview,
+.cc-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.cc-preview {
+  object-fit: contain;
+  background: #09090b;
+}
+
+.cc-preview[hidden],
+.cc-frame[hidden] {
+  display: none;
+}
+
+.cc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.cc-foot[hidden] {
+  display: none;
+}
+
+.chat-computer :focus-visible,
+.computer-toggle-btn:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .cc-head button,
+  .cc-bar button,
+  .cc-foot button,
+  .cc-foot a {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+}
+
+@media (max-width: 600px) {
+  .chat-computer {
+    margin: 0 8px 8px;
+  }
+  .cc-bar {
+    flex-wrap: wrap;
+  }
+  .cc-viewport {
+    aspect-ratio: 4 / 3;
+    max-height: 320px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

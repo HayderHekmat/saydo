@@ -4,15 +4,19 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    chromium \
     curl \
     dbus-x11 \
     fluxbox \
+    fonts-liberation \
+    fonts-noto-core \
     novnc \
     python3 \
     scrot \
     x11-utils \
     x11vnc \
     xdotool \
+    xterm \
     xvfb \
     websockify \
   && rm -rf /var/lib/apt/lists/* \
@@ -27,7 +31,8 @@ WORKDIR /home/agent
 ENV DISPLAY=:1 \
     SAYDO_SCREEN_SIZE=1280x800x24 \
     SAYDO_CONTROL_PORT=6081 \
-    SAYDO_NOVNC_PORT=6080
+    SAYDO_NOVNC_PORT=6080 \
+    HOME=/home/agent
 
 EXPOSE 6080 6081
 
