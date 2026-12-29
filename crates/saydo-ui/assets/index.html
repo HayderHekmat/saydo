@@ -255,6 +255,7 @@
               <p class="muted-line">Loading workspace…</p>
             </div>
           </div>
+          <section class="chat-column a2ui-surfaces" id="a2ui-surfaces" aria-label="Interactive cards" hidden></section>
         </main>
         <button type="button" class="jump-latest" id="jump-latest-btn" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
@@ -2001,6 +2002,7 @@
               </div>
             </div>
             <iframe class="roam-plugin-frame" id="roam-plugin-frame" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="Saydo plugin"></iframe>
+            <div class="roam-plugin-a2ui" id="roam-plugin-a2ui" hidden></div>
           </div>
         </aside>
       </div>
@@ -2104,6 +2106,15 @@
   </dialog>
 
   <div id="saydo-extensions-host" class="saydo-ext-host" aria-live="off"></div>
+  <dialog id="a2ui-openurl-dialog" class="modal-dialog a2ui-confirm-dialog" aria-labelledby="a2ui-openurl-title" closedby="any">
+    <h1 id="a2ui-openurl-title" class="a2ui-dialog-title">Open external link?</h1>
+    <p class="a2ui-dialog-copy">An interactive card asked to open this address in a new tab. Only continue if you recognize it.</p>
+    <p class="a2ui-url-preview" id="a2ui-openurl-target"></p>
+    <form method="dialog" class="a2ui-dialog-actions">
+      <button type="submit" value="cancel" class="a2ui-btn" autofocus>Cancel</button>
+      <button type="submit" value="open" class="a2ui-btn a2ui-btn-primary">Open link</button>
+    </form>
+  </dialog>
   <div class="toast" id="toast" popover="manual" role="status" aria-live="polite"></div>
 
   <script src="/assets/app.js"></script>

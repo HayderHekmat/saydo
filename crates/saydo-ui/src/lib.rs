@@ -5,6 +5,7 @@
 //! Cell management, multi-agent chats (`#crew` + named agents), live SVG topology &
 //! cache-physics visualization, Sentinel firewall configuration, Memory/Skills, and Ledger.
 
+pub mod a2ui;
 pub mod agent_tool;
 pub mod doctor;
 pub mod error;
@@ -19,6 +20,7 @@ pub mod state;
 pub mod utp_bridge;
 pub mod viz;
 
+pub use a2ui::{A2uiSurfaceState, A2uiTool};
 pub use agent_tool::{AgentsTool, TeamsTool};
 pub use doctor::{
     CheckStatus, DoctorCheck, DoctorOptions, DoctorReport, HarnessAuditFinding, HarnessAuditReport,

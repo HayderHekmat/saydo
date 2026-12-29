@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[cfg(feature = "tui")]
+mod tui;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "saydo",
@@ -164,6 +167,15 @@ enum Commands {
         /// Cell directory.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+    },
+    /// View persisted A2UI v1.0 surfaces in the terminal (requires `--features tui`).
+    Tui {
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Optional surface ID to display.
+        #[arg(long)]
+        surface: Option<String>,
     },
     /// Scan `SKILL.md` capsules for prompt injection, RCE, exfiltration, and tampering.
     Skill {
@@ -599,6 +611,19 @@ async fn main() -> Result<()> {
             prompt,
         }) => cmd_heartbeat(&dir, once, simulate, export_sidecar, &tz, &cron, &prompt).await,
         Some(Commands::Template { slug, dir }) => cmd_template(slug.as_deref(), &dir),
+        Some(Commands::Tui { dir, surface }) => {
+            #[cfg(feature = "tui")]
+            {
+                tui::run_tui(&dir, surface.as_deref())
+            }
+            #[cfg(not(feature = "tui"))]
+            {
+                let _ = (&dir, &surface);
+                bail!(
+                    "The `saydo tui` command is not compiled into this binary. Rebuild with: cargo build -p saydo-cli --features tui"
+                );
+            }
+        }
         Some(Commands::Skill { action }) => cmd_skill(action),
         Some(Commands::Library { action }) => cmd_library(action),
         Some(Commands::Status { dir }) => cmd_status(&dir),

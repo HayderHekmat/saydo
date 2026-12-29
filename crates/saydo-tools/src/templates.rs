@@ -14,6 +14,7 @@ pub const SKILL_TEMPLATES: &[(&str, &str)] = &[
         include_str!("../templates/domain-modeling.md"),
     ),
     ("research", include_str!("../templates/research.md")),
+    ("a2ui", include_str!("../templates/a2ui.md")),
 ];
 
 /// Returns the template text for `slug`, if it exists.

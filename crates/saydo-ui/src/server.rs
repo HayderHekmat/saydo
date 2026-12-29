@@ -218,6 +218,14 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/plugins/{id}/enable", post(post_plugin_enable))
         .route("/api/plugins/{id}", delete(delete_plugin_route))
         .route("/api/plugins/{id}/files/{*path}", get(get_plugin_file))
+        .route("/api/plugins/{id}/a2ui", get(get_plugin_a2ui))
+        .route("/api/a2ui/capabilities", get(get_a2ui_capabilities))
+        .route("/api/a2ui/surfaces", get(get_a2ui_surfaces))
+        .route(
+            "/api/a2ui/surfaces/{id}",
+            get(get_a2ui_surface).delete(delete_a2ui_surface),
+        )
+        .route("/api/a2ui/action", post(post_a2ui_action))
         .route("/api/board", get(get_board).post(post_board))
         .route("/api/terminal/run", post(post_terminal_run))
         .route("/api/workflow/verify-step", post(post_workflow_verify_step))
@@ -4599,6 +4607,7 @@ async fn send_to_agent(
             cell,
             cell,
             agent.id.clone(),
+            channel,
             adapter,
             budget,
             read_only,
@@ -4840,6 +4849,7 @@ async fn send_to_team(
             &work,
             cell,
             "coordinator",
+            channel,
             adapter,
             req.budget_usd,
             false,
@@ -6149,6 +6159,8 @@ struct SavePluginReq {
     #[serde(default)]
     mount: Option<String>,
     #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
     files: std::collections::HashMap<String, String>,
 }
 
@@ -6158,13 +6170,14 @@ async fn post_plugin(
 ) -> Result<Json<crate::roam::PluginManifest>, UiError> {
     let cell = state.active_cell().await;
     // Human-created plugins from the UI are approved by the human directly.
-    let manifest = crate::roam::save_plugin(
+    let manifest = crate::roam::save_plugin_with_kind(
         &cell,
         &req.id,
         req.title.as_deref(),
         req.description.as_deref(),
         req.entry.as_deref(),
         req.mount.as_deref(),
+        req.kind.as_deref(),
         &req.files,
         "human",
         true,
@@ -6257,16 +6270,17 @@ async fn post_plugin_import(
 ) -> Result<Json<crate::roam::PluginManifest>, UiError> {
     let cell = state.active_cell().await;
     // Accepts either a Saydo LibraryTemplate JSON (`kind: "plugin", spec: {...}`)
-    // or a direct plugin bundle `{ id, title, description, entry, mount, files }`.
+    // or a direct plugin bundle `{ id, title, description, entry, mount, kind, files }`.
     type PluginBundleFields = (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
         std::collections::HashMap<String, String>,
     );
-    let (id, title, description, entry, mount, files): PluginBundleFields =
+    let (id, title, description, entry, mount, kind, files): PluginBundleFields =
         if val.get("kind").and_then(|v| v.as_str()) == Some("plugin") {
             let tpl: LibraryTemplate = serde_json::from_value(val)?;
             match tpl.payload {
@@ -6280,6 +6294,7 @@ async fn post_plugin_import(
                     Some(tpl.summary),
                     Some(bp.entry),
                     Some(bp.mount),
+                    Some(bp.kind),
                     bp.files,
                 ),
                 _ => return Err(UiError::BadRequest("expected a plugin template".to_owned())),
@@ -6305,17 +6320,19 @@ async fn post_plugin_import(
                     .map(str::to_owned),
                 val.get("entry").and_then(|v| v.as_str()).map(str::to_owned),
                 val.get("mount").and_then(|v| v.as_str()).map(str::to_owned),
+                val.get("kind").and_then(|v| v.as_str()).map(str::to_owned),
                 files,
             )
         };
     // Uploaded/shared plugins always require human approval before running.
-    let manifest = crate::roam::save_plugin(
+    let manifest = crate::roam::save_plugin_with_kind(
         &cell,
         &id,
         title.as_deref(),
         description.as_deref(),
         entry.as_deref(),
         mount.as_deref(),
+        kind.as_deref(),
         &files,
         "import",
         false,
@@ -6415,6 +6432,115 @@ async fn post_board(
     };
     state.live().board_updated(&cell, board.version, "human");
     Ok(Json(board))
+}
+
+// ---------------------------------------------------------------------------
+// A2UI v1.0 Surfaces & Actions
+// ---------------------------------------------------------------------------
+
+async fn get_a2ui_capabilities() -> Json<crate::a2ui::ClientCapabilities> {
+    Json(crate::a2ui::client_capabilities())
+}
+
+#[derive(Deserialize)]
+struct A2uiSurfacesQuery {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+async fn get_a2ui_surfaces(
+    State(state): State<AppState>,
+    Query(q): Query<A2uiSurfacesQuery>,
+) -> Result<Json<Vec<crate::a2ui::A2uiSurfaceState>>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).unwrap_or_default();
+    let mut surfaces = crate::a2ui::load_surfaces(&cell, q.channel.as_deref())?;
+    let ledger_summary = surfaces
+        .iter()
+        .any(crate::a2ui::surface_has_metrics)
+        .then(|| crate::a2ui::load_ledger_summary(&cell));
+    for s in &mut surfaces {
+        crate::a2ui::hydrate_saydo_widgets_with_ledger(&cell, &cfg, s, ledger_summary).await;
+    }
+    Ok(Json(surfaces))
+}
+
+async fn get_a2ui_surface(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<crate::a2ui::A2uiSurfaceState>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).unwrap_or_default();
+    let mut surface = crate::a2ui::load_surface(&cell, &id)?;
+    crate::a2ui::hydrate_saydo_widgets(&cell, &cfg, &mut surface).await;
+    Ok(Json(surface))
+}
+
+async fn delete_a2ui_surface(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let channel = crate::a2ui::load_surface(&cell, &id)
+        .map(|s| s.channel_id)
+        .unwrap_or_else(|_| "crew".to_owned());
+    let deleted = crate::a2ui::delete_surface(&cell, &id)?;
+    if deleted {
+        state.live().a2ui_message(
+            &cell,
+            &channel,
+            serde_json::json!({
+                "version": crate::a2ui::A2UI_PROTOCOL_VERSION,
+                "deleteSurface": { "surfaceId": id }
+            }),
+        );
+    }
+    Ok(Json(serde_json::json!({ "deleted": deleted, "surface_id": id })))
+}
+
+async fn get_plugin_a2ui(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<crate::a2ui::A2uiSurfaceState>, UiError> {
+    let cell = state.active_cell().await;
+    let cfg = load_cell_config(&cell).unwrap_or_default();
+    let mut surface = crate::roam::read_a2ui_plugin_surface(&cell, &id)?;
+    crate::a2ui::hydrate_saydo_widgets(&cell, &cfg, &mut surface).await;
+    Ok(Json(surface))
+}
+
+#[derive(Deserialize)]
+struct PostA2uiActionReq {
+    message: crate::a2ui::ClientMessage,
+    #[serde(default)]
+    data_model: Option<serde_json::Value>,
+}
+
+async fn post_a2ui_action(
+    State(state): State<AppState>,
+    Json(req): Json<PostA2uiActionReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let (surface_id, channel, summary) =
+        crate::a2ui::record_client_action(&cell, &req.message, req.data_model.as_ref())?;
+    if let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl")) {
+        let _ = ledger.append(
+            "human",
+            None,
+            EventKind::SteeringInjected,
+            serde_json::json!({
+                "kind": "a2ui_action",
+                "surface_id": surface_id,
+                "summary": summary,
+            }),
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "surface_id": surface_id,
+        "channel_id": channel,
+        "summary": summary,
+    })))
 }
 
 #[cfg(test)]

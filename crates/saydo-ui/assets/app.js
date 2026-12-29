@@ -3385,6 +3385,12 @@ function applyLiveUpdate(update) {
   } else if (update.type === "plugins") {
     loadRoamPlugins().catch(() => {});
     return;
+  } else if (update.type === "a2ui") {
+    if (channel === state.activeChannel) {
+      clearTimeout(state.a2uiReloadTimer);
+      state.a2uiReloadTimer = setTimeout(() => loadA2uiSurfaces(channel).catch(() => {}), 40);
+    }
+    return;
   } else if (update.type === "terminal") {
     appendTerminalEvent(update);
     return;
@@ -4535,6 +4541,7 @@ async function loadChat(channelId) {
   const clearBtn = document.getElementById("clear-chat-btn");
   clearBtn.hidden = !messages.length;
   clearBtn.disabled = state.busy.has(channelId);
+  loadA2uiSurfaces(channelId).catch(() => {});
   // A refresh of the chat that is already open keeps its place and shows only what is new.
   const known = state.shownChannel === channelId ? new Set(state.shown.map((m) => m.id)) : null;
   const follow = !known || chatAtEnd();
@@ -10681,7 +10688,7 @@ function syncExtensions() {
   const active = (roamState.plugins || []).filter(
     (p) => p.approved && p.enabled && (p.mount === "overlay" || p.mount === "widget" || p.mount === "sidebar")
   );
-  const overlays = active.filter((p) => p.mount === "overlay");
+  const overlays = active.filter((p) => p.mount === "overlay" && p.kind !== "a2ui");
   const widgets = active.filter((p) => p.mount === "widget");
   const sidebars = active.filter((p) => p.mount === "sidebar");
 
@@ -10716,14 +10723,27 @@ function syncExtensions() {
           <strong>${escapeHtml(p.title || p.id)}</strong>
           <div class="roam-bar-group">
             <button type="button" class="roam-pill" data-ext-collapse="${escapeHtml(p.id)}" title="Collapse/expand">−</button>
-            <button type="button" class="roam-pill" data-ext-tab="${escapeHtml(p.id)}" title="Open in new tab">Tab</button>
-            <button type="button" class="roam-pill" data-ext-win="${escapeHtml(p.id)}" title="Open in window">Win</button>
+            ${p.kind !== "a2ui" ? `<button type="button" class="roam-pill" data-ext-tab="${escapeHtml(p.id)}" title="Open in new tab">Tab</button>
+            <button type="button" class="roam-pill" data-ext-win="${escapeHtml(p.id)}" title="Open in window">Win</button>` : `<span class="roam-kind-badge">A2UI</span>`}
             <button type="button" class="roam-pill" data-ext-disable="${escapeHtml(p.id)}" title="Disable extension">×</button>
           </div>
         </div>
-        <iframe class="saydo-ext-widget-frame" src="${pluginUrl(p)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(p.title || p.id)}"></iframe>
+        ${p.kind === "a2ui"
+          ? `<div class="plugin-widget-a2ui" data-a2ui-widget="${escapeHtml(p.id)}"></div>`
+          : `<iframe class="saydo-ext-widget-frame" src="${pluginUrl(p)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(p.title || p.id)}"></iframe>`}
       </div>`)
       .join("");
+    for (const p of widgets) {
+      if (p.kind !== "a2ui") continue;
+      const box = widgetWrap.querySelector(`[data-a2ui-widget="${CSS.escape(p.id)}"]`);
+      api(`/api/plugins/${encodeURIComponent(p.id)}/a2ui`)
+        .then((surface) => {
+          if (box && box.isConnected) {
+            box.replaceChildren(renderA2uiSurfaceCard(surface, { dismissible: false }));
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   // 3. Docked right-hand plugin sidebar (e.g. CodeBurn).
@@ -10750,12 +10770,24 @@ function syncExtensions() {
         sidebarEl.innerHTML = `<div class="plugin-sidebar-head">
             <strong>${escapeHtml(current.title || current.id)}</strong>
             <div class="roam-bar-group">
-              <button type="button" class="roam-pill" data-ext-tab="${escapeHtml(current.id)}" title="Open in new tab">Tab</button>
-              <button type="button" class="roam-pill" data-ext-win="${escapeHtml(current.id)}" title="Open in window">Win</button>
+              ${current.kind !== "a2ui" ? `<button type="button" class="roam-pill" data-ext-tab="${escapeHtml(current.id)}" title="Open in new tab">Tab</button>
+              <button type="button" class="roam-pill" data-ext-win="${escapeHtml(current.id)}" title="Open in window">Win</button>` : `<span class="roam-kind-badge">A2UI</span>`}
               <button type="button" class="roam-pill" data-ext-disable="${escapeHtml(current.id)}" title="Disable sidebar plugin">×</button>
             </div>
           </div>${tabs}
-          <iframe class="plugin-sidebar-frame" src="${pluginUrl(current)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(current.title || current.id)}"></iframe>`;
+          ${current.kind === "a2ui"
+            ? `<div class="plugin-sidebar-a2ui" data-a2ui-sidebar="${escapeHtml(current.id)}"></div>`
+            : `<iframe class="plugin-sidebar-frame" src="${pluginUrl(current)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(current.title || current.id)}"></iframe>`}`;
+        if (current.kind === "a2ui") {
+          const box = sidebarEl.querySelector("[data-a2ui-sidebar]");
+          api(`/api/plugins/${encodeURIComponent(current.id)}/a2ui`)
+            .then((surface) => {
+              if (box && box.isConnected) {
+                box.replaceChildren(renderA2uiSurfaceCard(surface, { dismissible: false }));
+              }
+            })
+            .catch(() => {});
+        }
       }
     }
   }
@@ -10863,11 +10895,14 @@ function renderRoamPlugins() {
   }
   list.innerHTML = roamState.plugins
     .map((p) => {
-      const badge = !p.approved
-        ? `<span class="roam-badge roam-badge-wait">Needs approval</span>`
-        : p.enabled
-          ? `<span class="roam-badge roam-badge-ok">Enabled</span>`
-          : `<span class="roam-badge roam-badge-ok">Approved</span>`;
+      const isA2ui = p.kind === "a2ui";
+      const badge = isA2ui
+        ? `<span class="roam-kind-badge">A2UI</span>`
+        : !p.approved
+          ? `<span class="roam-badge roam-badge-wait">Needs approval</span>`
+          : p.enabled
+            ? `<span class="roam-badge roam-badge-ok">Enabled</span>`
+            : `<span class="roam-badge roam-badge-ok">Approved</span>`;
       const mountTag = `<span class="roam-mount">${escapeHtml(p.mount || "panel")}</span>`;
       const collabs = (p.collaborators || []).join(", ") || p.created_by;
       const canEnable = p.mount === "overlay" || p.mount === "widget" || p.mount === "sidebar";
@@ -10876,24 +10911,26 @@ function renderRoamPlugins() {
         <div class="roam-plugin-card-head"><strong>${titleLabel}</strong><div class="roam-bar-group">${mountTag}${badge}</div></div>
         <div class="roam-muted">${escapeHtml(p.description || "Saydo plugin")} · by ${escapeHtml(collabs)}</div>
         <div class="roam-plugin-actions">
-          ${p.approved
-            ? `<button type="button" class="roam-pill roam-pill-accent" data-plugin-open="${escapeHtml(p.id)}" aria-label="Open ${titleLabel}">Open</button>
-               ${canEnable ? `<button type="button" class="roam-pill${p.enabled ? " roam-pill-on" : ""}" data-plugin-toggle="${escapeHtml(p.id)}" data-plugin-next="${p.enabled ? "0" : "1"}" aria-label="${p.enabled ? "Disable" : "Enable"} ${titleLabel}">${p.enabled ? "Disable" : "Enable"}</button>` : ""}
+          ${p.approved || isA2ui
+            ? `<button type="button" class="roam-pill roam-pill-accent" data-plugin-open="${escapeHtml(p.id)}" aria-label="${isA2ui ? "Preview" : "Open"} ${titleLabel}">${isA2ui ? "Preview" : "Open"}</button>
+               ${p.approved && canEnable ? `<button type="button" class="roam-pill${p.enabled ? " roam-pill-on" : ""}" data-plugin-toggle="${escapeHtml(p.id)}" data-plugin-next="${p.enabled ? "0" : "1"}" aria-label="${p.enabled ? "Disable" : "Enable"} ${titleLabel}">${p.enabled ? "Disable" : "Enable"}</button>` : ""}
+               ${!p.approved && isA2ui ? `<button type="button" class="roam-pill" data-plugin-approve="${escapeHtml(p.id)}" aria-label="Approve ${titleLabel}">Approve</button>` : ""}
                <details class="roam-plugin-more">
                  <summary class="roam-pill" aria-label="More actions for ${titleLabel}">More</summary>
                  <div class="roam-plugin-more-menu">
-                   <button type="button" class="roam-pill" data-plugin-tab="${escapeHtml(p.id)}" title="Open in new browser tab" aria-label="Open ${titleLabel} in new tab">Tab</button>
-                   <button type="button" class="roam-pill" data-plugin-win="${escapeHtml(p.id)}" title="Open in separate window" aria-label="Open ${titleLabel} in window">Window</button>
+                   ${!isA2ui ? `<button type="button" class="roam-pill" data-plugin-tab="${escapeHtml(p.id)}" title="Open in new browser tab" aria-label="Open ${titleLabel} in new tab">Tab</button>
+                   <button type="button" class="roam-pill" data-plugin-win="${escapeHtml(p.id)}" title="Open in separate window" aria-label="Open ${titleLabel} in window">Window</button>` : ""}
                    <button type="button" class="roam-pill" data-plugin-save-lib="${escapeHtml(p.id)}" title="Save plugin as a reusable library template" aria-label="Save ${titleLabel} to library">Save</button>
                    <a class="roam-pill" href="/api/plugins/${encodeURIComponent(p.id)}/export" download="${escapeHtml(p.id)}.saydo-plugin.json" title="Download plugin JSON to share" aria-label="Download ${titleLabel}">Download</a>
-                   <button type="button" class="roam-pill" data-plugin-revoke="${escapeHtml(p.id)}" aria-label="Revoke approval for ${titleLabel}">Revoke</button>
+                   ${p.approved ? `<button type="button" class="roam-pill" data-plugin-revoke="${escapeHtml(p.id)}" aria-label="Revoke approval for ${titleLabel}">Revoke</button>` : ""}
                    <button type="button" class="roam-pill" data-plugin-delete="${escapeHtml(p.id)}" aria-label="Remove ${titleLabel}">Remove</button>
                  </div>
                </details>`
             : `<button type="button" class="roam-pill roam-pill-accent" data-plugin-approve="${escapeHtml(p.id)}" aria-label="Approve ${titleLabel}">Approve</button>
                <button type="button" class="roam-pill" data-plugin-delete="${escapeHtml(p.id)}" aria-label="Remove ${titleLabel}">Remove</button>`}
         </div>
-        ${!p.approved ? `<p class="roam-plugin-note">Approving lets this plugin run scripts with access to Saydo's local API.</p>` : ""}
+        ${!p.approved && !isA2ui ? `<p class="roam-plugin-note">Approving lets this plugin run scripts with access to Saydo's local API.</p>` : ""}
+        ${isA2ui && !p.approved ? `<p class="roam-plugin-note">Declarative A2UI card (no arbitrary scripts). Safe to preview now.</p>` : ""}
       </div>`;
     })
     .join("");
@@ -11149,7 +11186,14 @@ function initRoam(on) {
   on("roam-plugin-runner-close", "click", () => {
     roamState.activeRunner = null;
     document.getElementById("roam-plugin-runner").hidden = true;
-    document.getElementById("roam-plugin-frame").src = "about:blank";
+    const frame = document.getElementById("roam-plugin-frame");
+    frame.src = "about:blank";
+    frame.hidden = false;
+    const a2uiBox = document.getElementById("roam-plugin-a2ui");
+    if (a2uiBox) {
+      a2uiBox.replaceChildren();
+      a2uiBox.hidden = true;
+    }
   });
   on("roam-plugin-open-tab", "click", () => {
     if (roamState.activeRunner) openPluginPopup(roamState.activeRunner, "tab");
@@ -11636,9 +11680,31 @@ function initRoam(on) {
       roamState.activeRunner = p;
       document.getElementById("roam-plugin-runner-title").textContent = p.title || p.id;
       const frame = document.getElementById("roam-plugin-frame");
-      frame.title = p.title || p.id;
-      frame.src = pluginUrl(p);
+      const a2uiBox = document.getElementById("roam-plugin-a2ui");
       document.getElementById("roam-plugin-runner").hidden = false;
+      if (p.kind === "a2ui" && a2uiBox) {
+        frame.src = "about:blank";
+        frame.hidden = true;
+        a2uiBox.hidden = false;
+        a2uiBox.replaceChildren();
+        try {
+          const surface = await api(`/api/plugins/${encodeURIComponent(p.id)}/a2ui`);
+          a2uiBox.appendChild(renderA2uiSurfaceCard(surface, { dismissible: false }));
+        } catch (err) {
+          const errEl = document.createElement("p");
+          errEl.className = "a2ui-media-blocked";
+          errEl.textContent = err.message || "Could not load A2UI plugin.";
+          a2uiBox.appendChild(errEl);
+        }
+      } else {
+        if (a2uiBox) {
+          a2uiBox.replaceChildren();
+          a2uiBox.hidden = true;
+        }
+        frame.hidden = false;
+        frame.title = p.title || p.id;
+        frame.src = pluginUrl(p);
+      }
       return;
     }
     const tabBtn = ev.target.closest("[data-plugin-tab]");
@@ -12101,6 +12167,677 @@ async function bootWorkspace() {
       });
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// A2UI v1.0 pure-DOM renderer (zero innerHTML for untrusted payloads)
+// ---------------------------------------------------------------------------
+
+const A2UI_FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function a2uiReadPointer(model, pointer) {
+  if (!pointer || pointer === "/") return model;
+  const parts = String(pointer)
+    .replace(/^\//, "")
+    .split("/")
+    .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+  let cur = model;
+  for (const part of parts) {
+    if (A2UI_FORBIDDEN_KEYS.has(part)) return undefined;
+    if (cur == null || typeof cur !== "object" || !Object.hasOwn(cur, part)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function a2uiWritePointer(model, pointer, value) {
+  if (!pointer || pointer === "/") return;
+  const parts = String(pointer)
+    .replace(/^\//, "")
+    .split("/")
+    .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+  if (parts.some((seg) => A2UI_FORBIDDEN_KEYS.has(seg))) return;
+  let cur = model;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const seg = parts[i];
+    if (!Object.hasOwn(cur, seg) || cur[seg] == null || typeof cur[seg] !== "object") cur[seg] = {};
+    cur = cur[seg];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function a2uiResolveValue(raw, model) {
+  if (raw == null) return "";
+  if (typeof raw !== "object" || Array.isArray(raw)) return raw;
+  if (typeof raw.path === "string") return a2uiReadPointer(model, raw.path);
+  if (typeof raw["@path"] === "string") return a2uiReadPointer(model, raw["@path"]);
+  if ("literalString" in raw) return raw.literalString;
+  if ("literalNumber" in raw) return raw.literalNumber;
+  if ("literalBoolean" in raw) return raw.literalBoolean;
+  if ("literal" in raw) return raw.literal;
+  return "";
+}
+
+function a2uiIsSafeMediaUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  const lower = s.toLowerCase();
+  if (
+    lower.startsWith("data:image/png;base64,") ||
+    lower.startsWith("data:image/jpeg;base64,") ||
+    lower.startsWith("data:image/webp;base64,") ||
+    lower.startsWith("data:image/gif;base64,")
+  ) {
+    return true;
+  }
+  if (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("//") ||
+    lower.startsWith("javascript:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("file:") ||
+    lower.startsWith("data:")
+  ) {
+    return false;
+  }
+  return !s.startsWith("/") && !s.includes("\\") && !s.split("/").includes("..");
+}
+
+function a2uiConfirmOpenUrl(url) {
+  const trimmed = String(url || "").trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    showToast("Blocked unsupported link scheme.", true);
+    return;
+  }
+  const dlg = document.getElementById("a2ui-openurl-dialog");
+  const targetEl = document.getElementById("a2ui-openurl-target");
+  if (!dlg || !targetEl) return;
+  targetEl.textContent = trimmed;
+  dlg.returnValue = "";
+  const onClose = () => {
+    const choice = dlg.returnValue;
+    dlg.returnValue = "";
+    dlg.removeEventListener("close", onClose);
+    if (choice === "open") {
+      window.open(trimmed, "_blank", "noopener,noreferrer");
+    }
+  };
+  dlg.addEventListener("close", onClose);
+  if (!dlg.open) dlg.showModal();
+}
+
+function a2uiNodeType(comp) {
+  if (!comp || typeof comp !== "object") return "";
+  if (typeof comp.component === "string") return comp.component;
+  if (comp.component && typeof comp.component === "object") {
+    return Object.keys(comp.component)[0] || "";
+  }
+  return "";
+}
+
+let a2uiFieldSeq = 0;
+
+function renderA2uiSurfaceCard(surface, opts = {}) {
+  const dismissible = opts.dismissible !== false;
+  const model = structuredClone(surface.data_model && typeof surface.data_model === "object" ? surface.data_model : {});
+  const byId = new Map();
+  for (const c of surface.components || []) {
+    if (c && typeof c.id === "string") byId.set(c.id, c);
+  }
+  const saydoState = surface.saydo_state || {};
+
+  const shell = document.createElement("article");
+  shell.className = "a2ui-surface-shell";
+  shell.dataset.a2uiSurface = surface.surface_id;
+
+  const head = document.createElement("div");
+  head.className = "a2ui-surface-head";
+  const meta = document.createElement("span");
+  meta.className = "a2ui-surface-meta";
+  const actorEl = document.createElement("span");
+  actorEl.className = "a2ui-surface-actor";
+  actorEl.textContent = surface.actor || "Agent";
+  const tag = document.createElement("span");
+  tag.className = "a2ui-surface-tag";
+  tag.textContent = surface.surface_id;
+  meta.append(actorEl, tag);
+  head.appendChild(meta);
+
+  if (dismissible) {
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "a2ui-dismiss";
+    dismiss.textContent = "×";
+    dismiss.setAttribute("aria-label", `Dismiss card ${surface.surface_id}`);
+    dismiss.addEventListener("click", async () => {
+      try {
+        await api(`/api/a2ui/surfaces/${encodeURIComponent(surface.surface_id)}`, { method: "DELETE" });
+        shell.remove();
+        const host = document.getElementById("a2ui-surfaces");
+        if (host && !host.children.length) host.hidden = true;
+      } catch (err) {
+        showToast(err.message || "Could not dismiss card", true);
+      }
+    });
+    head.appendChild(dismiss);
+  }
+  shell.appendChild(head);
+
+  const sendAction = async (comp, btnEl) => {
+    const action = comp.action || {};
+    if (action.functionCall?.call === "openUrl") {
+      const url = a2uiResolveValue(action.functionCall.args?.url, model);
+      a2uiConfirmOpenUrl(url);
+      return;
+    }
+    const ev = action.event || (typeof action.name === "string" ? action : null);
+    if (!ev || !ev.name) return;
+    const context = {};
+    if (ev.context && typeof ev.context === "object") {
+      for (const [k, v] of Object.entries(ev.context)) {
+        context[k] = a2uiResolveValue(v, model);
+      }
+    }
+    btnEl.disabled = true;
+    try {
+      const res = await post("/api/a2ui/action", {
+        message: {
+          version: "1.0",
+          action: {
+            name: String(ev.name),
+            surfaceId: surface.surface_id,
+            sourceComponentId: comp.id,
+            timestamp: new Date().toISOString(),
+            context,
+          },
+        },
+        data_model: model,
+      });
+      if (surface.channel_id && state.activeChannel === surface.channel_id && !state.busy.has(surface.channel_id)) {
+        const ctxText = Object.keys(context).length ? ` ${JSON.stringify(context)}` : "";
+        await sendMessage(`[A2UI action: ${ev.name} on ${surface.surface_id}]${ctxText}`, {
+          channel: surface.channel_id,
+        });
+      } else {
+        showToast(res.summary || `Sent action ${ev.name}`);
+      }
+    } catch (err) {
+      showToast(err.message || "Could not send action", true);
+    } finally {
+      btnEl.disabled = false;
+    }
+  };
+
+  const renderChildList = (comp, container, depth) => {
+    const kids = comp.children;
+    if (Array.isArray(kids)) {
+      for (const cid of kids) {
+        if (typeof cid === "string") {
+          const el = renderNode(cid, depth + 1);
+          if (el) container.appendChild(el);
+        }
+      }
+    } else if (kids && typeof kids === "object" && typeof kids.componentId === "string") {
+      const el = renderNode(kids.componentId, depth + 1);
+      if (el) container.appendChild(el);
+    } else if (typeof comp.child === "string") {
+      const el = renderNode(comp.child, depth + 1);
+      if (el) container.appendChild(el);
+    }
+  };
+
+  const renderNode = (id, depth) => {
+    if (depth > 24) return null;
+    const comp = byId.get(id);
+    if (!comp) return null;
+    const type = a2uiNodeType(comp);
+
+    if (type === "Card") {
+      const el = document.createElement("div");
+      el.className = "a2ui-card";
+      renderChildList(comp, el, depth);
+      return el;
+    }
+    if (type === "Column") {
+      const el = document.createElement("div");
+      el.className = "a2ui-col";
+      renderChildList(comp, el, depth);
+      return el;
+    }
+    if (type === "Row") {
+      const el = document.createElement("div");
+      el.className = "a2ui-row";
+      renderChildList(comp, el, depth);
+      return el;
+    }
+    if (type === "List") {
+      const el = document.createElement("ul");
+      el.className = "a2ui-list";
+      const wrap = document.createElement("div");
+      renderChildList(comp, wrap, depth);
+      for (const child of [...wrap.children]) {
+        const li = document.createElement("li");
+        li.appendChild(child);
+        el.appendChild(li);
+      }
+      return el;
+    }
+    if (type === "Divider") {
+      const hr = document.createElement("hr");
+      hr.className = "a2ui-divider";
+      return hr;
+    }
+    if (type === "Text") {
+      const variant = String(comp.variant || comp.usageHint || "body").toLowerCase();
+      const tag = variant === "h1" || variant === "h2" || variant === "h3" || variant === "h4" ? variant : "p";
+      const el = document.createElement(tag);
+      el.className = `a2ui-text a2ui-text-${variant}`;
+      const val = a2uiResolveValue(comp.text, model);
+      el.textContent = val == null ? "" : String(val);
+      return el;
+    }
+    if (type === "Icon") {
+      const el = document.createElement("span");
+      el.className = "a2ui-icon-label";
+      el.textContent = String(a2uiResolveValue(comp.name, model) || "icon");
+      return el;
+    }
+    if (type === "Button") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = comp.variant === "primary" ? "a2ui-btn a2ui-btn-primary" : "a2ui-btn";
+      const label = comp.label != null ? a2uiResolveValue(comp.label, model) : null;
+      if (label != null && String(label).trim()) {
+        btn.textContent = String(label);
+      } else if (typeof comp.child === "string") {
+        const childComp = byId.get(comp.child);
+        btn.textContent = childComp ? String(a2uiResolveValue(childComp.text, model) || "Action") : "Action";
+      } else {
+        btn.textContent = "Action";
+      }
+      btn.addEventListener("click", () => sendAction(comp, btn));
+      return btn;
+    }
+    if (type === "TextField") {
+      const wrap = document.createElement("div");
+      wrap.className = "a2ui-field";
+      const inputId = `a2ui-f-${++a2uiFieldSeq}`;
+      const label = document.createElement("label");
+      label.className = "a2ui-field-label";
+      label.htmlFor = inputId;
+      label.textContent = String(a2uiResolveValue(comp.label, model) || "Input");
+      const input = comp.variant === "longText" ? document.createElement("textarea") : document.createElement("input");
+      if (input.tagName === "INPUT") input.type = comp.variant === "obscured" ? "password" : "text";
+      input.id = inputId;
+      input.className = "a2ui-input";
+      const path = comp.value?.path || comp.text?.path;
+      const cur = a2uiResolveValue(comp.value ?? comp.text, model);
+      input.value = cur == null ? "" : String(cur);
+      input.addEventListener("input", () => {
+        if (typeof path === "string") a2uiWritePointer(model, path, input.value);
+      });
+      wrap.append(label, input);
+      return wrap;
+    }
+    if (type === "CheckBox") {
+      const label = document.createElement("label");
+      label.className = "a2ui-check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      const path = comp.value?.path;
+      input.checked = Boolean(a2uiResolveValue(comp.value, model));
+      input.addEventListener("change", () => {
+        if (typeof path === "string") a2uiWritePointer(model, path, input.checked);
+      });
+      const text = document.createElement("span");
+      text.textContent = String(a2uiResolveValue(comp.label, model) || "");
+      label.append(input, text);
+      return label;
+    }
+    if (type === "ChoicePicker") {
+      const wrap = document.createElement("div");
+      wrap.className = "a2ui-field";
+      const inputId = `a2ui-f-${++a2uiFieldSeq}`;
+      const label = document.createElement("label");
+      label.className = "a2ui-field-label";
+      label.htmlFor = inputId;
+      label.textContent = String(a2uiResolveValue(comp.label, model) || "Choice");
+      const sel = document.createElement("select");
+      sel.id = inputId;
+      sel.className = "a2ui-input";
+      const optsList = Array.isArray(comp.options) ? comp.options : [];
+      for (const opt of optsList) {
+        const o = document.createElement("option");
+        o.value = String(opt.value ?? opt.label ?? "");
+        o.textContent = String(a2uiResolveValue(opt.label ?? opt.value, model));
+        sel.appendChild(o);
+      }
+      const path = comp.value?.path;
+      const cur = a2uiResolveValue(comp.value, model);
+      if (cur != null && cur !== "") sel.value = String(Array.isArray(cur) ? cur[0] ?? "" : cur);
+      sel.addEventListener("change", () => {
+        if (typeof path === "string") a2uiWritePointer(model, path, sel.value);
+      });
+      wrap.append(label, sel);
+      return wrap;
+    }
+    if (type === "Slider") {
+      const wrap = document.createElement("div");
+      wrap.className = "a2ui-field";
+      const inputId = `a2ui-f-${++a2uiFieldSeq}`;
+      const label = document.createElement("label");
+      label.className = "a2ui-field-label";
+      label.htmlFor = inputId;
+      label.textContent = String(a2uiResolveValue(comp.label, model) || "Value");
+      const row = document.createElement("div");
+      row.className = "a2ui-range-row";
+      const input = document.createElement("input");
+      input.type = "range";
+      input.id = inputId;
+      input.className = "a2ui-range";
+      input.min = String(comp.min ?? 0);
+      input.max = String(comp.max ?? 100);
+      const valOut = document.createElement("span");
+      valOut.className = "a2ui-range-val";
+      const path = comp.value?.path;
+      const cur = a2uiResolveValue(comp.value, model);
+      input.value = cur === "" || cur == null ? input.min : String(cur);
+      valOut.textContent = input.value;
+      input.addEventListener("input", () => {
+        valOut.textContent = input.value;
+        if (typeof path === "string") a2uiWritePointer(model, path, Number(input.value));
+      });
+      row.append(input, valOut);
+      wrap.append(label, row);
+      return wrap;
+    }
+    if (type === "DateTimeInput") {
+      const wrap = document.createElement("div");
+      wrap.className = "a2ui-field";
+      const inputId = `a2ui-f-${++a2uiFieldSeq}`;
+      const label = document.createElement("label");
+      label.className = "a2ui-field-label";
+      label.htmlFor = inputId;
+      label.textContent = String(a2uiResolveValue(comp.label, model) || "Date");
+      const input = document.createElement("input");
+      input.id = inputId;
+      input.className = "a2ui-input";
+      input.type = comp.enableTime ? "datetime-local" : "date";
+      const path = comp.value?.path;
+      const cur = a2uiResolveValue(comp.value, model);
+      if (cur) input.value = String(cur);
+      input.addEventListener("input", () => {
+        if (typeof path === "string") a2uiWritePointer(model, path, input.value);
+      });
+      wrap.append(label, input);
+      return wrap;
+    }
+    if (type === "Tabs") {
+      const wrap = document.createElement("div");
+      wrap.className = "a2ui-tabs";
+      const tablist = document.createElement("div");
+      tablist.setAttribute("role", "tablist");
+      tablist.className = "a2ui-tablist";
+      tablist.setAttribute("aria-label", String(comp.label || "Sections"));
+      const items = Array.isArray(comp.tabs) ? comp.tabs : Array.isArray(comp.tabItems) ? comp.tabItems : [];
+      const buttons = [];
+      const panels = [];
+      const selectIdx = (activeIdx) => {
+        buttons.forEach((b, i) => {
+          b.setAttribute("aria-selected", String(i === activeIdx));
+          b.tabIndex = i === activeIdx ? 0 : -1;
+        });
+        panels.forEach((p, i) => {
+          p.hidden = i !== activeIdx;
+        });
+      };
+      items.forEach((t, idx) => {
+        const tid = `a2ui-tab-${++a2uiFieldSeq}`;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.id = tid;
+        btn.className = "a2ui-tab";
+        btn.setAttribute("role", "tab");
+        btn.textContent = String(a2uiResolveValue(t.title ?? t.label, model) || `Tab ${idx + 1}`);
+        btn.addEventListener("click", () => selectIdx(idx));
+        btn.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            const next = (idx + 1) % buttons.length;
+            selectIdx(next);
+            buttons[next].focus();
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            const next = (idx - 1 + buttons.length) % buttons.length;
+            selectIdx(next);
+            buttons[next].focus();
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            selectIdx(0);
+            buttons[0].focus();
+          } else if (e.key === "End") {
+            e.preventDefault();
+            selectIdx(buttons.length - 1);
+            buttons[buttons.length - 1].focus();
+          }
+        });
+        const panel = document.createElement("div");
+        panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", tid);
+        const inner = document.createElement("div");
+        inner.className = "a2ui-tabpanel-inner";
+        if (typeof t.child === "string") {
+          const kid = renderNode(t.child, depth + 1);
+          if (kid) inner.appendChild(kid);
+        }
+        panel.appendChild(inner);
+        buttons.push(btn);
+        panels.push(panel);
+        tablist.appendChild(btn);
+      });
+      wrap.appendChild(tablist);
+      for (const p of panels) wrap.appendChild(p);
+      if (buttons.length) selectIdx(0);
+      return wrap;
+    }
+    if (type === "Modal") {
+      const wrap = document.createElement("div");
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "a2ui-btn";
+      const trig = typeof comp.trigger === "string" ? byId.get(comp.trigger) : null;
+      openBtn.textContent = trig ? String(a2uiResolveValue(trig.label ?? trig.text, model) || "Open dialog") : "Open dialog";
+      const dlg = document.createElement("dialog");
+      dlg.className = "a2ui-modal-dialog";
+      dlg.setAttribute("closedby", "any");
+      const titleId = `a2ui-md-${++a2uiFieldSeq}`;
+      dlg.setAttribute("aria-labelledby", titleId);
+      const h = document.createElement("h1");
+      h.id = titleId;
+      h.className = "a2ui-dialog-title";
+      h.textContent = String(a2uiResolveValue(comp.title, model) || "Details");
+      dlg.appendChild(h);
+      if (typeof comp.content === "string") {
+        const kid = renderNode(comp.content, depth + 1);
+        if (kid) dlg.appendChild(kid);
+      }
+      const actions = document.createElement("form");
+      actions.method = "dialog";
+      actions.className = "a2ui-dialog-actions";
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "submit";
+      closeBtn.className = "a2ui-btn";
+      closeBtn.textContent = "Close";
+      actions.appendChild(closeBtn);
+      dlg.appendChild(actions);
+      openBtn.addEventListener("click", () => dlg.showModal());
+      wrap.append(openBtn, dlg);
+      return wrap;
+    }
+    if (type === "Image" || type === "Video" || type === "AudioPlayer") {
+      const url = String(a2uiResolveValue(comp.url, model) || "");
+      if (!a2uiIsSafeMediaUrl(url)) {
+        const blocked = document.createElement("p");
+        blocked.className = "a2ui-media-blocked";
+        blocked.textContent = "External media blocked (Saydo stays offline by default).";
+        return blocked;
+      }
+      if (type === "Image") {
+        const img = document.createElement("img");
+        img.className = "a2ui-media";
+        img.src = url;
+        img.alt = String(a2uiResolveValue(comp.description ?? comp.alt, model) || "");
+        return img;
+      }
+      const media = document.createElement(type === "Video" ? "video" : "audio");
+      media.className = "a2ui-media";
+      media.controls = true;
+      media.src = url;
+      return media;
+    }
+    // Saydo-native catalog widgets (real measured server state only)
+    if (type === "SaydoMetricsRow") {
+      const m = saydoState.metrics || {};
+      const row = document.createElement("div");
+      row.className = "a2ui-metrics-row";
+      const items = [
+        ["Workspace", m.workspace || "—", ""],
+        ["Activity log", m.ledger_entries != null ? String(m.ledger_entries) : "—", ""],
+        ["Log chain", m.ledger_intact ? "Intact" : "Needs check", m.ledger_intact ? "a2ui-metric-ok" : "a2ui-metric-warn"],
+        ["Main model", m.main_model || "Not set", ""],
+      ];
+      for (const [k, v, cls] of items) {
+        const tile = document.createElement("div");
+        tile.className = "a2ui-metric";
+        const kl = document.createElement("span");
+        kl.className = "a2ui-metric-label";
+        kl.textContent = k;
+        const vl = document.createElement("span");
+        vl.className = cls ? `a2ui-metric-val ${cls}` : "a2ui-metric-val";
+        vl.textContent = v;
+        tile.append(kl, vl);
+        row.appendChild(tile);
+      }
+      return row;
+    }
+    if (type === "SaydoDiffCard") {
+      const vcs = saydoState.vcs;
+      const card = document.createElement("div");
+      card.className = "a2ui-diff-card";
+      const title = document.createElement("p");
+      title.className = "a2ui-text a2ui-text-h4";
+      title.textContent = vcs && vcs.kind
+        ? `${vcs.kind} branch: ${vcs.head || "detached"} (${vcs.changed ?? 0} changed)`
+        : "Not a Git repository";
+      card.appendChild(title);
+      return card;
+    }
+    if (type === "SaydoFileRef") {
+      const rawPath = String(a2uiResolveValue(comp.path, model) || "");
+      const info = saydoState.files?.[rawPath];
+      const pill = document.createElement("div");
+      pill.className = "a2ui-file-ref";
+      pill.textContent = rawPath || "(no path)";
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "a2ui-file-meta";
+      if (!info || info.allowed === false) metaSpan.textContent = "blocked";
+      else if (info.exists) metaSpan.textContent = `${info.bytes ?? 0} B`;
+      else metaSpan.textContent = "missing";
+      pill.appendChild(metaSpan);
+      return pill;
+    }
+    if (type === "SaydoPlanCard") {
+      const card = document.createElement("div");
+      card.className = "a2ui-plan-card";
+      const h = document.createElement("p");
+      h.className = "a2ui-text a2ui-text-h4";
+      h.textContent = String(a2uiResolveValue(comp.title, model) || "Plan proposal");
+      card.appendChild(h);
+      renderChildList(comp, card, depth);
+      const actions = document.createElement("div");
+      actions.className = "a2ui-row";
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "a2ui-btn";
+      approve.textContent = "Review real plan";
+      approve.addEventListener("click", () => {
+        const realBtn = document.querySelector("#chat-messages [data-approve-plan]");
+        if (realBtn) {
+          const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+          realBtn.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "center" });
+          realBtn.focus();
+        } else {
+          showToast("No pending plan awaiting approval in this chat.");
+        }
+      });
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "a2ui-btn";
+      edit.textContent = "Edit plan";
+      edit.addEventListener("click", () => {
+        const input = document.getElementById("chat-input");
+        if (!input) return;
+        const optPlan = document.getElementById("opt-plan");
+        if (optPlan) optPlan.checked = true;
+        input.value = "Change the plan: ";
+        input.dispatchEvent(new Event("input"));
+        input.focus();
+      });
+      actions.append(approve, edit);
+      card.appendChild(actions);
+      return card;
+    }
+    const fallback = document.createElement("div");
+    fallback.className = "a2ui-media-blocked";
+    fallback.textContent = `Unsupported component: ${type || id}`;
+    return fallback;
+  };
+
+  const rootComp = byId.has("root") ? "root" : (surface.components?.[0]?.id || null);
+  if (rootComp) {
+    const rendered = renderNode(rootComp, 0);
+    if (rendered) shell.appendChild(rendered);
+  }
+  return shell;
+}
+
+async function loadA2uiSurfaces(channelId) {
+  const host = document.getElementById("a2ui-surfaces");
+  if (!host) return;
+  if (!channelId) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  const surfaces = await api(`/api/a2ui/surfaces?channel=${encodeURIComponent(channelId)}`);
+  if (channelId !== state.activeChannel) return;
+  host.replaceChildren();
+  if (!Array.isArray(surfaces) || !surfaces.length) {
+    host.hidden = true;
+    return;
+  }
+  for (const s of surfaces) {
+    host.appendChild(renderA2uiSurfaceCard(s, { dismissible: true }));
+  }
+  host.hidden = false;
+}
+
+// Fallback light-dismiss for browsers without native <dialog closedby="any">.
+if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  document.addEventListener("pointerdown", (e) => {
+    const dlg = e.target.closest?.("dialog[closedby='any'][open]");
+    if (dlg) dlg._a2uiOutDown = outside(e, dlg);
+  });
+  document.addEventListener("pointerup", (e) => {
+    const dlg = e.target.closest?.("dialog[closedby='any'][open]");
+    if (dlg && dlg._a2uiOutDown && outside(e, dlg)) dlg.close();
+    if (dlg) dlg._a2uiOutDown = false;
+  });
 }
 
 (async function init() {

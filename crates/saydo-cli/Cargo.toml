@@ -11,10 +11,16 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = []
+tui = ["dep:crossterm", "dep:ratatui"]
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
+crossterm = { version = "0.29", optional = true }
+ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util"] }
 tracing-subscriber.workspace = true
