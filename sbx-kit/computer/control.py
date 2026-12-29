@@ -11,10 +11,13 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 TOKEN = os.environ.get("SAYDO_COMPUTER_CONTROL_TOKEN", "")
 DISPLAY = os.environ.get("DISPLAY", ":1")
+WORKSPACE_ROOT = os.path.realpath(os.environ.get("SAYDO_WORKSPACE_DIR", "/home/agent/workspace"))
 MAX_BODY_BYTES = 256 * 1024
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 DISPLAY_LOCK = threading.Lock()
 CHILD_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -91,6 +94,42 @@ def capture_png():
 def map_key(name):
     low = str(name).strip().lower()
     return KEY_MAP.get(low, str(name).strip())
+
+
+def resolve_workspace_path(rel_path):
+    """Resolves a relative path strictly inside WORKSPACE_ROOT, rejecting escapes."""
+    os.makedirs(WORKSPACE_ROOT, exist_ok=True)
+    cleaned = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
+    if not cleaned:
+        return WORKSPACE_ROOT
+    if "\x00" in cleaned:
+        raise ValueError("invalid path")
+    parts = [p for p in cleaned.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError("path traversal denied")
+    candidate = os.path.realpath(os.path.join(WORKSPACE_ROOT, *parts))
+    if candidate != WORKSPACE_ROOT and not candidate.startswith(WORKSPACE_ROOT + os.sep):
+        raise ValueError("path escapes workspace")
+    return candidate
+
+
+def list_workspace(rel_path):
+    target = resolve_workspace_path(rel_path)
+    if not os.path.isdir(target):
+        raise ValueError("directory not found")
+    entries = []
+    for name in sorted(os.listdir(target)):
+        full = os.path.join(target, name)
+        # Skip symlinks that resolve outside the workspace.
+        real = os.path.realpath(full)
+        if real != WORKSPACE_ROOT and not real.startswith(WORKSPACE_ROOT + os.sep):
+            continue
+        rel = os.path.relpath(real, WORKSPACE_ROOT).replace("\\", "/")
+        is_dir = os.path.isdir(real)
+        size = 0 if is_dir else os.path.getsize(real)
+        entries.append({"name": name, "path": rel, "is_dir": is_dir, "size": size})
+    rel_dir = "" if target == WORKSPACE_ROOT else os.path.relpath(target, WORKSPACE_ROOT).replace("\\", "/")
+    return {"ok": True, "path": rel_dir, "entries": entries[:500]}
 
 
 def spawn_detached(argv):
@@ -239,13 +278,80 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(header[7:].strip(), TOKEN)
 
     def do_GET(self):
-        if self.path == "/health":
+        parsed = urlparse(self.path)
+        if parsed.path == "/health":
             self.send_json(200, {"ok": True, "display": DISPLAY})
+            return
+        if parsed.path == "/files":
+            if not self.authorized():
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            qs = parse_qs(parsed.query)
+            rel = (qs.get("path") or [""])[0]
+            try:
+                self.send_json(200, list_workspace(rel))
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            return
+        if parsed.path == "/files/download":
+            if not self.authorized():
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            qs = parse_qs(parsed.query)
+            rel = (qs.get("path") or [""])[0]
+            try:
+                target = resolve_workspace_path(rel)
+                if not os.path.isfile(target):
+                    self.send_json(404, {"ok": False, "error": "file not found"})
+                    return
+                size = os.path.getsize(target)
+                if size > MAX_UPLOAD_BYTES:
+                    self.send_json(413, {"ok": False, "error": "file exceeds 25 MB limit"})
+                    return
+                with open(target, "rb") as fh:
+                    data = fh.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
             return
         self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/control":
+        parsed = urlparse(self.path)
+        if parsed.path == "/files/upload":
+            if not self.authorized():
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            max_json = (MAX_UPLOAD_BYTES * 4 // 3) + 4096
+            if length <= 0 or length > max_json:
+                self.send_json(413, {"ok": False, "error": "invalid upload size (max 25 MB)"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                target = resolve_workspace_path(payload.get("path", ""))
+                if target == WORKSPACE_ROOT:
+                    raise ValueError("file path is required")
+                raw = base64.b64decode(str(payload.get("content_base64", "")), validate=True)
+                if len(raw) > MAX_UPLOAD_BYTES:
+                    self.send_json(413, {"ok": False, "error": "file exceeds 25 MB limit"})
+                    return
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "wb") as fh:
+                    fh.write(raw)
+                rel = os.path.relpath(target, WORKSPACE_ROOT).replace("\\", "/")
+                self.send_json(200, {"ok": True, "path": rel, "size": len(raw)})
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": str(exc)})
+            return
+        if parsed.path != "/control":
             self.send_json(404, {"error": "not found"})
             return
         if not self.authorized():

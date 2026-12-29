@@ -7,7 +7,7 @@ SCREEN_SIZE="${SAYDO_SCREEN_SIZE:-1280x800x24}"
 CONTROL_PORT="${SAYDO_CONTROL_PORT:-6081}"
 NOVNC_PORT="${SAYDO_NOVNC_PORT:-6080}"
 
-mkdir -p "$HOME" /tmp/saydo /tmp/fluxbox-home/.fluxbox
+mkdir -p "$HOME" "$HOME/workspace" /tmp/saydo /tmp/fluxbox-home/.fluxbox
 
 # Silence fbsetbg wallpaper popup and give Fluxbox a clean dark desktop.
 cat > /tmp/fluxbox-home/.fluxbox/init <<'EOF'

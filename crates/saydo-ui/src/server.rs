@@ -199,6 +199,14 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/computer/containers", get(get_computer_containers))
         .route("/api/computer/screenshot", get(get_computer_screenshot))
         .route("/api/computer/open", post(post_computer_open))
+        .route("/api/computer/files", get(get_computer_files))
+        .route(
+            "/api/computer/files/upload",
+            post(post_computer_file_upload).layer(axum::extract::DefaultBodyLimit::max(
+                MAX_CONTAINER_FILE_UPLOAD_BYTES,
+            )),
+        )
+        .route("/api/computer/files/download", get(get_computer_file_download))
         .route("/mcp/oauth/callback", get(get_mcp_oauth_callback))
         .route("/api/agents", get(get_agents).post(post_agent))
         .route("/api/agents/{id}", delete(delete_agent))
@@ -3326,18 +3334,64 @@ struct ContainerActionReq {
     workspace_mount: Option<WorkspaceMountMode>,
 }
 
-fn docker_workspace_mount_arg(cell: &std::path::Path, mode: WorkspaceMountMode) -> Option<String> {
-    let suffix = match mode {
-        WorkspaceMountMode::None => return None,
-        WorkspaceMountMode::Ro => "ro",
-        WorkspaceMountMode::Rw => "rw",
-    };
-    let raw = cell.to_string_lossy();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return None;
+fn docker_workspace_mount_arg(
+    cell: &std::path::Path,
+    key: &str,
+    mode: WorkspaceMountMode,
+) -> String {
+    match mode {
+        // Persistent isolated Docker volume: survives restarts without exposing host files.
+        WorkspaceMountMode::None => {
+            let clean = computer_slot_key(key);
+            format!("saydo-ws-{clean}:/home/agent/workspace")
+        }
+        WorkspaceMountMode::Ro | WorkspaceMountMode::Rw => {
+            let suffix = if mode == WorkspaceMountMode::Ro {
+                "ro"
+            } else {
+                "rw"
+            };
+            let raw = cell.to_string_lossy();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.contains('\0') {
+                let clean = computer_slot_key(key);
+                format!("saydo-ws-{clean}:/home/agent/workspace")
+            } else {
+                format!("{trimmed}:/home/agent/workspace:{suffix}")
+            }
+        }
     }
-    Some(format!("{trimmed}:/home/agent/workspace:{suffix}"))
+}
+
+const MAX_CONTAINER_FILE_UPLOAD_BYTES: usize = 36 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct ComputerFilesQuery {
+    #[serde(default = "default_control_key")]
+    key: String,
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ComputerFileUploadReq {
+    #[serde(default = "default_control_key")]
+    key: String,
+    path: String,
+    content_base64: String,
+}
+
+fn validate_container_rel_path(path: &str) -> Result<String, UiError> {
+    let cleaned = path.replace('\\', "/").trim().trim_start_matches('/').to_owned();
+    if cleaned.contains('\0') {
+        return Err(UiError::BadRequest("invalid file path".to_owned()));
+    }
+    if cleaned.split('/').any(|seg| seg == "..") {
+        return Err(UiError::BadRequest(
+            "path traversal (`..`) is not allowed".to_owned(),
+        ));
+    }
+    Ok(cleaned)
 }
 
 #[derive(Debug, Deserialize)]
@@ -3466,9 +3520,8 @@ async fn post_container_start(
         "-e",
         &format!("SAYDO_COMPUTER_CONTROL_TOKEN={token}"),
     ]);
-    if let Some(mount_arg) = docker_workspace_mount_arg(&cell, mount_mode) {
-        cmd.args(["-v", &mount_arg]);
-    }
+    let mount_arg = docker_workspace_mount_arg(&cell, &key, mount_mode);
+    cmd.args(["-v", &mount_arg]);
     if let Some(ref url) = start_url {
         cmd.args(["-e", &format!("SAYDO_START_URL={url}")]);
     }
@@ -3686,6 +3739,140 @@ async fn post_computer_open(
         return Err(UiError::BadRequest(msg.to_owned()));
     }
     Ok(Json(serde_json::json!({ "ok": true, "key": key })))
+}
+
+async fn get_computer_files(
+    State(state): State<AppState>,
+    Query(q): Query<ComputerFilesQuery>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let rel = validate_container_rel_path(&q.path)?;
+    let Some((_, url, tok)) = resolve_container_endpoint(&state, &q.key).await else {
+        return Err(UiError::BadRequest(
+            "Start this agent's computer first.".to_owned(),
+        ));
+    };
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| UiError::BadRequest(format!("http client error: {e}")))?;
+    let resp = client
+        .get(format!("{url}/files"))
+        .query(&[("path", rel)])
+        .bearer_auth(tok)
+        .send()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("container unreachable: {e}")))?;
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("invalid container reply: {e}")))?;
+    Ok(Json(body))
+}
+
+async fn post_computer_file_upload(
+    State(state): State<AppState>,
+    Json(req): Json<ComputerFileUploadReq>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let rel = validate_container_rel_path(&req.path)?;
+    if rel.is_empty() {
+        return Err(UiError::BadRequest("file path is required".to_owned()));
+    }
+    let Some((_, url, tok)) = resolve_container_endpoint(&state, &req.key).await else {
+        return Err(UiError::BadRequest(
+            "Start this agent's computer first.".to_owned(),
+        ));
+    };
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| UiError::BadRequest(format!("http client error: {e}")))?;
+    let resp = client
+        .post(format!("{url}/files/upload"))
+        .bearer_auth(tok)
+        .json(&serde_json::json!({
+            "path": rel,
+            "content_base64": req.content_base64,
+        }))
+        .send()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("container unreachable: {e}")))?;
+    let status = resp.status();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| UiError::BadRequest(format!("invalid container reply: {e}")))?;
+    if !status.is_success() || body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        let msg = body
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("upload failed");
+        return Err(UiError::BadRequest(msg.to_owned()));
+    }
+    Ok(Json(body))
+}
+
+async fn get_computer_file_download(
+    State(state): State<AppState>,
+    Query(q): Query<ComputerFilesQuery>,
+) -> Response {
+    let Ok(rel) = validate_container_rel_path(&q.path) else {
+        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
+    };
+    if rel.is_empty() {
+        return (StatusCode::BAD_REQUEST, "file path is required").into_response();
+    }
+    let Some((_, url, tok)) = resolve_container_endpoint(&state, &q.key).await else {
+        return (StatusCode::NOT_FOUND, "container not connected").into_response();
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "http client error").into_response();
+    };
+    let Ok(resp) = client
+        .get(format!("{url}/files/download"))
+        .query(&[("path", rel.as_str())])
+        .bearer_auth(tok)
+        .send()
+        .await
+    else {
+        return (StatusCode::BAD_GATEWAY, "container unreachable").into_response();
+    };
+    if !resp.status().is_success() {
+        return (StatusCode::NOT_FOUND, "file not found").into_response();
+    }
+    let Ok(bytes) = resp.bytes().await else {
+        return (StatusCode::BAD_GATEWAY, "download read failed").into_response();
+    };
+    let safe_name: String = rel
+        .rsplit('/')
+        .next()
+        .unwrap_or("download")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let filename = if safe_name.is_empty() {
+        "download".to_owned()
+    } else {
+        safe_name
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -7869,17 +8056,26 @@ mod tests {
             404
         );
 
-        // Workspace mount formatting defaults to none and supports ro/rw.
+        // Workspace mount uses persistent named volume when None, and ro/rw bind mounts otherwise.
         let p = std::path::Path::new("/tmp/project");
-        assert!(docker_workspace_mount_arg(p, WorkspaceMountMode::None).is_none());
         assert_eq!(
-            docker_workspace_mount_arg(p, WorkspaceMountMode::Ro).as_deref(),
-            Some("/tmp/project:/home/agent/workspace:ro")
+            docker_workspace_mount_arg(p, "default", WorkspaceMountMode::None),
+            "saydo-ws-default:/home/agent/workspace"
         );
         assert_eq!(
-            docker_workspace_mount_arg(p, WorkspaceMountMode::Rw).as_deref(),
-            Some("/tmp/project:/home/agent/workspace:rw")
+            docker_workspace_mount_arg(p, "researcher", WorkspaceMountMode::None),
+            "saydo-ws-researcher:/home/agent/workspace"
         );
+        assert_eq!(
+            docker_workspace_mount_arg(p, "default", WorkspaceMountMode::Ro),
+            "/tmp/project:/home/agent/workspace:ro"
+        );
+        assert_eq!(
+            docker_workspace_mount_arg(p, "default", WorkspaceMountMode::Rw),
+            "/tmp/project:/home/agent/workspace:rw"
+        );
+        assert!(validate_container_rel_path("../secret").is_err());
+        assert!(validate_container_rel_path("notes/todo.md").is_ok());
     }
 
     #[tokio::test]
