@@ -154,9 +154,42 @@ pub struct WorkflowTask {
     pub instruction: String,
 }
 
+/// Current portable workflow blueprint format version supported by this build.
+pub const CURRENT_WORKFLOW_FORMAT_VERSION: u32 = 1;
+
+const fn default_workflow_format_version() -> u32 {
+    CURRENT_WORKFLOW_FORMAT_VERSION
+}
+
+/// JSON value type enforced for a typed workflow step output field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowFieldType {
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+}
+
+/// One declared typed output field produced by a [`WorkflowStep`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowOutputField {
+    pub name: String,
+    pub field_type: WorkflowFieldType,
+    #[serde(default = "default_true")]
+    pub required: bool,
+    /// Optional enum allowlist when `field_type == String`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_values: Vec<String>,
+}
+
 /// One ordered step in a [`WorkflowBlueprint`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowStep {
+    /// Optional step identifier used in `{{step.field}}` interpolation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
@@ -177,11 +210,16 @@ pub struct WorkflowStep {
     /// step's reply for the step to count as passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_pattern: Option<String>,
+    /// Optional typed output schema enforced fail-closed after the step completes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_schema: Vec<WorkflowOutputField>,
 }
 
 /// Reusable multi-step workflow blueprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowBlueprint {
+    #[serde(default = "default_workflow_format_version")]
+    pub format_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(default)]
@@ -266,6 +304,9 @@ pub struct LibraryTemplateView {
     pub installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed_channel: Option<String>,
+    /// True when the template declares a newer `format_version` than this build supports.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// Prompt payload returned when applying a Goal template into the chat composer.
@@ -865,10 +906,195 @@ pub fn list_library_views(
             LibraryTemplateView {
                 installed: installed_channel.is_some(),
                 installed_channel,
+                read_only: is_template_read_only(&template),
                 template,
             }
         })
         .collect())
+}
+
+fn workflow_format_version(tpl: &LibraryTemplate) -> Option<u32> {
+    match &tpl.payload {
+        TemplatePayload::Workflow(wf) => Some(wf.format_version),
+        _ => None,
+    }
+}
+
+fn is_template_read_only(tpl: &LibraryTemplate) -> bool {
+    workflow_format_version(tpl).is_some_and(|v| v > CURRENT_WORKFLOW_FORMAT_VERSION)
+}
+
+/// Validates a step's JSON output object against its declared [`WorkflowOutputField`] schema.
+/// Fail-closed: returns explicit field-level errors if the object, required fields, types, or
+/// enum allowlists do not match.
+pub fn validate_workflow_outputs(
+    schema: &[WorkflowOutputField],
+    output: &Value,
+) -> Result<(), Vec<String>> {
+    if schema.is_empty() {
+        return Ok(());
+    }
+    let Some(obj) = output.as_object() else {
+        return Err(vec!["step output must be a JSON object".to_owned()]);
+    };
+    let mut errors = Vec::new();
+    for field in schema {
+        let Some(val) = obj.get(&field.name) else {
+            if field.required {
+                errors.push(format!("missing required output field `{}`", field.name));
+            }
+            continue;
+        };
+        if val.is_null() {
+            if field.required {
+                errors.push(format!("output field `{}` cannot be null", field.name));
+            }
+            continue;
+        }
+        let type_ok = match field.field_type {
+            WorkflowFieldType::String => val.is_string(),
+            WorkflowFieldType::Number => val.is_number(),
+            WorkflowFieldType::Boolean => val.is_boolean(),
+            WorkflowFieldType::Array => val.is_array(),
+            WorkflowFieldType::Object => val.is_object(),
+        };
+        if !type_ok {
+            errors.push(
+                format!(
+                    "output field `{}` must be of type `{:?}`",
+                    field.name, field.field_type
+                )
+                .to_ascii_lowercase(),
+            );
+            continue;
+        }
+        if field.field_type == WorkflowFieldType::String && !field.allowed_values.is_empty() {
+            if let Some(s) = val.as_str() {
+                if !field.allowed_values.iter().any(|allowed| allowed == s) {
+                    errors.push(format!(
+                        "output field `{}` value `{s}` is not in allowed values [{}]",
+                        field.name,
+                        field.allowed_values.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// Fail-closed interpolation for `{{step.field}}` placeholders against completed step outputs.
+/// Fails with an explicit error if any referenced step or field is missing or unclosed.
+pub fn interpolate_workflow_template(
+    template: &str,
+    outputs: &std::collections::HashMap<String, Value>,
+) -> Result<String, UiError> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("}}") else {
+            return Err(UiError::BadRequest(
+                "unclosed `{{` placeholder in workflow template".to_owned(),
+            ));
+        };
+        let token = after_open[..end].trim();
+        let Some((step_id, field)) = token.split_once('.') else {
+            return Err(UiError::BadRequest(format!(
+                "invalid workflow placeholder `{{{{{token}}}}}` (expected `step.field`)"
+            )));
+        };
+        let step_id = step_id.trim();
+        let field = field.trim();
+        if step_id.is_empty() || field.is_empty() {
+            return Err(UiError::BadRequest(format!(
+                "invalid workflow placeholder `{{{{{token}}}}}` (expected `step.field`)"
+            )));
+        }
+        let step_obj = outputs.get(step_id).ok_or_else(|| {
+            UiError::BadRequest(format!(
+                "missing output for workflow step `{step_id}` referenced by `{{{{{token}}}}}`"
+            ))
+        })?;
+        let val = step_obj.get(field).ok_or_else(|| {
+            UiError::BadRequest(format!(
+                "missing field `{field}` in workflow step `{step_id}` output"
+            ))
+        })?;
+        match val {
+            Value::String(s) => out.push_str(s),
+            other => out.push_str(&other.to_string()),
+        }
+        rest = &after_open[end + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn scan_value_for_secrets(path: &str, val: &Value, raw_secrets: &[String]) -> Result<(), UiError> {
+    match val {
+        Value::String(s) => {
+            if raw_secrets
+                .iter()
+                .any(|sec| sec.len() >= 4 && s.contains(sec.as_str()))
+            {
+                return Err(UiError::BadRequest(format!(
+                    "cannot export template: field `{path}` contains a registered secret"
+                )));
+            }
+            let findings = crate::proxy_guard::scan_outbound_payload(
+                s.as_bytes(),
+                &saydo_sentinel::SecretVault::new(),
+                &crate::proxy_guard::ProxyGuardConfig::strict(),
+            );
+            if let Some(first) = findings.first() {
+                return Err(UiError::BadRequest(format!(
+                    "cannot export template: field `{path}` contains a secret ({})",
+                    first.rule
+                )));
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                scan_value_for_secrets(&format!("{path}[{i}]"), item, raw_secrets)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                let next = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                scan_value_for_secrets(&next, v, raw_secrets)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses export if any string field contains a vault secret or built-in credential pattern,
+/// naming the offending field path.
+pub fn export_template_json(
+    tpl: &LibraryTemplate,
+    raw_secrets: &[String],
+) -> Result<Value, UiError> {
+    let mut val = serde_json::to_value(tpl)?;
+    scan_value_for_secrets("", &val, raw_secrets)?;
+    if let Some(obj) = val.as_object_mut() {
+        let ver = workflow_format_version(tpl).unwrap_or(CURRENT_WORKFLOW_FORMAT_VERSION);
+        obj.entry("format_version".to_owned())
+            .or_insert_with(|| Value::from(ver));
+    }
+    Ok(val)
 }
 
 fn builtin_ids() -> HashSet<String> {
@@ -896,6 +1122,14 @@ pub fn upsert_custom_template(
             return Err(UiError::BadRequest(
                 "built-in templates cannot be overwritten; save as a new template".to_owned(),
             ));
+        }
+        if let Some(existing) = custom.iter().find(|t| t.id == existing_id)
+            && is_template_read_only(existing)
+        {
+            let v = workflow_format_version(existing).unwrap_or(CURRENT_WORKFLOW_FORMAT_VERSION);
+            return Err(UiError::BadRequest(format!(
+                "template `{existing_id}` uses newer format_version {v} (supported: {CURRENT_WORKFLOW_FORMAT_VERSION}) and is read-only"
+            )));
         }
         raw.id.clone_from(&existing_id);
         match custom.iter_mut().find(|t| t.id == existing_id) {
@@ -1224,6 +1458,7 @@ pub fn template_from_routine(routine: &Routine, req: &SaveFromEntityReq) -> Libr
         }),
         starters: Vec::new(),
         payload: TemplatePayload::Workflow(WorkflowBlueprint {
+            format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
             target: Some(routine.target.clone()),
             steps: vec![WorkflowStep {
                 title: routine.name.clone(),
@@ -1452,6 +1687,12 @@ pub fn apply_template(
         .into_iter()
         .find(|t| t.id == clean_id)
         .ok_or_else(|| UiError::NotFound(format!("library template `{clean_id}` not found")))?;
+    if is_template_read_only(&template) {
+        let v = workflow_format_version(&template).unwrap_or(CURRENT_WORKFLOW_FORMAT_VERSION);
+        return Err(UiError::BadRequest(format!(
+            "template `{clean_id}` uses newer format_version {v} (supported: {CURRENT_WORKFLOW_FORMAT_VERSION}) and is opened read-only"
+        )));
+    }
 
     let (installed_skills, drafted_skills) =
         install_template_skills(cell, &template.skills, &template.custom_skills)?;
@@ -2493,6 +2734,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
             routine: None,
             starters: Vec::new(),
             payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
                 target: Some("crew".to_owned()),
                 steps: vec![
                     WorkflowStep {
@@ -2534,6 +2776,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
             routine: None,
             starters: Vec::new(),
             payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
                 target: Some("crew".to_owned()),
                 steps: vec![
                     WorkflowStep {
@@ -2580,6 +2823,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
             }),
             starters: Vec::new(),
             payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
                 target: Some("crew".to_owned()),
                 steps: vec![
                     WorkflowStep {
@@ -2613,6 +2857,7 @@ pub fn builtin_templates() -> Vec<LibraryTemplate> {
             routine: None,
             starters: Vec::new(),
             payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
                 target: Some("crew".to_owned()),
                 steps: vec![
                     WorkflowStep {
@@ -2968,6 +3213,7 @@ mod tests {
                 }),
                 starters: Vec::new(),
                 payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                    format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
                     target: Some("crew".to_owned()),
                     steps: vec![WorkflowStep {
                         title: "Inspect".to_owned(),
@@ -3193,6 +3439,7 @@ mod tests {
             routine: None,
             starters: Vec::new(),
             payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
                 target: Some("crew".to_owned()),
                 steps: vec![WorkflowStep {
                     title: "Build modules".to_owned(),
@@ -3224,5 +3471,105 @@ mod tests {
         assert!(compiled.contains("@builder-b"));
         assert!(compiled.contains("Write a.js"));
         assert!(compiled.contains("Write b.js"));
+    }
+
+    #[test]
+    fn workflow_typed_outputs_interpolation_export_secrets_and_format_version_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let cell = dir.path().join("cell");
+        std::fs::create_dir_all(&cell).unwrap();
+        let lib = dir.path().join("library.json");
+
+        // Typed output validation is fail-closed.
+        let schema = vec![
+            WorkflowOutputField {
+                name: "verdict".to_owned(),
+                field_type: WorkflowFieldType::String,
+                required: true,
+                allowed_values: vec!["SHIP".to_owned(), "HOLD".to_owned()],
+            },
+            WorkflowOutputField {
+                name: "score".to_owned(),
+                field_type: WorkflowFieldType::Number,
+                required: true,
+                allowed_values: Vec::new(),
+            },
+        ];
+        assert!(
+            validate_workflow_outputs(&schema, &serde_json::json!({"verdict": "SHIP", "score": 9}))
+                .is_ok()
+        );
+        let errs = validate_workflow_outputs(
+            &schema,
+            &serde_json::json!({"verdict": "MAYBE", "score": "high"}),
+        )
+        .unwrap_err();
+        assert_eq!(errs.len(), 2);
+
+        // Fail-closed {{step.field}} interpolation.
+        let outputs = std::collections::HashMap::from([(
+            "audit".to_owned(),
+            serde_json::json!({"verdict": "SHIP", "score": 9}),
+        )]);
+        assert_eq!(
+            interpolate_workflow_template("Result: {{audit.verdict}} ({{audit.score}})", &outputs)
+                .unwrap(),
+            "Result: SHIP (9)"
+        );
+        assert!(interpolate_workflow_template("{{audit.missing}}", &outputs).is_err());
+        assert!(interpolate_workflow_template("{{unknown.field}}", &outputs).is_err());
+
+        // Export refuses secrets and names the offending field.
+        let secret_tpl = LibraryTemplate {
+            id: "secret-wf".to_owned(),
+            title: "Secret Workflow".to_owned(),
+            summary: "Safe summary".to_owned(),
+            category: "Engineering".to_owned(),
+            origin: TemplateOrigin::Custom,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION,
+                target: Some("crew".to_owned()),
+                steps: vec![WorkflowStep {
+                    title: "Deploy".to_owned(),
+                    instruction: "Use token sk-proj-1234567890abcdefghijklmnop".to_owned(),
+                    ..WorkflowStep::default()
+                }],
+            }),
+        };
+        let err = export_template_json(&secret_tpl, &[]).unwrap_err();
+        assert!(err.to_string().contains("spec.steps[0].instruction"));
+
+        // Newer format_version opens read-only and refuses apply/overwrite.
+        let future_tpl = LibraryTemplate {
+            id: "future-wf".to_owned(),
+            title: "Future Workflow".to_owned(),
+            summary: "From newer app".to_owned(),
+            category: "Engineering".to_owned(),
+            origin: TemplateOrigin::Custom,
+            skills: Vec::new(),
+            custom_skills: Vec::new(),
+            routine: None,
+            starters: Vec::new(),
+            payload: TemplatePayload::Workflow(WorkflowBlueprint {
+                format_version: CURRENT_WORKFLOW_FORMAT_VERSION + 1,
+                target: Some("crew".to_owned()),
+                steps: vec![WorkflowStep {
+                    title: "Future step".to_owned(),
+                    instruction: "Run future action".to_owned(),
+                    ..WorkflowStep::default()
+                }],
+            }),
+        };
+        upsert_custom_template(&lib, future_tpl, None, &[]).unwrap();
+        let views = list_library_views(&cell, &lib).unwrap();
+        let view = views.iter().find(|v| v.template.id == "future-wf").unwrap();
+        assert!(view.read_only);
+        let apply_err = apply_template(&cell, &lib, "future-wf", ApplyTemplateReq::default())
+            .unwrap_err();
+        assert!(apply_err.to_string().contains("read-only"));
     }
 }

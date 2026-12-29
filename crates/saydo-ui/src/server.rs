@@ -7121,6 +7121,10 @@ struct VerifyWorkflowStepReq {
     #[serde(default)]
     expected_pattern: Option<String>,
     #[serde(default)]
+    output_schema: Vec<crate::library::WorkflowOutputField>,
+    #[serde(default)]
+    structured_output: Option<serde_json::Value>,
+    #[serde(default)]
     answer: String,
 }
 
@@ -7128,6 +7132,10 @@ struct VerifyWorkflowStepReq {
 struct VerifyWorkflowStepResp {
     ok: bool,
     reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    validated_output: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workflow_answer_hint: Option<String>,
 }
 
 /// Verifies that a finished workflow step actually produced a non-empty answer, any required
@@ -7201,9 +7209,41 @@ async fn post_workflow_verify_step(
         }
     }
 
+    let mut validated_output = None;
+    let mut workflow_answer_hint = None;
+    if !req.output_schema.is_empty() {
+        // shortcut: in-turn `workflow_answer` tool registration is deferred so existing PrefixFrame digests stay unchanged.
+        let candidate = req
+            .structured_output
+            .clone()
+            .or_else(|| serde_json::from_str::<serde_json::Value>(trimmed).ok());
+        match candidate {
+            Some(val) => match crate::library::validate_workflow_outputs(&req.output_schema, &val) {
+                Ok(()) => validated_output = Some(val),
+                Err(errs) => {
+                    workflow_answer_hint = Some(format!(
+                        "Fix these workflow_answer JSON fields and retry: {}",
+                        errs.join("; ")
+                    ));
+                    reasons.extend(errs);
+                }
+            },
+            None => {
+                let msg = "step output did not provide valid JSON for declared output_schema"
+                    .to_owned();
+                workflow_answer_hint = Some(format!(
+                    "Return a workflow_answer JSON object matching output_schema: {msg}"
+                ));
+                reasons.push(msg);
+            }
+        }
+    }
+
     Ok(Json(VerifyWorkflowStepResp {
         ok: reasons.is_empty(),
         reasons,
+        validated_output,
+        workflow_answer_hint,
     }))
 }
 

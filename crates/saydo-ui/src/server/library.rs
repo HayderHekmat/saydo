@@ -29,6 +29,7 @@ pub(super) fn router() -> Router<AppState> {
             post(post_library_from_plugin),
         )
         .route("/api/library/{id}", delete(delete_library_item))
+        .route("/api/library/{id}/export", get(get_library_export))
         .route("/api/library/{id}/apply", post(post_library_apply))
 }
 
@@ -86,6 +87,19 @@ async fn post_library_import(
     library::import_library_templates(rt.library_path(), items, &raw_secrets)?;
     let cell = rt.active_cell().await;
     Ok(Json(library::list_library_views(&cell, rt.library_path())?))
+}
+
+async fn get_library_export(
+    State(rt): State<CellRuntime>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let clean_id = sanitize_identifier(&id)?;
+    let template = library::load_all_templates(rt.library_path())?
+        .into_iter()
+        .find(|t| t.id == clean_id)
+        .ok_or_else(|| UiError::NotFound(format!("library template `{clean_id}` not found")))?;
+    let raw_secrets = rt.raw_secret_values().await;
+    Ok(Json(library::export_template_json(&template, &raw_secrets)?))
 }
 
 async fn post_library_from_agent(
