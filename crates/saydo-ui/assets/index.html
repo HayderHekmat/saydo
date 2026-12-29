@@ -942,6 +942,26 @@
           <div class="provider-list" id="inhook-list"></div>
           <p class="muted-line" id="inhook-empty">No inbound webhooks yet.</p>
           </div>
+          <div class="sub-block" id="inbound-email-block">
+            <div class="sub-head">
+              <h4>Inbound email</h4>
+              <span class="muted-line" id="inemail-status" aria-live="polite">Off</span>
+            </div>
+            <p class="muted-line">Forward raw messages from Cloudflare Email Routing or Postfix to <code translate="no">POST /api/email/inbound?to=&lt;name&gt;@&lt;domain&gt;</code> with a bearer secret. Messages are treated as untrusted external content.</p>
+            <form id="inemail-form" class="stack-form" novalidate>
+              <label class="field-label" for="inemail-domain">Domain</label>
+              <input type="text" class="input" id="inemail-domain" name="domain" autocomplete="off" spellcheck="false" placeholder="bots.example.com" />
+              <label class="field-label" for="inemail-target">Default co-worker or team</label>
+              <input type="text" class="input" id="inemail-target" name="default_target" autocomplete="off" spellcheck="false" placeholder="team-room or agent id" />
+              <label class="field-label" for="inemail-secret">Bearer secret (kept in memory only)</label>
+              <input type="password" class="input" id="inemail-secret" name="secret" autocomplete="new-password" placeholder="At least 12 characters" />
+              <p class="field-error" id="inemail-error" role="alert" hidden></p>
+              <div class="inline-actions">
+                <button type="submit" class="btn btn-primary btn-sm" id="inemail-save-btn">Save inbound email</button>
+                <button type="button" class="btn-ghost btn-sm" id="inemail-remove-btn">Remove</button>
+              </div>
+            </form>
+          </div>
         </section>
 
         <section class="stab" id="stab-behaviour" role="tabpanel" aria-labelledby="stabbtn-behaviour">
@@ -1170,6 +1190,35 @@
               <p class="setting-hint">Simple commands such as “open the browser” run at once, without a model call.</p>
             </div>
             <input type="checkbox" class="switch" id="cfg-fast-decision" name="fast_decision" role="switch" checked />
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <label class="setting-label" for="cfg-computer-backend">Computer backend</label>
+              <p class="setting-hint">Run on this desktop or route actions to an isolated container from <code translate="no">sbx-kit/computer</code>.</p>
+            </div>
+            <select class="input" id="cfg-computer-backend" name="computer_backend">
+              <option value="host">This computer</option>
+              <option value="container">Isolated container</option>
+            </select>
+          </div>
+          <div id="container-computer-fields" class="stack-form" hidden>
+            <label class="field-label" for="cfg-container-url">Control URL</label>
+            <input type="url" class="input" id="cfg-container-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:6081" />
+            <label class="field-label" for="cfg-container-viewer">Viewer URL (optional noVNC link)</label>
+            <input type="url" class="input" id="cfg-container-viewer" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:6080/vnc.html?autoconnect=1" />
+            <label class="field-label" for="cfg-container-token">Control token (kept in memory only)</label>
+            <div class="inline-actions">
+              <input type="password" class="input" id="cfg-container-token" autocomplete="new-password" placeholder="At least 12 characters" />
+              <button type="button" class="btn btn-secondary btn-sm" id="cfg-container-token-save">Save token</button>
+              <a class="btn-ghost btn-sm" id="cfg-container-viewer-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open viewer</a>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text">
+              <span class="setting-label">Manual control</span>
+              <p class="setting-hint" id="computer-control-status" aria-live="polite">Co-workers may act when computer use is enabled.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="computer-control-toggle">Take control</button>
           </div>
         </section>
 

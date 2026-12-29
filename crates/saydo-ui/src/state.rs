@@ -18,7 +18,7 @@ use saydo_tools::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -101,6 +101,51 @@ const fn default_os_sandbox() -> bool {
     cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
+/// Where `ComputerTool` executes screen captures and desktop input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerBackendMode {
+    /// Native host desktop (`xcap` + `enigo`).
+    #[default]
+    Host,
+    /// Isolated per-agent desktop container (`sbx-kit/computer/`).
+    Container,
+}
+
+/// Optional container computer connection stored in `saydo.json`.
+/// The bearer token lives strictly in the in-memory vault (`computer_control_token`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerBackendConfig {
+    #[serde(default)]
+    pub mode: ComputerBackendMode,
+    /// Base URL of the container control API (e.g. `http://127.0.0.1:6081`).
+    #[serde(default)]
+    pub control_url: String,
+    /// Optional noVNC viewer URL (e.g. `http://127.0.0.1:6080/vnc.html?autoconnect=1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_url: Option<String>,
+}
+
+/// Operator-configured inbound email relay (`POST /api/email/inbound?to=<addr>`).
+/// The shared bearer secret lives strictly in memory (`email_inbound_secret`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InboundEmailConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Domain this Saydo folder accepts mail for (e.g. `bots.example.com`).
+    #[serde(default)]
+    pub domain: String,
+    /// Default agent or team target when the recipient local-part has no explicit route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_target: Option<String>,
+    /// Optional map of lowercase recipient local-part -> agent or team channel ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub routes: BTreeMap<String, String>,
+    /// Optional per-run USD spending ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+}
+
 /// Operator-configured inbound webhook trigger (`POST /api/webhooks/{id}`).
 /// The shared secret lives strictly in the in-memory vault (`inhook_<id>`), never in `saydo.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +224,12 @@ pub struct CellConfig {
     /// Operator-configured inbound webhook triggers (`POST /api/webhooks/{id}`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbound_webhooks: Vec<InboundWebhookConfig>,
+    /// Optional inbound email relay config (`POST /api/email/inbound?to=<addr>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_email: Option<InboundEmailConfig>,
+    /// Optional isolated container computer backend (token lives in memory only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_backend: Option<ComputerBackendConfig>,
     /// When to play an audio chime for finished turns, consents, or routines.
     #[serde(default)]
     pub notify_sound: NotifyMode,
@@ -251,6 +302,8 @@ impl Default for CellConfig {
             routines: Vec::new(),
             webhooks: Vec::new(),
             inbound_webhooks: Vec::new(),
+            inbound_email: None,
+            computer_backend: None,
             notify_sound: NotifyMode::default(),
             notify_desktop: NotifyMode::default(),
             skill_block_threshold: default_skill_block_threshold(),
@@ -1518,6 +1571,14 @@ impl AppState {
             .and_then(|list| list.into_iter().find(|a| a.id == actor))
             .and_then(|a| a.skills);
         let mut tools = cell_tools(cell_dir, &cell_cfg);
+        if cell_cfg.computer_use != ComputerUseMode::Off {
+            let container_tok = self.secret_value("computer_control_token").await;
+            tools.register(build_computer_tool(
+                cell_dir,
+                &cell_cfg,
+                container_tok.as_deref(),
+            ));
+        }
         tools.register(SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()));
         let frame = compute_prefix_frame_for_skills(cell_dir, &tools, allowed_skills.as_deref())?;
         let term_live = self.live().clone();
@@ -2100,6 +2161,25 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
     members
 }
 
+/// Builds `ComputerTool` using either the host desktop or the configured container backend.
+#[must_use]
+pub fn build_computer_tool(
+    cell_dir: &Path,
+    config: &CellConfig,
+    container_token: Option<&str>,
+) -> ComputerTool {
+    let dry_run = config.computer_use != ComputerUseMode::Control;
+    let tool = ComputerTool::new(cell_dir, dry_run);
+    if let Some(backend) = config.computer_backend.as_ref()
+        && backend.mode == ComputerBackendMode::Container
+        && !backend.control_url.trim().is_empty()
+        && let Some(token) = container_token.filter(|t| !t.trim().is_empty())
+    {
+        return tool.with_container(backend.control_url.trim(), token.trim());
+    }
+    tool
+}
+
 /// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
@@ -2113,10 +2193,7 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     tools.register(crate::roam::PluginsTool::new(cell_dir, None, None));
     tools.register(crate::roam::BoardTool::new(cell_dir, None, None));
     if config.computer_use != ComputerUseMode::Off {
-        tools.register(ComputerTool::new(
-            cell_dir,
-            config.computer_use != ComputerUseMode::Control,
-        ));
+        tools.register(build_computer_tool(cell_dir, config, None));
     }
     if !config.mcp_servers.is_empty() {
         let mut mcp = McpTool::new(config.mcp_servers.clone());

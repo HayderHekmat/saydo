@@ -2068,6 +2068,114 @@ function webhookHostOf(url) {
   }
 }
 
+function syncExtraEmailAndComputerSettings(data) {
+  const email = data && data.config && data.config.inbound_email;
+  const haveEmailSecret = ((data && data.secrets) || []).some((s) => s.handle === "email_inbound_secret");
+  setField("inemail-domain", "value", (email && email.domain) || "");
+  setField("inemail-target", "value", (email && email.default_target) || "");
+  const emailStatus = document.getElementById("inemail-status");
+  if (emailStatus) {
+    emailStatus.textContent = email && email.enabled
+      ? (haveEmailSecret ? `Active · ${email.domain}` : "Secret needed")
+      : "Off";
+  }
+
+  const backend = (data && data.config && data.config.computer_backend) || { mode: "host", control_url: "", viewer_url: "" };
+  const isContainer = backend.mode === "container";
+  setField("cfg-computer-backend", "value", isContainer ? "container" : "host");
+  setField("cfg-container-url", "value", backend.control_url || "");
+  setField("cfg-container-viewer", "value", backend.viewer_url || "");
+  const fields = document.getElementById("container-computer-fields");
+  if (fields) fields.hidden = !isContainer;
+  const viewerLink = document.getElementById("cfg-container-viewer-link");
+  if (viewerLink) {
+    const url = String(backend.viewer_url || "").trim();
+    viewerLink.hidden = !url;
+    if (url) viewerLink.href = url;
+  }
+}
+
+function bindExtraEmailAndComputerSettings() {
+  const saveContainerBackend = () => {
+    const mode = (document.getElementById("cfg-computer-backend")?.value) || "host";
+    const control_url = String(document.getElementById("cfg-container-url")?.value || "").trim();
+    const viewer_url = String(document.getElementById("cfg-container-viewer")?.value || "").trim() || null;
+    saveConfig({ computer_backend: { mode, control_url, viewer_url } }, mode === "container" ? "Container backend saved" : "Using this computer");
+  };
+  on("cfg-computer-backend", "change", (e) => {
+    const fields = document.getElementById("container-computer-fields");
+    if (fields) fields.hidden = e.currentTarget.value !== "container";
+    saveContainerBackend();
+  });
+  on("cfg-container-url", "change", saveContainerBackend);
+  on("cfg-container-viewer", "change", saveContainerBackend);
+  on("cfg-container-token-save", "click", async () => {
+    const input = document.getElementById("cfg-container-token");
+    const token = String(input?.value || "").trim();
+    if (!token) return;
+    try {
+      renderAppState(await post("/api/integrations/computer-token", { token }));
+      if (input) input.value = "";
+      toast("Container token saved in memory");
+    } catch (err) {
+      toast(err.message || "Could not save token");
+    }
+  });
+
+  const renderControlHolder = (holder) => {
+    const isUser = holder === "user";
+    const btn = document.getElementById("computer-control-toggle");
+    const status = document.getElementById("computer-control-status");
+    if (btn) {
+      btn.textContent = isUser ? "Release control" : "Take control";
+      btn.dataset.holder = isUser ? "user" : "agent";
+    }
+    if (status) {
+      status.textContent = isUser
+        ? "You have control. Co-workers will pause desktop input."
+        : "Co-workers may act when computer use is enabled.";
+    }
+  };
+  api("/api/computer/control?key=default").then((res) => renderControlHolder(res.holder)).catch(() => {});
+  on("computer-control-toggle", "click", async (e) => {
+    const next = e.currentTarget.dataset.holder === "user" ? "agent" : "user";
+    try {
+      const res = await post("/api/computer/control", { key: "default", holder: next });
+      renderControlHolder(res.holder);
+    } catch (err) {
+      toast(err.message || "Could not update control state");
+    }
+  });
+
+  on("inemail-form", "submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("inemail-error");
+    if (errEl) errEl.hidden = true;
+    const domain = String(document.getElementById("inemail-domain")?.value || "").trim();
+    const default_target = String(document.getElementById("inemail-target")?.value || "").trim() || null;
+    const secret = String(document.getElementById("inemail-secret")?.value || "").trim() || null;
+    try {
+      renderAppState(await post("/api/integrations/inbound-email", { enabled: true, domain, default_target, secret }));
+      const secretInput = document.getElementById("inemail-secret");
+      if (secretInput) secretInput.value = "";
+      toast("Inbound email saved");
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || "Could not save inbound email";
+        errEl.hidden = false;
+      }
+    }
+  });
+  on("inemail-remove-btn", "click", async () => {
+    try {
+      renderAppState(await api("/api/integrations/inbound-email", { method: "DELETE" }));
+      toast("Inbound email removed");
+    } catch (err) {
+      toast(err.message || "Could not remove inbound email");
+    }
+  });
+}
+
 function renderWebhookSettings(force = false) {
   const cell = state.app && state.app.active_cell;
   if (cell !== webhooksCell) {
@@ -3003,6 +3111,7 @@ ${location.host}`;
   setField("cfg-byoa-bin", "value", data.config.byoa_binary || "");
   setField("cfg-codegraph", "checked", Boolean(data.code_graph_enabled));
   setField("cfg-computer-use", "value", data.config.computer_use || "off");
+  syncExtraEmailAndComputerSettings(data);
   setField(
     "cfg-desktop-only-apps",
     "value",
@@ -9949,6 +10058,7 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
   on("cfg-advisor", "change", (e) => saveConfig({ advisor: e.currentTarget.value }));
   on("cfg-codegraph", "change", (e) => saveConfig({ code_graph: e.currentTarget.checked }));
   on("cfg-computer-use", "change", (e) => saveConfig({ computer_use: e.currentTarget.value }));
+  bindExtraEmailAndComputerSettings();
   on("cfg-desktop-only-apps", "change", (e) => {
     const apps = String(e.currentTarget.value || "")
       .split(",")
