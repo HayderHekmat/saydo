@@ -3545,6 +3545,11 @@ async fn post_container_start(
             vec![key.clone()],
         )
         .await?;
+    let mut changed = false;
+    if config.computer_use == ComputerUseMode::Off {
+        config.computer_use = ComputerUseMode::Control;
+        changed = true;
+    }
     if key == "default" || config.computer_backend.is_none() {
         config.computer_backend = Some(ComputerBackendConfig {
             mode: ComputerBackendMode::Container,
@@ -3552,6 +3557,9 @@ async fn post_container_start(
             viewer_url: Some(viewer_url.clone()),
             workspace_mount: mount_mode,
         });
+        changed = true;
+    }
+    if changed {
         save_cell_config(&cell, &config)?;
     }
     let app_state = build_state_response(&state).await?;
@@ -4772,23 +4780,53 @@ fn sse_event(update: &LiveUpdate) -> Result<SseEvent, Infallible> {
     Ok(SseEvent::default().data(serde_json::to_string(update).unwrap_or_default()))
 }
 
-/// The desktop as the agent sees it now; an unattended run (a Routine) only ever observes.
+/// Tells the agent truthfully which computer backend it is on (`container`, `host`, or `off`).
+/// Unattended runs on the host desktop lower `control` to `observe`.
 async fn live_desktop_context(cell: &Path, unattended: bool) -> Option<String> {
     let cfg = load_cell_config(cell).ok()?;
+    let in_container = cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container);
     let mode_tag = match cfg.computer_use {
-        ComputerUseMode::Off => return None,
-        ComputerUseMode::Control if unattended => "observe",
+        ComputerUseMode::Off => {
+            return Some(
+                "\n\n[COMPUTER_BACKEND: off]\nYou do not have the `computer` tool enabled right now. Your `fs` and `shell` tools run inside the jailed host workspace folder."
+                    .to_owned(),
+            );
+        }
+        ComputerUseMode::Control if unattended && !in_container => "observe",
         ComputerUseMode::Observe => "observe",
         ComputerUseMode::DryRun => "dry_run",
         ComputerUseMode::Control => "control",
     };
+    if in_container {
+        let mount = cfg
+            .computer_backend
+            .as_ref()
+            .map_or(WorkspaceMountMode::None, |b| b.workspace_mount);
+        let ws_note = match mount {
+            WorkspaceMountMode::None => {
+                "Container `/home/agent/workspace` is an isolated persistent Docker volume (not mounted to the host)."
+            }
+            WorkspaceMountMode::Ro => {
+                "The host workspace folder is mounted read-only at `/home/agent/workspace`."
+            }
+            WorkspaceMountMode::Rw => {
+                "The host workspace folder is mounted read-write at `/home/agent/workspace`."
+            }
+        };
+        return Some(format!(
+            "\n\n[DESKTOP_MODE: {mode_tag}]\n[COMPUTER_BACKEND: container]\nYour `computer` tool runs inside an isolated Linux Docker container (Fluxbox, Chromium, xterm). It does NOT control the user's host Windows desktop. {ws_note} Your `fs` and `shell` tools still run in the jailed host workspace folder."
+        ));
+    }
     let summary = tokio::task::spawn_blocking(ComputerTool::quick_desktop_snapshot_info_cached)
         .await
         .ok()
         .flatten()
         .map(|m| m.summary)?;
     Some(format!(
-        "\n\n[DESKTOP_MODE: {mode_tag}]\n[LIVE_DESKTOP]\n{summary}"
+        "\n\n[DESKTOP_MODE: {mode_tag}]\n[COMPUTER_BACKEND: host]\nYour `computer` tool runs directly on the user's local host desktop.\n[LIVE_DESKTOP]\n{summary}"
     ))
 }
 
@@ -8076,6 +8114,26 @@ mod tests {
         );
         assert!(validate_container_rel_path("../secret").is_err());
         assert!(validate_container_rel_path("notes/todo.md").is_ok());
+
+        // Agent desktop context accurately reports container vs off without leaking host windows.
+        let ctx_cell = tempfile::tempdir().unwrap();
+        let mut ctx_cfg = CellConfig::default();
+        ctx_cfg.computer_use = ComputerUseMode::Off;
+        save_cell_config(ctx_cell.path(), &ctx_cfg).unwrap();
+        let off_ctx = live_desktop_context(ctx_cell.path(), false).await.unwrap();
+        assert!(off_ctx.contains("[COMPUTER_BACKEND: off]"));
+
+        ctx_cfg.computer_use = ComputerUseMode::Control;
+        ctx_cfg.computer_backend = Some(ComputerBackendConfig {
+            mode: ComputerBackendMode::Container,
+            control_url: "http://127.0.0.1:6081".to_owned(),
+            viewer_url: None,
+            workspace_mount: WorkspaceMountMode::None,
+        });
+        save_cell_config(ctx_cell.path(), &ctx_cfg).unwrap();
+        let ctr_ctx = live_desktop_context(ctx_cell.path(), true).await.unwrap();
+        assert!(ctr_ctx.contains("[COMPUTER_BACKEND: container]"));
+        assert!(ctr_ctx.contains("[DESKTOP_MODE: control]"));
     }
 
     #[tokio::test]
