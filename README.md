@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.16.1</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.18.0</strong></a> &nbsp;·&nbsp;
   <a href="https://hayderhekmat.github.io/saydo/"><strong>Website &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#safety"><strong>Security</strong></a> &nbsp;·&nbsp;
@@ -133,7 +133,7 @@ cargo build --release --locked -p saydo-cli
 
 ## Key Features
 
-### Multi-agent workspace &amp; Team Room
+### Multi-agent workspace, Team Room &amp; A2UI v1.0
 Mention several agents with `@name` or `@all` to get parallel answers side by side, each with live step streaming, a **Second opinion** advisor review, and independent per-chat **Works in** folders (with optional **Own git worktree**). Switch between **Obsidian Workbench** and **Studio** layouts, five high-contrast theme palettes, and **Saydo Bot (Animated SVG)**, **Saydo Clay (3D matte)**, or **Plush** avatars.
 
 <p align="center">
@@ -187,7 +187,7 @@ Mention several agents with `@name` or `@all` to get parallel answers side by si
 
 <p align="center">
   <img src="docs/img/plugins-live.png" alt="Live Saydo Team Room with transparent Snow Overlay and docked CodeBurn cost tracker displaying sample ledger entries" width="900" />
-  <br /><sub>Four plugin mount targets: <code>panel</code>, <code>sidebar</code>, <code>widget</code>, and <code>overlay</code>. Every agent-authored plugin requires explicit human approval before running.</sub>
+  <br /><sub>Four plugin mount targets: <code>panel</code>, <code>sidebar</code>, <code>widget</code>, and <code>overlay</code> — plus <strong>A2UI v1.0</strong> declarative surfaces, isolated container computer cards, inbound email relay, ordered <code>backup_models</code> failover, typed workflow schemas, ghost-text suggestions, and LRU memory archiving. Every agent-authored plugin requires explicit human approval before running.</sub>
 </p>
 
 ### MCP integrations &amp; webhooks

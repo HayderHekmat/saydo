@@ -38,6 +38,11 @@ impl CellRuntime {
         self.state.live().plugins_updated(cell, id);
     }
 
+    /// Broadcasts that a Cell's agents, teams, or config changed.
+    pub(super) fn notify_state_updated(&self, cell: &Path) {
+        self.state.live().state_updated(cell);
+    }
+
     /// Returns the clamped skill-scanner block threshold configured for `cell`.
     #[must_use]
     pub(super) fn skill_block_threshold(&self, cell: &Path) -> u8 {

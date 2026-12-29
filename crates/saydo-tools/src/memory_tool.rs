@@ -10,6 +10,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
+/// Default maximum number of active episodic memories kept in `.saydo/episodes.jsonl`
+/// before least-recently-used non-pinned records overflow into `.saydo/memory-archive.jsonl`.
+pub const DEFAULT_MAX_ACTIVE_EPISODES: usize = 200;
+
 /// Single episodic observation recorded in `.saydo/episodes.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpisodeRecord {
@@ -19,6 +23,12 @@ pub struct EpisodeRecord {
     pub topic: String,
     /// Concise factual observation.
     pub fact: String,
+    /// Last time this memory was created, recalled, or restored (for LRU soft-archiving).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_accessed: Option<DateTime<Utc>>,
+    /// Essential memories marked `pinned` never overflow into the archive.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// Content-addressed provenance proof binding a Dream-drafted Skill Capsule to immutable
@@ -135,6 +145,7 @@ pub struct DreamReport {
 pub struct MemoryTool {
     saydo_dir: PathBuf,
     skills_dir: PathBuf,
+    max_active_episodes: usize,
 }
 
 impl MemoryTool {
@@ -144,7 +155,16 @@ impl MemoryTool {
         Self {
             saydo_dir: workspace_root.join(".saydo"),
             skills_dir: workspace_root.join("skills"),
+            max_active_episodes: DEFAULT_MAX_ACTIVE_EPISODES,
         }
+    }
+
+    /// Overrides the active episodic cap before LRU soft-archiving moves older entries to
+    /// `.saydo/memory-archive.jsonl`.
+    #[must_use]
+    pub fn with_max_active_episodes(mut self, max: usize) -> Self {
+        self.max_active_episodes = max.max(1);
+        self
     }
 
     fn memory_md(&self) -> PathBuf {
@@ -155,24 +175,49 @@ impl MemoryTool {
         self.saydo_dir.join("episodes.jsonl")
     }
 
-    /// Appends a fact to episodic storage.
+    fn archive_path(&self) -> PathBuf {
+        self.saydo_dir.join("memory-archive.jsonl")
+    }
+
+    /// Number of soft-archived memories stored in `.saydo/memory-archive.jsonl`.
+    pub fn archived_count(&self) -> Result<usize, ToolError> {
+        Ok(self.read_records_at(&self.archive_path())?.len())
+    }
+
+    /// Appends a fact to episodic storage, soft-archiving LRU non-pinned overflow.
     pub fn remember_fact(&self, topic: &str, fact: &str) -> Result<(), ToolError> {
+        self.remember_fact_with_pin(topic, fact, false)
+    }
+
+    /// Appends a fact (optionally pinned so it never soft-archives) to episodic storage.
+    pub fn remember_fact_with_pin(
+        &self,
+        topic: &str,
+        fact: &str,
+        pinned: bool,
+    ) -> Result<(), ToolError> {
         let _writing = memory_writes();
         fs::create_dir_all(&self.saydo_dir)?;
+        let now = Utc::now();
         let record = EpisodeRecord {
-            timestamp: Utc::now(),
+            timestamp: now,
             topic: single_line(topic),
             fact: single_line(fact),
+            last_accessed: Some(now),
+            pinned,
         };
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.episodes_path())?;
         writeln!(file, "{}", serde_json::to_string(&record)?)?;
+        self.evict_lru_overflow()?;
         Ok(())
     }
 
-    /// Searches `MEMORY.md` and `episodes.jsonl` for lines/facts matching `query`.
+    /// Searches `MEMORY.md`, active `episodes.jsonl`, and `.saydo/memory-archive.jsonl`.
+    /// Matching archived memories are transparently restored into active storage with a fresh
+    /// `last_accessed` timestamp (re-applying the LRU cap if needed).
     pub fn recall(&self, query: &str) -> Result<Vec<String>, ToolError> {
         let q = query.trim().to_ascii_lowercase();
         let mut hits = Vec::new();
@@ -185,13 +230,82 @@ impl MemoryTool {
                 }
             }
         }
-        for ep in self.read_episodes()? {
+        let _writing = memory_writes();
+        let now = Utc::now();
+        let mut active = self.read_episodes()?;
+        let mut active_dirty = false;
+        for ep in &mut active {
             let formatted = format!("[{}] {}", ep.topic, ep.fact);
             if q.is_empty() || formatted.to_ascii_lowercase().contains(&q) {
                 hits.push(formatted);
+                if !q.is_empty() {
+                    ep.last_accessed = Some(now);
+                    active_dirty = true;
+                }
             }
         }
+        if !q.is_empty() && self.archive_path().exists() {
+            let archived = self.read_records_at(&self.archive_path())?;
+            let mut still_archived = Vec::new();
+            let mut restored = Vec::new();
+            for mut ep in archived {
+                let formatted = format!("[{}] {}", ep.topic, ep.fact);
+                if formatted.to_ascii_lowercase().contains(&q) {
+                    hits.push(formatted);
+                    ep.last_accessed = Some(now);
+                    restored.push(ep);
+                } else {
+                    still_archived.push(ep);
+                }
+            }
+            if !restored.is_empty() {
+                active.extend(restored);
+                self.write_records_at(&self.archive_path(), &still_archived)?;
+                active_dirty = true;
+            }
+        }
+        if active_dirty {
+            self.write_episodes(&active)?;
+            self.evict_lru_overflow()?;
+        }
         Ok(hits)
+    }
+
+    fn evict_lru_overflow(&self) -> Result<usize, ToolError> {
+        let mut active = self.read_episodes()?;
+        if active.len() <= self.max_active_episodes {
+            return Ok(0);
+        }
+        let excess = active.len() - self.max_active_episodes;
+        let mut evictable: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.pinned)
+            .map(|(i, _)| i)
+            .collect();
+        evictable.sort_by_key(|&i| {
+            let e = &active[i];
+            (e.last_accessed.unwrap_or(e.timestamp), e.timestamp)
+        });
+        let to_evict: BTreeSet<usize> = evictable.into_iter().take(excess).collect();
+        if to_evict.is_empty() {
+            return Ok(0);
+        }
+        let mut kept = Vec::with_capacity(active.len() - to_evict.len());
+        let mut overflow = Vec::with_capacity(to_evict.len());
+        for (i, rec) in active.drain(..).enumerate() {
+            if to_evict.contains(&i) {
+                overflow.push(rec);
+            } else {
+                kept.push(rec);
+            }
+        }
+        let mut archive = self.read_records_at(&self.archive_path())?;
+        let count = overflow.len();
+        archive.extend(overflow);
+        self.write_records_at(&self.archive_path(), &archive)?;
+        self.write_episodes(&kept)?;
+        Ok(count)
     }
 
     /// Removes matching episodes by substring filter, returning how many were removed.
@@ -360,10 +474,18 @@ impl MemoryTool {
     }
 
     fn read_episodes(&self) -> Result<Vec<EpisodeRecord>, ToolError> {
-        if !self.episodes_path().exists() {
+        self.read_records_at(&self.episodes_path())
+    }
+
+    fn write_episodes(&self, records: &[EpisodeRecord]) -> Result<(), ToolError> {
+        self.write_records_at(&self.episodes_path(), records)
+    }
+
+    fn read_records_at(&self, path: &Path) -> Result<Vec<EpisodeRecord>, ToolError> {
+        if !path.exists() {
             return Ok(Vec::new());
         }
-        let file = File::open(self.episodes_path())?;
+        let file = File::open(path)?;
         let reader = BufReader::new(file);
         let mut out = Vec::new();
         for line_res in reader.lines() {
@@ -381,9 +503,9 @@ impl MemoryTool {
         Ok(out)
     }
 
-    fn write_episodes(&self, records: &[EpisodeRecord]) -> Result<(), ToolError> {
+    fn write_records_at(&self, path: &Path, records: &[EpisodeRecord]) -> Result<(), ToolError> {
         fs::create_dir_all(&self.saydo_dir)?;
-        let mut file = File::create(self.episodes_path())?;
+        let mut file = File::create(path)?;
         for rec in records {
             writeln!(file, "{}", serde_json::to_string(rec)?)?;
         }
@@ -788,5 +910,30 @@ mod tests {
         let mut tampered = cand.clone();
         tampered.trace_refs.reverse();
         assert!(!tampered.verify_integrity(body));
+    }
+
+    #[test]
+    fn memory_lru_archives_overflow_preserves_pinned_and_restores_on_recall() {
+        let dir = tempdir().unwrap();
+        let mem = MemoryTool::new(dir.path()).with_max_active_episodes(2);
+
+        mem.remember_fact_with_pin("core", "Never push secrets", true)
+            .unwrap();
+        mem.remember_fact("build", "Old note about alpha").unwrap();
+        // Touching build keeps it newer than the next archived note only if re-recalled;
+        // add a third note so "alpha" overflows into memory-archive.jsonl.
+        mem.remember_fact("deploy", "Recent note about beta").unwrap();
+
+        assert_eq!(mem.archived_count().unwrap(), 1);
+        assert!(dir.path().join(".saydo/memory-archive.jsonl").exists());
+
+        // Recalling the archived note restores it transparently and evicts "beta" instead.
+        let hits = mem.recall("alpha").unwrap();
+        assert!(hits.iter().any(|h| h.contains("alpha")));
+        let active = mem.read_episodes().unwrap();
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|e| e.fact.contains("Never push secrets")));
+        assert!(active.iter().any(|e| e.fact.contains("alpha")));
+        assert_eq!(mem.archived_count().unwrap(), 1);
     }
 }

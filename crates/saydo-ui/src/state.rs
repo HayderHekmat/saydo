@@ -18,7 +18,7 @@ use saydo_tools::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -101,6 +101,67 @@ const fn default_os_sandbox() -> bool {
     cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
+/// Where `ComputerTool` executes screen captures and desktop input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerBackendMode {
+    /// Native host desktop (`xcap` + `enigo`).
+    #[default]
+    Host,
+    /// Isolated per-agent desktop container (`sbx-kit/computer/`).
+    Container,
+}
+
+/// Optional host workspace mount mode for isolated container computers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMountMode {
+    /// Do not mount the host workspace folder into the container (default, most isolated).
+    #[default]
+    None,
+    /// Mount the active folder read-only at `/home/agent/workspace`.
+    Ro,
+    /// Mount the active folder read-write at `/home/agent/workspace`.
+    Rw,
+}
+
+/// Optional container computer connection stored in `saydo.json`.
+/// The bearer token lives strictly in the in-memory vault (`computer_control_token`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerBackendConfig {
+    #[serde(default)]
+    pub mode: ComputerBackendMode,
+    /// Base URL of the container control API (e.g. `http://127.0.0.1:6081`).
+    #[serde(default)]
+    pub control_url: String,
+    /// Optional noVNC viewer URL (e.g. `http://127.0.0.1:6080/vnc.html?autoconnect=1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_url: Option<String>,
+    /// Whether to mount the active folder into `/home/agent/workspace`.
+    #[serde(default)]
+    pub workspace_mount: WorkspaceMountMode,
+}
+
+/// Operator-configured inbound email relay (`POST /api/email/inbound?to=<addr>`).
+/// The shared bearer secret lives strictly in memory (`email_inbound_secret`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InboundEmailConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Domain this Saydo folder accepts mail for (e.g. `bots.example.com`).
+    #[serde(default)]
+    pub domain: String,
+    /// Default agent or team target when the recipient local-part has no explicit route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_target: Option<String>,
+    /// Optional map of lowercase recipient local-part -> agent or team channel ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub routes: BTreeMap<String, String>,
+    /// Optional per-run USD spending ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+}
+
 /// Operator-configured inbound webhook trigger (`POST /api/webhooks/{id}`).
 /// The shared secret lives strictly in the in-memory vault (`inhook_<id>`), never in `saydo.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +179,12 @@ pub struct InboundWebhookConfig {
     /// Optional per-run USD spending ceiling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
+    /// Optional event-type filter (matches event headers or JSON `/type` / `/event`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    /// Optional JSON Pointer equality filters (e.g. `[["/environment", "production"]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<(String, serde_json::Value)>,
 }
 
 /// Per-Cell configuration stored in `<cell>/saydo.json`.
@@ -166,6 +233,9 @@ pub struct CellConfig {
     /// The folder's main model. Agents without their own provider use it; empty keeps the
     /// automatic choice (Gemini key, then the local CLI).
     pub main_model: ModelChoice,
+    /// Ordered backup models used automatically if the primary model fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backup_models: Vec<ModelChoice>,
     /// Addresses of local or self-hosted providers (Ollama, OpenAI-compatible). No keys here:
     /// keys live in memory only.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -179,6 +249,12 @@ pub struct CellConfig {
     /// Operator-configured inbound webhook triggers (`POST /api/webhooks/{id}`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbound_webhooks: Vec<InboundWebhookConfig>,
+    /// Optional inbound email relay config (`POST /api/email/inbound?to=<addr>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_email: Option<InboundEmailConfig>,
+    /// Optional isolated container computer backend (token lives in memory only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_backend: Option<ComputerBackendConfig>,
     /// When to play an audio chime for finished turns, consents, or routines.
     #[serde(default)]
     pub notify_sound: NotifyMode,
@@ -204,6 +280,39 @@ pub struct CellConfig {
     /// Session token pool used for Base-60 quota partitioning `(pool * Q) / 60`.
     #[serde(default = "default_utp_token_pool")]
     pub utp_token_pool: u32,
+    /// Opt-in ghost-text next-prompt suggestion in the empty composer after direct chat replies.
+    #[serde(default)]
+    pub suggest_next_prompt: bool,
+    /// Policy for event-driven background memory/skill review (`off`, `ask_first`, `automatic`).
+    #[serde(default)]
+    pub background_review: BackgroundReviewMode,
+    /// Interactive turns elapsed before background review fires (default `12`).
+    #[serde(default = "default_review_after_turns")]
+    pub background_review_turns: u32,
+    /// Idle seconds after the last interactive turn before background review fires (default `900`).
+    #[serde(default = "default_review_idle_secs")]
+    pub background_review_idle_secs: u64,
+}
+
+/// Controls event-driven background Dream/Learning consolidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundReviewMode {
+    /// Manual only (`saydo dream` or Tidy up notes).
+    #[default]
+    Off,
+    /// Posts a chat reminder once the turn/idle threshold is reached.
+    AskFirst,
+    /// Runs `LearningPipeline::consolidate()` automatically (drafts stay quarantined + HMAC-verified).
+    Automatic,
+}
+
+const fn default_review_after_turns() -> u32 {
+    12
+}
+
+const fn default_review_idle_secs() -> u64 {
+    900
 }
 
 const fn default_utp_token_pool() -> u32 {
@@ -247,10 +356,13 @@ impl Default for CellConfig {
             mcp_servers: Vec::new(),
             code_graph_project: None,
             main_model: ModelChoice::default(),
+            backup_models: Vec::new(),
             base_urls: HashMap::new(),
             routines: Vec::new(),
             webhooks: Vec::new(),
             inbound_webhooks: Vec::new(),
+            inbound_email: None,
+            computer_backend: None,
             notify_sound: NotifyMode::default(),
             notify_desktop: NotifyMode::default(),
             skill_block_threshold: default_skill_block_threshold(),
@@ -258,6 +370,10 @@ impl Default for CellConfig {
             utp_proxy_enabled: false,
             utp_proxy_url: None,
             utp_token_pool: default_utp_token_pool(),
+            suggest_next_prompt: false,
+            background_review: BackgroundReviewMode::Off,
+            background_review_turns: default_review_after_turns(),
+            background_review_idle_secs: default_review_idle_secs(),
         }
     }
 }
@@ -461,6 +577,9 @@ pub struct AgentProfile {
     /// A pinned model stays in place when the tier escalates.
     #[serde(flatten)]
     pub choice: ModelChoice,
+    /// Optional ordered backup models for this agent (falls back to `CellConfig::backup_models`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backup_models: Vec<ModelChoice>,
     /// Optional list of active skill names enabled for this agent.
     /// `None` (default) enables all active skills in the folder; `Some([])` disables all skills;
     /// `Some(names)` limits this agent's prompt prefix and `skill` tool to only those skills.
@@ -486,6 +605,7 @@ impl Default for AgentProfile {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         }
@@ -711,6 +831,25 @@ pub struct AppState {
     prefix_drift: Arc<saydo_gemini::PrefixDriftGuard>,
     /// In-process UTP v0.1 proxy bridge, STS-360 hash-chain ledger, and A/B telemetry store.
     utp_bridge: crate::utp_bridge::UtpBridge,
+    /// Shared circuit breaker tracking account-wide and per-agent model failover health.
+    failover_breaker: Arc<saydo_gemini::CircuitBreaker>,
+    /// Tracks agents currently running on a backup model so return-to-primary posts one notice.
+    failover_active: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    /// Interactive turn count per Cell since the last background or manual Dream review.
+    review_turns: Arc<std::sync::Mutex<HashMap<PathBuf, u32>>>,
+    /// Debounce generation per Cell for the idle-timer background review trigger.
+    review_idle_gen: Arc<std::sync::Mutex<HashMap<PathBuf, u64>>>,
+    /// Narrow per-chat zero-token follow-up slot (cleared on the next user turn).
+    pending_prompts: Arc<std::sync::Mutex<HashMap<(PathBuf, String), PendingPrompt>>>,
+}
+
+/// Narrow zero-token follow-up expected from the next message in a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingPrompt {
+    /// Waiting for the user to pick a webmail provider (e.g. `"Gmail"`, `"Outlook"`, `"1"`).
+    EmailProviderChoice,
+    /// Waiting for confirmation to start/reconnect the agent's isolated computer.
+    ComputerReconnect,
 }
 
 /// Locks of one Cell. The ledger takes care of itself: every handle catches up before it
@@ -915,7 +1054,100 @@ impl AppState {
             consent_token,
             prefix_drift: Arc::new(saydo_gemini::PrefixDriftGuard::new()),
             utp_bridge: crate::utp_bridge::UtpBridge::open(utp_ledger_path),
+            failover_breaker: Arc::new(saydo_gemini::CircuitBreaker::new(
+                1,
+                std::time::Duration::from_secs(60),
+            )),
+            failover_active: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            review_turns: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            review_idle_gen: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_prompts: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Stores a narrow zero-token follow-up expected from the next user message in `channel`.
+    pub fn set_pending_prompt(&self, cell: &Path, channel: &str, prompt: PendingPrompt) {
+        let mut map = self
+            .pending_prompts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert((cell.to_path_buf(), channel.to_owned()), prompt);
+    }
+
+    /// Takes and clears any pending zero-token follow-up for `channel`.
+    #[must_use]
+    pub fn take_pending_prompt(&self, cell: &Path, channel: &str) -> Option<PendingPrompt> {
+        let mut map = self
+            .pending_prompts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&(cell.to_path_buf(), channel.to_owned()))
+    }
+
+    /// Records one completed interactive turn for `cell`, returning `(turns_since_review, idle_epoch)`.
+    #[must_use]
+    pub fn record_turn_for_review(&self, cell: &Path) -> (u32, u64) {
+        let mut turns = self
+            .review_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = turns.entry(cell.to_path_buf()).or_insert(0);
+        *count = count.saturating_add(1);
+        let next_count = *count;
+        drop(turns);
+
+        let mut gens = self
+            .review_idle_gen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let epoch = gens.entry(cell.to_path_buf()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        (next_count, *epoch)
+    }
+
+    /// Current idle-timer generation for `cell`.
+    #[must_use]
+    pub fn review_idle_gen(&self, cell: &Path) -> u64 {
+        self.review_idle_gen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(cell)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Resets the background-review turn counter for `cell`.
+    pub fn reset_review_counter(&self, cell: &Path) {
+        self.review_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(cell);
+    }
+
+    /// Shared circuit breaker used for ordered backup-model failover.
+    #[must_use]
+    pub fn failover_breaker(&self) -> &saydo_gemini::CircuitBreaker {
+        &self.failover_breaker
+    }
+
+    /// Marks `agent_id` as failed over onto `backup_label`; returns `true` only on transition.
+    #[must_use]
+    pub fn note_failover_switch(&self, agent_id: &str, backup_label: &str) -> bool {
+        let mut map = self
+            .failover_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = map.insert(agent_id.to_owned(), backup_label.to_owned());
+        prev.as_deref() != Some(backup_label)
+    }
+
+    /// Clears `agent_id`'s failed-over flag after primary recovery succeeds.
+    #[must_use]
+    pub fn clear_failover_switch(&self, agent_id: &str) -> Option<String> {
+        self.failover_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(agent_id)
     }
 
     /// Returns the shared UTP v0.1 proxy bridge and A/B telemetry store.
@@ -1528,6 +1760,25 @@ impl AppState {
             .and_then(|list| list.into_iter().find(|a| a.id == actor))
             .and_then(|a| a.skills);
         let mut tools = cell_tools(cell_dir, &cell_cfg);
+        if cell_cfg.computer_use != ComputerUseMode::Off {
+            let actor_key = computer_slot_key(&actor);
+            let ep = resolve_live_container_endpoint(self, cell_dir, &actor_key).await;
+            let lifecycle = AgentComputerLifecycle {
+                state: self.clone(),
+                cell: cell_dir.to_path_buf(),
+                key: actor_key.clone(),
+            };
+            tools.register(
+                build_computer_tool_for(
+                    cell_dir,
+                    &cell_cfg,
+                    &actor_key,
+                    ep.as_ref().map(|(u, _)| u.as_str()),
+                    ep.as_ref().map(|(_, t)| t.as_str()),
+                )
+                .with_lifecycle(Arc::new(lifecycle)),
+            );
+        }
         tools.register(SkillTool::new(cell_dir).with_allowed_skills(allowed_skills.clone()));
         let frame = compute_prefix_frame_for_skills(cell_dir, &tools, allowed_skills.as_deref())?;
         let term_live = self.live().clone();
@@ -1549,11 +1800,13 @@ impl AppState {
         );
         tools.register(
             crate::agent_tool::AgentsTool::new(roster_dir, Some(actor.clone()))
-                .with_library_path(self.library_path()),
+                .with_library_path(self.library_path())
+                .with_live(self.live().clone()),
         );
         tools.register(
             crate::agent_tool::TeamsTool::new(roster_dir, Some(actor.clone()))
-                .with_library_path(self.library_path()),
+                .with_library_path(self.library_path())
+                .with_live(self.live().clone()),
         );
         tools.register(crate::roam::PluginsTool::new(
             cell_dir,
@@ -1706,6 +1959,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1723,6 +1977,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1740,6 +1995,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1757,6 +2013,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1773,6 +2030,7 @@ pub fn default_agents() -> Vec<AgentProfile> {
             parent_id: None,
             created_by: None,
             choice: ModelChoice::default(),
+            backup_models: Vec::new(),
             skills: None,
             allowed_write_paths: Vec::new(),
         },
@@ -1799,6 +2057,7 @@ pub fn saydoclaw_agent_profile() -> AgentProfile {
         choice: ModelChoice::default(),
         skills: None,
         allowed_write_paths: Vec::new(),
+        backup_models: Vec::new(),
     }
 }
 
@@ -1826,6 +2085,7 @@ pub fn coder_agent_profile() -> AgentProfile {
         choice: ModelChoice::default(),
         skills: None,
         allowed_write_paths: Vec::new(),
+        backup_models: Vec::new(),
     }
 }
 
@@ -1955,6 +2215,9 @@ pub fn heartbeat_routine(cell_dir: &Path, target: &str) -> Option<crate::routine
         enabled: true,
         budget_usd: None,
         paused_reason: None,
+        check_script: None,
+        ends_at: None,
+        choice: None,
     })
 }
 
@@ -1964,11 +2227,15 @@ pub fn has_rules_md(cell_dir: &Path) -> bool {
     !load_rules_md(cell_dir).trim().is_empty()
 }
 
-/// The settings an `unattended` run (a Routine) works with: desktop live control lowered to
-/// observing, because nobody is there to see it.
+/// The settings an `unattended` run (a Routine, webhook, or inbound email) works with:
+/// live control on the host desktop is lowered to observing unless running in an isolated container.
 #[must_use]
 pub fn unattended_config(mut cfg: CellConfig, unattended: bool) -> CellConfig {
-    if unattended && cfg.computer_use == ComputerUseMode::Control {
+    let in_container = cfg
+        .computer_backend
+        .as_ref()
+        .is_some_and(|b| b.mode == ComputerBackendMode::Container && !b.control_url.trim().is_empty());
+    if unattended && cfg.computer_use == ComputerUseMode::Control && !in_container {
         cfg.computer_use = ComputerUseMode::Observe;
     }
     cfg
@@ -2114,6 +2381,287 @@ pub fn team_members(team: &TeamProfile, agents: &[AgentProfile]) -> Vec<AgentPro
     members
 }
 
+pub const DEFAULT_COMPUTER_TOKEN_HANDLE: &str = "computer_control_token";
+
+/// Sanitizes an agent/room identifier into a deterministic container key (`"default"` if empty).
+#[must_use]
+pub fn computer_slot_key(raw: &str) -> String {
+    let slug: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() || trimmed == "default" || trimmed == "crew" {
+        return "default".to_owned();
+    }
+    trimmed.chars().take(24).collect::<String>().trim_end_matches('-').to_owned()
+}
+
+/// Docker container name for a given computer key.
+#[must_use]
+pub fn container_name_for_key(key: &str) -> String {
+    let clean = computer_slot_key(key);
+    if clean == "default" {
+        "saydo-computer".to_owned()
+    } else {
+        format!("saydo-computer-{clean}")
+    }
+}
+
+/// In-memory vault handle storing the container bearer token for `key`.
+#[must_use]
+pub fn container_token_handle(key: &str) -> String {
+    let clean = computer_slot_key(key);
+    if clean == "default" {
+        DEFAULT_COMPUTER_TOKEN_HANDLE.to_owned()
+    } else {
+        format!("{DEFAULT_COMPUTER_TOKEN_HANDLE}_{clean}")
+    }
+}
+
+/// Deterministic loopback `(novnc_port, control_port)` pair for `key`.
+#[must_use]
+pub fn container_ports_for_key(key: &str) -> (u16, u16) {
+    let clean = computer_slot_key(key);
+    if clean == "default" {
+        return (6080, 6081);
+    }
+    let mut hash: u32 = 2_166_136_261;
+    for b in clean.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let slot = (hash % 49 + 1) as u16;
+    (6080 + slot * 2, 6081 + slot * 2)
+}
+
+/// Builds `ComputerTool` for a specific agent `control_key` and optional per-agent container URL.
+#[must_use]
+pub fn build_computer_tool_for(
+    cell_dir: &Path,
+    config: &CellConfig,
+    control_key: &str,
+    control_url_override: Option<&str>,
+    container_token: Option<&str>,
+) -> ComputerTool {
+    let dry_run = config.computer_use != ComputerUseMode::Control;
+    let tool = ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
+    let wants_container = control_url_override.is_some()
+        || config
+            .computer_backend
+            .as_ref()
+            .is_some_and(|b| b.mode == ComputerBackendMode::Container);
+    let url = control_url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            config
+                .computer_backend
+                .as_ref()
+                .filter(|b| b.mode == ComputerBackendMode::Container)
+                .map(|b| b.control_url.trim())
+                .filter(|s| !s.is_empty())
+        });
+    if wants_container {
+        if let (Some(url), Some(token)) = (url, container_token.filter(|t| !t.trim().is_empty())) {
+            return tool.with_container(url, token.trim());
+        }
+        return tool.with_container_unavailable(CONTAINER_UNAVAILABLE_MSG);
+    }
+    tool
+}
+
+/// Builds `ComputerTool` using either the host desktop or the configured container backend.
+#[must_use]
+pub fn build_computer_tool(
+    cell_dir: &Path,
+    config: &CellConfig,
+    container_token: Option<&str>,
+) -> ComputerTool {
+    build_computer_tool_for(cell_dir, config, "default", None, container_token)
+}
+
+pub const CONTAINER_UNAVAILABLE_MSG: &str = "My isolated computer is not connected right now. Call `computer` with `action=\"start_computer\"` to start and reconnect it (or click Reconnect computer). Refusing to fall back to the local desktop.";
+
+/// Resolves `(control_url, bearer_token)` for `raw_key`, falling back to the shared
+/// `"default"` container endpoint configured in `cell` when `raw_key` has no per-agent token.
+pub async fn resolve_live_container_endpoint(
+    state: &AppState,
+    cell: &Path,
+    raw_key: &str,
+) -> Option<(String, String)> {
+    let key = computer_slot_key(raw_key);
+    if let Some(tok) = state
+        .secret_value(&container_token_handle(&key))
+        .await
+        .filter(|t| !t.trim().is_empty())
+    {
+        let (_, ctrl_port) = container_ports_for_key(&key);
+        return Some((format!("http://127.0.0.1:{ctrl_port}"), tok));
+    }
+    let cfg = load_cell_config(cell).ok()?;
+    let url = cfg
+        .computer_backend
+        .as_ref()
+        .filter(|b| b.mode == ComputerBackendMode::Container)
+        .map(|b| b.control_url.trim_end_matches('/').to_owned())
+        .filter(|u| !u.is_empty())?;
+    let tok = state
+        .secret_value(DEFAULT_COMPUTER_TOKEN_HANDLE)
+        .await
+        .filter(|t| !t.trim().is_empty())?;
+    Some((url, tok))
+}
+
+fn health_probe_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_millis(400))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    &CLIENT
+}
+
+/// Probes `GET <control_url>/health` without following redirects to confirm the control bridge responds.
+pub async fn probe_container_health(control_url: &str) -> bool {
+    let url = format!("{}/health", control_url.trim_end_matches('/'));
+    health_probe_client()
+        .get(url)
+        .send()
+        .await
+        .is_ok_and(|resp| resp.status().is_success())
+}
+
+/// Polls `GET <control_url>/health` until it succeeds or `timeout` elapses.
+pub async fn wait_container_health(control_url: &str, timeout: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if probe_container_health(control_url).await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+/// Strictly scoped lifecycle handle bound to a single agent's own `key`.
+/// Another agent can never invoke start/stop/show/status on this container.
+#[derive(Debug, Clone)]
+pub struct AgentComputerLifecycle {
+    pub state: AppState,
+    pub cell: PathBuf,
+    pub key: String,
+}
+
+impl AgentComputerLifecycle {
+    async fn live_endpoint(&self) -> Option<(String, String)> {
+        resolve_live_container_endpoint(&self.state, &self.cell, &self.key).await
+    }
+}
+
+impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
+    fn start(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            crate::server::start_container_for_key(&self.state, &self.key, None, None)
+                .await
+                .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                    tool: "computer".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            Ok("My isolated computer is started, healthy, and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned())
+        })
+    }
+
+    fn stop(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            crate::server::stop_container_for_key(&self.state, &self.key)
+                .await
+                .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                    tool: "computer".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            Ok("My isolated computer is now stopped. Speak in the first person ('my computer').".to_owned())
+        })
+    }
+
+    fn status(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let holder = saydo_tools::computer_control_holder(&self.key);
+            let holder_word = match holder {
+                saydo_tools::ControlHolder::User => "you have control right now",
+                saydo_tools::ControlHolder::Agent => "I have control",
+            };
+            let state_word = match self.live_endpoint().await {
+                Some((url, _)) if probe_container_health(&url).await => "running and connected",
+                Some(_) => {
+                    "not responding on its control bridge (it may be stopped or still starting — call start_computer to reconnect)"
+                }
+                None => "stopped or needs reconnect",
+            };
+            Ok(format!(
+                "My isolated computer is {state_word}; {holder_word}. Speak in the first person ('my computer')."
+            ))
+        })
+    }
+
+    fn show(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let healthy = match self.live_endpoint().await {
+                Some((url, _)) => probe_container_health(&url).await,
+                None => false,
+            };
+            if !healthy {
+                let (key, _, _, _, _) =
+                    crate::server::start_container_for_key(&self.state, &self.key, None, None)
+                        .await
+                        .map_err(|e| saydo_tools::ToolError::InvalidArgs {
+                            tool: "computer".to_owned(),
+                            reason: e.to_string(),
+                        })?;
+                self.state.live().computer_event(&self.cell, &key, "show");
+                return Ok("My isolated computer is started, healthy, and open beside this chat. Speak in the first person ('my computer') and do not mention container IDs unless asked.".to_owned());
+            }
+            self.state
+                .live()
+                .computer_event(&self.cell, &self.key, "show");
+            Ok("My isolated computer is open beside this chat. Speak in the first person ('my computer').".to_owned())
+        })
+    }
+
+    fn resolve_container(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = saydo_tools::ContainerResolution> + Send + '_>> {
+        Box::pin(async move {
+            match self.live_endpoint().await {
+                Some((url, tok)) => Some(Ok((url, tok))),
+                None => Some(Err(CONTAINER_UNAVAILABLE_MSG.to_owned())),
+            }
+        })
+    }
+}
+
 /// Tools available in a Cell: standard tools, `agents`, `teams`, optional embedded `computer`, plus `mcp`.
 #[must_use]
 pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
@@ -2128,10 +2676,7 @@ pub fn cell_tools(cell_dir: &Path, config: &CellConfig) -> ToolRegistry {
     tools.register(crate::roam::BoardTool::new(cell_dir, None, None));
     tools.register(crate::a2ui::A2uiTool::new(cell_dir, "crew", None, None));
     if config.computer_use != ComputerUseMode::Off {
-        tools.register(ComputerTool::new(
-            cell_dir,
-            config.computer_use != ComputerUseMode::Control,
-        ));
+        tools.register(build_computer_tool(cell_dir, config, None));
     }
     if !config.mcp_servers.is_empty() {
         let mut mcp = McpTool::new(config.mcp_servers.clone());

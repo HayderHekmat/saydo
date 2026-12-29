@@ -98,6 +98,8 @@ pub enum LiveUpdate {
         channel: String,
         message: serde_json::Value,
     },
+    /// Agents, teams, config, or connected providers changed; refresh state (and models if true).
+    State { models: bool },
     /// Live stdout/stderr/exit update from an agent `shell.exec` or the UI Terminal panel.
     Terminal {
         source: String,
@@ -106,6 +108,13 @@ pub enum LiveUpdate {
         chunk: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
+    },
+    /// An agent started, stopped, or asked to show its own isolated computer card.
+    Computer { key: String, action: String },
+    /// Optional ghost-text next-prompt suggestion for an empty composer (`None` clears it).
+    Suggestion {
+        channel: String,
+        text: Option<String>,
     },
 }
 
@@ -348,6 +357,17 @@ impl LiveTurns {
         );
     }
 
+    /// Notifies open pages when an agent starts, stops, or asks to show its own computer card.
+    pub fn computer_event(&self, cell: &Path, key: impl Into<String>, action: impl Into<String>) {
+        self.publish(
+            cell,
+            LiveUpdate::Computer {
+                key: key.into(),
+                action: action.into(),
+            },
+        );
+    }
+
     /// Tells the open pages that the shared Roam board changed.
     pub fn board_updated(&self, cell: &Path, version: u64, author: &str) {
         self.publish(
@@ -371,6 +391,34 @@ impl LiveTurns {
             LiveUpdate::A2ui {
                 channel: channel.to_owned(),
                 message,
+            },
+        );
+    }
+
+    /// Tells the open pages that agents, teams, or config changed.
+    pub fn state_updated(&self, cell: &Path) {
+        self.publish(cell, LiveUpdate::State { models: false });
+    }
+
+    /// Tells the open pages that providers, sign-ins, or model config changed.
+    pub fn models_updated(&self, cell: &Path) {
+        self.publish(cell, LiveUpdate::State { models: true });
+    }
+
+    /// True when `channel` currently has a running turn.
+    #[must_use]
+    pub fn is_working(&self, cell: &Path, channel: &str) -> bool {
+        self.turns()
+            .contains_key(&(cell.to_path_buf(), channel.to_owned()))
+    }
+
+    /// Publishes or clears a ghost-text next-prompt suggestion for `channel`.
+    pub fn suggest(&self, cell: &Path, channel: &str, text: Option<String>) {
+        self.publish(
+            cell,
+            LiveUpdate::Suggestion {
+                channel: channel.to_owned(),
+                text,
             },
         );
     }
@@ -590,5 +638,28 @@ mod tests {
         sink(progress("too late"));
         assert!(live.working(cell).is_empty());
         assert!(feed.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn state_and_models_updated_broadcast_flags_to_watchers() {
+        let live = LiveTurns::default();
+        let cell = Path::new("cell");
+        let (_working, mut feed) = live.watch(cell);
+
+        live.state_updated(cell);
+        let (seen_cell, event) = feed.recv().await.unwrap();
+        assert_eq!(seen_cell, cell);
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({ "type": "state", "models": false })
+        );
+
+        live.models_updated(cell);
+        let (seen_cell, event) = feed.recv().await.unwrap();
+        assert_eq!(seen_cell, cell);
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({ "type": "state", "models": true })
+        );
     }
 }

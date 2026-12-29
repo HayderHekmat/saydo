@@ -19,6 +19,45 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.0] - 2026-12-29
+
+### Added
+
+- **A2UI v1.0 declarative surfaces & plugins** (`crates/saydo-ui`): added A2UI v1.0 live surface streaming (`LiveUpdate::A2ui`), declarative plugin support, and optional TUI viewer, cleanly merged alongside `v0.17.0`'s isolated container computer cards and state refresh events.
+- **Redesigned README** (`README.md`): modernized into a concise, scannable layout with OS-collapsible install blocks, visual screenshot grids, verified 30-backend table, UTP protocol architecture summary, and preserved CI marker blocks.
+- **Paper & Carbon dual-theme static site & SEO expansion** (`docs/site/`, `docs/assets/`, `docs/img/utp-architecture.jpg`): rebuilt the public site with a persistent light/dark theme toggle, self-hosted variable fonts (zero cookies/trackers/CDNs), interactive 6-tab product showcase, Clay avatars, and six new pages (`features.html`, `teams.html`, `security.html`, `benchmarks.html`, `utp.html`, `models.html`, `compare.html`, `404.html`), plus `robots.txt`, `sitemap.xml`, `llms.txt`, `site.webmanifest`, and JSON-LD structured data.
+
+## [0.17.0] - 2026-12-29
+
+### Added
+
+- **Inbound email relay & hardened webhooks** (`crates/saydo-ui`, `crates/saydo-core`): added inbound email relay configuration and hardened inbound webhooks with Standard Webhooks verification, replay deduplication, filters, and oversized payload spill.
+- **Isolated container computer backend** (`crates/saydo-tools`, `crates/saydo-ui`): added multi-agent inline Computer card with Chromium, xterm, and `pcmanfm` file manager, per-agent own-computer lifecycle actions (`start`/`stop`/`status`/`show`), persistent workspace volume with jailed file API, optional workspace mount (`none`/`ro`/`rw`), embedded scaled noVNC viewer, fail-closed URL/token checks, unattended guard, and Kiri/Docker Desktop discovery on Windows.
+- **Backup model failover & routine wake gates** (`crates/saydo-orchestrator`, `crates/saydo-ui`): added ordered `backup_models` with account vs turn failover and recovery notices, plus routine `check_script` wake gates, `ends_at` auto-pause, and model pinning.
+- **Next-prompt suggestions, typed workflows & memory archiving** (`crates/saydo-orchestrator`, `crates/saydo-ui`): added ghost-text next-prompt suggestion SSE with secret scrubbing and script checks, typed workflow output schemas with `format_version` guard, interpolation, and secret-checked export, and LRU memory soft-archiving with auto-restore and event-driven background review.
+- **Zero-token fast paths** (`crates/saydo-orchestrator`, `crates/saydo-ui`): added zero-token fast paths for browser, terminal, folder, workspace info, and own-computer lifecycle commands.
+- **Docs & screenshots** (`README.md`, `DESIGN.md`, `docs/img/`): refreshed README, design system notes, and UI screenshots/GIFs.
+
+### Fixed
+
+- **Dark-shell status tokens & light-mode code blocks** (`crates/saydo-ui/assets/app.css`): re-scoped `--elevated`, `--ok`, `--warn`, `--warn-tint`, `--on-warn-tint`, `--danger`, `--danger-tint`, and `--on-danger-tint` on `.sidebar`, `.topbar`, and `.power-screen` (raising `.computer-pill.is-control` contrast to ~7.2:1 in Light Mode) and switched `.msg-body pre` / `.code-block-wrap` / `.code-block-head` to theme tokens while keeping `#0c0c0e` strictly in dark mode.
+- **Consent-card failure recovery** (`crates/saydo-ui/assets/app.js`, `crates/saydo-ui/assets/app.css`): guarded `[data-consent-answer]` against double-clicks, added `aria-busy` pending labels, re-enabled both buttons on failure, and rendered an inline `role="alert"` error message with retry guidance.
+- **Voice draft-only default & visible receipt revert** (`crates/saydo-ui/assets/index.html`, `crates/saydo-ui/assets/app.js`, `crates/saydo-ui/assets/app.css`): unchecked `#opt-voice-auto` by default (draft-only until confirmed), surfaced a 12 px `Revert` / `Delete created file` / `Review & revert` action directly on the receipt header row, and wired `Review & revert` to open the receipt and focus the first revert control.
+- **Live chat avatar refresh** (`crates/saydo-ui/assets/app.js`): reload the active chat and pending card in `saveAgent()` after `refreshState()` so edited agent avatars update immediately without a page reload, preserving scroll position and open receipts.
+- **Fast-path routing & viewer polish** (`crates/saydo-tools`, `crates/saydo-ui`): auto-enabled computer tool on container start, routed fast-path desktop actions to the isolated container, and normalized URLs and noVNC scaling.
+
+## [0.16.2] - 2026-12-29
+
+### Fixed
+
+- **Live UI refresh across open tabs** (`crates/saydo-ui`): broadcast `LiveUpdate::State { models }` from config, model, provider, sign-in, agent, team, library apply, and agent/team tool mutations via `LiveTurns::state_updated` / `models_updated` so open tabs refresh roster, model menus, provider settings, and open agent/team dialogs without a manual reload.
+- **Studio light theme & active work motion** (`crates/saydo-ui/assets/app.css`): refine Studio light-mode surface, border, and hover contrast across sidebar controls and extend active-work avatar motion to `.activity-row.is-busy` and `.avatar.is-working`.
+- **Config model-refresh parity** (`crates/saydo-ui/src/server.rs`, `crates/saydo-ui/assets/app.js`): unify `config_changes_models` / `configChangesModels` null and whitespace-trimmed `api_key` handling and share `reloadModelsAndViews()` across `saveConfig` and `scheduleStateRefresh`.
+
+### Tests
+
+- Added unit tests covering `LiveTurns::state_updated` / `models_updated`, `config_changes_models`, server state/model endpoint broadcasts, `AgentsTool` / `TeamsTool` mutations, and `post_library_apply` for agent and team templates.
+
 ## [0.16.1] - 2026-12-28
 
 ### Added

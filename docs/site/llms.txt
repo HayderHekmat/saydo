@@ -2,7 +2,7 @@
 
 > Safe, local-first AI agent harness written in Rust (`#![forbid(unsafe_code)]`, Apache-2.0) for Windows, Linux, and macOS. Runs OS-sandboxed coding agents inside one jailed folder with plan-first approval, SHA-256 receipts, one-click revert, a hash-chained audit log, and an embedded zero-CA loopback safety & DLP proxy (`saydo proxy`).
 
-Latest release: v0.16.1 (2026-12-28)
+Latest release: v0.18.0 (2026-12-28)
 Source: https://github.com/HayderHekmat/saydo
 Releases: https://github.com/HayderHekmat/saydo/releases/latest
 License: Apache-2.0 (free, open source, bring your own model, zero telemetry)

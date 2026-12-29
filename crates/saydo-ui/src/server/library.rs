@@ -29,6 +29,7 @@ pub(super) fn router() -> Router<AppState> {
             post(post_library_from_plugin),
         )
         .route("/api/library/{id}", delete(delete_library_item))
+        .route("/api/library/{id}/export", get(get_library_export))
         .route("/api/library/{id}/apply", post(post_library_apply))
 }
 
@@ -86,6 +87,19 @@ async fn post_library_import(
     library::import_library_templates(rt.library_path(), items, &raw_secrets)?;
     let cell = rt.active_cell().await;
     Ok(Json(library::list_library_views(&cell, rt.library_path())?))
+}
+
+async fn get_library_export(
+    State(rt): State<CellRuntime>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, UiError> {
+    let clean_id = sanitize_identifier(&id)?;
+    let template = library::load_all_templates(rt.library_path())?
+        .into_iter()
+        .find(|t| t.id == clean_id)
+        .ok_or_else(|| UiError::NotFound(format!("library template `{clean_id}` not found")))?;
+    let raw_secrets = rt.raw_secret_values().await;
+    Ok(Json(library::export_template_json(&template, &raw_secrets)?))
 }
 
 async fn post_library_from_agent(
@@ -190,6 +204,46 @@ async fn post_library_apply(
     let resp = library::apply_template(&cell, rt.library_path(), &id, opts)?;
     if resp.kind == library::TemplateKind::Plugin {
         rt.notify_plugins_updated(&cell, &id);
+    } else if matches!(
+        resp.kind,
+        library::TemplateKind::Agent | library::TemplateKind::Team
+    ) {
+        rt.notify_state_updated(&cell);
     }
     Ok(Json(resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::LiveUpdate;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn post_library_apply_emits_state_updated_for_agent_and_team_templates() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize(dir.path()).unwrap();
+        let rt = CellRuntime::new(state.clone());
+        let (_working, mut feed) = state.live().watch(dir.path());
+
+        let resp = post_library_apply(
+            State(rt.clone()),
+            AxumPath("security-auditor".to_owned()),
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(resp.kind, library::TemplateKind::Agent);
+        let (_, update) = feed.recv().await.unwrap();
+        assert!(matches!(update, LiveUpdate::State { models: false }));
+
+        let resp = post_library_apply(State(rt), AxumPath("team-feature-pod".to_owned()), None)
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(resp.kind, library::TemplateKind::Team);
+        let (_, update) = feed.recv().await.unwrap();
+        assert!(matches!(update, LiveUpdate::State { models: false }));
+    }
 }
