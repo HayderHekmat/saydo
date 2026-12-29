@@ -6341,6 +6341,44 @@ async fn post_plugin_import(
     Ok(Json(manifest))
 }
 
+fn patch_overlay_html(bytes: &[u8], theme: Option<&str>) -> Vec<u8> {
+    let scheme = match theme.map(str::trim) {
+        Some("dark") => "dark",
+        _ => "light",
+    };
+    let patch = format!(
+        "<meta name=\"color-scheme\" content=\"{scheme}\" /><style data-saydo-overlay-scheme>:root,html,body{{color-scheme:{scheme}!important;background:transparent!important;}}</style>"
+    );
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    let mut search_from = 0usize;
+    while let Some(rel_start) = text[search_from..].to_ascii_lowercase().find("<meta") {
+        let meta_start = search_from + rel_start;
+        let Some(rel_end) = text[meta_start..].find('>') else {
+            break;
+        };
+        let meta_end = meta_start + rel_end;
+        let compact: String = text[meta_start..=meta_end]
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if compact.contains("name=\"color-scheme\"")
+            || compact.contains("name='color-scheme'")
+            || compact.contains("name=color-scheme")
+        {
+            text.replace_range(meta_start..=meta_end, "");
+        } else {
+            search_from = meta_end + 1;
+        }
+    }
+    let patched = if let Some(pos) = text.to_ascii_lowercase().find("</head>") {
+        format!("{}{patch}{}", &text[..pos], &text[pos..])
+    } else {
+        format!("{patch}{text}")
+    };
+    patched.into_bytes()
+}
+
 async fn get_plugin_file(
     State(state): State<AppState>,
     AxumPath((id, path)): AxumPath<(String, String)>,
@@ -6353,41 +6391,22 @@ async fn get_plugin_file(
     match crate::roam::read_approved_plugin_file(&cell, &id, &path) {
         Ok((mut bytes, mime)) => {
             // In Chromium/Edge, a mismatched `color-scheme` between the `<iframe class="saydo-ext-overlay">`
-            // element (`light`) and the embedded HTML document (e.g. `<meta name="color-scheme" content="dark light">`
-            // resolving to `dark` under OS dark mode) paints an opaque backdrop (`rgb(18,18,18)` or white) even with
-            // `background: transparent`. Strip any color-scheme meta tag and force `color-scheme: light` to match.
-            if mount == "overlay" && mime.starts_with("text/html") {
-                let _ = params.get("theme");
-                let patch = "<meta name=\"color-scheme\" content=\"light\" /><style data-saydo-overlay-scheme>html,body{color-scheme:light!important;background:transparent!important;}</style>";
-                let raw = String::from_utf8_lossy(&bytes);
-                let mut text = raw.into_owned();
-                let mut search_from = 0usize;
-                while let Some(rel_start) = text[search_from..].to_ascii_lowercase().find("<meta") {
-                    let meta_start = search_from + rel_start;
-                    let Some(rel_end) = text[meta_start..].find('>') else {
-                        break;
-                    };
-                    let meta_end = meta_start + rel_end;
-                    let tag = text[meta_start..=meta_end].to_ascii_lowercase();
-                    if tag.contains("name=\"color-scheme\"")
-                        || tag.contains("name='color-scheme'")
-                        || tag.contains("name=color-scheme")
-                    {
-                        text.replace_range(meta_start..=meta_end, "");
-                    } else {
-                        search_from = meta_end + 1;
-                    }
-                }
-                let patched = if let Some(pos) = text.to_ascii_lowercase().find("</head>") {
-                    format!("{}{patch}{}", &text[..pos], &text[pos..])
-                } else {
-                    format!("{patch}{text}")
-                };
-                bytes = patched.into_bytes();
+            // element and the embedded HTML document paints an opaque backdrop even with
+            // `background: transparent`. Match the document's `color-scheme` to `?theme=` (matching
+            // `:root[data-theme=...]` in app.css) and force transparent roots so on-disk plugins stay clear.
+            let is_overlay_html = mount == "overlay" && mime.starts_with("text/html");
+            if is_overlay_html {
+                bytes = patch_overlay_html(&bytes, params.get("theme").map(String::as_str));
             }
+            let cache_control = if is_overlay_html {
+                "no-store"
+            } else {
+                "private, no-cache"
+            };
             (
                 [
                     (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, cache_control),
                     (
                         header::CONTENT_SECURITY_POLICY,
                         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self'",
@@ -6548,6 +6567,28 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn overlay_html_matches_requested_theme_and_strips_conflicting_meta() {
+        let src = br#"<!doctype html><html><head><meta name="color-scheme" content="light" /><style>:root{color-scheme:light;}</style></head><body></body></html>"#;
+
+        let dark = String::from_utf8(patch_overlay_html(src, Some("dark"))).unwrap();
+        assert!(!dark.contains("content=\"light\""));
+        assert!(dark.contains("<meta name=\"color-scheme\" content=\"dark\" />"));
+        assert!(dark.contains(":root,html,body{color-scheme:dark!important;background:transparent!important;}"));
+
+        let light = String::from_utf8(patch_overlay_html(src, Some("light"))).unwrap();
+        assert!(light.contains("<meta name=\"color-scheme\" content=\"light\" />"));
+        assert!(light.contains(":root,html,body{color-scheme:light!important;background:transparent!important;}"));
+
+        let default = String::from_utf8(patch_overlay_html(src, None)).unwrap();
+        assert!(default.contains("<meta name=\"color-scheme\" content=\"light\" />"));
+
+        let no_head = br#"<meta name = 'color-scheme' content='dark light'><div>snow</div>"#;
+        let patched_no_head = String::from_utf8(patch_overlay_html(no_head, Some("dark"))).unwrap();
+        assert!(!patched_no_head.contains("dark light"));
+        assert!(patched_no_head.starts_with("<meta name=\"color-scheme\" content=\"dark\" />"));
+    }
 
     #[test]
     fn a_folder_lists_the_teams_other_folders_hold_that_work_in_it() {

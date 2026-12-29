@@ -1,5 +1,69 @@
-/* Shared progressive enhancements for Saydo static docs site (no external deps). */
+/* Saydo public website — progressive enhancements (zero external deps, zero cookies/trackers). */
 (function () {
+	var root = document.documentElement;
+
+	/* ---------- Theme toggle (light / dark) ---------- */
+	var themeBtns = document.querySelectorAll('[data-theme-toggle]');
+	var setTheme = function (theme, persist) {
+		root.setAttribute('data-theme', theme);
+		var label = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+		themeBtns.forEach(function (btn) {
+			btn.setAttribute('aria-label', label);
+			btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+		});
+		if (persist) {
+			try {
+				window.localStorage.setItem('saydo-theme', theme);
+			} catch (_) {}
+		}
+	};
+
+	if (themeBtns.length) {
+		var current = root.getAttribute('data-theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+		setTheme(current, false);
+		themeBtns.forEach(function (btn) {
+			btn.addEventListener('click', function () {
+				var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+				setTheme(next, true);
+			});
+		});
+	}
+
+	/* ---------- Hero product showcase tabs ---------- */
+	var showcase = document.querySelector('[data-showcase]');
+	if (showcase) {
+		var sTabs = Array.prototype.slice.call(showcase.querySelectorAll('[role="tab"]'));
+		var sPanels = Array.prototype.slice.call(showcase.querySelectorAll('[role="tabpanel"]'));
+		var activateShowcase = function (id, focusTab) {
+			sTabs.forEach(function (t) {
+				var on = t.getAttribute('aria-controls') === id;
+				t.setAttribute('aria-selected', on ? 'true' : 'false');
+				t.tabIndex = on ? 0 : -1;
+				if (on && focusTab) t.focus();
+			});
+			sPanels.forEach(function (p) {
+				p.hidden = p.id !== id;
+			});
+		};
+		sTabs.forEach(function (tab, idx) {
+			tab.addEventListener('click', function () {
+				activateShowcase(tab.getAttribute('aria-controls'), false);
+			});
+			tab.addEventListener('keydown', function (e) {
+				var next = -1;
+				if (e.key === 'ArrowRight') next = (idx + 1) % sTabs.length;
+				else if (e.key === 'ArrowLeft') next = (idx - 1 + sTabs.length) % sTabs.length;
+				else if (e.key === 'Home') next = 0;
+				else if (e.key === 'End') next = sTabs.length - 1;
+				if (next >= 0) {
+					e.preventDefault();
+					activateShowcase(sTabs[next].getAttribute('aria-controls'), true);
+				}
+			});
+		});
+	}
+
+	/* ---------- OS install tabs (synced across groups) ---------- */
 	var groups = document.querySelectorAll('.os-tabs[data-os-group]');
 	if (groups.length) {
 		var setOs = function (os) {
@@ -38,8 +102,9 @@
 		setOs('windows');
 	}
 
-	var buttons = document.querySelectorAll('.code-block .copy-btn');
-	if (!buttons.length) return;
+	/* ---------- Copy buttons (code blocks & hero install bar) ---------- */
+	var copyBtns = document.querySelectorAll('.code-block .copy-btn, [data-copy-target]');
+	if (!copyBtns.length) return;
 
 	var live = document.createElement('div');
 	live.className = 'sr-only';
@@ -75,17 +140,19 @@
 		});
 	};
 
-	buttons.forEach(function (btn) {
+	copyBtns.forEach(function (btn) {
 		btn.addEventListener('click', function () {
-			var code = btn.parentElement.querySelector('code');
+			var targetSel = btn.getAttribute('data-copy-target');
+			var code = targetSel ? document.querySelector(targetSel) : btn.parentElement.querySelector('code');
 			if (!code) return;
-			var text = code.textContent;
+			var orig = btn.getAttribute('data-label') || btn.textContent;
+			var text = code.textContent.trim();
 			var show = function (label, ok, announcement) {
 				btn.textContent = label;
 				btn.classList.toggle('is-copied', ok);
 				announce(announcement);
 				window.setTimeout(function () {
-					btn.textContent = 'Copy';
+					btn.textContent = orig;
 					btn.classList.remove('is-copied');
 				}, 1800);
 			};
@@ -94,7 +161,7 @@
 				: fallbackCopy(text);
 			p.then(
 				function () { show('Copied', true, 'Copied to clipboard.'); },
-				function () { show('Copy failed', false, 'Could not copy automatically. Select the command and copy it manually.'); }
+				function () { show('Failed', false, 'Could not copy automatically. Select and copy manually.'); }
 			);
 		});
 	});

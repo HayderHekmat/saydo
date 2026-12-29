@@ -11514,7 +11514,7 @@ function initRoam(on) {
     const targetLabel = single ? single.name : isMulti ? names : ctx.label;
     const destChannel = single ? single.id : ctx.channelId;
     const queued = state.busy.has(destChannel);
-    const guidance = "Build a real Saydo plugin using the `plugins` tool (do NOT simulate fake chat boxes or hardcode fake data; fetch live data from /api/ledger or /api/state; set mount='sidebar' for docked right-hand dashboards/tools like CodeBurn, mount='widget' for compact floating cards, or mount='overlay' with `background: transparent` and `color-scheme: light` for real transparent UI overlays).";
+    const guidance = "Build a real Saydo plugin using the `plugins` tool (do NOT simulate fake chat boxes or hardcode fake data; fetch live data from /api/ledger or /api/state; set mount='sidebar' for docked right-hand dashboards/tools like CodeBurn, mount='widget' for compact floating cards, or mount='overlay' with `background: transparent` and no hardcoded `color-scheme` so Saydo matches the active theme automatically).";
     if (single) {
       sendMessage(`${guidance} Request: ${desc}`, {
         channel: single.id,

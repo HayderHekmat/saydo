@@ -707,7 +707,7 @@ impl Tool for PluginsTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema {
             name: "plugins".to_owned(),
-            description: "List, read, create, or collaborate on real Saydo plugins/extensions inside `.saydo/plugins/<id>/`. Plugins run against the REAL Saydo UI and live HTTP APIs (GET /api/ledger, GET /api/state, GET /api/agents, GET /api/models, GET /api/board) — never simulate fake chat boxes or hardcode fake metrics. Set `mount`: `sidebar` for docked right-hand panels/dashboards (e.g. cost trackers like CodeBurn), `widget` for compact floating corner cards, `overlay` (HTML plugins only) for transparent pass-through visual effects over the real Saydo UI (use `background: transparent` and avoid `<meta name=\"color-scheme\" content=\"dark light\">`, which causes an opaque backdrop in Chromium dark mode), or `panel` for standalone apps/reports that also open in a tab/window. Human approval is required before a plugin runs or can be enabled.".to_owned(),
+            description: "List, read, create, or collaborate on real Saydo plugins/extensions inside `.saydo/plugins/<id>/`. Plugins run against the REAL Saydo UI and live HTTP APIs (GET /api/ledger, GET /api/state, GET /api/agents, GET /api/models, GET /api/board) — never simulate fake chat boxes or hardcode fake metrics. Set `mount`: `sidebar` for docked right-hand panels/dashboards (e.g. cost trackers like CodeBurn), `widget` for compact floating corner cards, `overlay` (HTML plugins only) for transparent pass-through visual effects over the real Saydo UI (use `background: transparent` and omit `<meta name=\"color-scheme\">` / `:root { color-scheme: ... }` so Saydo matches the active theme automatically), or `panel` for standalone apps/reports that also open in a tab/window. Human approval is required before a plugin runs or can be enabled.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1443,10 +1443,8 @@ pub(crate) const SNOW_OVERLAY_PLUGIN_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="color-scheme" content="light" />
 <title>Snow Overlay</title>
 <style>
-  :root { color-scheme: light; }
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent !important; overflow: hidden; pointer-events: none; }
   canvas { display: block; width: 100%; height: 100%; pointer-events: none; background: transparent; }
 </style>
@@ -1498,7 +1496,6 @@ pub(crate) const SANTA_MODE_PLUGIN_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="color-scheme" content="light">
 <title>Santa mode</title>
 <style>
 html,body{margin:0;width:100%;height:100%;background:transparent!important;overflow:hidden;pointer-events:none}

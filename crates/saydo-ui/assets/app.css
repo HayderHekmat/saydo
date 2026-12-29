@@ -8159,6 +8159,7 @@ button.roam-chip.is-selected:hover { border-color: var(--muted); box-shadow: non
 .side-rail {
   position: relative;
   z-index: 60;
+  background: var(--shell);
   width: 60px;
   padding: 14px 5px 12px;
   gap: 8px;

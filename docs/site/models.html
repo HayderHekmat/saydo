@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>30 Supported Models, Local CLIs &amp; ACP Coding Agents — Saydo</title>
+	<meta name="description" content="Connect Gemini, Claude, OpenAI, ChatGPT plan, DeepSeek, Ollama, LM Studio, llama.cpp, Claude Code, Codex CLI, Hermes, OpenClaw, and 7 ACP coding-agent presets." />
+	<meta name="robots" content="index, follow, max-image-preview:large" />
+	<link rel="canonical" href="https://hayderhekmat.github.io/saydo/models.html" />
+	<meta property="og:site_name" content="Saydo" />
+	<meta property="og:type" content="article" />
+	<meta property="og:url" content="https://hayderhekmat.github.io/saydo/models.html" />
+	<meta property="og:title" content="30 Supported Models, CLIs &amp; ACP Agents — Saydo" />
+	<meta property="og:description" content="Bring your own model, local server, subscription CLI, or ACP coding agent — mixed per agent inside one team." />
+	<meta property="og:image" content="https://hayderhekmat.github.io/saydo/img/team-room.png" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<link rel="manifest" href="site.webmanifest" />
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090B'/%3E%3Crect x='10.2' y='8' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='14.6' y='5.5' width='2.8' height='9' rx='1.4' fill='%23FF2D38'/%3E%3Crect x='19' y='7.5' width='2.8' height='6' rx='1.4' fill='%23FF2D38'/%3E%3Cpath d='M7 11.5C7 16 10.5 17.5 15 17.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M8 21.5L13.5 26L25 14.5' fill='none' stroke='%23FF2D38' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+	<script>(function(){try{var t=localStorage.getItem('saydo-theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}catch(_){}})();</script>
+	<link rel="stylesheet" href="assets/style.css" />
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@type": "BreadcrumbList",
+		"itemListElement": [
+			{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://hayderhekmat.github.io/saydo/"},
+			{"@type": "ListItem", "position": 2, "name": "Models & Backends", "item": "https://hayderhekmat.github.io/saydo/models.html"}
+		]
+	}
+	</script>
+</head>
+<body>
+	<a class="skip-link" href="#main">Skip to content</a>
+	<header class="site-header">
+		<div class="wrap nav-inner">
+			<a class="nav-brand" href="index.html" aria-label="Saydo home">
+				<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="104" height="32" />
+				<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="104" height="32" />
+			</a>
+			<nav class="site-nav" aria-label="Primary">
+				<ul class="nav-links">
+					<li><a href="features.html">Features</a></li>
+					<li><a href="teams.html">Teams</a></li>
+					<li><a href="security.html">Security</a></li>
+					<li><a href="benchmarks.html">Benchmarks</a></li>
+					<li><a href="models.html" aria-current="page">Models</a></li>
+					<li><a href="guide.html">Docs</a></li>
+				</ul>
+			</nav>
+			<div class="nav-actions">
+				<button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme" aria-pressed="false">
+					<svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+					<svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+				</button>
+				<a class="nav-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download</a>
+				<button type="button" class="menu-btn" popovertarget="mobile-menu" popovertargetaction="toggle" aria-controls="mobile-menu">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+					<span>Menu</span>
+				</button>
+				<nav id="mobile-menu" class="mobile-menu" popover="auto" aria-label="Mobile">
+					<a href="index.html">Overview</a>
+					<a href="features.html">Features</a>
+					<a href="security.html">Security</a>
+					<a href="benchmarks.html">Benchmarks</a>
+					<a href="models.html" aria-current="page">Models</a>
+					<a href="compare.html">Compare</a>
+					<a href="guide.html">Getting started</a>
+					<a href="receipts.html">Plans &amp; receipts</a>
+					<a href="voice.html">Voice &amp; desktop</a>
+					<div class="mobile-menu-sep" aria-hidden="true"></div>
+					<a href="imprint.html">Imprint &amp; Privacy</a>
+					<a class="mobile-cta" href="https://github.com/HayderHekmat/saydo/releases/latest">Download v0.16.1</a>
+				</nav>
+			</div>
+		</div>
+	</header>
+
+	<main id="main">
+		<header class="page-hero">
+			<div class="wrap">
+				<nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> <span aria-hidden="true">/</span> <span>Models &amp; CLIs</span></nav>
+				<h1>30 backends, mixed per agent</h1>
+				<p class="lead">Run one agent on Claude Code, another on the Gemini API, and a private reviewer on Ollama — all inside the same Team Room. API keys stay in memory only and are never written to disk.</p>
+			</div>
+		</header>
+
+		<section class="section">
+			<div class="wrap">
+				<div class="grid-2">
+					<div class="surface-panel">
+						<h2>Cloud APIs &amp; subscriptions (12)</h2>
+						<p>Connect via API key, environment variable, or browser sign-in (OpenRouter &amp; ChatGPT plan).</p>
+						<ul class="pill-list">
+							<li class="pill">Gemini API</li>
+							<li class="pill">Anthropic (Claude)</li>
+							<li class="pill">OpenAI</li>
+							<li class="pill">ChatGPT plan</li>
+							<li class="pill">OpenRouter</li>
+							<li class="pill">OpenCode</li>
+							<li class="pill">Kilo Code</li>
+							<li class="pill">DeepSeek</li>
+							<li class="pill">Mistral</li>
+							<li class="pill">xAI</li>
+							<li class="pill">Vercel AI Gateway</li>
+							<li class="pill">NVIDIA NIM</li>
+						</ul>
+					</div>
+
+					<div class="surface-panel">
+						<h2>Local &amp; compatible servers (4)</h2>
+						<p>Keep prompts and files completely on your own hardware with zero external transfers.</p>
+						<ul class="pill-list">
+							<li class="pill">Ollama</li>
+							<li class="pill">LM Studio</li>
+							<li class="pill">llama.cpp</li>
+							<li class="pill">OpenAI-compatible (vLLM, proxies)</li>
+						</ul>
+					</div>
+
+					<div class="surface-panel">
+						<h2>Local CLIs (7)</h2>
+						<p>Reuse subscriptions you already pay for — auto-detected from <code>PATH</code> at startup.</p>
+						<ul class="pill-list">
+							<li class="pill">Antigravity (<code>agy</code>)</li>
+							<li class="pill">Gemini CLI (<code>gemini</code>)</li>
+							<li class="pill">Claude Code (<code>claude</code>)</li>
+							<li class="pill">Codex CLI (<code>codex</code>)</li>
+							<li class="pill">Hermes Agent (<code>hermes</code>)</li>
+							<li class="pill">OpenClaw (<code>openclaw</code>)</li>
+							<li class="pill">Custom CLI</li>
+						</ul>
+					</div>
+
+					<div class="surface-panel">
+						<h2>ACP coding agents (7 · new in v0.16.1)</h2>
+						<p>One-shot stdio JSON-RPC 2.0 Agent Client Protocol sessions with streaming chunks and auto-cancelled permission prompts.</p>
+						<ul class="pill-list">
+							<li class="pill">Pi (<code>pi-acp</code>)</li>
+							<li class="pill">Claude Agent (<code>claude-agent-acp</code>)</li>
+							<li class="pill">Cline (<code>cline --acp</code>)</li>
+							<li class="pill">Bob (<code>bob acp</code>)</li>
+							<li class="pill">Kilo CLI (<code>kilo acp</code>)</li>
+							<li class="pill">Cursor (<code>cursor-agent acp</code>)</li>
+							<li class="pill">OpenCode CLI (<code>opencode acp</code>)</li>
+						</ul>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<section class="section section-subtle">
+			<div class="wrap">
+				<div class="section-head">
+					<h2>How Saydo keeps the bill down</h2>
+					<p>Every agent and task enforces a hard spending limit checked before every model call — with reserve held back so agents finish cleanly instead of failing mid-run.</p>
+				</div>
+				<div class="table-wrap" role="region" aria-label="Cost control mechanisms" tabindex="0">
+					<table>
+						<caption>Built-in cost &amp; pinning controls</caption>
+						<thead>
+							<tr><th scope="col">Mechanism</th><th scope="col">How it works</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">Cheap model first</th><td>Starts on Hydrogen, steps up to Carbon only when stuck or complex, drops back afterward.</td></tr>
+							<tr><th scope="row">Advisor consult</th><td>A stuck agent asks the strongest model one short question instead of escalating the entire task.</td></tr>
+							<tr><th scope="row">Stable prefix + <code>lean@1</code></th><td>Keeps rules, skill summaries, and tools identical for prefix-cache hits. <code>lean@1</code> caps eager skills at 3 under an 8,000-token prefix budget.</td></tr>
+							<tr><th scope="row">Output spilling</th><td>Large shell/MCP outputs spill to <code>.saydo/dumps/</code> with a head/tail preview and inferred JSON/JSONL schema.</td></tr>
+							<tr><th scope="row">Per-agent &amp; per-team pins</th><td>Override provider, model ID, and effort (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>) per agent, or override a whole team via <strong>Model for this team</strong>.</td></tr>
+						</tbody>
+					</table>
+				</div>
+				<div class="link-strip">
+					<a href="benchmarks.html">See UTP v0.2 token savings &rarr;</a>
+					<a href="guide.html">Connect a model in 3 steps &rarr;</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap">
+			<div class="footer-grid">
+				<div class="footer-brand">
+					<img class="logo-light" src="assets/saydo-logo-light.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-light.svg'" alt="Saydo" width="96" height="30" />
+					<img class="logo-dark" src="assets/saydo-logo-dark.svg" onerror="this.onerror=null;this.src='../assets/saydo-logo-dark.svg'" alt="Saydo" width="96" height="30" />
+					<p>Safe, local-first AI agent harness in Rust. OS-sandboxed workspace, plan-first approval, SHA-256 receipts, and zero telemetry.</p>
+				</div>
+				<div class="footer-col"><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="teams.html">Agents &amp; teams</a></li><li><a href="models.html">Models &amp; CLIs</a></li><li><a href="receipts.html">Plans &amp; receipts</a></li><li><a href="voice.html">Voice &amp; desktop</a></li></ul></div>
+				<div class="footer-col"><h2>Trust &amp; Proofs</h2><ul><li><a href="security.html">Security &amp; proxy</a></li><li><a href="benchmarks.html">Benchmarks</a></li><li><a href="utp.html">UTP Protocol</a></li><li><a href="compare.html">Compare Saydo</a></li><li><a href="https://github.com/HayderHekmat/saydo/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+				<div class="footer-col"><h2>Resources</h2><ul><li><a href="guide.html">Getting started</a></li><li><a href="https://github.com/HayderHekmat/saydo">GitHub repository</a></li><li><a href="https://github.com/sponsors/HayderHekmat">GitHub Sponsors</a></li><li><a href="imprint.html#privacy">Privacy &amp; GDPR</a></li><li><a href="imprint.html#imprint">Imprint (§ 5 DDG)</a></li></ul></div>
+			</div>
+			<div class="footer-bottom">
+				<span>Open source under the <a href="https://github.com/HayderHekmat/saydo/blob/main/LICENSE">Apache License 2.0</a>. "Saydo" and the Saydo logo are trademarks not licensed under it.</span>
+				<span>No cookies · No analytics · 100% self-hosted assets</span>
+			</div>
+		</div>
+	</footer>
+	<script src="assets/site.js" defer></script>
+</body>
+</html>
