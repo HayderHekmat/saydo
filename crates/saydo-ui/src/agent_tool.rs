@@ -474,6 +474,7 @@ impl AgentsTool {
             choice,
             skills: None,
             allowed_write_paths,
+            backup_models: Vec::new(),
         };
         agents.push(profile.clone());
         save_agents(&self.cell_dir, &agents).map_err(Self::map_ui_err)?;

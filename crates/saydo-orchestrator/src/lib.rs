@@ -14,7 +14,7 @@ pub use engine::{
     LiveProgressEvent, Orchestrator, OrchestratorConfig, ProgressSink, ReviewOutcome,
     STOPPED_ANSWER, StopSignal, TaskOutcome, TaskStatus,
 };
-pub use error::OrchestratorError;
+pub use error::{FailoverScope, OrchestratorError, classify_failover_error};
 pub use heartbeat::{
     AgentPermissionsBlueprint, AntigravitySidecarBlueprint, CronExpr, HeartbeatReport,
     HeartbeatScheduler, HeartbeatTask, build_antigravity_sidecar,

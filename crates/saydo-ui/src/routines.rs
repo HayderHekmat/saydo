@@ -4,6 +4,7 @@
 
 use crate::error::UiError;
 use chrono::{DateTime, Duration, Local, NaiveDateTime, Timelike, Utc};
+use saydo_core::ModelChoice;
 use saydo_orchestrator::CronExpr;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,74 @@ pub struct Routine {
     /// Why Saydo switched the Routine off, shown until it is switched on again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
+    /// Optional pre-check script path relative to `.saydo/scripts/`.
+    /// If its last non-empty stdout line is `{"wakeAgent": false}`, the run succeeds at $0.00.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_script: Option<String>,
+    /// Optional UTC cutoff time; once reached, the routine auto-pauses with zero model calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<DateTime<Utc>>,
+    /// Optional per-routine model/provider override (e.g. a cheaper model for polling).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<ModelChoice>,
+}
+
+/// Directory inside each Cell holding allowed routine pre-check scripts.
+pub const ROUTINE_SCRIPTS_DIR: &str = ".saydo/scripts";
+
+/// Resolves a routine pre-check script strictly inside `<cell>/.saydo/scripts/`.
+/// Rejects empty paths, NUL bytes, parent traversal (`..`), absolute paths, and symlink escapes.
+pub fn resolve_check_script(cell: &Path, raw: &str) -> Result<PathBuf, UiError> {
+    let cleaned = raw.replace('\\', "/").trim().to_owned();
+    if cleaned.is_empty() || cleaned.contains('\0') {
+        return Err(UiError::BadRequest(
+            "check_script must be a relative path inside .saydo/scripts/".to_owned(),
+        ));
+    }
+    if cleaned.starts_with('/')
+        || cleaned.chars().nth(1) == Some(':')
+        || cleaned.split('/').any(|seg| seg == "..")
+    {
+        return Err(UiError::BadRequest(
+            "check_script cannot use absolute paths or `..`".to_owned(),
+        ));
+    }
+    let root = cell.join(".saydo").join("scripts");
+    let root_canon = fs::canonicalize(&root).map_err(|_| {
+        UiError::BadRequest(format!(
+            "check script `{cleaned}` not found (create it in {ROUTINE_SCRIPTS_DIR}/)"
+        ))
+    })?;
+    let candidate = root.join(&cleaned);
+    let canon = fs::canonicalize(&candidate).map_err(|_| {
+        UiError::BadRequest(format!(
+            "check script `{cleaned}` not found in {ROUTINE_SCRIPTS_DIR}/"
+        ))
+    })?;
+    if !canon.starts_with(&root_canon) || !canon.is_file() {
+        return Err(UiError::BadRequest(
+            "check_script must point to a file strictly inside .saydo/scripts/".to_owned(),
+        ));
+    }
+    Ok(canon)
+}
+
+/// Returns `false` only when the last non-empty stdout line is JSON with `"wakeAgent": false`.
+#[must_use]
+pub fn should_wake_agent(stdout: &str) -> bool {
+    let Some(last) = stdout.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(last.trim()) else {
+        return true;
+    };
+    val.get("wakeAgent").and_then(serde_json::Value::as_bool) != Some(false)
+}
+
+/// Returns `true` if `routine` has passed its `ends_at` cutoff timestamp.
+#[must_use]
+pub fn is_expired(routine: &Routine, now: DateTime<Utc>) -> bool {
+    routine.ends_at.is_some_and(|end| now >= end)
 }
 
 const fn default_true() -> bool {
@@ -409,6 +478,9 @@ mod tests {
             enabled: true,
             budget_usd: None,
             paused_reason: None,
+            check_script: None,
+            ends_at: None,
+            choice: None,
         };
         let routines = [routine];
         let started = due_runs(dir.path(), &routines, at(21, 9, 1)).await.unwrap();
@@ -464,5 +536,46 @@ mod tests {
         // r1 (every minute) runs now and missed the gap before it.
         assert_eq!(runs["r1"][1].status, RunStatus::Missed);
         assert!(runs["r2"].is_empty(), "{:?}", runs["r2"]);
+    }
+
+    #[test]
+    fn check_script_wake_gate_and_jail_work() {
+        assert!(!should_wake_agent("log line\n{\"wakeAgent\": false}\n"));
+        assert!(!should_wake_agent("{\"wakeAgent\":false}"));
+        assert!(should_wake_agent("{\"wakeAgent\": true}"));
+        assert!(should_wake_agent("plain output"));
+        assert!(should_wake_agent(""));
+
+        let dir = tempdir().expect("tempdir");
+        let scripts = dir.path().join(".saydo").join("scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        let ok_file = scripts.join("poll.py");
+        fs::write(&ok_file, "print('{\"wakeAgent\": false}')").unwrap();
+        assert!(resolve_check_script(dir.path(), "poll.py").is_ok());
+        assert!(resolve_check_script(dir.path(), "../secret.py").is_err());
+        assert!(resolve_check_script(dir.path(), "/etc/passwd").is_err());
+        assert!(resolve_check_script(dir.path(), "missing.py").is_err());
+    }
+
+    #[test]
+    fn routine_ends_at_and_model_choice_deserialize() {
+        let past = Utc::now() - Duration::minutes(5);
+        let r: Routine = serde_json::from_value(serde_json::json!({
+            "id": "r-temp",
+            "name": "Temp watch",
+            "cron": "*/5 * * * *",
+            "target": "verifier",
+            "task": "check build",
+            "ends_at": past.to_rfc3339(),
+            "check_script": "poll.sh",
+            "choice": { "model": "gemini-2.5-flash" }
+        }))
+        .unwrap();
+        assert!(is_expired(&r, Utc::now()));
+        assert_eq!(r.check_script.as_deref(), Some("poll.sh"));
+        assert_eq!(
+            r.choice.as_ref().and_then(|c| c.model.as_deref()),
+            Some("gemini-2.5-flash")
+        );
     }
 }

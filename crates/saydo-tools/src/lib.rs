@@ -24,7 +24,11 @@ pub mod vcs_tool;
 pub mod webhook_tool;
 
 pub use canary::{CanaryProbeResult, DenialCanaryReport, run_denial_canary};
-pub use computer_tool::{CapturedImage, ComputerTool, DesktopSnapshotMeta, with_input_stop};
+pub use computer_tool::{
+    CapturedImage, ComputerBackend, ComputerLifecycle, ComputerTool, ControlHolder,
+    DesktopSnapshotMeta, computer_control_holder, release_computer_control, take_computer_control,
+    with_input_stop,
+};
 pub use cursor_overlay::{
     CursorOverlayEvent, CursorOverlayMode, shutdown_cursor_overlay, update_cursor_overlay,
 };
@@ -60,6 +64,7 @@ pub use templates::{SKILL_TEMPLATES, skill_template};
 pub use ui_tree::warm_ui_controls_helper;
 pub use vcs_tool::{VcsDetails, VcsSummary, VcsTool, vcs_details, vcs_summary};
 pub use webhook_tool::{
-    SIGNATURE_HEADER, WebhookConfig, WebhookTool, hmac_sha256_hex, post_webhook, send_webhook_test,
-    verify_hmac_sha256,
+    SIGNATURE_HEADER, STANDARD_WEBHOOK_MAX_SKEW_SECS, WebhookConfig, WebhookTool, hmac_sha256_hex,
+    post_webhook, send_webhook_test, sign_standard_webhook, verify_hmac_sha256,
+    verify_standard_webhook,
 };

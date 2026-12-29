@@ -11,7 +11,7 @@ use saydo_sentinel::{DesktopActionContext, Sentinel, is_denied_desktop_window};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use xcap::{Monitor, Window};
@@ -145,12 +145,104 @@ fn with_input_lease<T>(
     Ok((send(&fence)?, waited))
 }
 
+/// Who currently holds desktop input control for a given computer key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlHolder {
+    /// Agents may send desktop input under the input lease.
+    #[default]
+    Agent,
+    /// A human operator has taken control; agent input actions pause with a clear error.
+    User,
+}
+
+static CONTROL_HOLDERS: OnceLock<Mutex<std::collections::HashMap<String, ControlHolder>>> =
+    OnceLock::new();
+
+fn control_holders() -> &'static Mutex<std::collections::HashMap<String, ControlHolder>> {
+    CONTROL_HOLDERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Returns the current control holder (`Agent` by default) for `key`.
+#[must_use]
+pub fn computer_control_holder(key: &str) -> ControlHolder {
+    control_holders()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(key)
+        .copied()
+        .unwrap_or(ControlHolder::Agent)
+}
+
+/// Gives desktop control for `key` to the human operator, blocking agent input actions.
+pub fn take_computer_control(key: impl Into<String>) {
+    control_holders()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.into(), ControlHolder::User);
+}
+
+/// Releases desktop control for `key` back to agents.
+pub fn release_computer_control(key: &str) {
+    control_holders()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(key);
+}
+
+/// Execution backend for `ComputerTool`.
+#[derive(Debug, Clone)]
+pub enum ComputerBackend {
+    /// Native host screen capture (`xcap`) and input (`enigo`).
+    Host,
+    /// Remote isolated desktop container running `sbx-kit/computer/control.py`.
+    Container {
+        /// Base URL of the container control server (e.g. `http://127.0.0.1:6081`).
+        control_url: String,
+        /// Bearer token matching `SAYDO_COMPUTER_CONTROL_TOKEN`.
+        token: String,
+    },
+    /// Container mode is selected, but no URL/token is connected; fails closed without touching the host.
+    ContainerUnavailable {
+        /// Clear explanation returned to the caller instead of falling back to the host desktop.
+        reason: String,
+    },
+}
+
+/// Maximum response body accepted from a container computer control server (16 MiB).
+const MAX_CONTAINER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const CONTAINER_TIMEOUT_SECS: u64 = 30;
+
+/// Per-agent lifecycle hook bound strictly to one agent's own isolated computer.
+/// Never accepts a target agent/key from the model, so one agent cannot control another's.
+pub trait ComputerLifecycle: Send + Sync + std::fmt::Debug {
+    /// Starts or reconnects this agent's own isolated computer container.
+    fn start(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Stops this agent's own isolated computer container.
+    fn stop(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Returns the status of this agent's own isolated computer container.
+    fn status(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+    /// Opens this agent's own Computer card in the user's open chat window.
+    fn show(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>;
+}
+
 /// Native embedded computer-use tool (screen capture via `xcap`, input simulation via `enigo`),
-/// built directly into Saydo with zero external desktop app dependencies.
+/// or remote isolated container backend (`sbx-kit/computer/`).
 #[derive(Debug, Clone)]
 pub struct ComputerTool {
     cell_dir: PathBuf,
     dry_run: bool,
+    backend: ComputerBackend,
+    control_key: String,
+    lifecycle: Option<Arc<dyn ComputerLifecycle>>,
 }
 
 impl ComputerTool {
@@ -160,7 +252,116 @@ impl ComputerTool {
         Self {
             cell_dir: cell_dir.into(),
             dry_run,
+            backend: ComputerBackend::Host,
+            control_key: "default".to_owned(),
+            lifecycle: None,
         }
+    }
+
+    /// Attaches a lifecycle hook strictly scoped to this agent's own isolated computer.
+    #[must_use]
+    pub fn with_lifecycle(mut self, lifecycle: Arc<dyn ComputerLifecycle>) -> Self {
+        self.lifecycle = Some(lifecycle);
+        self
+    }
+
+    /// Routes actions to an isolated container computer running `sbx-kit/computer/control.py`.
+    #[must_use]
+    pub fn with_container(
+        mut self,
+        control_url: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Self {
+        self.backend = ComputerBackend::Container {
+            control_url: control_url.into().trim_end_matches('/').to_owned(),
+            token: token.into(),
+        };
+        self
+    }
+
+    /// Fails closed whenever container mode is selected without an active URL/token.
+    #[must_use]
+    pub fn with_container_unavailable(mut self, reason: impl Into<String>) -> Self {
+        self.backend = ComputerBackend::ContainerUnavailable {
+            reason: reason.into(),
+        };
+        self
+    }
+
+    /// Sets the lease key checked for human Take-control state (defaults to `"default"`).
+    #[must_use]
+    pub fn with_control_key(mut self, key: impl Into<String>) -> Self {
+        self.control_key = key.into();
+        self
+    }
+
+    async fn execute_container(
+        &self,
+        action: &str,
+        args: &Value,
+        control_url: &str,
+        token: &str,
+    ) -> Result<ToolOutput, ToolError> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(CONTAINER_TIMEOUT_SECS))
+            .build()
+            .map_err(|e| Self::err(format!("failed to build HTTP client: {e}")))?;
+        let url = format!("{}/control", control_url.trim_end_matches('/'));
+        let resp = client
+            .post(&url)
+            .bearer_auth(token)
+            .json(args)
+            .send()
+            .await
+            .map_err(|e| Self::err(format!("container computer request failed: {e}")))?;
+        let status = resp.status();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| Self::err(format!("container computer response read failed: {e}")))?;
+        if bytes.len() > MAX_CONTAINER_RESPONSE_BYTES {
+            return Err(Self::err("container computer response exceeded 16 MiB"));
+        }
+        let body: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| Self::err(format!("container computer returned invalid JSON: {e}")))?;
+        if !status.is_success() || body.get("ok").and_then(Value::as_bool) == Some(false) {
+            let msg = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed");
+            return Err(Self::err(format!(
+                "container computer error ({status}): {msg}"
+            )));
+        }
+        if let Some(b64) = body.get("image_base64").and_then(Value::as_str) {
+            let png = decode_base64(b64)
+                .map_err(|e| Self::err(format!("invalid screenshot base64: {e}")))?;
+            let dir = self.cell_dir.join(".saydo").join("screenshots");
+            fs::create_dir_all(&dir)?;
+            let file_name = format!("shot-{}-{}.png", Utc::now().format("%H%M%S"), Uuid::new_v4());
+            let abs_path = dir.join(&file_name);
+            fs::write(&abs_path, &png)?;
+            let w = body.get("width").and_then(Value::as_u64).unwrap_or(1280) as u32;
+            let h = body.get("height").and_then(Value::as_u64).unwrap_or(800) as u32;
+            let captured = CapturedImage {
+                file_name,
+                abs_path,
+                width: w,
+                height: h,
+                phys_width: w,
+                phys_height: h,
+                label: "Container desktop".to_owned(),
+                mime_type: "image/png",
+                redacted_windows: 0,
+            };
+            let summary = captured.summary_line("Captured");
+            return Ok(captured.into_tool_output(summary));
+        }
+        let text = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_owned());
+        Ok(ToolOutput::ok(format!(
+            "Container action `{action}` completed: {text}"
+        )))
     }
 
     fn err(reason: impl Into<String>) -> ToolError {
@@ -2139,6 +2340,7 @@ impl Tool for ComputerTool {
                     "action": {
                         "type": "string",
                         "enum": [
+                            "start_computer", "stop_computer", "computer_status", "show_computer",
                             "open_url", "open_app", "focus_window", "sequence",
                             "move", "click", "click_element", "type_element", "double_click", "right_click", "drag",
                             "scroll", "type_text", "key", "hotkey", "wait", "wait_settle",
@@ -2201,16 +2403,82 @@ impl Tool for ComputerTool {
                 .and_then(Value::as_str)
                 .ok_or_else(|| Self::err("missing required string field `action`"))?;
             match action {
+                "computer_status" => {
+                    sentinel.authorize_computer_observe()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Ok(ToolOutput::ok(match &self.backend {
+                            ComputerBackend::Host => {
+                                "Backend: host desktop (no isolated container attached).".to_owned()
+                            }
+                            ComputerBackend::Container { control_url, .. } => {
+                                format!("Backend: isolated container connected at {control_url}.")
+                            }
+                            ComputerBackend::ContainerUnavailable { reason } => reason.clone(),
+                        }));
+                    };
+                    return Ok(ToolOutput::ok(lc.status().await?));
+                }
+                "show_computer" => {
+                    sentinel.authorize_computer_observe()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Err(Self::err(
+                            "No isolated computer lifecycle is attached for this agent.",
+                        ));
+                    };
+                    return Ok(ToolOutput::ok(lc.show().await?));
+                }
+                "start_computer" => {
+                    sentinel.authorize_computer_control()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Err(Self::err(
+                            "No isolated computer lifecycle is attached for this agent.",
+                        ));
+                    };
+                    return Ok(ToolOutput::ok(lc.start().await?));
+                }
+                "stop_computer" => {
+                    sentinel.authorize_computer_control()?;
+                    let Some(lc) = self.lifecycle.as_ref() else {
+                        return Err(Self::err(
+                            "No isolated computer lifecycle is attached for this agent.",
+                        ));
+                    };
+                    return Ok(ToolOutput::ok(lc.stop().await?));
+                }
                 "snapshot" | "screenshot" | "controls" | "wait_settle" | "windows"
                 | "screen_info" | "cursor_position" | "annotate" | "battery" => {
                     sentinel.authorize_computer_observe()?;
-                    self.handle_observe(action, &args).await
+                    match &self.backend {
+                        ComputerBackend::Host => self.handle_observe(action, &args).await,
+                        ComputerBackend::Container { control_url, token } => {
+                            self.execute_container(action, &args, control_url, token)
+                                .await
+                        }
+                        ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
+                    }
                 }
                 "open_url" | "open_app" | "focus_window" | "sequence" | "move" | "click"
                 | "click_element" | "type_element" | "double_click" | "right_click" | "drag"
                 | "scroll" | "type_text" | "key" | "hotkey" | "wait" => {
                     sentinel.authorize_computer_control()?;
-                    self.handle_control(action, &args, sentinel).await
+                    if computer_control_holder(&self.control_key) == ControlHolder::User {
+                        return Err(ToolError::InputCut(
+                            "A user has control of this computer. Release control in Settings → Desktop before acting.".to_owned(),
+                        ));
+                    }
+                    match &self.backend {
+                        ComputerBackend::Host => self.handle_control(action, &args, sentinel).await,
+                        ComputerBackend::Container { control_url, token } => {
+                            if self.dry_run {
+                                return Ok(ToolOutput::ok(format!(
+                                    "Dry run: would send `{action}` to container computer."
+                                )));
+                            }
+                            self.execute_container(action, &args, control_url, token)
+                                .await
+                        }
+                        ComputerBackend::ContainerUnavailable { reason } => Err(Self::err(reason)),
+                    }
                 }
                 other => Err(Self::err(format!("unsupported action `{other}`"))),
             }
@@ -2684,6 +2952,37 @@ fn wait_for_screen_settle(
             last_change = Instant::now();
         }
     }
+}
+
+/// Minimal RFC 4648 base64 decoder (ignores ASCII whitespace).
+fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val: u8 = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("unexpected base64 character"),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1_u32 << bits) - 1;
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -3344,5 +3643,135 @@ mod tests {
             .unwrap();
         assert!(res_live.ok);
         assert!(res_live.content.contains("Highlighted (10, 20, 120x48)"));
+    }
+
+    #[tokio::test]
+    async fn container_backend_and_user_takeover_lease_work() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        sentinel.grant(CapabilityGrant::ComputerUseObserve);
+        sentinel.grant(CapabilityGrant::ComputerUseControl);
+
+        // User holds control -> agent input is blocked before touching the network.
+        let key = format!("test-lease-{}", Uuid::new_v4());
+        take_computer_control(key.clone());
+        assert_eq!(computer_control_holder(&key), ControlHolder::User);
+        let blocked = ComputerTool::new(dir.path(), false)
+            .with_container("http://127.0.0.1:9", "tok-1234567890")
+            .with_control_key(&key)
+            .execute(json!({ "action": "click", "x": 10, "y": 20 }), &sentinel)
+            .await;
+        assert!(matches!(blocked, Err(ToolError::InputCut(_))));
+        release_computer_control(&key);
+        assert_eq!(computer_control_holder(&key), ControlHolder::Agent);
+
+        // Mock container control endpoint checks bearer token and returns a tiny PNG.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0_u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req.contains("authorization: bearer tok-1234567890"));
+            let body = r#"{"ok":true,"width":1,"height":1,"image_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let tool = ComputerTool::new(dir.path(), false)
+            .with_container(format!("http://{addr}"), "tok-1234567890")
+            .with_control_key(&key);
+        let out = tool
+            .execute(json!({ "action": "screenshot" }), &sentinel)
+            .await
+            .unwrap();
+        assert!(out.ok);
+        assert!(out.content.contains("Container desktop"));
+        assert!(!out.images.is_empty());
+        server.await.unwrap();
+
+        // Fail-closed: container unavailable refuses both observe and control without touching host.
+        let closed = ComputerTool::new(dir.path(), false)
+            .with_container_unavailable("container token missing");
+        assert!(
+            closed
+                .execute(json!({ "action": "screenshot" }), &sentinel)
+                .await
+                .is_err()
+        );
+        assert!(
+            closed
+                .execute(json!({ "action": "click", "x": 10, "y": 20 }), &sentinel)
+                .await
+                .is_err()
+        );
+
+        // Per-agent lifecycle hook handles start/stop/status/show strictly for this agent.
+        #[derive(Debug)]
+        struct MockLifecycle;
+        impl ComputerLifecycle for MockLifecycle {
+            fn start(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("started own".to_owned()) })
+            }
+            fn stop(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("stopped own".to_owned()) })
+            }
+            fn status(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("status own".to_owned()) })
+            }
+            fn show(
+                &self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + '_>>
+            {
+                Box::pin(async { Ok("shown own".to_owned()) })
+            }
+        }
+        let own = ComputerTool::new(dir.path(), false)
+            .with_control_key("coordinator")
+            .with_lifecycle(Arc::new(MockLifecycle));
+        assert!(
+            own.execute(json!({ "action": "start_computer" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("started own")
+        );
+        assert!(
+            own.execute(json!({ "action": "computer_status" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("status own")
+        );
+        assert!(
+            own.execute(json!({ "action": "show_computer" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("shown own")
+        );
+        assert!(
+            own.execute(json!({ "action": "stop_computer" }), &sentinel)
+                .await
+                .unwrap()
+                .content
+                .contains("stopped own")
+        );
     }
 }

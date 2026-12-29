@@ -49,6 +49,143 @@ impl WebhookConfig {
     }
 }
 
+/// Maximum allowed clock skew for Standard Webhooks / Svix timestamps (±5 minutes).
+pub const STANDARD_WEBHOOK_MAX_SKEW_SECS: i64 = 300;
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).fold(0_u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let b = hex.as_bytes();
+    for i in (0..b.len()).step_by(2) {
+        let s = std::str::from_utf8(&b[i..i + 2]).ok()?;
+        out.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(out)
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val: u8 = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1_u32 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn standard_webhook_secret_bytes(secret: &str) -> Vec<u8> {
+    if let Some(b64) = secret.trim().strip_prefix("whsec_")
+        && let Some(decoded) = decode_base64_std(b64)
+        && !decoded.is_empty()
+    {
+        return decoded;
+    }
+    secret.as_bytes().to_vec()
+}
+
+/// Computes a Standard Webhooks `v1,<base64>` signature over `"{msg_id}.{timestamp}.{body}"`.
+#[must_use]
+pub fn sign_standard_webhook(secret: &str, msg_id: &str, timestamp: i64, body: &[u8]) -> String {
+    let key = standard_webhook_secret_bytes(secret);
+    let mut signed = format!("{msg_id}.{timestamp}.").into_bytes();
+    signed.extend_from_slice(body);
+    let hex = hmac_sha256_hex(&key, &signed);
+    let raw = hex_to_bytes(&hex).unwrap_or_default();
+    format!("v1,{}", encode_base64(&raw))
+}
+
+/// Verifies Standard Webhooks / Svix headers (`webhook-id`, `webhook-timestamp`,
+/// `webhook-signature: v1,<base64>`) with a ±300s clock skew window and constant-time comparison.
+/// Supports space-separated rotated signatures and `whsec_<base64>` or raw secrets.
+#[must_use]
+pub fn verify_standard_webhook(
+    secret: &str,
+    msg_id: &str,
+    timestamp: &str,
+    signature_header: &str,
+    body: &[u8],
+    now_unix: i64,
+) -> bool {
+    let msg_id = msg_id.trim();
+    if msg_id.is_empty() {
+        return false;
+    }
+    let Ok(ts) = timestamp.trim().parse::<i64>() else {
+        return false;
+    };
+    if now_unix.saturating_sub(ts).abs() > STANDARD_WEBHOOK_MAX_SKEW_SECS {
+        return false;
+    }
+    let expected = sign_standard_webhook(secret, msg_id, ts, body);
+    let expected_sig = expected.strip_prefix("v1,").unwrap_or(&expected);
+    signature_header.split_whitespace().any(|entry| {
+        entry
+            .strip_prefix("v1,")
+            .is_some_and(|sig| constant_time_eq(sig.as_bytes(), expected_sig.as_bytes()))
+    })
+}
+
 /// Verifies a `sha256=<hex>` (or bare `<hex>`) HMAC-SHA256 signature in constant time.
 #[must_use]
 pub fn verify_hmac_sha256(key: &[u8], data: &[u8], header_value: &str) -> bool {
@@ -305,6 +442,32 @@ mod tests {
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn standard_webhook_signature_rotation_and_skew_window() {
+        let now = 1_750_000_000_i64;
+        let body = br#"{"type":"deploy","environment":"production"}"#;
+        let secret = "whsec_dGVzdC1zZWNyZXQta2V5LTEyMzQ1";
+        let sig = sign_standard_webhook(secret, "msg_1", now, body);
+        let ts = now.to_string();
+        assert!(verify_standard_webhook(secret, "msg_1", &ts, &sig, body, now));
+        // Multiple space-separated signatures (key rotation).
+        let rotated = format!("v1,invalid== {sig}");
+        assert!(verify_standard_webhook(secret, "msg_1", &ts, &rotated, body, now + 120));
+        // Outside ±300s window is rejected.
+        assert!(!verify_standard_webhook(
+            secret,
+            "msg_1",
+            &ts,
+            &sig,
+            body,
+            now + STANDARD_WEBHOOK_MAX_SKEW_SECS + 1
+        ));
+        // Wrong body fails.
+        assert!(!verify_standard_webhook(secret, "msg_1", &ts, &sig, b"{}", now));
+        // Missing message id fails.
+        assert!(!verify_standard_webhook(secret, "", &ts, &sig, body, now));
+    }
 
     #[test]
     fn hmac_sha256_matches_rfc_4231_case_2() {
