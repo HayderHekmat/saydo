@@ -8582,7 +8582,7 @@ async fn heartbeat_tick(state: &AppState, now: chrono::NaiveDateTime) {
                 Some(end) => format!("Ended at {}", end.to_rfc3339()),
                 None => "Ended".to_owned(),
             };
-            pause_routines(&state, &cell, Some(&r.id), &reason);
+            pause_routines(state, &cell, Some(&r.id), &reason);
             continue;
         }
         active_routines.push(r);
@@ -9899,17 +9899,19 @@ mod tests {
         assert!(spill_dir.path().join(".saydo").join("dumps").exists());
 
         // Backup model failover chain and account-vs-turn circuit isolation.
-        let mut cell_cfg = CellConfig::default();
-        cell_cfg.main_model = ModelChoice {
-            provider: Some(Provider::GeminiApi),
-            model: Some("primary-model".to_owned()),
-            effort: None,
+        let cell_cfg = CellConfig {
+            main_model: ModelChoice {
+                provider: Some(Provider::GeminiApi),
+                model: Some("primary-model".to_owned()),
+                effort: None,
+            },
+            backup_models: vec![ModelChoice {
+                provider: Some(Provider::OpenAi),
+                model: Some("backup-model".to_owned()),
+                effort: None,
+            }],
+            ..CellConfig::default()
         };
-        cell_cfg.backup_models = vec![ModelChoice {
-            provider: Some(Provider::OpenAi),
-            model: Some("backup-model".to_owned()),
-            effort: None,
-        }];
         let agent = AgentProfile {
             id: "alpha".to_owned(),
             name: "Alpha".to_owned(),
@@ -10053,8 +10055,10 @@ mod tests {
         assert_eq!(rel["holder"], "agent");
 
         // Unattended runs downgrade host Control -> Observe, but keep Container Control.
-        let mut host_cfg = CellConfig::default();
-        host_cfg.computer_use = ComputerUseMode::Control;
+        let host_cfg = CellConfig {
+            computer_use: ComputerUseMode::Control,
+            ..CellConfig::default()
+        };
         assert_eq!(
             crate::state::unattended_config(host_cfg.clone(), true).computer_use,
             ComputerUseMode::Observe
@@ -10153,8 +10157,10 @@ mod tests {
 
         // Agent desktop context accurately reports container vs off without leaking host windows.
         let ctx_cell = tempfile::tempdir().unwrap();
-        let mut ctx_cfg = CellConfig::default();
-        ctx_cfg.computer_use = ComputerUseMode::Off;
+        let mut ctx_cfg = CellConfig {
+            computer_use: ComputerUseMode::Off,
+            ..CellConfig::default()
+        };
         save_cell_config(ctx_cell.path(), &ctx_cfg).unwrap();
         let off_ctx = live_desktop_context(ctx_cell.path(), false).await.unwrap();
         assert!(off_ctx.contains("[COMPUTER_BACKEND: off]"));
@@ -10238,15 +10244,17 @@ mod tests {
         assert!(actions_off.iter().any(|a| a["label"] == "Add MCP server"));
         assert!(actions_off.iter().any(|a| a["label"] == "Inbound email settings"));
 
-        let mut email_in_cfg = CellConfig::default();
-        email_in_cfg.computer_use = ComputerUseMode::Control;
-        email_in_cfg.inbound_email = Some(InboundEmailConfig {
-            enabled: true,
-            domain: "bots.example.com".to_owned(),
-            default_target: None,
-            routes: std::collections::BTreeMap::new(),
-            budget_usd: None,
-        });
+        let email_in_cfg = CellConfig {
+            computer_use: ComputerUseMode::Control,
+            inbound_email: Some(InboundEmailConfig {
+                enabled: true,
+                domain: "bots.example.com".to_owned(),
+                default_target: None,
+                routes: std::collections::BTreeMap::new(),
+                budget_usd: None,
+            }),
+            ..CellConfig::default()
+        };
         let (reply_in, actions_in) = build_email_status_reply(&test_state, &email_in_cfg).await;
         assert!(reply_in.contains("bots.example.com"));
         assert!(reply_in.contains("not loaded in memory"));
@@ -10262,8 +10270,10 @@ mod tests {
 
         // Observe and DryRun must NOT expose computer_open chips.
         for mode in [ComputerUseMode::Observe, ComputerUseMode::DryRun] {
-            let mut restricted = CellConfig::default();
-            restricted.computer_use = mode;
+            let restricted = CellConfig {
+                computer_use: mode,
+                ..CellConfig::default()
+            };
             let (_, restricted_actions) = build_email_status_reply(&test_state, &restricted).await;
             assert!(
                 !restricted_actions.iter().any(|a| a["kind"] == "computer_open"),
@@ -10292,8 +10302,10 @@ mod tests {
             ComputerUseMode::Observe,
             ComputerUseMode::DryRun,
         ] {
-            let mut guard_cfg = CellConfig::default();
-            guard_cfg.computer_use = mode;
+            let guard_cfg = CellConfig {
+                computer_use: mode,
+                ..CellConfig::default()
+            };
             save_cell_config(ctx_cell.path(), &guard_cfg).unwrap();
             let err = post_computer_open(
                 State(test_state.clone()),
@@ -10411,14 +10423,16 @@ mod tests {
                 .unwrap();
         });
 
-        let mut lc_cfg = CellConfig::default();
-        lc_cfg.computer_use = ComputerUseMode::Control;
-        lc_cfg.computer_backend = Some(ComputerBackendConfig {
-            mode: ComputerBackendMode::Container,
-            control_url: health_url.clone(),
-            viewer_url: None,
-            workspace_mount: WorkspaceMountMode::None,
-        });
+        let lc_cfg = CellConfig {
+            computer_use: ComputerUseMode::Control,
+            computer_backend: Some(ComputerBackendConfig {
+                mode: ComputerBackendMode::Container,
+                control_url: health_url.clone(),
+                viewer_url: None,
+                workspace_mount: WorkspaceMountMode::None,
+            }),
+            ..CellConfig::default()
+        };
         save_cell_config(ctx_cell.path(), &lc_cfg).unwrap();
         let lc = crate::state::AgentComputerLifecycle {
             state: test_state.clone(),

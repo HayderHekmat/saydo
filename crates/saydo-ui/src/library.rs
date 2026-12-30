@@ -974,16 +974,16 @@ pub fn validate_workflow_outputs(
             );
             continue;
         }
-        if field.field_type == WorkflowFieldType::String && !field.allowed_values.is_empty() {
-            if let Some(s) = val.as_str() {
-                if !field.allowed_values.iter().any(|allowed| allowed == s) {
-                    errors.push(format!(
-                        "output field `{}` value `{s}` is not in allowed values [{}]",
-                        field.name,
-                        field.allowed_values.join(", ")
-                    ));
-                }
-            }
+        if field.field_type == WorkflowFieldType::String
+            && !field.allowed_values.is_empty()
+            && let Some(s) = val.as_str()
+            && !field.allowed_values.iter().any(|allowed| allowed == s)
+        {
+            errors.push(format!(
+                "output field `{}` value `{s}` is not in allowed values [{}]",
+                field.name,
+                field.allowed_values.join(", ")
+            ));
         }
     }
     if errors.is_empty() {
