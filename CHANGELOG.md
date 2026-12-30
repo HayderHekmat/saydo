@@ -19,6 +19,19 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+### Added
+
+- **Supply-chain & enterprise trust signals**:
+  - Added OpenSSF Scorecard workflow (`.github/workflows/scorecard.yml`, uploading SARIF to code scanning and publishing badge results) and added the Scorecard badge plus an OpenSSF Best Practices badge placeholder to `README.md`.
+  - Added `cargo-deny` policy (`deny.toml` covering advisories, permissive license allow-list, duplicate-crate warnings, and crates.io-only sources) and a `cargo deny check` CI job in `.github/workflows/security.yml`.
+  - Added `cargo-auditable` release builds, CycloneDX 1.5 JSON SBOM generation (`saydo-<tag>-sbom.cdx.json`, included in `SHA256SUMS.txt`), and SLSA build provenance attestations (`actions/attest-build-provenance`) in `.github/workflows/release.yml`, with `gh attestation verify` instructions in `README.md`.
+  - Added [`IT-SECURITY-SHEET.md`](IT-SECURITY-SHEET.md) for IT and Datenschutz reviewers, linked from `README.md` and `SECURITY.md`.
+  - Documented the offline reproducible proxy safety benchmark command (`cargo test -p saydo-ui --test proxy_benchmark -- --nocapture`) in `README.md`.
+
+### Changed
+
+- **Workflow & policy hardening**: added top-level `permissions: contents: read` and `persist-credentials: false` to `.github/workflows/codeql.yml`, aligned pinned `github/codeql-action` SHAs, updated `.github/dependabot.yml` to weekly `cargo` and `github-actions` schedules, and documented vulnerability response timelines and test/lint procedures in `SECURITY.md` and `CONTRIBUTING.md`.
+
 ## [0.18.1] - 2026-12-30
 
 ### Fixed
