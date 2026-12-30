@@ -53,6 +53,6 @@ These are documented in [Known limits](README.md#known-limits) and are not treat
 
 ## Automated checks
 
-- `.github/workflows/security.yml` runs on every push, pull request, and weekly schedule: `cargo audit` checks `Cargo.lock` against the RustSec advisory database, `gitleaks` scans git history for committed secrets, the proxy safety benchmark verifies DLP and tool-call firewall rules, and `cargo kani -p saydo-sentinel` verifies five formal proofs on the policy core.
+- `.github/workflows/security.yml` runs on every push, pull request, and weekly schedule: `cargo audit` checks `Cargo.lock` against the RustSec advisory database, `cargo deny check` enforces [`deny.toml`](deny.toml) across advisories, licenses, crate bans, and registries, `gitleaks` scans git history for committed secrets, the proxy safety benchmark verifies DLP and tool-call firewall rules, and `cargo kani -p saydo-sentinel` verifies five formal proofs on the policy core.
 - `.github/workflows/codeql.yml` runs CodeQL static analysis on Rust, JavaScript/TypeScript, and GitHub Actions workflows.
 - `.github/workflows/scorecard.yml` runs OpenSSF Scorecard on `main` and weekly, uploading SARIF findings to GitHub code scanning.

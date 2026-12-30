@@ -43,7 +43,7 @@ Targeted and specialized test suites:
 - **Single crate:** `cargo test -p saydo-sentinel` (or any crate under `crates/`)
 - **Offline proxy safety & latency suite:** `cargo test -p saydo-ui --test proxy_benchmark -- --nocapture`
 - **Formal verification (Linux/macOS with Kani installed):** `cargo kani -p saydo-sentinel`
-- **Dependency advisories:** `cargo audit` (requires `cargo install cargo-audit --locked`)
+- **Dependency advisories & policy:** `cargo audit` and `cargo deny check` (enforcing [`deny.toml`](deny.toml) for advisories, licenses, duplicates, and crates.io-only sources)
 - **Web UI smoke test:** Any change to `crates/saydo-ui/assets/` should also run the headless browser smoke test (`scripts/ui-smoke.mjs`); see [Checks in the README](README.md#checks), including the Stop checks.
 - **Opt-in live E2E tests:** Changes touching the code graph or live Gemini paths can run the opt-in checks described in [Checks in the README](README.md#checks).
 - **CI workflows:** `.github/workflows/security.yml` runs `cargo audit`, `gitleaks`, the proxy safety benchmark, and Kani formal proofs on pushes and pull requests. `.github/workflows/codeql.yml` runs static analysis on Rust, JavaScript, and Actions.
