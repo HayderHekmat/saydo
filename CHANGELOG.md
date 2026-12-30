@@ -19,6 +19,18 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.1] - 2026-12-30
+
+### Fixed
+
+- **OpenAI-compatible local backend handling** (`crates/saydo-gemini/src/openai.rs`):
+  - Preserved structured JSON `function.arguments` objects returned directly by Ollama / llama.cpp instead of silently falling back to `{}` (both non-streaming and SSE paths).
+  - Enabled plain reasoning replay (`reasoning_content` / `reasoning`, preserving the original wire key) for `Ollama`, `LlamaCpp`, `LmStudio`, `NvidiaNim`, and `Compatible` alongside `DeepSeek`, skipping it when structured `reasoning_details` or `thinking_blocks` are present, and ignoring whitespace-only `reasoning_content` so it does not shadow `reasoning`.
+  - Synthesized collision-free `vcall_<hex>` IDs when `tool_calls[].id` is missing or blank so parallel calls and reasoning replay match cleanly.
+  - Prevented unindexed SSE `tool_calls` with complete JSON string or object arguments from collapsing into slot `0`, while still concatenating fragmented JSON deltas.
+  - Parsed array-shaped `content` parts instead of silently dropping them, surfaced HTTP `200` JSON `error` bodies as `ApiStatus`, and included reasoning bytes in fallback output token estimates when `usage` is omitted.
+  - Drained the full HTTP request body in the Windows-flaky `locality_controls_pricing_prefix_and_fallback_estimate_skips_base64` mock TCP test server before replying.
+
 ## [0.18.0] - 2026-12-29
 
 ### Added
