@@ -70,13 +70,17 @@ jobs:
         if: matrix.target != ''
         run: rustup target add ${{ matrix.target }}
 
+      - name: Install cargo-auditable
+        shell: bash
+        run: cargo install --locked cargo-auditable --version 0.7.8
+
       - name: Build
         shell: bash
         run: |
           if [ -n "${{ matrix.target }}" ]; then
-            cargo build --release --locked -p saydo-cli --target ${{ matrix.target }}
+            cargo auditable build --release --locked -p saydo-cli --target ${{ matrix.target }}
           else
-            cargo build --release --locked -p saydo-cli
+            cargo auditable build --release --locked -p saydo-cli
           fi
 
       - name: Smoke test binary
@@ -139,6 +143,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -160,6 +166,21 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Generate CycloneDX SBOM
+        shell: bash
+        run: |
+          cargo install --locked cargo-cyclonedx --version 0.5.10
+          cargo cyclonedx \
+            --manifest-path crates/saydo-cli/Cargo.toml \
+            --format json \
+            --describe binaries \
+            --target all \
+            --spec-version 1.5 \
+            --override-filename "saydo-${TAG}-sbom.cdx"
+          sbom="crates/saydo-cli/saydo-${TAG}-sbom.cdx.json"
+          test -f "$sbom"
+          mv "$sbom" "dist/saydo-${TAG}-sbom.cdx.json"
+
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
@@ -167,6 +188,15 @@ jobs:
           sha256sum * > /tmp/SHA256SUMS.txt
           mv /tmp/SHA256SUMS.txt SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/saydo.exe
+            dist/*-sbom.cdx.json
 
       - name: Publish release
         env:

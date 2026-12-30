@@ -68,7 +68,7 @@ Most coding agents edit files first and leave you reading chat logs to figure ou
 
 ## Install
 
-Download a prebuilt binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (each includes `LICENSE`, `NOTICE.md`, and `SHA256SUMS.txt`).
+Download a prebuilt binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (each release includes `LICENSE`, `NOTICE.md`, `SHA256SUMS.txt`, a CycloneDX SBOM `saydo-<tag>-sbom.cdx.json`, `cargo-auditable` dependency metadata embedded in each binary, and GitHub build provenance attestations).
 
 | Platform | Archive | Status |
 | :--- | :--- | :--- |
@@ -109,6 +109,18 @@ xattr -d com.apple.quarantine ./saydo
 ```
 
 <sub>Linux runtime requires <code>libgbm</code>, <code>libwayland-client</code>, <code>libxcb</code>, and <code>libdrm</code>. An optional Docker Sandboxes kit is in <a href="sbx-kit/README.md"><code>sbx-kit/saydo/</code></a>.</sub>
+
+</details>
+
+<details>
+<summary><strong>Verify build provenance &amp; SBOM</strong></summary>
+
+Every release archive, bare Windows binary, and CycloneDX SBOM (`saydo-<tag>-sbom.cdx.json`) is hashed in `SHA256SUMS.txt` and attested by GitHub Actions using `actions/attest-build-provenance`. Release binaries are built with `cargo-auditable` so dependency metadata is embedded inside the binary itself.
+
+```bash
+# Verify SLSA build provenance against this repository (requires GitHub CLI)
+gh attestation verify <file> --repo HayderHekmat/saydo
+```
 
 </details>
 
