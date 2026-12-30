@@ -3614,8 +3614,8 @@ mod tests {
         let views = list_library_views(&cell, &lib).unwrap();
         let view = views.iter().find(|v| v.template.id == "future-wf").unwrap();
         assert!(view.read_only);
-        let apply_err = apply_template(&cell, &lib, "future-wf", ApplyTemplateReq::default())
-            .unwrap_err();
+        let apply_err =
+            apply_template(&cell, &lib, "future-wf", ApplyTemplateReq::default()).unwrap_err();
         assert!(apply_err.to_string().contains("read-only"));
     }
 }

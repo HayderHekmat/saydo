@@ -2231,10 +2231,9 @@ pub fn has_rules_md(cell_dir: &Path) -> bool {
 /// live control on the host desktop is lowered to observing unless running in an isolated container.
 #[must_use]
 pub fn unattended_config(mut cfg: CellConfig, unattended: bool) -> CellConfig {
-    let in_container = cfg
-        .computer_backend
-        .as_ref()
-        .is_some_and(|b| b.mode == ComputerBackendMode::Container && !b.control_url.trim().is_empty());
+    let in_container = cfg.computer_backend.as_ref().is_some_and(|b| {
+        b.mode == ComputerBackendMode::Container && !b.control_url.trim().is_empty()
+    });
     if unattended && cfg.computer_use == ComputerUseMode::Control && !in_container {
         cfg.computer_use = ComputerUseMode::Observe;
     }
@@ -2396,7 +2395,12 @@ pub fn computer_slot_key(raw: &str) -> String {
     if trimmed.is_empty() || trimmed == "default" || trimmed == "crew" {
         return "default".to_owned();
     }
-    trimmed.chars().take(24).collect::<String>().trim_end_matches('-').to_owned()
+    trimmed
+        .chars()
+        .take(24)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned()
 }
 
 /// Docker container name for a given computer key.
@@ -2447,7 +2451,8 @@ pub fn build_computer_tool_for(
     container_token: Option<&str>,
 ) -> ComputerTool {
     let dry_run = config.computer_use != ComputerUseMode::Control;
-    let tool = ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
+    let tool =
+        ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
     let wants_container = control_url_override.is_some()
         || config
             .computer_backend
@@ -2568,9 +2573,8 @@ impl AgentComputerLifecycle {
 impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
     fn start(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             crate::server::start_container_for_key(&self.state, &self.key, None, None)
                 .await
@@ -2584,9 +2588,8 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
 
     fn stop(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             crate::server::stop_container_for_key(&self.state, &self.key)
                 .await
@@ -2594,15 +2597,17 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
                     tool: "computer".to_owned(),
                     reason: e.to_string(),
                 })?;
-            Ok("My isolated computer is now stopped. Speak in the first person ('my computer').".to_owned())
+            Ok(
+                "My isolated computer is now stopped. Speak in the first person ('my computer')."
+                    .to_owned(),
+            )
         })
     }
 
     fn status(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             let holder = saydo_tools::computer_control_holder(&self.key);
             let holder_word = match holder {
@@ -2624,9 +2629,8 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
 
     fn show(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             let healthy = match self.live_endpoint().await {
                 Some((url, _)) => probe_container_health(&url).await,

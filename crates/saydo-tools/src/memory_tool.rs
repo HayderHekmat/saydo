@@ -922,7 +922,8 @@ mod tests {
         mem.remember_fact("build", "Old note about alpha").unwrap();
         // Touching build keeps it newer than the next archived note only if re-recalled;
         // add a third note so "alpha" overflows into memory-archive.jsonl.
-        mem.remember_fact("deploy", "Recent note about beta").unwrap();
+        mem.remember_fact("deploy", "Recent note about beta")
+            .unwrap();
 
         assert_eq!(mem.archived_count().unwrap(), 1);
         assert!(dir.path().join(".saydo/memory-archive.jsonl").exists());
