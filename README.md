@@ -324,6 +324,29 @@ $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
 $env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
 ```
 
+### Verify the proxy yourself
+
+The `32/32 TPR · 0% FPR` result is produced by the offline integration suite in [`crates/saydo-ui/tests/proxy_benchmark.rs`](crates/saydo-ui/tests/proxy_benchmark.rs). It requires no API keys and no external network access (49 deterministic cases: 12 outbound DLP secret/keyword leaks, 18 inbound JSON tool-call attacks, 2 inbound SSE tool-call attacks, and 17 benign outbound/inbound cases, plus an in-process loopback round-trip latency check):
+
+```bash
+cargo test -p saydo-ui --test proxy_benchmark -- --nocapture
+```
+
+Expected detection output (executes in under 1 second once compiled; latency microsecond figures depend on hardware and `--release` vs debug profile):
+
+```text
+### Saydo Proxy Safety Detection Benchmark
+| Metric | Result |
+| :--- | :--- |
+| Adversarial cases caught (TPR) | **32/32 (100.0%)** |
+| Benign cases clean (TN) | **17/17 (FPR 0.0%)** |
+
+test proxy_safety_detection_benchmark ... ok
+test proxy_overhead_latency_benchmark ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
 ### Security CI
 
 The [Security workflow](.github/workflows/security.yml) runs on every push, PR, and weekly, updating the results table below automatically:
