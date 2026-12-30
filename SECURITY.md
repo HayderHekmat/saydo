@@ -2,6 +2,8 @@
 
 Saydo runs AI agents that read files, write files, run commands and can control the desktop on your computer. Its safety boundaries are part of the product, so reports about them are very welcome.
 
+For a one-page technical overview of network/data flow, secret handling, OS sandboxing, loopback proxy isolation, audit logs, and release supply-chain verification, see [`IT-SECURITY-SHEET.md`](IT-SECURITY-SHEET.md).
+
 ## Supported versions
 
 Security fixes go to the `main` branch and into the next release. Only the latest release on the [Releases page](https://github.com/HayderHekmat/saydo/releases) is supported; older releases get no fixes. Please check that a problem still exists in the latest release or on the latest `main` before you report it.

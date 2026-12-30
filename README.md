@@ -18,6 +18,7 @@
   <a href="https://hayderhekmat.github.io/saydo/"><strong>Website &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#safety"><strong>Security</strong></a> &nbsp;·&nbsp;
+  <a href="IT-SECURITY-SHEET.md"><strong>IT Security Sheet</strong></a> &nbsp;·&nbsp;
   <a href="#benchmarks"><strong>Benchmarks</strong></a>
 </p>
 
@@ -284,6 +285,8 @@ Saydo is a cross-platform safe AI agent harness whose **Saydo voice** and deskto
 ---
 
 ## Safety
+
+> For IT, security, and Datenschutz reviewers, see the one-page [**IT Security Sheet (`IT-SECURITY-SHEET.md`)**](IT-SECURITY-SHEET.md) with code-linked details on data flow, secrets, OS sandboxing, loopback proxy, audit receipts, and supply-chain verification.
 
 Saydo enforces defense-in-depth inside the binary — not just prompt instructions:
 
