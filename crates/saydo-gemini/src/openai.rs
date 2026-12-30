@@ -19,6 +19,25 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const TOKENS_PER_IMAGE_ESTIMATE: u64 = 1_000;
 /// Maximum number of assistant tool-call turns retained for signed thinking-block replay.
 const MAX_REPLAY_TURNS: usize = 256;
+/// Prefix matching `adapter.rs` for locally synthesized tool-call IDs so they never collide
+/// with common backend IDs like `call_1` or `call_2`.
+const LOCAL_CALL_ID_PREFIX: &str = "vcall_";
+
+/// Wire key used by a backend for plain-text reasoning on assistant turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReasoningField {
+    ReasoningContent,
+    Reasoning,
+}
+
+impl ReasoningField {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReasoningContent => "reasoning_content",
+            Self::Reasoning => "reasoning",
+        }
+    }
+}
 
 /// Signed reasoning/thinking payloads preserved per assistant tool-call turn.
 /// Kept strictly separate from display-only reasoning text so signed blocks replay verbatim
@@ -29,8 +48,9 @@ struct ReplayReasoning {
     reasoning_details: Vec<Value>,
     /// Opaque `thinking_blocks` array (LiteLLM / Anthropic-over-gateway signed blocks).
     thinking_blocks: Vec<Value>,
-    /// Plain reasoning text replayed only for providers that require it on tool turns (DeepSeek).
-    reasoning_content: Option<String>,
+    /// Plain reasoning text + original wire key replayed for providers/local servers that expect
+    /// it on multi-turn tool loops (DeepSeek, llama.cpp, Ollama, LM Studio, vLLM/Compatible, NIM).
+    reasoning_content: Option<(ReasoningField, String)>,
 }
 
 #[derive(Default)]
@@ -89,11 +109,94 @@ fn supports_stream_options(provider: Provider) -> bool {
     )
 }
 
+fn replays_reasoning_content(provider: Provider) -> bool {
+    matches!(
+        provider,
+        Provider::DeepSeek
+            | Provider::NvidiaNim
+            | Provider::Ollama
+            | Provider::LmStudio
+            | Provider::LlamaCpp
+            | Provider::Compatible
+    )
+}
+
+fn next_tool_call_id() -> String {
+    let raw = uuid::Uuid::new_v4().simple().to_string();
+    format!("{LOCAL_CALL_ID_PREFIX}{}", &raw[..12])
+}
+
+fn resolve_tool_call_id(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map_or_else(next_tool_call_id, ToOwned::to_owned)
+}
+
+fn api_error_from_value(err: &Value) -> ProviderError {
+    let msg = err["message"]
+        .as_str()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| err.to_string());
+    let body: String = msg.chars().take(500).collect();
+    ProviderError::ApiStatus { status: 502, body }
+}
+
+/// Extracts text from either a plain string or an OpenAI content-part array.
+fn extract_content_text(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => {
+            let mut out = String::new();
+            for part in parts {
+                if let Some(s) = part.as_str() {
+                    out.push_str(s);
+                } else if part
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| t == "text")
+                    && let Some(s) = part.get("text").and_then(Value::as_str)
+                {
+                    out.push_str(s);
+                }
+            }
+            out
+        }
+        _ => String::new(),
+    }
+}
+
+/// Parses OpenAI `function.arguments`, accepting either a JSON-encoded string (standard OpenAI)
+/// or an already-structured JSON value (returned directly by some Ollama / llama.cpp backends).
+fn parse_tool_arguments(val: Option<&Value>) -> Value {
+    match val {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::String(raw)) => {
+            if raw.trim().is_empty() {
+                json!({})
+            } else {
+                // Arguments that do not parse reach the tool as a string and fail its
+                // schema check there.
+                serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
+            }
+        }
+        Some(other) => other.clone(),
+    }
+}
+
 #[derive(Default)]
 struct StreamToolCall {
     id: String,
     name: String,
     arguments: String,
+    structured_arguments: Option<Value>,
+}
+
+impl StreamToolCall {
+    fn has_complete_arguments(&self) -> bool {
+        self.structured_arguments.is_some()
+            || (!self.arguments.trim().is_empty()
+                && serde_json::from_str::<Value>(&self.arguments).is_ok())
+    }
 }
 
 /// Live client for an OpenAI-compatible endpoint.
@@ -228,6 +331,8 @@ impl OpenAiCompatAdapter {
                             })
                             .collect();
                         if let Some(replayed) = self.recalled_reasoning(&msg.tool_calls) {
+                            let has_structured = !replayed.reasoning_details.is_empty()
+                                || !replayed.thinking_blocks.is_empty();
                             if !replayed.reasoning_details.is_empty() {
                                 turn["reasoning_details"] =
                                     Value::Array(replayed.reasoning_details);
@@ -235,10 +340,11 @@ impl OpenAiCompatAdapter {
                             if !replayed.thinking_blocks.is_empty() {
                                 turn["thinking_blocks"] = Value::Array(replayed.thinking_blocks);
                             }
-                            if self.provider == Provider::DeepSeek
-                                && let Some(rc) = replayed.reasoning_content
+                            if !has_structured
+                                && replays_reasoning_content(self.provider)
+                                && let Some((field, rc)) = replayed.reasoning_content
                             {
-                                turn["reasoning_content"] = json!(rc);
+                                turn[field.as_str()] = json!(rc);
                             }
                         }
                     }
@@ -314,15 +420,37 @@ impl OpenAiCompatAdapter {
         requested: &str,
         body: &Value,
     ) -> Result<ModelResponse, ProviderError> {
+        self.parse_response_with_reasoning_bytes(requested, body)
+            .map(|(resp, _)| resp)
+    }
+
+    fn parse_response_with_reasoning_bytes(
+        &self,
+        requested: &str,
+        body: &Value,
+    ) -> Result<(ModelResponse, usize), ProviderError> {
+        if let Some(err) = body.get("error").filter(|v| !v.is_null()) {
+            return Err(api_error_from_value(err));
+        }
         let choice = body
             .pointer("/choices/0")
             .ok_or_else(|| ProviderError::Decode("response has no `choices`".to_owned()))?;
         let message = &choice["message"];
-        let mut text = message["content"].as_str().unwrap_or_default().to_owned();
-        let reasoning = message["reasoning_content"]
+        let mut text = extract_content_text(&message["content"]);
+        let (reasoning_field, reasoning) = if let Some(rc) = message["reasoning_content"]
             .as_str()
-            .or_else(|| message["reasoning"].as_str())
-            .unwrap_or_default();
+            .filter(|s| !s.trim().is_empty())
+        {
+            (ReasoningField::ReasoningContent, rc)
+        } else if let Some(r) = message["reasoning"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        {
+            (ReasoningField::Reasoning, r)
+        } else {
+            (ReasoningField::ReasoningContent, "")
+        };
+        let reasoning_bytes = reasoning.len();
         let reasoning_details: Vec<Value> = message["reasoning_details"]
             .as_array()
             .cloned()
@@ -335,22 +463,14 @@ impl OpenAiCompatAdapter {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|call| {
-                let raw = call
-                    .pointer("/function/arguments")
+            .map(|call| ToolCall {
+                id: resolve_tool_call_id(call["id"].as_str()),
+                name: call
+                    .pointer("/function/name")
                     .and_then(Value::as_str)
-                    .unwrap_or("{}");
-                ToolCall {
-                    id: call["id"].as_str().unwrap_or_default().to_owned(),
-                    name: call
-                        .pointer("/function/name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    // Arguments that do not parse reach the tool as a string and fail its
-                    // schema check there.
-                    arguments: serde_json::from_str(raw).unwrap_or_else(|_| json!(raw)),
-                }
+                    .unwrap_or_default()
+                    .to_owned(),
+                arguments: parse_tool_arguments(call.pointer("/function/arguments")),
             })
             .collect();
         self.remember_reasoning(
@@ -358,14 +478,18 @@ impl OpenAiCompatAdapter {
             ReplayReasoning {
                 reasoning_details,
                 thinking_blocks,
-                reasoning_content: (!reasoning.trim().is_empty()).then(|| reasoning.to_owned()),
+                reasoning_content: (!reasoning.trim().is_empty())
+                    .then(|| (reasoning_field, reasoning.to_owned())),
             },
         );
+        let mut extra_reasoning_bytes = reasoning_bytes;
         if text.trim().is_empty() && tool_calls.is_empty() {
             let reason = choice["finish_reason"]
                 .as_str()
                 .unwrap_or("no reason given");
             text = if !reasoning.trim().is_empty() {
+                // Already included in `text` for fallback token estimation.
+                extra_reasoning_bytes = 0;
                 format!(
                     "[model returned reasoning only without a final answer: {reason}]\n\n{}",
                     reasoning.trim()
@@ -386,13 +510,16 @@ impl OpenAiCompatAdapter {
             .as_str()
             .filter(|m| !m.is_empty())
             .unwrap_or(requested);
-        Ok(ModelResponse {
-            text,
-            tool_calls,
-            usage,
-            // A local or private-LAN endpoint is marked so it is priced at nothing.
-            model_id: self.format_model_id(model),
-        })
+        Ok((
+            ModelResponse {
+                text,
+                tool_calls,
+                usage,
+                // A local or private-LAN endpoint is marked so it is priced at nothing.
+                model_id: self.format_model_id(model),
+            },
+            extra_reasoning_bytes,
+        ))
     }
 
     fn format_model_id(&self, model: &str) -> String {
@@ -409,10 +536,11 @@ impl OpenAiCompatAdapter {
         mut resp: reqwest::Response,
         started: Instant,
         mut status_writer: StatusWriter,
-    ) -> Result<ModelResponse, ProviderError> {
+    ) -> Result<(ModelResponse, usize), ProviderError> {
         let mut buf = Vec::new();
         let mut text = String::new();
         let mut reasoning = String::new();
+        let mut reasoning_field: Option<ReasoningField> = None;
         let mut reasoning_chars = 0usize;
         let mut chunks = 0usize;
         let mut drafts = DraftWriter::current();
@@ -439,12 +567,7 @@ impl OpenAiCompatAdapter {
                 return Ok(false);
             };
             if let Some(err) = event.get("error").filter(|v| !v.is_null()) {
-                let msg = err["message"]
-                    .as_str()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| err.to_string());
-                let body: String = msg.chars().take(500).collect();
-                return Err(ProviderError::ApiStatus { status: 502, body });
+                return Err(api_error_from_value(err));
             }
             if let Some(m) = event["model"].as_str().filter(|m| !m.is_empty()) {
                 model = m.to_owned();
@@ -464,11 +587,21 @@ impl OpenAiCompatAdapter {
                     finish_reason = Some(reason.to_owned());
                 }
                 let delta = &choice["delta"];
-                if let Some(piece) = delta["reasoning_content"]
+                let reasoning_piece = if let Some(piece) = delta["reasoning_content"]
                     .as_str()
-                    .or_else(|| delta["reasoning"].as_str())
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.trim().is_empty())
                 {
+                    reasoning_field.get_or_insert(ReasoningField::ReasoningContent);
+                    Some(piece)
+                } else if let Some(piece) =
+                    delta["reasoning"].as_str().filter(|s| !s.trim().is_empty())
+                {
+                    reasoning_field.get_or_insert(ReasoningField::Reasoning);
+                    Some(piece)
+                } else {
+                    None
+                };
+                if let Some(piece) = reasoning_piece {
                     let first = reasoning_chars == 0;
                     reasoning.push_str(piece);
                     reasoning_chars += piece.chars().count();
@@ -479,9 +612,10 @@ impl OpenAiCompatAdapter {
                         status_writer.update(&label);
                     }
                 }
-                if let Some(piece) = delta["content"].as_str().filter(|s| !s.is_empty()) {
-                    text.push_str(piece);
-                    drafts.push(piece);
+                let content_piece = extract_content_text(&delta["content"]);
+                if !content_piece.is_empty() {
+                    text.push_str(&content_piece);
+                    drafts.push(&content_piece);
                 }
                 if let Some(details) = delta["reasoning_details"].as_array() {
                     merge_reasoning_deltas(&mut reasoning_details, details);
@@ -491,18 +625,57 @@ impl OpenAiCompatAdapter {
                 }
                 if let Some(delta_calls) = delta["tool_calls"].as_array() {
                     for (pos, call) in delta_calls.iter().enumerate() {
-                        let idx = call["index"].as_u64().unwrap_or(pos as u64);
+                        let incoming_id =
+                            call["id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                        let idx = match call["index"].as_u64() {
+                            Some(i) => i,
+                            None => {
+                                let candidate = pos as u64;
+                                let next_slot = calls.keys().next_back().map_or(0, |k| k + 1);
+                                if let Some(id) = incoming_id {
+                                    if let Some((&slot, _)) =
+                                        calls.iter().find(|(_, existing)| existing.id == id)
+                                    {
+                                        slot
+                                    } else if calls.get(&candidate).is_some_and(|existing| {
+                                        (!existing.id.is_empty() && existing.id != id)
+                                            || existing.has_complete_arguments()
+                                    }) {
+                                        next_slot
+                                    } else {
+                                        candidate
+                                    }
+                                } else if calls
+                                    .get(&candidate)
+                                    .is_some_and(|existing| !existing.has_complete_arguments())
+                                {
+                                    candidate
+                                } else if let Some((&slot, _)) = calls
+                                    .iter()
+                                    .rev()
+                                    .find(|(_, existing)| !existing.has_complete_arguments())
+                                {
+                                    slot
+                                } else if calls.contains_key(&candidate) {
+                                    next_slot
+                                } else {
+                                    candidate
+                                }
+                            }
+                        };
                         let entry = calls.entry(idx).or_default();
-                        if let Some(id) = call["id"].as_str().filter(|s| !s.is_empty()) {
+                        if let Some(id) = incoming_id {
                             entry.id = id.to_owned();
                         }
                         if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
                             entry.name.push_str(name);
                         }
-                        if let Some(args) =
-                            call.pointer("/function/arguments").and_then(Value::as_str)
-                        {
-                            entry.arguments.push_str(args);
+                        match call.pointer("/function/arguments") {
+                            Some(Value::String(args)) => entry.arguments.push_str(args),
+                            Some(val) if !val.is_null() => {
+                                entry.structured_arguments = Some(val.clone());
+                            }
+                            _ => {}
                         }
                         if entry.name.is_empty() {
                             status_writer.set("Preparing tool call…");
@@ -551,13 +724,15 @@ impl OpenAiCompatAdapter {
         let tool_calls: Vec<ToolCall> = calls
             .into_values()
             .map(|call| {
-                let arguments = if call.arguments.is_empty() {
-                    json!({})
-                } else {
+                let arguments = if !call.arguments.trim().is_empty() {
                     serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!(call.arguments))
+                } else if let Some(val) = call.structured_arguments {
+                    val
+                } else {
+                    json!({})
                 };
                 ToolCall {
-                    id: call.id,
+                    id: resolve_tool_call_id(Some(&call.id)),
                     name: call.name,
                     arguments,
                 }
@@ -568,7 +743,12 @@ impl OpenAiCompatAdapter {
             ReplayReasoning {
                 reasoning_details: reasoning_details.into_values().collect(),
                 thinking_blocks: thinking_blocks.into_values().collect(),
-                reasoning_content: (!reasoning.trim().is_empty()).then_some(reasoning.clone()),
+                reasoning_content: (!reasoning.trim().is_empty()).then(|| {
+                    (
+                        reasoning_field.unwrap_or(ReasoningField::ReasoningContent),
+                        reasoning.clone(),
+                    )
+                }),
             },
         );
         eprintln!(
@@ -578,9 +758,11 @@ impl OpenAiCompatAdapter {
             tool_calls.len(),
             finish_reason.as_deref().unwrap_or("none")
         );
+        let mut extra_reasoning_bytes = reasoning.len();
         if text.trim().is_empty() && tool_calls.is_empty() {
             let reason = finish_reason.as_deref().unwrap_or("no reason given");
             text = if !reasoning.trim().is_empty() {
+                extra_reasoning_bytes = 0;
                 format!(
                     "[model returned reasoning only without a final answer: {reason}]\n\n{}",
                     reasoning.trim()
@@ -589,12 +771,15 @@ impl OpenAiCompatAdapter {
                 format!("[model returned no content: {reason}]")
             };
         }
-        Ok(ModelResponse {
-            text,
-            tool_calls,
-            usage,
-            model_id: self.format_model_id(&model),
-        })
+        Ok((
+            ModelResponse {
+                text,
+                tool_calls,
+                usage,
+                model_id: self.format_model_id(&model),
+            },
+            extra_reasoning_bytes,
+        ))
     }
 }
 
@@ -663,14 +848,15 @@ impl ModelAdapter for OpenAiCompatAdapter {
             let is_sse = content_type
                 .to_ascii_lowercase()
                 .contains("text/event-stream");
-            let mut response = if is_sse {
+            let (mut response, extra_reasoning_bytes) = if is_sse {
                 status_writer.set("Connected · waiting for model…");
                 self.read_sse_stream(model, resp, started, status_writer)
                     .await?
             } else {
                 status_writer.set("Connected · receiving response…");
                 let raw = resp.text().await?;
-                let parsed = self.parse_response(model, &serde_json::from_str(&raw)?)?;
+                let (parsed, rbytes) =
+                    self.parse_response_with_reasoning_bytes(model, &serde_json::from_str(&raw)?)?;
                 eprintln!(
                     "[openai] done (json) in {}ms model={} content_chars={} tool_calls={}",
                     started.elapsed().as_millis(),
@@ -678,12 +864,13 @@ impl ModelAdapter for OpenAiCompatAdapter {
                     parsed.text.chars().count(),
                     parsed.tool_calls.len()
                 );
-                parsed
+                (parsed, rbytes)
             };
             if response.usage.total_tokens() == 0 {
                 // No usage block (some local servers): estimate from text + fixed allowance per image.
                 response.usage.input_tokens = estimate_input_tokens(request);
-                response.usage.output_tokens = estimate_output_tokens(&response);
+                response.usage.output_tokens =
+                    estimate_output_tokens(&response, extra_reasoning_bytes);
             }
             Ok(response)
         })
@@ -709,8 +896,8 @@ fn estimate_input_tokens(request: &ModelRequest) -> u64 {
     (text_bytes as u64).div_ceil(4) + images * TOKENS_PER_IMAGE_ESTIMATE
 }
 
-fn estimate_output_tokens(response: &ModelResponse) -> u64 {
-    let mut text_bytes = response.text.len();
+fn estimate_output_tokens(response: &ModelResponse, extra_reasoning_bytes: usize) -> u64 {
+    let mut text_bytes = response.text.len() + extra_reasoning_bytes;
     for call in &response.tool_calls {
         text_bytes += call.name.len() + call.arguments.to_string().len();
     }
@@ -961,13 +1148,44 @@ mod tests {
         .to_string();
         tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 256 * 1024];
-            let _ = sock.read(&mut buf).await;
+            // Drain the full HTTP request (headers + Content-Length body) before replying so
+            // Windows does not reset the connection while hyper is still writing the base64 body.
+            let mut req_buf = Vec::new();
+            let mut tmp = vec![0u8; 32 * 1024];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if expected_total.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head_end = pos + 4;
+                    let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected_total = Some(head_end + content_len);
+                }
+                if expected_total.is_some_and(|total| req_buf.len() >= total) {
+                    break;
+                }
+            }
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.flush().await;
+            let _ = sock.shutdown().await;
         });
 
         let img_path = std::env::temp_dir().join(format!("saydo-img-{}.png", uuid::Uuid::new_v4()));
@@ -1666,5 +1884,424 @@ mod tests {
             ds_assistant["reasoning_content"],
             "DeepSeek chain of thought"
         );
+    }
+
+    #[test]
+    fn accepts_json_object_arguments_synthesizes_parallel_ids_and_replays_local_reasoning() {
+        // 1. llama.cpp returning JSON-object arguments, reasoning_content, and missing/empty IDs
+        //    on parallel tool calls.
+        let llama =
+            OpenAiCompatAdapter::new(Provider::LlamaCpp, "http://127.0.0.1:8080/v1", None).unwrap();
+        let llama_body = json!({
+            "model": "qwen3-32b",
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "Need both files before editing.",
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": { "path": "src/main.rs", "lines": [1, 20] }
+                            }
+                        },
+                        {
+                            "id": "",
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": { "path": "Cargo.toml" }
+                            }
+                        },
+                        {
+                            "id": "   ",
+                            "type": "function",
+                            "function": {
+                                "name": "ping",
+                                "arguments": null
+                            }
+                        },
+                        {
+                            "id": "explicit_4",
+                            "type": "function",
+                            "function": {
+                                "name": "bad_args",
+                                "arguments": "{not valid json"
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+        let resp = llama.parse_response("qwen3-32b", &llama_body).unwrap();
+        assert_eq!(resp.tool_calls.len(), 4);
+        // Direct JSON object arguments are preserved intact rather than wiped to `{}`.
+        assert_eq!(
+            resp.tool_calls[0].arguments,
+            json!({ "path": "src/main.rs", "lines": [1, 20] })
+        );
+        assert_eq!(
+            resp.tool_calls[1].arguments,
+            json!({ "path": "Cargo.toml" })
+        );
+        assert_eq!(resp.tool_calls[2].arguments, json!({}));
+        assert_eq!(resp.tool_calls[3].arguments, json!("{not valid json"));
+
+        // Missing/empty/whitespace IDs receive distinct, non-empty synthesized IDs; explicit IDs stay.
+        let ids: Vec<&str> = resp.tool_calls.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids[0].starts_with("vcall_"));
+        assert!(ids[1].starts_with("vcall_"));
+        assert!(ids[2].starts_with("vcall_"));
+        assert_eq!(ids[3], "explicit_4");
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[1], ids[2]);
+        assert_ne!(ids[0], ids[2]);
+
+        // Replaying the turn sends back distinct IDs and `reasoning_content` even though the
+        // server omitted tool_call IDs.
+        let next_req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![
+                Message::text(Role::User, "Inspect files"),
+                Message {
+                    role: Role::Model,
+                    text: String::new(),
+                    tool_calls: resp.tool_calls.clone(),
+                    tool_results: Vec::new(),
+                },
+                Message {
+                    role: Role::Tool,
+                    text: String::new(),
+                    tool_calls: Vec::new(),
+                    tool_results: resp
+                        .tool_calls
+                        .iter()
+                        .map(|c| ToolResult {
+                            call_id: c.id.clone(),
+                            name: c.name.clone(),
+                            ok: true,
+                            output: "ok".to_owned(),
+                            images: Vec::new(),
+                        })
+                        .collect(),
+                },
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::LlamaCpp),
+                model: Some("qwen3-32b".to_owned()),
+                effort: None,
+            },
+        };
+        let payload = llama.build_payload(&next_req).unwrap();
+        let assistant = &payload["messages"][2];
+        assert_eq!(
+            assistant["reasoning_content"],
+            "Need both files before editing."
+        );
+        assert_eq!(assistant["tool_calls"][0]["id"], ids[0]);
+        assert_eq!(assistant["tool_calls"][1]["id"], ids[1]);
+        assert_eq!(payload["messages"][3]["tool_call_id"], ids[0]);
+        assert_eq!(payload["messages"][4]["tool_call_id"], ids[1]);
+
+        // 2. Ollama emitting `reasoning` replays under `reasoning` (preserving wire key).
+        let ollama =
+            OpenAiCompatAdapter::new(Provider::Ollama, "http://127.0.0.1:11434/v1", None).unwrap();
+        let ollama_body = json!({
+            "model": "qwen3:8b",
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning": "Ollama thinking trace",
+                    "tool_calls": [{
+                        "type": "function",
+                        "function": { "name": "fs", "arguments": { "action": "list" } }
+                    }]
+                }
+            }]
+        });
+        let o_resp = ollama.parse_response("qwen3:8b", &ollama_body).unwrap();
+        assert!(o_resp.tool_calls[0].id.starts_with("vcall_"));
+        assert_eq!(o_resp.tool_calls[0].arguments, json!({ "action": "list" }));
+        let o_next = ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![
+                Message::text(Role::User, "List"),
+                Message {
+                    role: Role::Model,
+                    text: String::new(),
+                    tool_calls: o_resp.tool_calls.clone(),
+                    tool_results: Vec::new(),
+                },
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::Ollama),
+                model: Some("qwen3:8b".to_owned()),
+                effort: None,
+            },
+        };
+        let o_payload = ollama.build_payload(&o_next).unwrap();
+        assert_eq!(
+            o_payload["messages"][2]["reasoning"],
+            "Ollama thinking trace"
+        );
+        assert!(o_payload["messages"][2].get("reasoning_content").is_none());
+
+        // 3. Compatible gateway with `thinking_blocks` does not duplicate plain `reasoning_content`,
+        //    whereas plain `Compatible` (e.g. vLLM/Kimi) replays `reasoning_content`.
+        let compat =
+            OpenAiCompatAdapter::new(Provider::Compatible, "http://127.0.0.1:8000/v1", None)
+                .unwrap();
+        let compat_plain = json!({
+            "model": "kimi-k2-thinking",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "vLLM thought",
+                    "tool_calls": [{
+                        "id": "call_vllm_1",
+                        "type": "function",
+                        "function": { "name": "fs", "arguments": "{\"action\":\"read\"}" }
+                    }]
+                }
+            }]
+        });
+        let cp_resp = compat
+            .parse_response("kimi-k2-thinking", &compat_plain)
+            .unwrap();
+        let cp_req = ModelRequest {
+            messages: vec![
+                Message::text(Role::User, "Read"),
+                Message {
+                    role: Role::Model,
+                    text: String::new(),
+                    tool_calls: cp_resp.tool_calls,
+                    tool_results: Vec::new(),
+                },
+            ],
+            choice: ModelChoice {
+                provider: Some(Provider::Compatible),
+                model: Some("kimi-k2-thinking".to_owned()),
+                effort: None,
+            },
+            ..o_next
+        };
+        let cp_payload = compat.build_payload(&cp_req).unwrap();
+        assert_eq!(
+            cp_payload["messages"][2]["reasoning_content"],
+            "vLLM thought"
+        );
+    }
+
+    #[tokio::test]
+    async fn sse_preserves_object_arguments_synthesizes_ids_and_replays_local_reasoning() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let sse_body = concat!(
+            "data: {\"model\":\"qwen3:8b\",\"choices\":[{\"delta\":{\"reasoning_content\":\"Checking \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"two files.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.rs\"}}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"b.rs\"}}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16 * 1024];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+                sse_body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let adapter =
+            OpenAiCompatAdapter::new(Provider::LlamaCpp, format!("http://{addr}/v1"), None)
+                .unwrap();
+        let req = ModelRequest {
+            tier: ElementTier::Carbon,
+            thinking_level: ThinkingLevel::Medium,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "Read both files")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::LlamaCpp),
+                model: Some("qwen3:8b".to_owned()),
+                effort: None,
+            },
+        };
+        let res = adapter.generate(&req).await.unwrap();
+        assert_eq!(res.tool_calls.len(), 2);
+        assert!(res.tool_calls[0].id.starts_with("vcall_"));
+        assert!(res.tool_calls[1].id.starts_with("vcall_"));
+        assert_ne!(res.tool_calls[0].id, res.tool_calls[1].id);
+        assert_eq!(res.tool_calls[0].name, "read_file");
+        assert_eq!(res.tool_calls[0].arguments, json!({ "path": "a.rs" }));
+        assert_eq!(res.tool_calls[1].name, "read_file");
+        assert_eq!(res.tool_calls[1].arguments, json!({ "path": "b.rs" }));
+
+        let next_req = ModelRequest {
+            messages: vec![
+                Message::text(Role::User, "Read both files"),
+                Message {
+                    role: Role::Model,
+                    text: String::new(),
+                    tool_calls: res.tool_calls,
+                    tool_results: Vec::new(),
+                },
+            ],
+            ..req
+        };
+        let payload = adapter.build_payload(&next_req).unwrap();
+        assert_eq!(
+            payload["messages"][2]["reasoning_content"],
+            "Checking two files."
+        );
+    }
+
+    #[tokio::test]
+    async fn handles_content_arrays_200_error_whitespace_reasoning_unindexed_string_calls_and_reasoning_estimate()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let adapter =
+            OpenAiCompatAdapter::new(Provider::Ollama, "http://127.0.0.1:11434/v1", None).unwrap();
+
+        // 1. Array-shaped content parts + whitespace-only reasoning_content falling through to reasoning.
+        let body = json!({
+            "model": "qwen3:8b",
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "text", "text": "Hello " },
+                        { "type": "image_url", "image_url": { "url": "ignored" } },
+                        { "type": "text", "text": "world!" }
+                    ],
+                    "reasoning_content": "   ",
+                    "reasoning": "Real reasoning",
+                    "tool_calls": [{
+                        "type": "function",
+                        "function": { "name": "fs", "arguments": { "action": "list" } }
+                    }]
+                }
+            }]
+        });
+        let (resp, rbytes) = adapter
+            .parse_response_with_reasoning_bytes("qwen3:8b", &body)
+            .unwrap();
+        assert_eq!(resp.text, "Hello world!");
+        assert_eq!(rbytes, "Real reasoning".len());
+        let next = ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: String::new(),
+            messages: vec![
+                Message::text(Role::User, "hi"),
+                Message {
+                    role: Role::Model,
+                    text: resp.text.clone(),
+                    tool_calls: resp.tool_calls.clone(),
+                    tool_results: Vec::new(),
+                },
+            ],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice {
+                provider: Some(Provider::Ollama),
+                model: Some("qwen3:8b".to_owned()),
+                effort: None,
+            },
+        };
+        let payload = adapter.build_payload(&next).unwrap();
+        assert_eq!(payload["messages"][2]["reasoning"], "Real reasoning");
+        assert!(payload["messages"][2].get("reasoning_content").is_none());
+
+        // 2. HTTP 200 JSON error body surfaces as ApiStatus instead of generic Decode error.
+        let err_body = json!({ "error": { "message": "model overloaded" } });
+        let err = adapter.parse_response("qwen3:8b", &err_body).unwrap_err();
+        assert!(
+            matches!(err, ProviderError::ApiStatus { status: 502, ref body } if body.contains("model overloaded")),
+            "unexpected error: {err}"
+        );
+
+        // 3. Fallback output token estimate includes reasoning bytes when usage is omitted.
+        assert_eq!(
+            estimate_output_tokens(&resp, rbytes),
+            ((resp.text.len()
+                + rbytes
+                + resp.tool_calls[0].name.len()
+                + resp.tool_calls[0].arguments.to_string().len()) as u64)
+                .div_ceil(4)
+        );
+
+        // 4. Unindexed SSE tool calls with complete JSON string arguments do not collapse into slot 0,
+        //    while fragmented JSON string deltas still append into the same call.
+        let sse_body = concat!(
+            "data: {\"model\":\"qwen3:8b\",\"choices\":[{\"delta\":{\"reasoning_content\":\"   \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"Thinking.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"b.rs\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16 * 1024];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+                sse_body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+
+        let live =
+            OpenAiCompatAdapter::new(Provider::Ollama, format!("http://{addr}/v1"), None).unwrap();
+        let req = ModelRequest {
+            messages: vec![Message::text(Role::User, "Read two")],
+            ..next
+        };
+        let streamed = live.generate(&req).await.unwrap();
+        assert_eq!(streamed.text, "ok");
+        assert_eq!(streamed.tool_calls.len(), 2);
+        assert_eq!(streamed.tool_calls[0].name, "read_file");
+        assert_eq!(streamed.tool_calls[0].arguments, json!({ "path": "a.rs" }));
+        assert_eq!(streamed.tool_calls[1].name, "read_file");
+        assert_eq!(streamed.tool_calls[1].arguments, json!({ "path": "b.rs" }));
+        assert_ne!(streamed.tool_calls[0].id, streamed.tool_calls[1].id);
+        let recalled = live.recalled_reasoning(&streamed.tool_calls).unwrap();
+        assert_eq!(
+            recalled.reasoning_content,
+            Some((ReasoningField::Reasoning, "Thinking.".to_owned()))
+        );
+        assert!(streamed.usage.output_tokens > 0);
     }
 }
