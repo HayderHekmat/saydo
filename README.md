@@ -334,10 +334,10 @@ Every tagged release runs `crates/saydo-ui/tests/proxy_benchmark.rs` and `utp-be
 
 | Stage | p50 (µs) | p95 (µs) | p99 (µs) |
 | :--- | ---: | ---: | ---: |
-| Outbound DLP scan (~4 KB) | 12 | 19 | 22 |
-| Inbound JSON tool-call guard | 2 | 2 | 4 |
-| Inbound SSE tool-call guard | 4 | 6 | 9 |
-| End-to-end loopback HTTP round-trip | 101 | 139 | 163 |
+| Outbound DLP scan (~4 KB) | 9 | 9 | 17 |
+| Inbound JSON tool-call guard | 1 | 1 | 2 |
+| Inbound SSE tool-call guard | 3 | 3 | 5 |
+| End-to-end loopback HTTP round-trip | 78 | 98 | 104 |
 
 #### UTP v0.2 Protocol Offline Benchmark (`utp-bench --mode offline`, `o200k_base`)
 
@@ -345,9 +345,9 @@ Every tagged release runs `crates/saydo-ui/tests/proxy_benchmark.rs` and `utp-be
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `B1_JSON_INLINE` | 408,029.2 | 3,525.0 | 411,554.2 | 0.00% | 0.00 |
 | `B2_JSON_MIN` | 405,100.0 | 1,143.8 | 406,243.8 | 1.29% | 0.00 |
-| **`UTP_FULL`** | 9,482.8 | 1,683.5 | 11,166.2 | 97.29% | 16.18 |
-| `UTP_NO_REF` | 399,890.8 | 1,462.0 | 401,352.8 | 2.48% | 15.68 |
-| `UTP_NO_PROC` | 10,211.9 | 2,412.8 | 12,624.7 | 96.93% | 15.92 |
+| **`UTP_FULL`** | 9,482.8 | 1,683.5 | 11,166.2 | 97.29% | 12.30 |
+| `UTP_NO_REF` | 399,890.8 | 1,462.0 | 401,352.8 | 2.48% | 12.04 |
+| `UTP_NO_PROC` | 10,211.9 | 2,412.8 | 12,624.7 | 96.93% | 12.44 |
 
 Paired Wilcoxon signed-rank (`B1_JSON_INLINE` vs `UTP_FULL`, $n = 12$ matched tasks): $W = 0.00$, median diff $= +111,271.0$ tokens, Benjamini-Hochberg $q = 0.002807$. Peak offline scaling at $N = 40$, $P = 8000\text{ B}$: **78.24x** (98.72% fewer tokens).
 
@@ -355,7 +355,7 @@ Paired Wilcoxon signed-rank (`B1_JSON_INLINE` vs `UTP_FULL`, $n = 12$ matched ta
 
 - **Loss-free tool-output references (UTP v0.2 in Saydo):** solved **32/32** tasks (100%), cut 12-message heavy-chat cost by **28%** (`$0.243` → `$0.175`) and wall-clock time from **47s → 41s** while preserving prompt caches and CLI session resume. See [`docs/utp-protocol.md`](docs/utp-protocol.md).
 
-Last measured 2026-12-29 on release `v0.18.0` ([run](https://github.com/HayderHekmat/saydo/actions/runs/52633115260)).
+Last measured 2026-12-30 on release `v0.18.1` ([run](https://github.com/HayderHekmat/saydo/actions/runs/52745700739)).
 <!-- benchmark-results:end -->
 
 ### How UTP works (Universal Tablet Protocol)
