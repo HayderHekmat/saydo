@@ -24,6 +24,9 @@
 <p align="center">
   <a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security CI" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/HayderHekmat/saydo"><img src="https://api.scorecard.dev/projects/github.com/HayderHekmat/saydo/badge" alt="OpenSSF Scorecard" /></a>
+  <!-- TODO(openssf-best-practices): Register HayderHekmat/saydo at https://www.bestpractices.dev/en/projects/new, replace <PROJECT_ID> below, and uncomment.
+  <a href="https://www.bestpractices.dev/projects/<PROJECT_ID>"><img src="https://www.bestpractices.dev/projects/<PROJECT_ID>/badge" alt="OpenSSF Best Practices" /></a>
+  -->
   <img src="https://img.shields.io/badge/proxy%20safety-32%2F32%20TPR%20%C2%B7%200%25%20FPR-4ADE80?style=flat&amp;labelColor=09090B" alt="Proxy safety: 32/32 adversarial caught, 0% false positives" />
   <img src="https://img.shields.io/badge/Kani%20proofs-5%2F5%20verified-4ADE80?style=flat&amp;labelColor=09090B" alt="5/5 Kani formal proofs verified" />
   <img src="https://img.shields.io/badge/UTP%20v0.2-97.45%25%20token%20savings-4ADE80?style=flat&amp;labelColor=09090B" alt="UTP v0.2 offline benchmark: 97.45% token savings" />

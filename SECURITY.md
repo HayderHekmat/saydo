@@ -20,7 +20,13 @@ Please include:
 - The steps to reproduce it, with the Saydo commit, the operating system and the model or local CLI in use.
 - The matching receipt or lines of `.saydo/ledger.jsonl`, if they help, after removing anything private.
 
-We will confirm the report, keep you informed in the advisory while we work on a fix, and credit you in the advisory unless you ask us not to. Please give us a reasonable time to fix the problem before you talk about it publicly.
+We will confirm the report, keep you informed in the advisory while we work on a fix, and credit you in the advisory unless you ask us not to.
+
+### Response and disclosure timeline
+
+- **Initial response:** We aim to acknowledge every private report within **3 business days**, and no later than **14 calendar days**.
+- **Triage and updates:** Once reproduced, we confirm scope and severity in the private GitHub Security Advisory and share progress updates as a fix is developed.
+- **Remediation and disclosure:** Fixes land on `main` and ship in the next tagged release alongside a published GitHub Security Advisory (with a CVE requested via GitHub where appropriate). Please allow a coordinated disclosure window (typically up to 90 days, or earlier once a fix is released) before public disclosure.
 
 ## What counts as a vulnerability
 
@@ -47,4 +53,6 @@ These are documented in [Known limits](README.md#known-limits) and are not treat
 
 ## Automated checks
 
-`.github/workflows/security.yml` runs on every push and pull request and once a week. `cargo audit` checks `Cargo.lock` against the RustSec advisory database, and gitleaks scans the whole history for committed secrets.
+- `.github/workflows/security.yml` runs on every push, pull request, and weekly schedule: `cargo audit` checks `Cargo.lock` against the RustSec advisory database, `gitleaks` scans git history for committed secrets, the proxy safety benchmark verifies DLP and tool-call firewall rules, and `cargo kani -p saydo-sentinel` verifies five formal proofs on the policy core.
+- `.github/workflows/codeql.yml` runs CodeQL static analysis on Rust, JavaScript/TypeScript, and GitHub Actions workflows.
+- `.github/workflows/scorecard.yml` runs OpenSSF Scorecard on `main` and weekly, uploading SARIF findings to GitHub code scanning.
