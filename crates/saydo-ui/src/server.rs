@@ -13887,7 +13887,10 @@ mod tests {
             .unwrap();
         assert_eq!(default_state["detected_stack"]["stacks"][0]["id"], "rust");
         assert_eq!(default_state["config"]["context_profile"], "lean@1");
-        assert_eq!(default_state["deferred_skills"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            default_state["deferred_skills"].as_array().unwrap().len(),
+            2
+        );
 
         let full: serde_json::Value = client
             .post(format!("{base}/api/config"))
