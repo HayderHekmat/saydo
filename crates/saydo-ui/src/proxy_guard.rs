@@ -146,108 +146,19 @@ pub fn scan_outbound_payload(
 }
 
 fn scan_builtin_secret_patterns(text: &str, out: &mut Vec<ProxyFinding>) {
-    // PEM private keys
-    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+    for (rule, desc) in saydo_sentinel::scan_builtin_secret_patterns(text) {
+        let detail = if matches!(rule, "private_key_pem" | "aws_access_key_id") {
+            desc.to_owned()
+        } else {
+            format!("{desc} pattern detected in outbound payload")
+        };
         out.push(ProxyFinding {
             direction: FindingDirection::Outbound,
             severity: FindingSeverity::High,
-            rule: "private_key_pem".to_owned(),
-            detail: "PEM private key header detected in outbound payload".to_owned(),
+            rule: rule.to_owned(),
+            detail,
         });
     }
-
-    // Prefix-based token detectors: (prefix, min_suffix_len, rule_name, description)
-    const PREFIX_RULES: &[(&str, usize, &str, &str)] = &[
-        ("sk-ant-api", 20, "anthropic_api_key", "Anthropic API key"),
-        ("sk-proj-", 20, "openai_api_key", "OpenAI project API key"),
-        ("sk_live_", 16, "stripe_live_key", "Stripe live secret key"),
-        (
-            "rk_live_",
-            16,
-            "stripe_restricted_key",
-            "Stripe restricted live key",
-        ),
-        ("ghp_", 20, "github_pat", "GitHub personal access token"),
-        ("gho_", 20, "github_oauth", "GitHub OAuth token"),
-        ("ghs_", 20, "github_server_token", "GitHub server token"),
-        (
-            "github_pat_",
-            24,
-            "github_fine_grained_pat",
-            "GitHub fine-grained PAT",
-        ),
-        ("AIza", 35, "google_api_key", "Google API key"),
-        ("xoxb-", 20, "slack_bot_token", "Slack bot token"),
-        ("xoxp-", 20, "slack_user_token", "Slack user token"),
-        ("hf_", 24, "huggingface_token", "Hugging Face access token"),
-    ];
-
-    for &(prefix, min_suffix, rule, desc) in PREFIX_RULES {
-        if has_token_with_prefix(text, prefix, min_suffix) {
-            out.push(ProxyFinding {
-                direction: FindingDirection::Outbound,
-                severity: FindingSeverity::High,
-                rule: rule.to_owned(),
-                detail: format!("{desc} pattern detected in outbound payload"),
-            });
-        }
-    }
-
-    // AWS Access Key ID: AKIA followed by 16 uppercase alphanumerics.
-    if has_aws_access_key(text) {
-        out.push(ProxyFinding {
-            direction: FindingDirection::Outbound,
-            severity: FindingSeverity::High,
-            rule: "aws_access_key_id".to_owned(),
-            detail: "AWS Access Key ID pattern detected in outbound payload".to_owned(),
-        });
-    }
-}
-
-fn is_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
-}
-
-fn has_token_with_prefix(text: &str, prefix: &str, min_suffix_len: usize) -> bool {
-    let bytes = text.as_bytes();
-    let mut offset = 0;
-    while let Some(pos) = text[offset..].find(prefix) {
-        let abs = offset + pos;
-        let boundary_ok = abs == 0 || !is_token_char(bytes[abs - 1]);
-        if boundary_ok {
-            let suffix_start = abs + prefix.len();
-            let suffix_len = bytes[suffix_start..]
-                .iter()
-                .take_while(|&&b| is_token_char(b))
-                .count();
-            if suffix_len >= min_suffix_len {
-                return true;
-            }
-        }
-        offset = abs + prefix.len();
-    }
-    false
-}
-
-fn has_aws_access_key(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut offset = 0;
-    while let Some(pos) = text[offset..].find("AKIA") {
-        let abs = offset + pos;
-        let start_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
-        let end = abs + 20;
-        if start_ok && end <= bytes.len() {
-            let body_ok = bytes[abs + 4..end]
-                .iter()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
-            let end_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-            if body_ok && end_ok {
-                return true;
-            }
-        }
-        offset = abs + 4;
-    }
-    false
 }
 
 /// Evaluates a single model-proposed tool call against blocked tool names, built-in

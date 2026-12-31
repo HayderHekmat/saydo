@@ -172,6 +172,100 @@ impl SecretVault {
     }
 }
 
+/// Built-in credential prefix detectors: `(prefix, min_suffix_len, rule_name, description)`.
+pub const BUILTIN_SECRET_RULES: &[(&str, usize, &str, &str)] = &[
+    ("sk-ant-api", 20, "anthropic_api_key", "Anthropic API key"),
+    ("sk-proj-", 20, "openai_api_key", "OpenAI project API key"),
+    ("sk_live_", 16, "stripe_live_key", "Stripe live secret key"),
+    (
+        "rk_live_",
+        16,
+        "stripe_restricted_key",
+        "Stripe restricted live key",
+    ),
+    ("ghp_", 20, "github_pat", "GitHub personal access token"),
+    ("gho_", 20, "github_oauth", "GitHub OAuth token"),
+    ("ghs_", 20, "github_server_token", "GitHub server token"),
+    (
+        "github_pat_",
+        24,
+        "github_fine_grained_pat",
+        "GitHub fine-grained PAT",
+    ),
+    ("AIza", 35, "google_api_key", "Google API key"),
+    ("xoxb-", 20, "slack_bot_token", "Slack bot token"),
+    ("xoxp-", 20, "slack_user_token", "Slack user token"),
+    ("hf_", 24, "huggingface_token", "Hugging Face access token"),
+];
+
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn has_token_with_prefix(text: &str, prefix: &str, min_suffix_len: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = text[offset..].find(prefix) {
+        let abs = offset + pos;
+        let boundary_ok = abs == 0 || !is_token_char(bytes[abs - 1]);
+        let suffix_start = abs + prefix.len();
+        let suffix_len = bytes[suffix_start..]
+            .iter()
+            .take_while(|&&b| is_token_char(b))
+            .count();
+        if boundary_ok && suffix_len >= min_suffix_len {
+            return true;
+        }
+        offset = suffix_start;
+    }
+    false
+}
+
+fn has_aws_access_key(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = text[offset..].find("AKIA") {
+        let abs = offset + pos;
+        let start_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let end = abs + 20;
+        if start_ok
+            && end <= bytes.len()
+            && bytes[abs + 4..end]
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
+        {
+            return true;
+        }
+        offset = abs + 4;
+    }
+    false
+}
+
+/// Scans `text` for built-in secret patterns, returning `(rule, detail)` pairs without raw values.
+#[must_use]
+pub fn scan_builtin_secret_patterns(text: &str) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        out.push((
+            "private_key_pem",
+            "PEM private key header detected in outbound payload",
+        ));
+    }
+    for &(prefix, min_suffix, rule, desc) in BUILTIN_SECRET_RULES {
+        if has_token_with_prefix(text, prefix, min_suffix) {
+            out.push((rule, desc));
+        }
+    }
+    if has_aws_access_key(text) {
+        out.push((
+            "aws_access_key_id",
+            "AWS Access Key ID pattern detected in outbound payload",
+        ));
+    }
+    out
+}
+
 /// Redacts common unregistered credential formats (PEM keys, provider API tokens, AWS keys).
 fn redact_builtin_secrets(input: &str) -> String {
     let mut out = input.to_owned();
@@ -194,23 +288,7 @@ fn redact_builtin_secrets(input: &str) -> String {
         out.replace_range(start..end, "[REDACTED:private_key_pem]");
     }
 
-    const PREFIX_RULES: &[(&str, usize, &str)] = &[
-        ("sk-ant-api", 20, "anthropic_api_key"),
-        ("sk-proj-", 20, "openai_api_key"),
-        ("sk_live_", 16, "stripe_live_key"),
-        ("rk_live_", 16, "stripe_restricted_key"),
-        ("ghp_", 20, "github_pat"),
-        ("gho_", 20, "github_oauth"),
-        ("ghs_", 20, "github_server_token"),
-        ("github_pat_", 24, "github_fine_grained_pat"),
-        ("AIza", 35, "google_api_key"),
-        ("xoxb-", 20, "slack_bot_token"),
-        ("xoxp-", 20, "slack_user_token"),
-        ("hf_", 24, "huggingface_token"),
-    ];
-
-    let is_token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
-    for &(prefix, min_suffix, rule) in PREFIX_RULES {
+    for &(prefix, min_suffix, rule, _) in BUILTIN_SECRET_RULES {
         let replacement = format!("[REDACTED:{rule}]");
         let mut cursor = 0;
         while let Some(rel) = out[cursor..].find(prefix) {

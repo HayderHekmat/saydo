@@ -146,6 +146,9 @@ fn agy_stream_pool() -> &'static Mutex<AgyPoolMap> {
                     tick.tick().await;
                     let mut guard = agy_stream_pool().lock().await;
                     reap_idle_agy_sessions(&mut guard, AGY_IDLE_TTL);
+                    drop(guard);
+                    let mut acp_guard = acp_process_pool().lock().await;
+                    reap_idle_acp_sessions(&mut acp_guard, AGY_IDLE_TTL);
                 }
             });
         }
@@ -2019,6 +2022,44 @@ async fn take_warm_acp_session(key: &AcpPoolKey) -> Option<WarmAcpSession> {
     }
 }
 
+fn reap_idle_acp_sessions(pool: &mut HashMap<AcpPoolKey, WarmAcpSession>, ttl: Duration) {
+    let now = Instant::now();
+    pool.retain(|_, s| {
+        let keep = matches!(s.child.try_wait(), Ok(None))
+            && now.saturating_duration_since(s.last_used) < ttl;
+        if !keep {
+            let _ = s.child.start_kill();
+            s.stderr_task.abort();
+        }
+        keep
+    });
+}
+
+fn acp_usage_from_result(value: &Value) -> TokenUsage {
+    let u = value.get("usage").unwrap_or(value);
+    let num = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| u.get(*k).and_then(Value::as_u64))
+            .unwrap_or(0)
+    };
+    TokenUsage {
+        input_tokens: num(&["inputTokens", "promptTokens", "input_tokens", "prompt_tokens"]),
+        cached_input_tokens: num(&[
+            "cachedReadTokens",
+            "cachedTokens",
+            "cached_input_tokens",
+            "cache_read_input_tokens",
+        ]),
+        output_tokens: num(&[
+            "outputTokens",
+            "completionTokens",
+            "output_tokens",
+            "completion_tokens",
+        ]),
+        ..TokenUsage::default()
+    }
+}
+
 async fn return_warm_acp_session(key: AcpPoolKey, mut session: WarmAcpSession) {
     if !matches!(session.child.try_wait(), Ok(None)) {
         let _ = session.child.start_kill();
@@ -2179,7 +2220,8 @@ async fn run_acp_on_session(
         if let Some(reported) = acp_model_id(&prompt_res) {
             actual_model = reported.to_owned();
         }
-        Ok::<_, ProviderError>((text, actual_model))
+        let usage = acp_usage_from_result(&prompt_res);
+        Ok::<_, ProviderError>((text, actual_model, usage))
     };
 
     let outcome = timeout(hard_cap, run).await;
@@ -2193,8 +2235,8 @@ async fn run_acp_on_session(
             });
         }
     };
-    let (text, actual_model) = match result {
-        Ok(pair) => pair,
+    let (text, actual_model, usage) = match result {
+        Ok(triple) => triple,
         Err(ProviderError::CliFailed { binary, reason }) => {
             let _ = timeout(Duration::from_millis(200), &mut warm.stderr_task).await;
             let suffix = format_agy_stderr_suffix(&warm.stderr_tail);
@@ -2216,7 +2258,7 @@ async fn run_acp_on_session(
     Ok(ModelResponse {
         text: clean_text,
         tool_calls,
-        usage: TokenUsage::default(),
+        usage,
         model_id: actual_model,
     })
 }
