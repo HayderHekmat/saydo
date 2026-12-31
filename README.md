@@ -55,6 +55,7 @@ Most coding agents edit files first and leave you reading chat logs to figure ou
 | **Changes** | Edit immediately; review after | **Plan first** — read-only exploration until you approve |
 | **Proof &amp; undo** | Chat transcript | **SHA-256 receipts**, exact diff, one-click **Revert**, hash-chained `.saydo/ledger.jsonl` |
 | **Isolation** | Full user permissions | **Default-on OS sandbox** (AppContainer, Landlock/seccomp, Seatbelt) + path jail |
+| **Taint tracking** | None or in-memory only | **Durable per-cell taint** (`.saydo/taint.json`, `untrusted` / `secret` labels, fail-closed, ledger-audited; default `log-only` for staged rollout, `block` opt-in) |
 | **Secrets** | Env vars the agent can read | Memory-only vault (`{{SECRET:name}}`), zeroized on drop, scrubbed from output |
 | **Cost control** | One model, surprise bill | Tier ladder + advisor consult + hard spending limit + **UTP v0.2** references |
 | **Models** | Single vendor | **30 backends** mixed per agent: APIs, local servers, CLIs, and 7 ACP coding agents |
@@ -293,6 +294,7 @@ Saydo enforces defense-in-depth inside the binary — not just prompt instructio
 - **Cryptographic `OrderedCommands` &amp; memory zeroization:** Model-emitted tool calls are HMAC-SHA256 bound to a monotonic sequence number and canonical argument hash (`__privsep-tools` zero-secret pipe worker). `SecretVault` keys overwrite memory with zeroes on drop.
 - **Consent holds &amp; capability token:** Destructive shell forms (`rm -rf`, `git push --force`, `git reset --hard`, `Remove-Item -Recurse`, etc.) hold for **Allow once**, protected by a per-session random capability token (`403` without token).
 - **Built-in `SKILL.md` security scanner (`saydo skill scan`):** Static zero-dependency scanner scoring `0–100` (`PASS / WARN / BLOCK`) for prompt injection, invisible Unicode smuggling, forged tags, pipe-to-shell RCE, credential theft, exfiltration, and MCP tool poisoning.
+- **Durable taint tracking (`.saydo/taint.json`):** Per-cell labels (`untrusted`, `secret`) persist next to `.saydo/ledger.jsonl` and survive restarts across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy`. Missing or corrupted taint state **fails closed** as `untrusted`. Defaults to `taint.mode: "log-only"` for one release; set `"mode": "block"` in `saydo.json` to pause untrusted sinks (`webhook`, `mcp_send`, `shell_net`, `write_outside`, `git_push`, `proxy_egress`) for user approval and always block `secret` leaks (even with approval). Manage via the topbar **tainted** badge or `saydo taint status|clear --dir <cell>`.
 - **GDPR-ready local-first design:** No Saydo cloud, no accounts, no cookies, no telemetry. Plain JSON/Markdown/JSONL files in one folder (Art. 5, 17, 20, 25, 30, 32, 44–49).
 - **Embedded zero-CA safety proxy (`saydo proxy`):** Protects external CLIs (Claude Code, Codex, OpenCode, Gemini CLI) on `127.0.0.1:8788` with outbound DLP scanning, inbound JSON &amp; SSE tool-call rewriting, egress byte/request quotas, `--pin-host` pinning, connect-time DNS rebinding defense (`SafeDnsResolver`), and **ProxyWatch** live inspection.
 
