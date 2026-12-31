@@ -38,6 +38,12 @@ impl Sentinel {
         &self.policy
     }
 
+    /// Exposes the underlying `SecretVault` for taint/DLP checks (never returns raw secret values).
+    #[must_use]
+    pub fn vault(&self) -> &SecretVault {
+        &self.vault
+    }
+
     /// Adds a capability grant dynamically (e.g., during Cell initialization).
     pub fn grant(&mut self, grant: CapabilityGrant) {
         self.policy.add_grant(grant);

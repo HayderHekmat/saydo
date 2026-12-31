@@ -8,9 +8,16 @@
 
 use crate::error::SentinelError;
 use crate::policy::SentinelPolicy;
+use crate::taint::{
+    TaintAuditEvent, TaintAuditKind, TaintConfig, TaintLabel, TaintOutcome, TaintState,
+    call_touched_secret, classify_taint_sink, classify_taint_source, evaluate_taint, load_taint,
+    payload_contains_secret, record_taint_decision, record_taint_source,
+};
+use crate::vault::SecretVault;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Configuration governing `ExecutionGate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +40,9 @@ pub struct GateConfig {
     /// `search_graph`) caller-impact check before proceeding.
     #[serde(default)]
     pub code_graph_active: bool,
+    /// Durable per-cell taint tracking configuration (defaults to enabled in `log-only` mode).
+    #[serde(default)]
+    pub taint: TaintConfig,
 }
 
 impl Default for GateConfig {
@@ -42,6 +52,7 @@ impl Default for GateConfig {
             batch_deny: true,
             max_first_touch_denials: None,
             code_graph_active: false,
+            taint: TaintConfig::default(),
         }
     }
 }
@@ -185,6 +196,12 @@ pub struct ExecutionGate {
     graph_neighbors: HashMap<String, HashSet<String>>,
     /// Total first-touch denials issued in this session.
     denials_issued: usize,
+    /// Optional durable taint state file path (`<cell>/.saydo/taint.json`).
+    taint_path: Option<PathBuf>,
+    /// Current per-cell taint state (reloaded from `taint_path` when file-backed).
+    taint_state: TaintState,
+    /// Pending taint audit events to be appended to the hash-chained `EventLedger` by the caller.
+    taint_events: Vec<TaintAuditEvent>,
 }
 
 impl ExecutionGate {
@@ -200,7 +217,66 @@ impl ExecutionGate {
             graph_investigated_queries: Vec::new(),
             graph_neighbors: HashMap::new(),
             denials_issued: 0,
+            taint_path: None,
+            taint_state: TaintState::clean(),
+            taint_events: Vec::new(),
         }
+    }
+
+    /// Attaches a durable per-cell taint state file (`<cell>/.saydo/taint.json`).
+    /// Fails closed as `Untrusted` if the file is missing or corrupted.
+    #[must_use]
+    pub fn with_taint_path(mut self, path: impl AsRef<Path>) -> Self {
+        let p = path.as_ref().to_path_buf();
+        self.taint_state = load_taint(&p);
+        self.taint_path = Some(p);
+        self
+    }
+
+    /// Reloads taint state from disk when file-backed and returns a reference to it.
+    pub fn current_taint_state(&mut self) -> &TaintState {
+        if let Some(path) = &self.taint_path {
+            self.taint_state = load_taint(path);
+        }
+        &self.taint_state
+    }
+
+    /// Drains taint audit events emitted since the last call so callers write them to `EventLedger`.
+    pub fn take_taint_events(&mut self) -> Vec<TaintAuditEvent> {
+        std::mem::take(&mut self.taint_events)
+    }
+
+    /// Returns the configured taint policy.
+    #[must_use]
+    pub fn taint_config(&self) -> &TaintConfig {
+        &self.config.taint
+    }
+
+    /// Records an explicit taint label on the cell (persisted when `taint_path` is attached).
+    pub fn add_taint_source(&mut self, label: TaintLabel, source: &str, detail: &str) {
+        if !self.config.taint.enabled {
+            return;
+        }
+        if let Some(path) = &self.taint_path {
+            match record_taint_source(path, label, source, detail) {
+                Ok(state) => self.taint_state = state,
+                Err(_) => {
+                    // Fail closed in memory even if persistence failed.
+                    self.taint_state.add_source(label, source, detail);
+                }
+            }
+        } else {
+            self.taint_state.add_source(label, source, detail);
+        }
+        self.taint_events.push(TaintAuditEvent {
+            kind: TaintAuditKind::Set,
+            label,
+            source_tool: source.to_owned(),
+            sink: None,
+            host: None,
+            decision: "tainted".to_owned(),
+            reason: detail.to_owned(),
+        });
     }
 
     /// Registers a direct caller/callee neighbor edge between two file paths so
@@ -230,12 +306,28 @@ impl ExecutionGate {
         self.batch_denied_paths.clear();
     }
 
-    /// Evaluates one proposed tool call against `SentinelPolicy` (if supplied) and `GateGuard`.
+    /// Evaluates one proposed tool call against `SentinelPolicy` (if supplied), durable taint,
+    /// and `GateGuard`.
     pub fn evaluate(
         &mut self,
         tool_name: &str,
         arguments: &Value,
         policy: Option<&SentinelPolicy>,
+    ) -> GateVerdict {
+        self.evaluate_with_vault(tool_name, arguments, policy, None, false)
+    }
+
+    /// Evaluates one proposed tool call against `SentinelPolicy`, durable per-cell taint
+    /// (including `SecretVault` / built-in secret detection on outbound payloads), and `GateGuard`.
+    /// Passing `approved_taint = true` only permits `Untrusted` sinks; `Secret` payloads in
+    /// `block` mode are always blocked.
+    pub fn evaluate_with_vault(
+        &mut self,
+        tool_name: &str,
+        arguments: &Value,
+        policy: Option<&SentinelPolicy>,
+        vault: Option<&SecretVault>,
+        approved_taint: bool,
     ) -> GateVerdict {
         let kind = classify_tool_call(tool_name, arguments);
 
@@ -271,6 +363,157 @@ impl ExecutionGate {
                     }
                 }
                 ToolCallKind::Other => {}
+            }
+        }
+
+        // 1b. Durable per-cell taint check on egress/write-outside/git-push sinks.
+        if self.config.taint.enabled {
+            let workspace_root = policy.map(SentinelPolicy::workspace_root);
+            if let Some((sink, host)) =
+                classify_taint_sink(tool_name, arguments, workspace_root, &self.config.taint)
+            {
+                if let Some(path) = &self.taint_path {
+                    self.taint_state = load_taint(path);
+                }
+                let carries_secret = payload_contains_secret(arguments, vault);
+                let outcome = evaluate_taint(
+                    &self.taint_state,
+                    &self.config.taint,
+                    &sink,
+                    host.as_deref(),
+                    carries_secret,
+                    approved_taint,
+                );
+                let record_decision =
+                    |gate: &mut Self,
+                     label: TaintLabel,
+                     sink_name: &str,
+                     decision: &str,
+                     reason: &str,
+                     h: Option<&str>,
+                     audit_kind: TaintAuditKind| {
+                        let host_owned = h.map(str::to_owned);
+                        gate.taint_state.set_last_decision(
+                            label,
+                            sink_name,
+                            decision,
+                            reason,
+                            host_owned.clone(),
+                        );
+                        if let Some(path) = &gate.taint_path {
+                            let _ = record_taint_decision(
+                                path,
+                                label,
+                                sink_name,
+                                decision,
+                                reason,
+                                host_owned.clone(),
+                            );
+                        }
+                        gate.taint_events.push(TaintAuditEvent {
+                            kind: audit_kind,
+                            label,
+                            source_tool: tool_name.to_owned(),
+                            sink: Some(sink_name.to_owned()),
+                            host: host_owned,
+                            decision: decision.to_owned(),
+                            reason: reason.to_owned(),
+                        });
+                    };
+                match outcome {
+                    TaintOutcome::Clean => {}
+                    TaintOutcome::AllowListed {
+                        label,
+                        sink,
+                        host,
+                        reason,
+                    } => {
+                        record_decision(
+                            self,
+                            label,
+                            &sink,
+                            "allow_host",
+                            &reason,
+                            Some(&host),
+                            TaintAuditKind::Allowed,
+                        );
+                    }
+                    TaintOutcome::LogOnlyAllow {
+                        label,
+                        sink,
+                        host,
+                        reason,
+                    } => {
+                        record_decision(
+                            self,
+                            label,
+                            &sink,
+                            "log_only_allow",
+                            &reason,
+                            host.as_deref(),
+                            TaintAuditKind::Allowed,
+                        );
+                    }
+                    TaintOutcome::Approved {
+                        label,
+                        sink,
+                        host,
+                        reason,
+                    } => {
+                        record_decision(
+                            self,
+                            label,
+                            &sink,
+                            "approved",
+                            &reason,
+                            host.as_deref(),
+                            TaintAuditKind::Allowed,
+                        );
+                    }
+                    TaintOutcome::NeedsApproval {
+                        label,
+                        sink,
+                        host,
+                        reason,
+                    } => {
+                        record_decision(
+                            self,
+                            label,
+                            &sink,
+                            "blocked_needs_approval",
+                            &reason,
+                            host.as_deref(),
+                            TaintAuditKind::Blocked,
+                        );
+                        let target = host
+                            .as_deref()
+                            .map_or_else(|| sink.clone(), |h| format!("{sink} ({h})"));
+                        return GateVerdict::NeedsConsent {
+                            what: format!("taint:{sink}"),
+                            command: target,
+                        };
+                    }
+                    TaintOutcome::Blocked {
+                        label,
+                        sink,
+                        host,
+                        reason,
+                    } => {
+                        record_decision(
+                            self,
+                            label,
+                            &sink,
+                            "blocked_secret",
+                            &reason,
+                            host.as_deref(),
+                            TaintAuditKind::Blocked,
+                        );
+                        return GateVerdict::Deny {
+                            rule: "taint_secret_blocked",
+                            reason,
+                        };
+                    }
+                }
             }
         }
 
@@ -409,6 +652,35 @@ impl ExecutionGate {
         ok: bool,
         output: &str,
     ) {
+        self.record_completed_call_with_vault(tool_name, arguments, ok, output, None, None);
+    }
+
+    /// Records a completed tool execution for both GateGuard investigation credit and durable
+    /// per-cell taint source tracking (never logs raw secret values).
+    pub fn record_completed_call_with_vault(
+        &mut self,
+        tool_name: &str,
+        arguments: &Value,
+        ok: bool,
+        output: &str,
+        workspace_root: Option<&Path>,
+        vault: Option<&SecretVault>,
+    ) {
+        if self.config.taint.enabled {
+            if let Some((label, detail)) =
+                classify_taint_source(tool_name, arguments, workspace_root, &self.config.taint)
+                && (ok || !output.trim().is_empty())
+            {
+                self.add_taint_source(label, tool_name, &detail);
+            }
+            if call_touched_secret(arguments, output, vault) {
+                self.add_taint_source(
+                    TaintLabel::Secret,
+                    tool_name,
+                    "tool call or result referenced a secret value",
+                );
+            }
+        }
         if !ok {
             return;
         }
@@ -788,14 +1060,14 @@ pub fn is_write_tool(name: &str) -> bool {
     )
 }
 
-fn is_read_tool(name: &str) -> bool {
+pub(crate) fn is_read_tool(name: &str) -> bool {
     matches!(
         name,
         "read" | "read_file" | "view_file" | "cat" | "open_file"
     )
 }
 
-fn extract_command_arg(args: &Value) -> Option<String> {
+pub(crate) fn extract_command_arg(args: &Value) -> Option<String> {
     for key in [
         "command",
         "cmd",
@@ -903,7 +1175,7 @@ fn extract_node_file(val: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
-fn extract_path_arg(args: &Value) -> Option<String> {
+pub(crate) fn extract_path_arg(args: &Value) -> Option<String> {
     for key in [
         "path",
         "file_path",
@@ -921,7 +1193,7 @@ fn extract_path_arg(args: &Value) -> Option<String> {
     None
 }
 
-fn normalize_rel_path(raw: &str) -> String {
+pub(crate) fn normalize_rel_path(raw: &str) -> String {
     let replaced = raw.trim().replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
     for seg in replaced.split('/') {
@@ -1344,6 +1616,7 @@ mod tests {
             batch_deny: true,
             max_first_touch_denials: None,
             code_graph_active: true,
+            ..GateConfig::default()
         });
 
         // Plain text search alone is NOT sufficient when Code Graph is active and a public fn is edited.
@@ -1545,6 +1818,7 @@ mod tests {
             batch_deny: true,
             max_first_touch_denials: None,
             code_graph_active: true,
+            ..GateConfig::default()
         });
         gate.record_completed_call_with_output(
             "mcp",
@@ -1642,6 +1916,7 @@ mod tests {
             batch_deny: true,
             max_first_touch_denials: None,
             code_graph_active: false,
+            ..GateConfig::default()
         });
         gate_off.record_completed_call_with_output(
             "mcp",
@@ -1695,6 +1970,7 @@ mod tests {
             batch_deny: true,
             max_first_touch_denials: None,
             code_graph_active: true,
+            ..GateConfig::default()
         });
         gate.record_completed_call_with_output(
             "mcp",
@@ -1747,6 +2023,7 @@ mod tests {
             batch_deny: true,
             max_first_touch_denials: None,
             code_graph_active: true,
+            ..GateConfig::default()
         });
         text_gate.record_completed_call_with_output(
             "mcp",

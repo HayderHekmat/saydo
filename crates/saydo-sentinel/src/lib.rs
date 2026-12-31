@@ -13,6 +13,7 @@ pub mod policy;
 #[cfg(kani)]
 mod proofs;
 pub mod skill_scan;
+pub mod taint;
 pub mod vault;
 
 pub use command_pipe::{
@@ -35,5 +36,12 @@ pub use skill_scan::{
     DEFAULT_SKILL_BLOCK_THRESHOLD, SkillFinding, SkillRiskSeverity, SkillScanReport,
     SkillScanVerdict, scan_skill_file, scan_skill_file_with_threshold, scan_skill_markdown,
     scan_skill_markdown_with_threshold, scan_skill_parts, scan_skill_parts_with_threshold,
+};
+pub use taint::{
+    DEFAULT_TAINT_SINKS, DEFAULT_TAINT_SOURCES, TaintAuditEvent, TaintAuditKind, TaintConfig,
+    TaintDecisionRecord, TaintLabel, TaintMode, TaintOutcome, TaintSourceRecord, TaintState,
+    call_touched_secret, classify_taint_sink, classify_taint_source, clear_taint, evaluate_taint,
+    init_clean_taint, load_taint, payload_contains_secret, record_taint_decision,
+    record_taint_source, save_taint, taint_file_path,
 };
 pub use vault::{BUILTIN_SECRET_RULES, SecretVault, scan_builtin_secret_patterns};
