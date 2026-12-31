@@ -54,6 +54,12 @@ pub struct McpServerConfig {
     /// these and nothing else on this server.
     #[serde(default)]
     pub read_only_tools: Vec<String>,
+    /// When `true`, tool results from this MCP server do not mark the cell as `untrusted`.
+    #[serde(default)]
+    pub trusted: bool,
+    /// Tool names on this server that send data out (taint sinks checked against `untrusted`/`secret`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sending_tools: Vec<String>,
 }
 
 impl McpServerConfig {
