@@ -327,6 +327,42 @@ $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
 $env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
 ```
 
+### Durable taint
+
+Saydo tracks per-cell taint in `.saydo/taint.json` next to `.saydo/ledger.jsonl` so restarts and reconnects across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy` never forget what an agent read.
+
+- **Labels:** closed enum — `untrusted` (network fetch/webhook replies, MCP servers not marked `trusted: true`, files outside the cell or matching `taint.sources`, shell network/glob reads, and `proxy_inbound` findings) and `secret` (vault handles, `{{SECRET:...}}`, and built-in credential patterns).
+- **Sinks:** `webhook` (`send`), `mcp_send` (`mcp_servers[].sending_tools`), `shell_net`, `write_outside`, `git_push`, and `proxy_egress` (non-pinned hosts or secret payloads).
+- **Defaults & clearing:** `taint.enabled: true`, `taint.mode: "log-only"` (one-release rollout; set `"mode": "block"` in `saydo.json` to pause untrusted sinks for approval and always block `secret` leaks, even with approval). `taint.allow_hosts` permits known-good hosts despite `untrusted`. Missing or corrupt `.saydo/taint.json` fails closed as `untrusted`. Taint clears only via the topbar **tainted** badge or `saydo taint clear --dir <cell>`, logged as `taint_cleared`.
+- **Inspect:** `saydo taint status --dir <cell>`.
+
+### How Saydo's safety layers compare
+
+Three tools, three layers. Hugging Face [safeagents](https://github.com/huggingface/safeagents) and `saydo proxy` sit on the model API (`BASE_URL`). [agent-firewall](https://github.com/RobinALG87/agent-firewall) sits on the MCP stdio wire. Saydo also covers the OS sandbox and the multi-agent cell.
+
+`saydo proxy`'s inbound tool-call rewrite is inspired by Hugging Face safeagents (Apache-2.0). No source files were copied; only the approach.
+
+| | Hugging Face safeagents | agent-firewall | `saydo proxy` + Saydo |
+|---|---|---|---|
+| Layer | Model API (`BASE_URL`) | MCP stdio (client ↔ server) | Model API + MCP grants + OS sandbox |
+| Language / install | Python (`uv` tool) | Python 3.10+, zero runtime deps (PyPI) | Rust, one binary |
+| Drop-in for Claude Code / Pi / Hermes / OpenCode | Yes | Not yet validated with those clients | Yes (`saydo proxy --upstream`) |
+| Inbound: rewrite / block bad tool calls | Yes | Yes (before the child MCP sees them) | Yes |
+| Tool pinning / reviewed tool allow-list | Declared-tools check | Yes (inspect + lock, fail-closed on drift) | MCP Capability Grants + Sentinel |
+| Durable taint (untrusted read → later send blocked) | No | Yes (across reconnects) | Yes: per-cell `.saydo/taint.json` (`untrusted` / `secret`, fail-closed, ledger-audited; default `log-only`, `block` opt-in). Not a per-field MCP taint graph. |
+| Outbound DLP (secrets blocked toward the model) | No (`scrub` is for logs after the fact) | Secret scrubbing on the MCP boundary | Yes (403 on match) |
+| Egress quotas / host pin / DNS rebinding defense | Host allow-list on tool args | Launch/env hash pin for the child | Quotas, `--pin-host`, `SafeDnsResolver` |
+| Optional judge model | Yes | No (deterministic only) | Not yet |
+| Audit | `~/.safeagents/calls.jsonl` | Tamper-evident trace + optional agent-evidence | Hash-chained `.saydo/ledger.jsonl` + ProxyWatch |
+| Ships with plan-first multi-agent cell | No | No | Yes |
+| Maturity (as of Dec 2026) | Hugging Face, Apache-2.0, judge-bench | v1.0.0 MIT, 0 stars, no Claude/Codex/Cursor validation yet | Active Saydo releases; credit safeagents in NOTICE |
+
+**Pick safeagents** for a thin Python proxy in front of an existing harness, with atif-scan plugins and an optional judge.
+
+**Pick agent-firewall** when the risk is a local MCP server advertising too many tools or leaking untrusted data into later calls.
+
+**Pick Saydo** when you want the model-API firewall, MCP grants, outbound DLP, spend caps, and the sandboxed multi-agent cell in one stack.
+
 ### Verify the proxy yourself
 
 The `32/32 TPR · 0% FPR` result is produced by the offline integration suite in [`crates/saydo-ui/tests/proxy_benchmark.rs`](crates/saydo-ui/tests/proxy_benchmark.rs). It requires no API keys and no external network access (49 deterministic cases: 12 outbound DLP secret/keyword leaks, 18 inbound JSON tool-call attacks, 2 inbound SSE tool-call attacks, and 17 benign outbound/inbound cases, plus an in-process loopback round-trip latency check):
