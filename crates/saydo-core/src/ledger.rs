@@ -21,6 +21,28 @@ fn lock_file_writes() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Acquires a cross-process advisory exclusive lock on a sibling `.lock` file next to `path`.
+/// Locking a dedicated sibling file avoids Windows mandatory-lock conflicts when reading
+/// `ledger.jsonl` inside `catch_up` while holding the lock.
+fn lock_ledger_file(path: &Path) -> Result<File, CoreError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut lock_name = path.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    let lock_path = PathBuf::from(lock_name);
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Canonical event types recorded in the Saydo `EventLedger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -262,6 +284,7 @@ impl EventLedger {
         {
             fs::create_dir_all(parent)?;
         }
+        let _advisory_lock = lock_ledger_file(&path_buf)?;
         let checkpoint_path = checkpoint_dir.map(|dir| checkpoint_file_for(&path_buf, dir));
 
         let mut entries = Vec::new();
@@ -336,7 +359,8 @@ impl EventLedger {
     }
 
     /// Reads the records another handle appended to the same file since this one last looked,
-    /// so the next append continues the shared chain. The caller holds the file lock.
+    /// verifying both `prev_hash` linkage and every entry's SHA-256 hash before accepting them.
+    /// The caller holds the process mutex and cross-process advisory file lock.
     fn catch_up(&mut self) -> Result<(), CoreError> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -355,27 +379,50 @@ impl EventLedger {
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(self.synced_len))?;
         file.read_to_end(&mut bytes)?;
+        let mut next_seq = self.tip_seq;
+        let mut next_hash = self.tip_hash.clone();
+        let mut pending = Vec::new();
         for line in bytes.split(|b| *b == b'\n') {
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            let seq = self.tip_seq.saturating_add(1);
+            let seq = next_seq.saturating_add(1);
             let entry: LedgerEntry =
                 serde_json::from_slice(line).map_err(|e| CoreError::LedgerIntegrity {
                     seq,
                     reason: format!("corrupt JSONL record: {e}"),
                 })?;
-            if entry.seq != seq || entry.prev_hash != self.tip_hash {
+            if entry.seq != seq || entry.prev_hash != next_hash {
                 return Err(CoreError::LedgerIntegrity {
                     seq: entry.seq,
                     reason: "a record from another writer does not continue the chain".to_owned(),
                 });
             }
-            self.tip_seq = entry.seq;
-            self.tip_hash = entry.hash.clone();
-            if !self.append_only {
-                self.entries.push(entry);
+            let recomputed = LedgerEntry::compute_hash(
+                entry.seq,
+                &entry.timestamp,
+                &entry.prev_hash,
+                &entry.actor,
+                entry.parent_seq,
+                entry.kind,
+                &entry.payload,
+            )?;
+            if entry.hash != recomputed {
+                return Err(CoreError::LedgerIntegrity {
+                    seq: entry.seq,
+                    reason: "SHA-256 hash mismatch in caught-up entry (tampered record)".to_owned(),
+                });
             }
+            next_seq = entry.seq;
+            next_hash.clone_from(&entry.hash);
+            if !self.append_only {
+                pending.push(entry);
+            }
+        }
+        self.tip_seq = next_seq;
+        self.tip_hash = next_hash;
+        if !self.append_only {
+            self.entries.extend(pending);
         }
         self.synced_len += bytes.len() as u64;
         Ok(())
@@ -409,10 +456,11 @@ impl EventLedger {
 
     /// Pulls any records appended by other handles sharing this ledger file.
     pub fn sync(&mut self) -> Result<(), CoreError> {
-        if self.path.is_none() {
+        let Some(path) = self.path.clone() else {
             return Ok(());
-        }
+        };
         let _files = lock_file_writes();
+        let _advisory_lock = lock_ledger_file(&path)?;
         self.catch_up()
     }
 
@@ -439,6 +487,7 @@ impl EventLedger {
     ) -> Result<LedgerEntry, CoreError> {
         let payload = canonicalize_json_value(payload)?;
         let _files = self.path.is_some().then(lock_file_writes);
+        let _advisory_lock = self.path.as_deref().map(lock_ledger_file).transpose()?;
         self.catch_up()?;
         let seq = self.tip_seq.saturating_add(1);
         let prev_hash = self.tip_hash.clone();
@@ -489,8 +538,21 @@ impl EventLedger {
             seq,
             hash: hash.to_owned(),
         };
-        if let Ok(bytes) = serde_json::to_vec(&checkpoint) {
-            let _ = fs::write(cp, bytes);
+        let Ok(bytes) = serde_json::to_vec(&checkpoint) else {
+            return;
+        };
+        let tmp = cp.with_extension(format!("json.tmp.{}", std::process::id()));
+        let write_ok = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .and_then(|mut f| {
+                f.write_all(&bytes)?;
+                f.sync_all()
+            });
+        if write_ok.is_err() || fs::rename(&tmp, cp).is_err() {
+            let _ = fs::remove_file(&tmp);
         }
     }
 
@@ -1065,5 +1127,87 @@ mod tests {
         assert!(lines[0].contains("ask A") && lines[0].contains("thinking about A"));
         assert!(lines[0].contains("A done") && !lines[0].contains("B done"));
         assert!(lines[1].contains("ask B") && lines[1].contains("B done"));
+    }
+
+    #[test]
+    fn catch_up_rejects_tampered_entry_and_concurrent_writers_produce_valid_chain() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ledger.jsonl");
+        let cp_dir = dir.path().join("checkpoints");
+
+        // 1. Tampered entry appended directly to disk (valid seq + prev_hash, invalid SHA-256 hash)
+        //    must be rejected by `catch_up` (`sync` and `append`).
+        let mut ledger = EventLedger::open_with_checkpoint_dir(&path, &cp_dir).unwrap();
+        let first = ledger
+            .append("a", None, EventKind::TaskStarted, json!({"n": 1}))
+            .unwrap();
+        let mut forged = LedgerEntry {
+            seq: 2,
+            timestamp: Utc::now(),
+            prev_hash: first.hash.clone(),
+            hash: "0".repeat(64),
+            actor: "attacker".to_owned(),
+            parent_seq: None,
+            kind: EventKind::TaskCompleted,
+            payload: json!({"tampered": true}),
+        };
+        // Also test a valid hash computed over different payload then mutated:
+        forged.hash = LedgerEntry::compute_hash(
+            forged.seq,
+            &forged.timestamp,
+            &forged.prev_hash,
+            &forged.actor,
+            forged.parent_seq,
+            forged.kind,
+            &json!({"tampered": false}),
+        )
+        .unwrap();
+        let mut raw = OpenOptions::new().append(true).open(&path).unwrap();
+        raw.write_all((serde_json::to_string(&forged).unwrap() + "\n").as_bytes())
+            .unwrap();
+        drop(raw);
+
+        let sync_err = ledger.sync().unwrap_err();
+        assert!(matches!(
+            sync_err,
+            CoreError::LedgerIntegrity { seq: 2, .. }
+        ));
+        let append_err = ledger
+            .append("a", None, EventKind::TaskCompleted, json!({"n": 3}))
+            .unwrap_err();
+        assert!(matches!(
+            append_err,
+            CoreError::LedgerIntegrity { seq: 2, .. }
+        ));
+
+        // 2. Two concurrent writers sharing one ledger + checkpoint dir produce one verified chain.
+        let conc_dir = tempdir().unwrap();
+        let conc_path = conc_dir.path().join("ledger.jsonl");
+        let conc_cp = conc_dir.path().join("checkpoints");
+        let _init = EventLedger::open_with_checkpoint_dir(&conc_path, &conc_cp).unwrap();
+
+        let p1 = conc_path.clone();
+        let c1 = conc_cp.clone();
+        let t1 = std::thread::spawn(move || {
+            let mut l = EventLedger::open_with_checkpoint_dir(&p1, &c1).unwrap();
+            for i in 0..20 {
+                l.append("w1", None, EventKind::TaskStarted, json!({"w": 1, "i": i}))
+                    .unwrap();
+            }
+        });
+        let p2 = conc_path.clone();
+        let c2 = conc_cp.clone();
+        let t2 = std::thread::spawn(move || {
+            let mut l = EventLedger::open_with_checkpoint_dir(&p2, &c2).unwrap();
+            for i in 0..20 {
+                l.append("w2", None, EventKind::TaskStarted, json!({"w": 2, "i": i}))
+                    .unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let verified = EventLedger::open_with_checkpoint_dir(&conc_path, &conc_cp).unwrap();
+        assert_eq!(verified.verify_chain().unwrap(), 40);
     }
 }
