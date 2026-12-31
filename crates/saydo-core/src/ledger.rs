@@ -42,6 +42,14 @@ pub enum EventKind {
     ContextCompacted,
     /// A second co-worker reviewed a finished answer.
     PeerReviewed,
+    /// Per-cell durable taint label was set from a source tool or proxy inspection.
+    TaintSet,
+    /// A tainted sink action was blocked (or held pending approval).
+    TaintBlocked,
+    /// A tainted sink action was allowed (allow-listed host, log-only mode, or user approval).
+    TaintAllowed,
+    /// Durable taint state was explicitly cleared by the user (UI or CLI).
+    TaintCleared,
 }
 
 /// Single tamper-evident record in the hash-chained `EventLedger`.

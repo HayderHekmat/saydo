@@ -34,6 +34,8 @@ pub struct McpToolAudit {
     pub ok: bool,
     /// Scrubbed output or refusal summary (`PostCall`; empty for `PreCall`).
     pub output: String,
+    /// Taint audit events produced while gating or recording this call (`PostCall`).
+    pub taint_events: Vec<saydo_sentinel::TaintAuditEvent>,
 }
 
 /// Ready-to-run or ready-to-paste configuration snippet for an external MCP client.
@@ -327,6 +329,9 @@ pub async fn serve_stdio_with_gate(
 
     let stdout = std::io::stdout();
     let mut gate = saydo_sentinel::ExecutionGate::new(gate_config);
+    if audit.is_some() || sentinel.workspace_root().join(".saydo").is_dir() {
+        gate = gate.with_taint_path(saydo_sentinel::taint_file_path(sentinel.workspace_root()));
+    }
     while let Some(line_res) = rx.recv().await {
         let line = line_res?;
         if line.trim().is_empty() {
@@ -408,45 +413,54 @@ async fn handle_tools_call(
             denied: false,
             ok: false,
             output: String::new(),
+            taint_events: Vec::new(),
         })
     {
         return jsonrpc_error(id, -32000, &format!("Audit ledger write failed: {err}"));
     }
 
-    let (text, is_error, denied) =
-        match gate.evaluate(&call.name, &call.arguments, Some(sentinel.policy())) {
-            saydo_sentinel::GateVerdict::Deny { reason, .. } => {
-                (sentinel.scrub_observation(&reason), true, true)
-            }
-            saydo_sentinel::GateVerdict::NeedsConsent { what, command } => (
-                sentinel.scrub_observation(&format!(
-                    "destructive shell command `{what}` requires explicit consent: `{command}`"
-                )),
-                true,
-                true,
-            ),
-            saydo_sentinel::GateVerdict::Allow { .. } => {
-                match registry.dispatch(&call, sentinel).await {
-                    Ok(result) => {
-                        gate.record_completed_call_with_output(
-                            &call.name,
-                            &call.arguments,
-                            result.ok,
-                            &result.output,
-                        );
-                        (
-                            sentinel.scrub_observation(&result.output),
-                            !result.ok,
-                            false,
-                        )
-                    }
-                    Err(crate::error::ToolError::Sentinel(err)) => {
-                        (sentinel.scrub_observation(&err.to_string()), true, true)
-                    }
-                    Err(err) => (sentinel.scrub_observation(&err.to_string()), true, false),
+    let (text, is_error, denied) = match gate.evaluate_with_vault(
+        &call.name,
+        &call.arguments,
+        Some(sentinel.policy()),
+        Some(sentinel.vault()),
+        false,
+    ) {
+        saydo_sentinel::GateVerdict::Deny { reason, .. } => {
+            (sentinel.scrub_observation(&reason), true, true)
+        }
+        saydo_sentinel::GateVerdict::NeedsConsent { what, command } => (
+            sentinel.scrub_observation(&format!(
+                "This cell read untrusted data or hit a consent hold for `{command}` ({what}); approve it in Saydo or clear taint first."
+            )),
+            true,
+            true,
+        ),
+        saydo_sentinel::GateVerdict::Allow { .. } => {
+            match registry.dispatch(&call, sentinel).await {
+                Ok(result) => {
+                    gate.record_completed_call_with_vault(
+                        &call.name,
+                        &call.arguments,
+                        result.ok,
+                        &result.output,
+                        Some(sentinel.workspace_root()),
+                        Some(sentinel.vault()),
+                    );
+                    (
+                        sentinel.scrub_observation(&result.output),
+                        !result.ok,
+                        false,
+                    )
                 }
+                Err(crate::error::ToolError::Sentinel(err)) => {
+                    (sentinel.scrub_observation(&err.to_string()), true, true)
+                }
+                Err(err) => (sentinel.scrub_observation(&err.to_string()), true, false),
             }
-        };
+        }
+    };
+    let taint_events = gate.take_taint_events();
 
     if let Some(on_audit) = audit
         && let Err(err) = on_audit(McpToolAudit {
@@ -456,6 +470,7 @@ async fn handle_tools_call(
             denied,
             ok: !is_error,
             output: text.clone(),
+            taint_events,
         })
     {
         return jsonrpc_error(id, -32000, &format!("Audit ledger write failed: {err}"));

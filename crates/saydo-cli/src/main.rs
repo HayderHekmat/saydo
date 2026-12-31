@@ -127,6 +127,11 @@ enum Commands {
         #[command(subcommand)]
         action: LedgerAction,
     },
+    /// Inspect or explicitly clear durable per-cell taint state.
+    Taint {
+        #[command(subcommand)]
+        action: TaintAction,
+    },
     /// Run offline episodic Dreaming consolidation (promotes facts, drafts quarantined skills).
     Dream {
         /// Cell directory.
@@ -326,6 +331,22 @@ enum ShellArg {
     Posix,
     Powershell,
     Cmd,
+}
+
+#[derive(Debug, Subcommand)]
+enum TaintAction {
+    /// Show the current durable taint labels, sources, mode, and last decision.
+    Status {
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Explicitly clear durable taint state (logged in `.saydo/ledger.jsonl`).
+    Clear {
+        /// Cell directory.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -600,6 +621,7 @@ async fn main() -> Result<()> {
             .await
         }
         Some(Commands::Ledger { action }) => cmd_ledger(action),
+        Some(Commands::Taint { action }) => cmd_taint(action),
         Some(Commands::Dream { dir }) => cmd_dream(&dir),
         Some(Commands::Heartbeat {
             dir,
@@ -834,6 +856,29 @@ async fn cmd_mcp_serve(
                                 "tool": ev.tool,
                                 "ok": ev.ok,
                                 "output": ev.output,
+                            }),
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                for tev in ev.taint_events {
+                    let kind = match tev.kind {
+                        saydo_sentinel::TaintAuditKind::Set => EventKind::TaintSet,
+                        saydo_sentinel::TaintAuditKind::Blocked => EventKind::TaintBlocked,
+                        saydo_sentinel::TaintAuditKind::Allowed => EventKind::TaintAllowed,
+                        saydo_sentinel::TaintAuditKind::Cleared => EventKind::TaintCleared,
+                    };
+                    ledger
+                        .append(
+                            "mcp-client",
+                            None,
+                            kind,
+                            json!({
+                                "label": tev.label.as_str(),
+                                "source_tool": tev.source_tool,
+                                "sink": tev.sink,
+                                "host": tev.host,
+                                "decision": tev.decision,
+                                "reason": tev.reason,
                             }),
                         )
                         .map_err(|e| e.to_string())?;
@@ -1153,6 +1198,13 @@ async fn cmd_proxy(
 
     let mut state = saydo_ui::ProxyState::new(cfg, saydo_sentinel::SecretVault::new())
         .context("failed to initialize proxy HTTP client")?;
+    if let Some(cell_dir) = effective_dir {
+        let cell_cfg = saydo_ui::load_cell_config(cell_dir).unwrap_or_default();
+        state = state.with_taint(
+            saydo_sentinel::taint_file_path(cell_dir),
+            cell_cfg.gate_config().taint,
+        );
+    }
     if let Some(l) = ledger {
         state = state.with_ledger(l);
     }
@@ -1705,6 +1757,77 @@ async fn cmd_fork(
             }
         }
     }
+}
+
+fn cmd_taint(action: TaintAction) -> Result<()> {
+    match action {
+        TaintAction::Status { dir } => {
+            let taint_path = saydo_sentinel::taint_file_path(&dir);
+            let cell_cfg = saydo_ui::load_cell_config(&dir).unwrap_or_default();
+            let state = saydo_sentinel::load_taint(&taint_path);
+            println!("Cell   : {}", dir.display());
+            println!("File   : {}", taint_path.display());
+            println!(
+                "Mode   : {} (enabled: {})",
+                cell_cfg.taint.mode.as_str(),
+                cell_cfg.taint.enabled
+            );
+            if state.is_tainted() {
+                let labels: Vec<&str> = state.labels.iter().map(|l| l.as_str()).collect();
+                println!("Status : tainted ({})", labels.join(", "));
+                if let Some(reason) = &state.fail_closed_reason {
+                    println!("Reason : {reason}");
+                }
+                for src in &state.sources {
+                    println!(
+                        "  - [{}] {}: {}",
+                        src.label.as_str(),
+                        src.source,
+                        src.detail
+                    );
+                }
+            } else {
+                println!("Status : clean");
+            }
+            if let Some(last) = &state.last_decision {
+                println!(
+                    "Last   : {} {} ({}) — {}",
+                    last.decision,
+                    last.sink,
+                    last.label.as_str(),
+                    last.reason
+                );
+            }
+        }
+        TaintAction::Clear { dir } => {
+            let taint_path = saydo_sentinel::taint_file_path(&dir);
+            let prev = saydo_sentinel::load_taint(&taint_path);
+            saydo_sentinel::clear_taint(&taint_path)
+                .with_context(|| format!("failed to clear {}", taint_path.display()))?;
+            let ledger_path = dir.join(".saydo").join("ledger.jsonl");
+            if let Some(parent) = ledger_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut ledger = EventLedger::open(&ledger_path)
+                .with_context(|| format!("failed to open ledger at {}", ledger_path.display()))?;
+            let prev_labels: Vec<&str> = prev.labels.iter().map(|l| l.as_str()).collect();
+            ledger.append(
+                "user",
+                None,
+                EventKind::TaintCleared,
+                json!({
+                    "cleared_by": "cli",
+                    "previous_labels": prev_labels,
+                    "decision": "cleared",
+                }),
+            )?;
+            println!(
+                "Cleared taint state for {} (logged in ledger).",
+                dir.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn cmd_ledger(action: LedgerAction) -> Result<()> {

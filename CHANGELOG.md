@@ -24,11 +24,12 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 ### Added
 
 - **Supply-chain & enterprise trust signals**:
-  - Added OpenSSF Scorecard workflow (`.github/workflows/scorecard.yml`, uploading SARIF to code scanning and publishing badge results) and added the Scorecard badge plus an OpenSSF Best Practices badge placeholder to `README.md`.
+  - Added OpenSSF Scorecard workflow (`.github/workflows/scorecard.yml`, uploading SARIF to code scanning and publishing badge results) and enabled both the Scorecard and OpenSSF Best Practices passing (`19095`) badges in `README.md`.
   - Added `cargo-deny` policy (`deny.toml` covering advisories, permissive license allow-list, duplicate-crate warnings, and crates.io-only sources) and a `cargo deny check` CI job in `.github/workflows/security.yml`.
   - Added `cargo-auditable` release builds, CycloneDX 1.5 JSON SBOM generation (`saydo-<tag>-sbom.cdx.json`, included in `SHA256SUMS.txt`), and SLSA build provenance attestations (`actions/attest-build-provenance`) in `.github/workflows/release.yml`, with `gh attestation verify` instructions in `README.md`.
   - Added [`IT-SECURITY-SHEET.md`](IT-SECURITY-SHEET.md) for IT and Datenschutz reviewers, linked from `README.md` and `SECURITY.md`.
   - Documented the offline reproducible proxy safety benchmark command (`cargo test -p saydo-ui --test proxy_benchmark -- --nocapture`) in `README.md`.
+- **Durable per-cell taint tracking** (`saydo-core`, `saydo-sentinel`, `saydo-orchestrator`, `saydo-tools`, `saydo-ui`, `saydo-cli`): added persistent per-cell taint state and ledger events wired into Orchestrator, MCP server, loopback proxy guard, UI API/badge, and `saydo taint` CLI, plus behavior tests and documentation.
 
 ### Changed
 
@@ -46,6 +47,7 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 - **Secret redaction in ledger and provider path** (`crates/saydo-sentinel/src/vault.rs`, `crates/saydo-orchestrator/src/engine.rs`): redacted built-in secret patterns (`sk-proj-*`, `sk-ant-api*`, `ghp_*`, `AKIA*`, PEM keys) inside `SecretVault::scrub` and scrubbed `ledger.append` payloads (including `TaskStarted.lineage`).
 - **UTP token quota forwarding** (`crates/saydo-ui/src/utp_bridge.rs`, `crates/saydo-gemini`): wired `utp_token_pool` through a `task_local!` scope into `max_tokens` / `max_output_tokens` / `maxOutputTokens`.
 - **Voice barge-in & interrupt handling** (`crates/saydo-ui/assets/app.js`): exempted interrupt commands from echo filtering, shortened the post-speech echo window from 15s to 3s, detected interrupts on interim speech results, supported short multi-word interrupt phrases, and interrupted active turns on new spoken commands.
+- **Release SBOM, Dockerfile pin & `utp-workspace` SQLite upgrade** (`.github/workflows/release.yml`, `sbx-kit/computer/Dockerfile`, `utp-workspace/Cargo.toml`): removed conflicting `--override-filename` flag from `cargo cyclonedx --describe binaries` (reading `crates/saydo-cli/saydo_bin.cdx.json`), pinned `debian:bookworm-slim` by `@sha256` digest, and upgraded `rusqlite` `0.32` → `0.44` (`libsqlite3-sys` `0.41.0`) to resolve `RUSTSEC-2026-0459` (CVE-2026-119375).
 
 ## [0.18.1] - 2026-12-30
 

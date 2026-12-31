@@ -826,7 +826,7 @@ pub(crate) fn narrow_grant_read_only(grant: CapabilityGrant) -> Option<Capabilit
 
 /// Whether `host` is `domain` itself or a `.domain` subdomain, ignoring ASCII case. An empty
 /// domain matches nothing.
-pub(crate) fn host_matches_domain(host: &str, domain: &str) -> bool {
+pub fn host_matches_domain(host: &str, domain: &str) -> bool {
     let host = host.trim().as_bytes();
     let domain = domain.trim().as_bytes();
     if domain.is_empty() || host.len() < domain.len() {

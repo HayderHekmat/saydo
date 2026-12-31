@@ -359,7 +359,14 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let key = saydo_sentinel::SessionKey::from_bytes(raw_key);
         let command_authority = saydo_sentinel::CommandAuthority::new(&session_id, key.clone());
         let command_verifier = saydo_sentinel::CommandVerifier::new(session_id, key);
-        let execution_gate = saydo_sentinel::ExecutionGate::new(config.gate_config.clone());
+        let mut execution_gate = saydo_sentinel::ExecutionGate::new(config.gate_config.clone());
+        if let Some(taint_path) = ledger
+            .path()
+            .and_then(std::path::Path::parent)
+            .map(|p| p.join("taint.json"))
+        {
+            execution_gate = execution_gate.with_taint_path(taint_path);
+        }
         Self {
             adapter,
             sentinel,
@@ -1281,6 +1288,36 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
     /// Holds a destructive command until the person allows it, then runs it once under a
     /// grant of exactly that command. Stop, a decline, or nobody to ask refuses it; the model
     /// reads why and cannot answer for the person.
+    fn flush_taint_events(
+        &mut self,
+        actor: &str,
+        parent: Option<u64>,
+    ) -> Result<(), OrchestratorError> {
+        for ev in self.execution_gate.take_taint_events() {
+            let kind = match ev.kind {
+                saydo_sentinel::TaintAuditKind::Set => EventKind::TaintSet,
+                saydo_sentinel::TaintAuditKind::Blocked => EventKind::TaintBlocked,
+                saydo_sentinel::TaintAuditKind::Allowed => EventKind::TaintAllowed,
+                saydo_sentinel::TaintAuditKind::Cleared => EventKind::TaintCleared,
+            };
+            let scrubbed_reason = self.sentinel.scrub_observation(&ev.reason);
+            self.ledger.append(
+                actor,
+                parent,
+                kind,
+                json!({
+                    "label": ev.label.as_str(),
+                    "source_tool": ev.source_tool,
+                    "sink": ev.sink,
+                    "host": ev.host,
+                    "decision": ev.decision,
+                    "reason": scrubbed_reason,
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
     async fn ask_consent(
         &mut self,
         actor: &str,
@@ -1288,10 +1325,15 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         what: String,
         command: String,
     ) -> Result<(ToolResult, Option<Value>), ToolError> {
-        let action_label = match call.name.as_str() {
-            "computer" => "computer.control",
-            "agents" => "agents.update",
-            _ => "shell.exec",
+        let is_taint = what.starts_with("taint:");
+        let action_label = if is_taint {
+            what.as_str()
+        } else {
+            match call.name.as_str() {
+                "computer" => "computer.control",
+                "agents" => "agents.update",
+                _ => "shell.exec",
+            }
         };
         let refused = |reason: String| {
             Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
@@ -1300,26 +1342,36 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             }))
         };
         let Some(consent) = &self.consent else {
-            let reason = match call.name.as_str() {
-                "computer" => format!(
-                    "`{what}` requires human confirmation, and nobody is here to allow \
-                     it (`{command}`)"
-                ),
-                "agents" => format!(
-                    "`{what}` widens an agent's write limits, and nobody is here to allow \
-                     it (`{command}`)"
-                ),
-                _ => format!(
-                    "`{what}` deletes, replaces or ends something, and nobody is here to allow \
-                     it; allow `{command}` under Settings, Safety"
-                ),
+            let reason = if is_taint {
+                format!(
+                    "This cell read untrusted data, so sending via `{command}` ({what}) is blocked until you approve it or clear taint."
+                )
+            } else {
+                match call.name.as_str() {
+                    "computer" => format!(
+                        "`{what}` requires human confirmation, and nobody is here to allow \
+                         it (`{command}`)"
+                    ),
+                    "agents" => format!(
+                        "`{what}` widens an agent's write limits, and nobody is here to allow \
+                         it (`{command}`)"
+                    ),
+                    _ => format!(
+                        "`{what}` deletes, replaces or ends something, and nobody is here to allow \
+                         it; allow `{command}` under Settings, Safety"
+                    ),
+                }
             };
             return refused(reason);
         };
         self.emit_progress(
             "consent",
             actor,
-            format!("Waiting for your OK: `{command}` ({what})"),
+            if is_taint {
+                format!("Tainted cell — waiting for your OK before sending: `{command}`")
+            } else {
+                format!("Waiting for your OK: `{command}` ({what})")
+            },
             None,
         );
         let request = ConsentRequest {
@@ -1336,14 +1388,41 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             return refused(format!("stopped before you answered for `{command}`"));
         }
         if !allowed {
-            return refused(format!("you did not allow `{command}` ({what})"));
+            return refused(if is_taint {
+                format!("you did not approve tainted send `{command}` ({what})")
+            } else {
+                format!("you did not allow `{command}` ({what})")
+            });
         }
         self.emit_progress("action", actor, describe_call_live(call), None);
+        if is_taint {
+            // Re-run taint evaluation with approved_taint=true so `secret` leaks stay blocked.
+            match self.execution_gate.evaluate_with_vault(
+                &call.name,
+                &call.arguments,
+                Some(self.sentinel.policy()),
+                Some(self.sentinel.vault()),
+                true,
+            ) {
+                saydo_sentinel::GateVerdict::Deny { reason, .. } => return refused(reason),
+                saydo_sentinel::GateVerdict::NeedsConsent {
+                    what: w,
+                    command: c,
+                } => {
+                    return refused(format!(
+                        "taint check still requires approval for `{c}` ({w})"
+                    ));
+                }
+                saydo_sentinel::GateVerdict::Allow { .. } => {}
+            }
+        }
         let mut once = self.sentinel.clone();
-        match call.name.as_str() {
-            "computer" => once.grant(CapabilityGrant::ComputerActionOnce { deed: command }),
-            "agents" => {}
-            _ => once.grant(CapabilityGrant::ExecPrefix { prefix: command }),
+        if !is_taint {
+            match call.name.as_str() {
+                "computer" => once.grant(CapabilityGrant::ComputerActionOnce { deed: command }),
+                "agents" => {}
+                _ => once.grant(CapabilityGrant::ExecPrefix { prefix: command }),
+            }
         }
         let (result, receipt) =
             saydo_tools::with_consent_approved(self.dispatch_signed_call(call, Some(&once)))
@@ -1351,7 +1430,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         // The receipt (and with it the ledger) says that a person allowed this one call.
         let mut receipt = receipt.unwrap_or_else(|| json!({}));
         receipt["consent"] = json!("allowed_once");
-        receipt["destructive_form"] = json!(what);
+        if is_taint {
+            receipt["taint_approved"] = json!(true);
+        } else {
+            receipt["destructive_form"] = json!(what);
+        }
         Ok((result, Some(receipt)))
     }
 
@@ -1387,10 +1470,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         call: &ToolCall,
         receipts: &mut Vec<Value>,
     ) -> Result<ToolResult, OrchestratorError> {
-        let dispatched = match self.execution_gate.evaluate(
+        let dispatched = match self.execution_gate.evaluate_with_vault(
             &call.name,
             &call.arguments,
             Some(self.sentinel.policy()),
+            Some(self.sentinel.vault()),
+            false,
         ) {
             saydo_sentinel::GateVerdict::Deny { rule, reason } => {
                 Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
@@ -1414,12 +1499,15 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         let (kind, ok, output, images) = match dispatched {
             Ok((result, made)) => {
                 receipt = made;
-                self.execution_gate.record_completed_call_with_output(
+                self.execution_gate.record_completed_call_with_vault(
                     &call.name,
                     &call.arguments,
                     result.ok,
                     &result.output,
+                    Some(self.sentinel.workspace_root()),
+                    Some(self.sentinel.vault()),
                 );
+                self.flush_taint_events(actor, parent)?;
                 self.ledger.append(
                     actor,
                     parent,
@@ -1433,24 +1521,30 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     result.images,
                 )
             }
-            Err(ToolError::Sentinel(err)) => (
-                EventKind::ToolDenied,
-                false,
-                format!(
-                    "SENTINEL_DENIED: {}",
-                    self.sentinel.scrub_observation(&err.to_string())
-                ),
-                Vec::new(),
-            ),
-            Err(err) => (
-                EventKind::ToolExecuted,
-                false,
-                format!(
-                    "TOOL_ERROR: {}",
-                    self.sentinel.scrub_observation(&err.to_string())
-                ),
-                Vec::new(),
-            ),
+            Err(ToolError::Sentinel(err)) => {
+                self.flush_taint_events(actor, parent)?;
+                (
+                    EventKind::ToolDenied,
+                    false,
+                    format!(
+                        "SENTINEL_DENIED: {}",
+                        self.sentinel.scrub_observation(&err.to_string())
+                    ),
+                    Vec::new(),
+                )
+            }
+            Err(err) => {
+                self.flush_taint_events(actor, parent)?;
+                (
+                    EventKind::ToolExecuted,
+                    false,
+                    format!(
+                        "TOOL_ERROR: {}",
+                        self.sentinel.scrub_observation(&err.to_string())
+                    ),
+                    Vec::new(),
+                )
+            }
         };
 
         let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
@@ -1813,10 +1907,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     });
                     continue;
                 }
-                let dispatched = match self.execution_gate.evaluate(
+                let dispatched = match self.execution_gate.evaluate_with_vault(
                     &call.name,
                     &call.arguments,
                     Some(read_only_sentinel.policy()),
+                    Some(read_only_sentinel.vault()),
+                    false,
                 ) {
                     saydo_sentinel::GateVerdict::Deny { rule, reason } => {
                         Err(ToolError::Sentinel(SentinelError::CapabilityDenied {
@@ -1839,12 +1935,15 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 };
                 let (kind, ok, output, images) = match dispatched {
                     Ok((res, _)) => {
-                        self.execution_gate.record_completed_call_with_output(
+                        self.execution_gate.record_completed_call_with_vault(
                             &call.name,
                             &call.arguments,
                             res.ok,
                             &res.output,
+                            Some(read_only_sentinel.workspace_root()),
+                            Some(read_only_sentinel.vault()),
                         );
+                        self.flush_taint_events(reviewer, None)?;
                         self.ledger.append(
                             reviewer,
                             None,
@@ -1857,24 +1956,30 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         )?;
                         (EventKind::ToolExecuted, res.ok, res.output, res.images)
                     }
-                    Err(ToolError::Sentinel(err)) => (
-                        EventKind::ToolDenied,
-                        false,
-                        format!(
-                            "SENTINEL_DENIED: {}",
-                            read_only_sentinel.scrub_observation(&err.to_string())
-                        ),
-                        Vec::new(),
-                    ),
-                    Err(err) => (
-                        EventKind::ToolExecuted,
-                        false,
-                        format!(
-                            "TOOL_ERROR: {}",
-                            read_only_sentinel.scrub_observation(&err.to_string())
-                        ),
-                        Vec::new(),
-                    ),
+                    Err(ToolError::Sentinel(err)) => {
+                        self.flush_taint_events(reviewer, None)?;
+                        (
+                            EventKind::ToolDenied,
+                            false,
+                            format!(
+                                "SENTINEL_DENIED: {}",
+                                read_only_sentinel.scrub_observation(&err.to_string())
+                            ),
+                            Vec::new(),
+                        )
+                    }
+                    Err(err) => {
+                        self.flush_taint_events(reviewer, None)?;
+                        (
+                            EventKind::ToolExecuted,
+                            false,
+                            format!(
+                                "TOOL_ERROR: {}",
+                                read_only_sentinel.scrub_observation(&err.to_string())
+                            ),
+                            Vec::new(),
+                        )
+                    }
                 };
                 let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
                 let logged = read_only_sentinel.scrub_observation(&logged);

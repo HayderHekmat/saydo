@@ -66,3 +66,15 @@ Licence: SIL Open Font License, Version 1.1. The full text and copyright lines a
 
 - Inter: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 - JetBrains Mono: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+## Hugging Face safeagents
+
+The loopback safety proxy's inbound tool-call inspection and rewrite design is
+inspired by https://github.com/huggingface/safeagents (Apache-2.0). No source
+files were copied; only the approach.
+
+## agent-firewall
+
+Not a dependency. Documented as a related MCP-stdio security boundary
+(https://github.com/RobinALG87/agent-firewall, MIT) for comparison only;
+Saydo's durable taint concept took inspiration from the idea, with no code copied.

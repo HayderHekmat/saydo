@@ -155,6 +155,12 @@ impl SecretVault {
         Ok(result)
     }
 
+    /// Returns `true` if `text` contains any registered vault secret or built-in secret pattern.
+    #[must_use]
+    pub fn contains_secret(&self, text: &str) -> bool {
+        self.scrub(text) != text
+    }
+
     /// Scrubs every registered non-empty secret value from `observation`, replacing with `[REDACTED:<handle>]`.
     #[must_use]
     pub fn scrub(&self, observation: &str) -> String {

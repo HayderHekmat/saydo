@@ -387,6 +387,27 @@ pub fn build_visualization_snapshot(
                 let saved = entry.payload["saved_chars"].as_u64().unwrap_or(0);
                 summary = format!("Dropped {saved} chars of old tool output from the prompt");
             }
+            EventKind::TaintSet => {
+                let label = entry.payload["label"].as_str().unwrap_or("untrusted");
+                let src = entry.payload["source_tool"].as_str().unwrap_or("source");
+                status = "warn".to_owned();
+                summary = format!("Cell tainted ({label}) from {src}");
+            }
+            EventKind::TaintBlocked => {
+                let label = entry.payload["label"].as_str().unwrap_or("untrusted");
+                let sink = entry.payload["sink"].as_str().unwrap_or("sink");
+                status = "denied".to_owned();
+                summary = format!("Blocked {sink} due to {label} taint");
+            }
+            EventKind::TaintAllowed => {
+                let decision = entry.payload["decision"].as_str().unwrap_or("allowed");
+                let sink = entry.payload["sink"].as_str().unwrap_or("sink");
+                summary = format!("Allowed {sink} ({decision})");
+            }
+            EventKind::TaintCleared => {
+                let by = entry.payload["cleared_by"].as_str().unwrap_or("user");
+                summary = format!("Taint cleared by {by}");
+            }
         }
 
         lane.push(SwimlaneEvent {

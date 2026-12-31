@@ -1122,6 +1122,18 @@ function updateModeIndicators() {
   planLink.hidden = !usageUrl;
   if (usageUrl) planLink.href = usageUrl;
   const computerBtn = document.getElementById("computer-status-btn");
+  const taintBtn = document.getElementById("taint-status-btn");
+  if (taintBtn) {
+    const taint = state.app && state.app.taint;
+    const labels = (taint && Array.isArray(taint.labels)) ? taint.labels : [];
+    taintBtn.hidden = labels.length === 0;
+    if (labels.length > 0) {
+      taintBtn.textContent = `tainted: ${labels.join(" / ")}`;
+      const last = taint.last_decision;
+      const reason = (taint.fail_closed_reason || (last && last.reason) || "External data or secret was read in this cell.");
+      taintBtn.title = `${reason} Click to clear taint.`;
+    }
+  }
   const compMode = (state.app && state.app.config && state.app.config.computer_use) || "off";
   computerBtn.hidden = compMode === "off";
   computerBtn.classList.toggle("is-control", compMode === "control");
@@ -9826,6 +9838,23 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
 
   const attachInput = document.getElementById("attach-input");
   on("attach-btn", "click", () => attachInput.click());
+
+  on("taint-status-btn", "click", async () => {
+    const taint = state.app && state.app.taint;
+    const labels = (taint && Array.isArray(taint.labels)) ? taint.labels : [];
+    if (!labels.length) return;
+    const last = taint.last_decision;
+    const detail = taint.fail_closed_reason
+      || (last ? `${last.reason} (${last.sink}: ${last.decision})` : "This cell read untrusted or secret data.");
+    if (!window.confirm(`Cell is tainted (${labels.join(" / ")}).\n\n${detail}\n\nClear taint? This action is logged in the ledger.`)) return;
+    try {
+      const token = state.app?.consent_token || "";
+      await api("/api/taint/clear", { method: "POST", body: JSON.stringify({ token }) });
+      await refreshState();
+    } catch (err) {
+      showToast?.(`Could not clear taint: ${err.message || err}`);
+    }
+  });
 
   on("computer-status-btn", "click", () => {
     const mode = state.app?.config?.computer_use || "off";

@@ -175,9 +175,8 @@ jobs:
             --format json \
             --describe binaries \
             --target all \
-            --spec-version 1.5 \
-            --override-filename "saydo-${TAG}-sbom.cdx"
-          sbom="crates/saydo-cli/saydo-${TAG}-sbom.cdx.json"
+            --spec-version 1.5
+          sbom="crates/saydo-cli/saydo_bin.cdx.json"
           test -f "$sbom"
           mv "$sbom" "dist/saydo-${TAG}-sbom.cdx.json"
 

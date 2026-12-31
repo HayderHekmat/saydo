@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.18.0</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.18.2</strong></a> &nbsp;·&nbsp;
   <a href="https://hayderhekmat.github.io/saydo/"><strong>Website &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#safety"><strong>Security</strong></a> &nbsp;·&nbsp;
@@ -55,6 +55,7 @@ Most coding agents edit files first and leave you reading chat logs to figure ou
 | **Changes** | Edit immediately; review after | **Plan first** — read-only exploration until you approve |
 | **Proof &amp; undo** | Chat transcript | **SHA-256 receipts**, exact diff, one-click **Revert**, hash-chained `.saydo/ledger.jsonl` |
 | **Isolation** | Full user permissions | **Default-on OS sandbox** (AppContainer, Landlock/seccomp, Seatbelt) + path jail |
+| **Taint tracking** | None or in-memory only | **Durable per-cell taint** (`.saydo/taint.json`, `untrusted` / `secret` labels, fail-closed, ledger-audited; default `log-only` for staged rollout, `block` opt-in) |
 | **Secrets** | Env vars the agent can read | Memory-only vault (`{{SECRET:name}}`), zeroized on drop, scrubbed from output |
 | **Cost control** | One model, surprise bill | Tier ladder + advisor consult + hard spending limit + **UTP v0.2** references |
 | **Models** | Single vendor | **30 backends** mixed per agent: APIs, local servers, CLIs, and 7 ACP coding agents |
@@ -293,6 +294,7 @@ Saydo enforces defense-in-depth inside the binary — not just prompt instructio
 - **Cryptographic `OrderedCommands` &amp; memory zeroization:** Model-emitted tool calls are HMAC-SHA256 bound to a monotonic sequence number and canonical argument hash (`__privsep-tools` zero-secret pipe worker). `SecretVault` keys overwrite memory with zeroes on drop.
 - **Consent holds &amp; capability token:** Destructive shell forms (`rm -rf`, `git push --force`, `git reset --hard`, `Remove-Item -Recurse`, etc.) hold for **Allow once**, protected by a per-session random capability token (`403` without token).
 - **Built-in `SKILL.md` security scanner (`saydo skill scan`):** Static zero-dependency scanner scoring `0–100` (`PASS / WARN / BLOCK`) for prompt injection, invisible Unicode smuggling, forged tags, pipe-to-shell RCE, credential theft, exfiltration, and MCP tool poisoning.
+- **Durable taint tracking (`.saydo/taint.json`):** Per-cell labels (`untrusted`, `secret`) persist next to `.saydo/ledger.jsonl` and survive restarts across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy`. Missing or corrupted taint state **fails closed** as `untrusted`. Defaults to `taint.mode: "log-only"` for one release; set `"mode": "block"` in `saydo.json` to pause untrusted sinks (`webhook`, `mcp_send`, `shell_net`, `write_outside`, `git_push`, `proxy_egress`) for user approval and always block `secret` leaks (even with approval). Manage via the topbar **tainted** badge or `saydo taint status|clear --dir <cell>`.
 - **GDPR-ready local-first design:** No Saydo cloud, no accounts, no cookies, no telemetry. Plain JSON/Markdown/JSONL files in one folder (Art. 5, 17, 20, 25, 30, 32, 44–49).
 - **Embedded zero-CA safety proxy (`saydo proxy`):** Protects external CLIs (Claude Code, Codex, OpenCode, Gemini CLI) on `127.0.0.1:8788` with outbound DLP scanning, inbound JSON &amp; SSE tool-call rewriting, egress byte/request quotas, `--pin-host` pinning, connect-time DNS rebinding defense (`SafeDnsResolver`), and **ProxyWatch** live inspection.
 
@@ -324,6 +326,42 @@ saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./sa
 $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
 $env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
 ```
+
+### Durable taint
+
+Saydo tracks per-cell taint in `.saydo/taint.json` next to `.saydo/ledger.jsonl` so restarts and reconnects across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy` never forget what an agent read.
+
+- **Labels:** closed enum — `untrusted` (network fetch/webhook replies, MCP servers not marked `trusted: true`, files outside the cell or matching `taint.sources`, shell network/glob reads, and `proxy_inbound` findings) and `secret` (vault handles, `{{SECRET:...}}`, and built-in credential patterns).
+- **Sinks:** `webhook` (`send`), `mcp_send` (`mcp_servers[].sending_tools`), `shell_net`, `write_outside`, `git_push`, and `proxy_egress` (non-pinned hosts or secret payloads).
+- **Defaults & clearing:** `taint.enabled: true`, `taint.mode: "log-only"` (one-release rollout; set `"mode": "block"` in `saydo.json` to pause untrusted sinks for approval and always block `secret` leaks, even with approval). `taint.allow_hosts` permits known-good hosts despite `untrusted`. Missing or corrupt `.saydo/taint.json` fails closed as `untrusted`. Taint clears only via the topbar **tainted** badge or `saydo taint clear --dir <cell>`, logged as `taint_cleared`.
+- **Inspect:** `saydo taint status --dir <cell>`.
+
+### How Saydo's safety layers compare
+
+Three tools, three layers. Hugging Face [safeagents](https://github.com/huggingface/safeagents) and `saydo proxy` sit on the model API (`BASE_URL`). [agent-firewall](https://github.com/RobinALG87/agent-firewall) sits on the MCP stdio wire. Saydo also covers the OS sandbox and the multi-agent cell.
+
+`saydo proxy`'s inbound tool-call rewrite is inspired by Hugging Face safeagents (Apache-2.0). No source files were copied; only the approach.
+
+| | Hugging Face safeagents | agent-firewall | `saydo proxy` + Saydo |
+|---|---|---|---|
+| Layer | Model API (`BASE_URL`) | MCP stdio (client ↔ server) | Model API + MCP grants + OS sandbox |
+| Language / install | Python (`uv` tool) | Python 3.10+, zero runtime deps (PyPI) | Rust, one binary |
+| Drop-in for Claude Code / Pi / Hermes / OpenCode | Yes | Not yet validated with those clients | Yes (`saydo proxy --upstream`) |
+| Inbound: rewrite / block bad tool calls | Yes | Yes (before the child MCP sees them) | Yes |
+| Tool pinning / reviewed tool allow-list | Declared-tools check | Yes (inspect + lock, fail-closed on drift) | MCP Capability Grants + Sentinel |
+| Durable taint (untrusted read → later send blocked) | No | Yes (across reconnects) | Yes: per-cell `.saydo/taint.json` (`untrusted` / `secret`, fail-closed, ledger-audited; default `log-only`, `block` opt-in). Not a per-field MCP taint graph. |
+| Outbound DLP (secrets blocked toward the model) | No (`scrub` is for logs after the fact) | Secret scrubbing on the MCP boundary | Yes (403 on match) |
+| Egress quotas / host pin / DNS rebinding defense | Host allow-list on tool args | Launch/env hash pin for the child | Quotas, `--pin-host`, `SafeDnsResolver` |
+| Optional judge model | Yes | No (deterministic only) | Not yet |
+| Audit | `~/.safeagents/calls.jsonl` | Tamper-evident trace + optional agent-evidence | Hash-chained `.saydo/ledger.jsonl` + ProxyWatch |
+| Ships with plan-first multi-agent cell | No | No | Yes |
+| Maturity (as of Dec 2026) | Hugging Face, Apache-2.0, judge-bench | v1.0.0 MIT, 0 stars, no Claude/Codex/Cursor validation yet | Active Saydo releases; credit safeagents in NOTICE |
+
+**Pick safeagents** for a thin Python proxy in front of an existing harness, with atif-scan plugins and an optional judge.
+
+**Pick agent-firewall** when the risk is a local MCP server advertising too many tools or leaking untrusted data into later calls.
+
+**Pick Saydo** when you want the model-API firewall, MCP grants, outbound DLP, spend caps, and the sandboxed multi-agent cell in one stack.
 
 ### Verify the proxy yourself
 

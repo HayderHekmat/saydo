@@ -90,6 +90,8 @@ pub struct ProxyState {
     drift: Arc<PrefixDriftGuard>,
     vault: Arc<Mutex<SecretVault>>,
     ledger: Option<Arc<Mutex<EventLedger>>>,
+    taint_path: Option<PathBuf>,
+    taint_config: saydo_sentinel::TaintConfig,
     recent_events: Arc<Mutex<VecDeque<ProxyAuditEvent>>>,
     drift_count: Arc<AtomicU64>,
     request_count: Arc<AtomicU64>,
@@ -125,6 +127,8 @@ impl ProxyState {
             drift: Arc::new(PrefixDriftGuard::new()),
             vault: Arc::new(Mutex::new(vault)),
             ledger: None,
+            taint_path: None,
+            taint_config: saydo_sentinel::TaintConfig::default(),
             recent_events: Arc::new(Mutex::new(VecDeque::with_capacity(64))),
             drift_count: Arc::new(AtomicU64::new(0)),
             request_count: Arc::new(AtomicU64::new(0)),
@@ -138,6 +142,44 @@ impl ProxyState {
     pub fn with_ledger(mut self, ledger: EventLedger) -> Self {
         self.ledger = Some(Arc::new(Mutex::new(ledger)));
         self
+    }
+
+    /// Attaches durable per-cell taint tracking (`.saydo/taint.json`) to the proxy.
+    #[must_use]
+    pub fn with_taint(
+        mut self,
+        path: impl Into<PathBuf>,
+        config: saydo_sentinel::TaintConfig,
+    ) -> Self {
+        self.taint_path = Some(path.into());
+        self.taint_config = config;
+        self
+    }
+
+    fn record_taint_ledger(&self, ev: saydo_sentinel::TaintAuditEvent) {
+        let kind = match ev.kind {
+            saydo_sentinel::TaintAuditKind::Set => EventKind::TaintSet,
+            saydo_sentinel::TaintAuditKind::Blocked => EventKind::TaintBlocked,
+            saydo_sentinel::TaintAuditKind::Allowed => EventKind::TaintAllowed,
+            saydo_sentinel::TaintAuditKind::Cleared => EventKind::TaintCleared,
+        };
+        if let Some(ledger) = &self.ledger
+            && let Ok(mut guard) = ledger.lock()
+        {
+            let _ = guard.append(
+                "proxy",
+                None,
+                kind,
+                serde_json::json!({
+                    "label": ev.label.as_str(),
+                    "source_tool": ev.source_tool,
+                    "sink": ev.sink,
+                    "host": ev.host,
+                    "decision": ev.decision,
+                    "reason": ev.reason,
+                }),
+            );
+        }
     }
 
     /// Exposes the internal circuit breaker for tests/inspection.
@@ -492,6 +534,135 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
         });
     }
 
+    // 3b. Durable per-cell taint check for outbound proxy egress to non-pinned hosts (or secret payloads).
+    if state.taint_config.enabled
+        && let Some(taint_path) = &state.taint_path
+    {
+        let taint_state = saydo_sentinel::load_taint(taint_path);
+        let is_non_pinned = state
+            .config
+            .pinned_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none_or(|p| !target_host.eq_ignore_ascii_case(p));
+        let carries_secret = outbound_findings
+            .iter()
+            .any(|f| f.rule != "dlp.blocked_keyword");
+        if is_non_pinned || carries_secret {
+            match saydo_sentinel::evaluate_taint(
+                &taint_state,
+                &state.taint_config,
+                "proxy_egress",
+                Some(&target_host),
+                carries_secret,
+                false,
+            ) {
+                saydo_sentinel::TaintOutcome::Clean => {}
+                saydo_sentinel::TaintOutcome::AllowListed {
+                    label,
+                    sink,
+                    host,
+                    reason,
+                } => {
+                    let _ = saydo_sentinel::record_taint_decision(
+                        taint_path,
+                        label,
+                        &sink,
+                        "allow_host",
+                        &reason,
+                        Some(host.clone()),
+                    );
+                    state.record_taint_ledger(saydo_sentinel::TaintAuditEvent {
+                        kind: saydo_sentinel::TaintAuditKind::Allowed,
+                        label,
+                        source_tool: "proxy".to_owned(),
+                        sink: Some(sink),
+                        host: Some(host),
+                        decision: "allow_host".to_owned(),
+                        reason,
+                    });
+                }
+                saydo_sentinel::TaintOutcome::LogOnlyAllow {
+                    label,
+                    sink,
+                    host,
+                    reason,
+                }
+                | saydo_sentinel::TaintOutcome::Approved {
+                    label,
+                    sink,
+                    host,
+                    reason,
+                } => {
+                    let _ = saydo_sentinel::record_taint_decision(
+                        taint_path,
+                        label,
+                        &sink,
+                        "log_only_allow",
+                        &reason,
+                        host.clone(),
+                    );
+                    state.record_taint_ledger(saydo_sentinel::TaintAuditEvent {
+                        kind: saydo_sentinel::TaintAuditKind::Allowed,
+                        label,
+                        source_tool: "proxy".to_owned(),
+                        sink: Some(sink),
+                        host,
+                        decision: "log_only_allow".to_owned(),
+                        reason,
+                    });
+                }
+                saydo_sentinel::TaintOutcome::NeedsApproval {
+                    label,
+                    sink,
+                    host,
+                    reason,
+                }
+                | saydo_sentinel::TaintOutcome::Blocked {
+                    label,
+                    sink,
+                    host,
+                    reason,
+                } => {
+                    let decision = if label == saydo_sentinel::TaintLabel::Secret {
+                        "blocked_secret"
+                    } else {
+                        "blocked_untrusted"
+                    };
+                    let _ = saydo_sentinel::record_taint_decision(
+                        taint_path,
+                        label,
+                        &sink,
+                        decision,
+                        &reason,
+                        host.clone(),
+                    );
+                    state.record_taint_ledger(saydo_sentinel::TaintAuditEvent {
+                        kind: saydo_sentinel::TaintAuditKind::Blocked,
+                        label,
+                        source_tool: "proxy".to_owned(),
+                        sink: Some(sink.clone()),
+                        host,
+                        decision: decision.to_owned(),
+                        reason: reason.clone(),
+                    });
+                    state.blocked_count.fetch_add(1, Ordering::Relaxed);
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error": reason,
+                            "code": "taint_blocked",
+                            "label": label.as_str(),
+                            "sink": sink,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+
     // 4. Prefix-Cache Drift check on leading `system` + `tools` fields (or first system message).
     let drift_check =
         prefix_slice_for_drift(&body).map(|slice| state.drift.check(&session, &slice));
@@ -671,6 +842,32 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
             .fetch_add(inspection.findings.len() as u64, Ordering::Relaxed);
         if inspection.rewritten {
             state.blocked_count.fetch_add(1, Ordering::Relaxed);
+        }
+        if state.taint_config.enabled
+            && let Some(taint_path) = &state.taint_path
+        {
+            let rules = inspection
+                .findings
+                .iter()
+                .map(|f| f.rule.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let detail = format!("proxy inbound inspection flagged: {rules}");
+            let _ = saydo_sentinel::record_taint_source(
+                taint_path,
+                saydo_sentinel::TaintLabel::Untrusted,
+                "proxy_inbound",
+                &detail,
+            );
+            state.record_taint_ledger(saydo_sentinel::TaintAuditEvent {
+                kind: saydo_sentinel::TaintAuditKind::Set,
+                label: saydo_sentinel::TaintLabel::Untrusted,
+                source_tool: "proxy_inbound".to_owned(),
+                sink: None,
+                host: Some(target_host),
+                decision: "tainted".to_owned(),
+                reason: detail,
+            });
         }
         state.record_audit(ProxyAuditEvent {
             timestamp: Utc::now(),
