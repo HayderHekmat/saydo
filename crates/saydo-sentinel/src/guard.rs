@@ -18,12 +18,21 @@ impl Sentinel {
         Self { policy, vault }
     }
 
-    /// Creates a default workspace-jailed `Sentinel` with an empty `SecretVault`.
+    /// Creates a default workspace-jailed `Sentinel`, loading workspace `.env*` and
+    /// secret-named process environment variables into the vault as scrub-only secrets.
     pub fn for_workspace(workspace_root: impl AsRef<Path>) -> Result<Self, SentinelError> {
-        Ok(Self {
-            policy: SentinelPolicy::for_workspace(workspace_root)?,
-            vault: SecretVault::new(),
-        })
+        let policy = SentinelPolicy::for_workspace(workspace_root)?;
+        let mut vault = SecretVault::new();
+        vault.load_dotenv_secrets(policy.workspace_root());
+        vault.load_process_env_secrets();
+        Ok(Self { policy, vault })
+    }
+
+    /// Reloads workspace `.env*` files and secret-named process env vars into the vault's
+    /// scrub-only list so newly written `.env` secrets are redacted from ledgers and outputs.
+    pub fn refresh_env_secrets(&mut self) {
+        self.vault.load_dotenv_secrets(self.policy.workspace_root());
+        self.vault.load_process_env_secrets();
     }
 
     /// Exposes the canonicalized workspace root.

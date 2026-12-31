@@ -567,21 +567,33 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
     /// Tool output is clipped before it enters the prompt, and old tool output is dropped once
     /// the history passes `compact_after_chars`. The last permitted turn runs without tools so
     /// the model has to answer.
+    /// Appends an event to the hash-chained ledger after scrubbing every string field
+    /// through `self.sentinel` (vault secrets, `.env`/env-var secrets, generic prefixes,
+    /// and high-entropy tokens, while preserving SHA-256 hex hashes and UUIDs).
+    fn append_ledger(
+        &mut self,
+        actor: &str,
+        parent: Option<u64>,
+        kind: EventKind,
+        payload: Value,
+    ) -> Result<saydo_core::LedgerEntry, OrchestratorError> {
+        let scrubbed = scrub_json(&self.sentinel, payload);
+        Ok(self.ledger.append(actor, parent, kind, scrubbed)?)
+    }
+
     pub async fn run_task(&mut self, task: &TaskSpec) -> Result<TaskOutcome, OrchestratorError> {
+        self.sentinel.refresh_env_secrets();
         let actor = self.config.actor_name.clone();
-        let start_entry = self.ledger.append(
+        let start_entry = self.append_ledger(
             &actor,
             self.root_parent_seq,
             EventKind::TaskStarted,
-            scrub_json(
-                &self.sentinel,
-                json!({
-                    "task_id": task.id,
-                    "prompt": task.prompt,
-                    "lineage": task.lineage,
-                    "prefix_fingerprint": self.compiler.frame().fingerprint,
-                }),
-            ),
+            json!({
+                "task_id": task.id,
+                "prompt": task.prompt,
+                "lineage": task.lineage,
+                "prefix_fingerprint": self.compiler.frame().fingerprint,
+            }),
         )?;
         let parent = Some(start_entry.seq);
 
@@ -642,7 +654,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 break;
             }
             if let Err(err) = self.budget.check_can_proceed(&actor) {
-                self.ledger.append(
+                self.append_ledger(
                     &actor,
                     parent,
                     EventKind::BudgetHalted,
@@ -657,7 +669,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 if saved > 0 {
                     outcome.saved_prompt_chars += saved;
                     outcome.prefix_drift_count = outcome.prefix_drift_count.saturating_add(1);
-                    self.ledger.append(
+                    self.append_ledger(
                         &actor,
                         parent,
                         EventKind::ContextCompacted,
@@ -793,7 +805,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 .record_cost(&actor, turn_usd, response.usage.total_tokens())
                 .err();
 
-            self.ledger.append(
+            self.append_ledger(
                 &actor,
                 parent,
                 EventKind::ModelCalled,
@@ -805,8 +817,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     "prefix_drifted": drift.drifted_from.is_some(),
                     "cache_hit_ratio": response.usage.cache_hit_ratio(),
                     "usage": response.usage,
-                    "text": self.sentinel.scrub_observation(&response.text),
-                    "tool_calls": scrub_json(&self.sentinel, json!(response.tool_calls)),
+                    "text": response.text,
+                    "tool_calls": response.tool_calls,
                 }),
             )?;
 
@@ -841,12 +853,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         directive: "Your previous reply contained a malformed or truncated `saydo_tool` JSON block that could not be parsed, so NO tool ran. Re-emit the tool call as valid JSON with top-level `\"name\"` and `\"arguments\"` (for files use `\"name\": \"fs\"` with `\"action\": \"write\"` or `\"edit\"`, and properly escape quotes/newlines inside string values)."
                             .to_owned(),
                     };
-                    self.ledger.append(
-                        &actor,
-                        parent,
-                        EventKind::SteeringInjected,
-                        scrub_json(&self.sentinel, json!(steer)),
-                    )?;
+                    self.append_ledger(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
                     steering.push(steer);
                     continue 'turns;
                 }
@@ -866,11 +873,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                                         done or report why you are blocked."
                                 .to_owned(),
                         };
-                        self.ledger.append(
+                        self.append_ledger(
                             &actor,
                             parent,
                             EventKind::SteeringInjected,
-                            scrub_json(&self.sentinel, json!(steer)),
+                            json!(steer),
                         )?;
                         steering.push(steer);
                         continue 'turns;
@@ -905,19 +912,14 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                              if none applies, state that explicitly and report what changed."
                         ),
                     };
-                    self.ledger.append(
-                        &actor,
-                        parent,
-                        EventKind::SteeringInjected,
-                        scrub_json(&self.sentinel, json!(steer)),
-                    )?;
+                    self.append_ledger(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
                     steering.push(steer);
                     continue 'turns;
                 }
                 outcome.answer = response.text;
                 outcome.status = TaskStatus::Completed;
                 if let Some(err) = budget_trip {
-                    self.ledger.append(
+                    self.append_ledger(
                         &actor,
                         parent,
                         EventKind::BudgetHalted,
@@ -927,7 +929,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 break;
             }
             if let Some(err) = budget_trip {
-                self.ledger.append(
+                self.append_ledger(
                     &actor,
                     parent,
                     EventKind::BudgetHalted,
@@ -1198,12 +1200,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         reason: reason.to_owned(),
                         directive: directive.to_owned(),
                     };
-                    self.ledger.append(
-                        &actor,
-                        parent,
-                        EventKind::SteeringInjected,
-                        json!(steer),
-                    )?;
+                    self.append_ledger(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
                     steering.push(steer);
                 }
                 continue;
@@ -1240,7 +1237,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     ),
                 }
             } else {
-                self.ledger.append(
+                self.append_ledger(
                     &actor,
                     parent,
                     EventKind::TierEscalated,
@@ -1255,8 +1252,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     directive: transition.steering_directive,
                 }
             };
-            self.ledger
-                .append(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
+            self.append_ledger(&actor, parent, EventKind::SteeringInjected, json!(steer))?;
             steering.push(steer);
         }
 
@@ -1275,13 +1271,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             self.emit_progress("answer", &actor, outcome.answer.as_str(), None);
         }
 
-        let completed = self.ledger.append(
+        let completed = self.append_ledger(
             &actor,
             parent,
             EventKind::TaskCompleted,
             json!({
                 "task_id": task.id,
-                "answer": self.sentinel.scrub_observation(&outcome.answer),
+                "answer": outcome.answer,
                 "status": outcome.status,
                 "turns_executed": outcome.turns_executed,
                 "total_cost_usd": outcome.total_cost_usd,
@@ -1312,8 +1308,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 saydo_sentinel::TaintAuditKind::Allowed => EventKind::TaintAllowed,
                 saydo_sentinel::TaintAuditKind::Cleared => EventKind::TaintCleared,
             };
-            let scrubbed_reason = self.sentinel.scrub_observation(&ev.reason);
-            self.ledger.append(
+            self.append_ledger(
                 actor,
                 parent,
                 kind,
@@ -1323,7 +1318,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     "sink": ev.sink,
                     "host": ev.host,
                     "decision": ev.decision,
-                    "reason": scrubbed_reason,
+                    "reason": ev.reason,
                 }),
             )?;
         }
@@ -1520,7 +1515,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     Some(self.sentinel.vault()),
                 );
                 self.flush_taint_events(actor, parent)?;
-                self.ledger.append(
+                self.append_ledger(
                     actor,
                     parent,
                     EventKind::ToolAuthorized,
@@ -1560,7 +1555,6 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         };
 
         let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
-        let logged = self.sentinel.scrub_observation(&logged);
         let payload = if matches!(kind, EventKind::ToolDenied) {
             json!({ "tool": call.name, "call_id": call.id, "reason": logged })
         } else {
@@ -1572,11 +1566,11 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 "output_chars": output.chars().count(),
             });
             if let Some(receipt) = &receipt {
-                payload["receipt"] = scrub_json(&self.sentinel, receipt.clone());
+                payload["receipt"] = receipt.clone();
             }
             payload
         };
-        let logged_at = self.ledger.append(actor, parent, kind, payload)?.seq;
+        let logged_at = self.append_ledger(actor, parent, kind, payload)?.seq;
         if let Some(mut receipt) = receipt
             && receipts.len() < MAX_TOOL_EVENTS
         {
@@ -1668,15 +1662,15 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 brief,
             )
             .await?;
-        self.ledger.append(
+        self.append_ledger(
             actor,
             parent,
             EventKind::AdvisorConsulted,
             json!({
                 "tier": tier,
                 "trigger": trigger,
-                "question": self.sentinel.scrub_observation(&question),
-                "advice": self.sentinel.scrub_observation(&shot.text),
+                "question": question,
+                "advice": shot.text,
                 "brief_chars": brief_chars,
                 "model_id": shot.model_id,
                 "usage": shot.usage,
@@ -1727,8 +1721,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         if with_tools {
             payload["with_tools"] = json!(true);
         }
-        self.ledger
-            .append(reviewer, None, EventKind::PeerReviewed, payload)?;
+        self.append_ledger(reviewer, None, EventKind::PeerReviewed, payload)?;
         Ok(ReviewOutcome {
             approved,
             notes,
@@ -1899,7 +1892,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         "reviewer is read-only: tool `{}` is not permitted",
                         call.name
                     );
-                    self.ledger.append(
+                    self.append_ledger(
                         reviewer,
                         None,
                         EventKind::ToolDenied,
@@ -1956,7 +1949,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                             Some(read_only_sentinel.vault()),
                         );
                         self.flush_taint_events(reviewer, None)?;
-                        self.ledger.append(
+                        self.append_ledger(
                             reviewer,
                             None,
                             EventKind::ToolAuthorized,
@@ -2012,7 +2005,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         "review": true,
                     })
                 };
-                self.ledger.append(reviewer, None, kind, payload)?;
+                self.append_ledger(reviewer, None, kind, payload)?;
                 let (clipped_output, _) = clip_middle(&output, self.config.max_tool_output_chars);
                 results.push(ToolResult {
                     call_id: call.id.clone(),
@@ -2095,8 +2088,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
     ) -> Result<ForkReport, OrchestratorError> {
         self.budget.check_can_proceed(&self.config.actor_name)?;
         let parent_fp = self.compiler.frame().fingerprint.clone();
-        let fork_event = self.ledger.append(
-            &self.config.actor_name,
+        let fork_event = self.append_ledger(
+            &self.config.actor_name.clone(),
             None,
             EventKind::SubagentForked,
             json!({
@@ -2226,11 +2219,12 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             if !file_backed {
                 for entry in entries {
                     if !matches!(entry.kind, EventKind::TaskStarted) {
+                        let scrubbed = scrub_json(&self.sentinel, entry.payload);
                         self.ledger.append_at(
                             &worker_actor,
                             Some(fork_event.seq),
                             entry.kind,
-                            entry.payload,
+                            scrubbed,
                             entry.timestamp,
                         )?;
                     }
@@ -2241,7 +2235,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 Ok(outcome) => outcome,
                 Err(err) => {
                     let reason = self.sentinel.scrub_observation(&err.to_string());
-                    self.ledger.append(
+                    self.append_ledger(
                         &worker_actor,
                         Some(fork_event.seq),
                         EventKind::TaskCompleted,
@@ -2267,8 +2261,9 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         }
 
         if let Some(err) = budget_trip {
-            self.ledger.append(
-                &self.config.actor_name,
+            let actor_name = self.config.actor_name.clone();
+            self.append_ledger(
+                &actor_name,
                 Some(fork_event.seq),
                 EventKind::BudgetHalted,
                 json!({ "reason": err.to_string(), "results_kept": true }),

@@ -45,4 +45,6 @@ pub use taint::{
     load_taint, payload_contains_secret, record_taint_decision, record_taint_source, save_taint,
     taint_file_path,
 };
-pub use vault::{BUILTIN_SECRET_RULES, SecretVault, scan_builtin_secret_patterns};
+pub use vault::{
+    BUILTIN_SECRET_RULES, SecretVault, is_secret_env_name, scan_builtin_secret_patterns,
+};
