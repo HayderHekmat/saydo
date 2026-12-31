@@ -209,60 +209,40 @@ impl Tool for ShellTool {
                     exit_code: None,
                 });
                 let mut child = cmd.spawn()?;
-                let mut out_pipe = child.stdout.take();
-                let mut err_pipe = child.stderr.take();
+                let out_pipe = child.stdout.take();
+                let err_pipe = child.stderr.take();
                 let run = async {
-                    let read_out = async {
-                        let mut acc = Vec::new();
-                        if let Some(mut pipe) = out_pipe.take() {
-                            let mut buf = [0u8; 4096];
-                            while let Ok(n) = pipe.read(&mut buf).await {
-                                if n == 0 {
-                                    break;
-                                }
-                                acc.extend_from_slice(&buf[..n]);
-                                let chunk =
-                                    sentinel.scrub_observation(&String::from_utf8_lossy(&buf[..n]));
-                                sink(ShellStreamEvent {
-                                    command: scrubbed_cmd.clone(),
-                                    stream: "stdout",
-                                    chunk,
-                                    exit_code: None,
-                                });
-                            }
-                        }
-                        acc
-                    };
-                    let read_err = async {
-                        let mut acc = Vec::new();
-                        if let Some(mut pipe) = err_pipe.take() {
-                            let mut buf = [0u8; 4096];
-                            while let Ok(n) = pipe.read(&mut buf).await {
-                                if n == 0 {
-                                    break;
-                                }
-                                acc.extend_from_slice(&buf[..n]);
-                                let chunk =
-                                    sentinel.scrub_observation(&String::from_utf8_lossy(&buf[..n]));
-                                sink(ShellStreamEvent {
-                                    command: scrubbed_cmd.clone(),
-                                    stream: "stderr",
-                                    chunk,
-                                    exit_code: None,
-                                });
-                            }
-                        }
-                        acc
-                    };
-                    let (out_bytes, err_bytes, status) =
-                        tokio::join!(read_out, read_err, child.wait());
+                    let read_out = drain_bounded_pipe(out_pipe, |bytes, truncated| {
+                        let chunk = if truncated {
+                            "\n[... stdout truncated at 1 MiB; draining remaining output ...]\n"
+                                .to_owned()
+                        } else {
+                            sentinel.scrub_observation(&String::from_utf8_lossy(bytes))
+                        };
+                        sink(ShellStreamEvent {
+                            command: scrubbed_cmd.clone(),
+                            stream: "stdout",
+                            chunk,
+                            exit_code: None,
+                        });
+                    });
+                    let read_err = drain_bounded_pipe(err_pipe, |bytes, truncated| {
+                        let chunk = if truncated {
+                            "\n[... stderr truncated at 1 MiB; draining remaining output ...]\n"
+                                .to_owned()
+                        } else {
+                            sentinel.scrub_observation(&String::from_utf8_lossy(bytes))
+                        };
+                        sink(ShellStreamEvent {
+                            command: scrubbed_cmd.clone(),
+                            stream: "stderr",
+                            chunk,
+                            exit_code: None,
+                        });
+                    });
+                    let (so, se, status) = tokio::join!(read_out, read_err, child.wait());
                     let status = status?;
-                    Ok::<_, std::io::Error>((
-                        String::from_utf8_lossy(&out_bytes).into_owned(),
-                        String::from_utf8_lossy(&err_bytes).into_owned(),
-                        status.code().unwrap_or(-1),
-                        status.success(),
-                    ))
+                    Ok::<_, std::io::Error>((so, se, status.code().unwrap_or(-1), status.success()))
                 };
                 match timeout(Duration::from_secs(self.timeout_secs), run).await {
                     Ok(res) => {
@@ -292,15 +272,19 @@ impl Tool for ShellTool {
                     }
                 }
             } else {
-                let output = timeout(Duration::from_secs(self.timeout_secs), cmd.output())
+                let mut child = cmd.spawn()?;
+                let out_pipe = child.stdout.take();
+                let err_pipe = child.stderr.take();
+                let run = async {
+                    let read_out = drain_bounded_pipe(out_pipe, |_, _| {});
+                    let read_err = drain_bounded_pipe(err_pipe, |_, _| {});
+                    let (so, se, status) = tokio::join!(read_out, read_err, child.wait());
+                    let status = status?;
+                    Ok::<_, std::io::Error>((so, se, status.code().unwrap_or(-1), status.success()))
+                };
+                timeout(Duration::from_secs(self.timeout_secs), run)
                     .await
-                    .map_err(|_| ToolError::Timeout(self.timeout_secs))??;
-                (
-                    String::from_utf8_lossy(&output.stdout).into_owned(),
-                    String::from_utf8_lossy(&output.stderr).into_owned(),
-                    output.status.code().unwrap_or(-1),
-                    output.status.success(),
-                )
+                    .map_err(|_| ToolError::Timeout(self.timeout_secs))??
             };
 
             let combined = if stderr.trim().is_empty() {
@@ -320,6 +304,110 @@ impl Tool for ShellTool {
             Ok(out.with_receipt(receipt))
         })
     }
+}
+
+const MAX_SHELL_STREAM_BYTES: usize = 1024 * 1024;
+
+/// Head+tail bounded byte buffer for child stdout/stderr pipes. Keeps up to `head_cap + tail_cap`
+/// bytes while allowing the reader to keep draining the pipe until EOF so the child never blocks.
+struct BoundedStreamBuf {
+    head_cap: usize,
+    tail_cap: usize,
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    dropped: usize,
+}
+
+impl BoundedStreamBuf {
+    fn new(max_bytes: usize) -> Self {
+        let head_cap = max_bytes / 2;
+        let tail_cap = max_bytes.saturating_sub(head_cap);
+        Self {
+            head_cap,
+            tail_cap,
+            head: Vec::new(),
+            tail: std::collections::VecDeque::new(),
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, mut chunk: &[u8]) {
+        if self.head.len() < self.head_cap {
+            let take = (self.head_cap - self.head.len()).min(chunk.len());
+            self.head.extend_from_slice(&chunk[..take]);
+            chunk = &chunk[take..];
+        }
+        if chunk.is_empty() {
+            return;
+        }
+        if self.tail_cap == 0 {
+            self.dropped = self.dropped.saturating_add(chunk.len());
+            return;
+        }
+        if chunk.len() >= self.tail_cap {
+            let overflow = self.tail.len().saturating_add(chunk.len() - self.tail_cap);
+            self.dropped = self.dropped.saturating_add(overflow);
+            self.tail.clear();
+            self.tail.extend(&chunk[chunk.len() - self.tail_cap..]);
+            return;
+        }
+        let excess = self
+            .tail
+            .len()
+            .saturating_add(chunk.len())
+            .saturating_sub(self.tail_cap);
+        if excess > 0 {
+            self.tail.drain(..excess);
+            self.dropped = self.dropped.saturating_add(excess);
+        }
+        self.tail.extend(chunk);
+    }
+
+    const fn is_truncated(&self) -> bool {
+        self.dropped > 0
+    }
+
+    fn into_string(mut self) -> String {
+        let tail_bytes = self.tail.make_contiguous();
+        if self.dropped == 0 {
+            let mut combined = self.head;
+            combined.extend_from_slice(tail_bytes);
+            String::from_utf8_lossy(&combined).into_owned()
+        } else {
+            format!(
+                "{}\n[... output truncated: {} bytes omitted ...]\n{}",
+                String::from_utf8_lossy(&self.head),
+                self.dropped,
+                String::from_utf8_lossy(tail_bytes)
+            )
+        }
+    }
+}
+
+async fn drain_bounded_pipe<R, F>(pipe: Option<R>, mut on_chunk: F) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: FnMut(&[u8], bool),
+{
+    let mut acc = BoundedStreamBuf::new(MAX_SHELL_STREAM_BYTES);
+    let mut sent_truncated_notice = false;
+    if let Some(mut reader) = pipe {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = reader.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            let was_truncated = acc.is_truncated();
+            acc.push(&buf[..n]);
+            if !acc.is_truncated() {
+                on_chunk(&buf[..n], false);
+            } else if !was_truncated && !sent_truncated_notice {
+                sent_truncated_notice = true;
+                on_chunk(&[], true);
+            }
+        }
+    }
+    acc.into_string()
 }
 
 /// Builds the canonical workspace-jailed `SandboxPolicy` shared by `ShellTool` and the
@@ -1228,5 +1316,91 @@ mod tests {
         assert!(!skills_policy.write_paths.contains(&canon_skills));
         assert!(!skills_policy.write_paths.contains(&canon_active));
         assert!(skills_policy.write_paths.contains(&canon_drafts));
+    }
+
+    #[tokio::test]
+    async fn shell_streaming_caps_large_50m_output_and_drains_without_blocking() {
+        // 1. Direct BoundedStreamBuf check with 50 MiB of data.
+        let mut buf = BoundedStreamBuf::new(MAX_SHELL_STREAM_BYTES);
+        buf.push(b"HEAD_MARKER\n");
+        let block = vec![b'y'; 65_536];
+        for _ in 0..800 {
+            buf.push(&block);
+        }
+        buf.push(b"\nTAIL_MARKER");
+        let rendered = buf.into_string();
+        assert!(rendered.starts_with("HEAD_MARKER\n"));
+        assert!(rendered.ends_with("\nTAIL_MARKER"));
+        assert!(rendered.contains("output truncated:"));
+        assert!(
+            rendered.len() <= MAX_SHELL_STREAM_BYTES + 128,
+            "capped output exceeded 1 MiB + marker: {}",
+            rendered.len()
+        );
+
+        // 2. End-to-end ShellTool streaming path emitting ~50 MiB via child process finishes
+        //    cleanly with output capped and truncation marked.
+        let dir = tempdir().unwrap();
+        let mut sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        #[cfg(windows)]
+        let command = {
+            let script = dir.path().join("emit50m.ps1");
+            std::fs::write(
+                &script,
+                r#"
+[Console]::Out.WriteLine("HEAD_E2E")
+$chunk = "y" * 65536
+for ($i = 0; $i -lt 800; $i++) {
+    [Console]::Out.Write($chunk)
+}
+[Console]::Out.WriteLine("TAIL_E2E")
+"#,
+            )
+            .unwrap();
+            sentinel.grant(CapabilityGrant::ExecPrefix {
+                prefix: "powershell".to_owned(),
+            });
+            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File emit50m.ps1"
+        };
+        #[cfg(not(windows))]
+        let command = {
+            let script = dir.path().join("emit50m.sh");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\necho HEAD_E2E\nyes | head -c 52428800\necho TAIL_E2E\n",
+            )
+            .unwrap();
+            sentinel.grant(CapabilityGrant::ExecPrefix {
+                prefix: "sh".to_owned(),
+            });
+            "sh emit50m.sh"
+        };
+
+        let sink_events = std::sync::Arc::new(std::sync::Mutex::new(0_usize));
+        let sink_ref = std::sync::Arc::clone(&sink_events);
+        let tool = ShellTool::default()
+            .with_os_sandbox(false)
+            .with_output_sink(std::sync::Arc::new(move |_| {
+                if let Ok(mut c) = sink_ref.lock() {
+                    *c += 1;
+                }
+            }));
+        let out = tool
+            .execute(json!({ "action": "exec", "command": command }), &sentinel)
+            .await
+            .unwrap();
+        assert!(
+            out.ok,
+            "noisy command should exit 0 after pipe drain: {}",
+            out.content
+        );
+        assert!(out.content.contains("HEAD_E2E"));
+        assert!(out.content.contains("TAIL_E2E"));
+        assert!(out.content.contains("output truncated:"));
+        assert!(
+            out.content.len() <= MAX_SHELL_STREAM_BYTES + 256,
+            "tool output exceeded cap: {}",
+            out.content.len()
+        );
     }
 }
