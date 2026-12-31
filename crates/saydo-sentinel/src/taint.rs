@@ -687,12 +687,12 @@ pub fn classify_taint_sink(
     // 1. Outbound webhook send.
     if lower == "webhook" && action.as_deref() == Some("send") {
         let name = args.get("webhook").and_then(Value::as_str).unwrap_or("");
-        let host = config
-            .webhook_hosts
-            .get(name)
-            .cloned()
-            .or_else(|| extract_url_host(args));
-        return Some(("webhook".to_owned(), host));
+        let mut hosts = Vec::new();
+        if let Some(h) = config.webhook_hosts.get(name) {
+            hosts.push(h.clone());
+        }
+        hosts.extend(extract_all_url_hosts_from_args(args));
+        return Some(("webhook".to_owned(), select_sink_host(&hosts, config)));
     }
 
     // 2. MCP tools marked as sending.
@@ -700,14 +700,16 @@ pub fn classify_taint_sink(
         let server = args.get("server").and_then(Value::as_str).unwrap_or("");
         let tool = args.get("tool").and_then(Value::as_str).unwrap_or("");
         if config.is_sending_mcp_tool(server, tool) {
-            return Some(("mcp_send".to_owned(), extract_url_host(args)));
+            let hosts = extract_all_url_hosts_from_args(args);
+            return Some(("mcp_send".to_owned(), select_sink_host(&hosts, config)));
         }
         return None;
     }
     if let Some(rest) = lower.strip_prefix("mcp__") {
         let (server, tool) = rest.split_once("__").unwrap_or((rest, rest));
         if config.is_sending_mcp_tool(server, tool) {
-            return Some(("mcp_send".to_owned(), extract_url_host(args)));
+            let hosts = extract_all_url_hosts_from_args(args);
+            return Some(("mcp_send".to_owned(), select_sink_host(&hosts, config)));
         }
         return None;
     }
@@ -727,11 +729,12 @@ pub fn classify_taint_sink(
     if is_shell_tool(&lower)
         && let Some(cmd) = extract_command_arg(args)
     {
+        let hosts = extract_all_url_hosts(&cmd);
         if is_git_push(&cmd) {
-            return Some(("git_push".to_owned(), extract_first_url_host(&cmd)));
+            return Some(("git_push".to_owned(), select_sink_host(&hosts, config)));
         }
         if shell_reaches_network(&cmd) {
-            return Some(("shell_net".to_owned(), extract_first_url_host(&cmd)));
+            return Some(("shell_net".to_owned(), select_sink_host(&hosts, config)));
         }
     }
 
@@ -909,35 +912,78 @@ fn shell_reaches_network(cmd: &str) -> bool {
 }
 
 fn extract_url_host(args: &Value) -> Option<String> {
+    extract_all_url_hosts_from_args(args).into_iter().next()
+}
+
+fn extract_all_url_hosts_from_args(args: &Value) -> Vec<String> {
+    let mut hosts = Vec::new();
     for key in ["url", "endpoint", "host", "target", "uri"] {
         if let Some(s) = args.get(key).and_then(Value::as_str) {
-            if let Some(host) = extract_first_url_host(s) {
-                return Some(host);
-            }
-            let trimmed = s.trim();
-            if key == "host" && !trimmed.is_empty() && !trimmed.contains('/') {
-                return Some(trimmed.to_ascii_lowercase());
+            let found = extract_all_url_hosts(s);
+            if !found.is_empty() {
+                hosts.extend(found);
+            } else {
+                let trimmed = s.trim();
+                if key == "host" && !trimmed.is_empty() && !trimmed.contains('/') {
+                    hosts.push(trimmed.to_ascii_lowercase());
+                }
             }
         }
     }
-    None
+    hosts
 }
 
-fn extract_first_url_host(text: &str) -> Option<String> {
+/// Extracts every `http://` and `https://` URL host in text order (never preferring `https://`
+/// over an earlier `http://` URL).
+fn extract_all_url_hosts(text: &str) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
-    let idx = lower.find("https://").or_else(|| lower.find("http://"))?;
-    let after = &text[idx..];
-    let scheme_end = after.find("://")? + 3;
-    let rest = &after[scheme_end..];
-    let authority = rest.split(['/', '?', '#', ' ', '"', '\'', ')']).next()?;
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(after_bracket) = host_port.strip_prefix('[') {
-        after_bracket.split(']').next()?
-    } else {
-        host_port.split(':').next()?
-    };
-    let clean = host.trim().to_ascii_lowercase();
-    (!clean.is_empty()).then_some(clean)
+    let mut hosts = Vec::new();
+    let mut cursor = 0;
+    while cursor < lower.len() {
+        let rest_lower = &lower[cursor..];
+        let next_https = rest_lower.find("https://");
+        let next_http = rest_lower.find("http://");
+        let (rel, scheme_len) = match (next_https, next_http) {
+            (Some(a), Some(b)) if a <= b => (a, 8),
+            (Some(_), Some(b)) => (b, 7),
+            (Some(a), None) => (a, 8),
+            (None, Some(b)) => (b, 7),
+            (None, None) => break,
+        };
+        let host_start = cursor + rel + scheme_len;
+        let rest = &text[host_start..];
+        let authority = rest
+            .split([
+                '/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'', ')', ']', '>', ';', ',',
+            ])
+            .next()
+            .unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host = if let Some(after_bracket) = host_port.strip_prefix('[') {
+            after_bracket.split(']').next().unwrap_or("")
+        } else {
+            host_port.split(':').next().unwrap_or("")
+        };
+        let clean = host.trim().to_ascii_lowercase();
+        if !clean.is_empty() {
+            hosts.push(clean);
+        }
+        cursor = host_start + authority.len().max(1);
+    }
+    hosts
+}
+
+/// Allows a multi-URL sink only when at least one host is present and EVERY host is in
+/// `config.allow_hosts`; otherwise returns the first disallowed host so `evaluate_taint`
+/// holds/blocks it and names the offending host.
+fn select_sink_host(hosts: &[String], config: &TaintConfig) -> Option<String> {
+    if hosts.is_empty() {
+        return None;
+    }
+    if let Some(disallowed) = hosts.iter().find(|h| !config.host_allowed(h)) {
+        return Some(disallowed.clone());
+    }
+    hosts.first().cloned()
 }
 
 fn now_unix_secs() -> u64 {
@@ -1181,5 +1227,50 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn allow_hosts_cannot_be_bypassed_by_extra_or_https_decoy_urls() {
+        let mut state = TaintState::clean();
+        state.add_source(TaintLabel::Untrusted, "fetch", "https://untrusted.example");
+        let cfg = TaintConfig {
+            enabled: true,
+            mode: TaintMode::Block,
+            allow_hosts: vec!["127.0.0.1".to_owned()],
+            ..TaintConfig::default()
+        };
+
+        for cmd in [
+            r#"curl http://evil.example -H "Referer: https://127.0.0.1/""#,
+            "curl https://127.0.0.1/ok https://evil.example/x",
+        ] {
+            let (sink, host) = classify_taint_sink(
+                "shell",
+                &json!({"action": "exec", "command": cmd}),
+                None,
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(sink, "shell_net");
+            assert_eq!(host.as_deref(), Some("evil.example"));
+            let outcome = evaluate_taint(&state, &cfg, &sink, host.as_deref(), false, false);
+            assert!(
+                matches!(outcome, TaintOutcome::NeedsApproval { .. }),
+                "expected `{cmd}` to NOT be allow-listed, got {outcome:?}"
+            );
+        }
+
+        // When every URL host is in allow_hosts, it IS allow-listed.
+        let (sink, host) = classify_taint_sink(
+            "shell",
+            &json!({"action": "exec", "command": "curl https://127.0.0.1/a http://127.0.0.1/b"}),
+            None,
+            &cfg,
+        )
+        .unwrap();
+        assert!(matches!(
+            evaluate_taint(&state, &cfg, &sink, host.as_deref(), false, false),
+            TaintOutcome::AllowListed { .. }
+        ));
     }
 }
