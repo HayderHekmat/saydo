@@ -892,15 +892,15 @@ impl TokenUsage {
         (cached as f64) / (self.input_tokens as f64)
     }
 
-    /// Total tokens billed across prompt, output, and thinking.
+    /// Total tokens billed across prompt and output (`thinking_tokens` is an informational
+    /// breakdown already included in `output_tokens`).
     #[must_use]
     pub const fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.thinking_tokens)
+        self.input_tokens.saturating_add(self.output_tokens)
     }
 
-    /// Computes USD cost given tier/model rates, billing cache reads and 5m/1h cache writes separately.
+    /// Computes USD cost given tier/model rates, billing cache reads and 5m/1h cache writes
+    /// separately and billing `output_tokens` once (`thinking_tokens` is informational only).
     #[must_use]
     pub fn cost_usd(&self, rates: CostRates) -> f64 {
         let cached = self.cached_input_tokens.min(self.input_tokens);
@@ -909,7 +909,7 @@ impl TokenUsage {
         let after_1h = after_read.saturating_sub(write_1h);
         let write_5m = self.cache_write_5m_tokens.min(after_1h);
         let uncached = after_1h.saturating_sub(write_5m);
-        let output_total = self.output_tokens.saturating_add(self.thinking_tokens);
+        let output_total = self.output_tokens;
 
         let write_5m_rate =
             if rates.cache_write_5m_per_million > 0.0 || rates.input_per_million == 0.0 {
@@ -1201,6 +1201,27 @@ mod tests {
         let cost = usage.cost_usd(rates);
         assert!((cost - 0.03625).abs() < 1e-9);
         assert!((usage.cache_hit_ratio() - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reasoning_tokens_are_informational_and_not_double_billed() {
+        let usage = TokenUsage {
+            input_tokens: 0,
+            output_tokens: 100,
+            thinking_tokens: 60,
+            ..TokenUsage::default()
+        };
+        let rates = CostRates {
+            input_per_million: 1.0,
+            cached_input_per_million: 0.1,
+            cache_write_5m_per_million: 1.0,
+            cache_write_1h_per_million: 1.0,
+            output_per_million: 10.0,
+        };
+        assert_eq!(usage.total_tokens(), 100);
+        // 100 output tokens at $10/M = $0.001 (NOT 160 -> $0.0016).
+        let expected = 100.0 / 1_000_000.0 * 10.0;
+        assert!((usage.cost_usd(rates) - expected).abs() < 1e-12);
     }
 
     #[test]

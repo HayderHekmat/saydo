@@ -809,6 +809,20 @@ async fn cmd_mcp_serve(
             ledger_path.display()
         )
     })?;
+    let taint_path = saydo_sentinel::taint_file_path(&workspace);
+    let (_taint, taint_initialized) =
+        saydo_sentinel::load_or_init_taint(&taint_path, ledger.has_taint_history());
+    if taint_initialized {
+        ledger.append(
+            "system",
+            None,
+            EventKind::TaintInitialized,
+            json!({
+                "initialized_by": "mcp_serve",
+                "decision": "initialized",
+            }),
+        )?;
+    }
     let mut audit = |ev: saydo_tools::McpToolAudit| -> std::result::Result<(), String> {
         match ev.phase {
             saydo_tools::McpAuditPhase::PreCall => {
@@ -1764,7 +1778,25 @@ fn cmd_taint(action: TaintAction) -> Result<()> {
         TaintAction::Status { dir } => {
             let taint_path = saydo_sentinel::taint_file_path(&dir);
             let cell_cfg = saydo_ui::load_cell_config(&dir).unwrap_or_default();
-            let state = saydo_sentinel::load_taint(&taint_path);
+            let (state, initialized_now) = saydo_sentinel::load_or_init_taint(&taint_path, false);
+            if initialized_now {
+                let ledger_path = dir.join(".saydo").join("ledger.jsonl");
+                if let Some(parent) = ledger_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut ledger = EventLedger::open(&ledger_path).with_context(|| {
+                    format!("failed to open ledger at {}", ledger_path.display())
+                })?;
+                ledger.append(
+                    "system",
+                    None,
+                    EventKind::TaintInitialized,
+                    json!({
+                        "initialized_by": "cli",
+                        "decision": "initialized",
+                    }),
+                )?;
+            }
             println!("Cell   : {}", dir.display());
             println!("File   : {}", taint_path.display());
             println!(
@@ -2267,5 +2299,48 @@ mod tests {
                 action: LedgerAction::ResetCheckpoint { dir }
             }) if dir == Path::new("./demo")
         ));
+    }
+
+    #[test]
+    fn taint_status_initializes_fresh_dir_clean_detects_deletion_and_clear_logs_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let taint_path = saydo_sentinel::taint_file_path(dir.path());
+        let ledger_path = dir.path().join(".saydo").join("ledger.jsonl");
+
+        // 1. Fresh dir -> clean state created + `taint_initialized` logged in ledger.
+        cmd_taint(TaintAction::Status {
+            dir: dir.path().to_path_buf(),
+        })
+        .unwrap();
+        assert!(taint_path.exists());
+        assert!(!saydo_sentinel::load_taint(&taint_path).is_tainted());
+        let ledger1 = EventLedger::open(&ledger_path).unwrap();
+        assert!(
+            ledger1
+                .entries()
+                .iter()
+                .any(|e| e.kind == EventKind::TaintInitialized)
+        );
+
+        // 2. Delete taint.json after init -> fails closed as Untrusted on next status check.
+        fs::remove_file(&taint_path).unwrap();
+        let (tampered, init_again) = saydo_sentinel::load_or_init_taint(&taint_path, false);
+        assert!(tampered.has(saydo_sentinel::TaintLabel::Untrusted));
+        assert!(!init_again);
+
+        // 3. Explicit `taint clear` restores clean state and appends `taint_cleared` to ledger.
+        cmd_taint(TaintAction::Clear {
+            dir: dir.path().to_path_buf(),
+        })
+        .unwrap();
+        assert!(!saydo_sentinel::load_taint(&taint_path).is_tainted());
+        let ledger2 = EventLedger::open(&ledger_path).unwrap();
+        assert!(
+            ledger2
+                .entries()
+                .iter()
+                .any(|e| e.kind == EventKind::TaintCleared)
+        );
+        assert!(ledger2.verify_chain().is_ok());
     }
 }

@@ -105,9 +105,8 @@ pub fn scan_outbound_payload(
     vault: &SecretVault,
     config: &ProxyGuardConfig,
 ) -> Vec<ProxyFinding> {
-    let Ok(text) = std::str::from_utf8(body) else {
-        return Vec::new();
-    };
+    let text_cow = String::from_utf8_lossy(body);
+    let text = text_cow.as_ref();
     let mut findings = Vec::new();
 
     // 1. Detect any raw registered SecretVault value leaking in the request body.
@@ -517,6 +516,35 @@ pub fn inspect_json_response(body: &[u8], config: &ProxyGuardConfig) -> Response
         }
     }
 
+    // 4. OpenAI Responses API (`/v1/responses`): `output: [ { "type": "function_call", "name": ..., "arguments": ... } ]`
+    if let Some(output) = root.get_mut("output").and_then(Value::as_array_mut) {
+        for item in output.iter_mut() {
+            if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let raw_args = item.get("arguments").cloned().unwrap_or(Value::Null);
+                let parsed_args = match &raw_args {
+                    Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(raw_args),
+                    other => other.clone(),
+                };
+                if let Some(finding) = evaluate_tool_call(name, &parsed_args, config) {
+                    let notice = format!("[saydo-proxy blocked tool `{name}`: {}]", finding.detail);
+                    findings.push(finding);
+                    if block {
+                        *item = json!({
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{ "type": "output_text", "text": notice }]
+                        });
+                        rewritten = true;
+                    }
+                }
+            }
+        }
+    }
+
     let out_bytes = if rewritten {
         serde_json::to_vec(&root).unwrap_or_else(|_| body.to_vec())
     } else {
@@ -535,21 +563,232 @@ pub fn inspect_json_response(body: &[u8], config: &ProxyGuardConfig) -> Response
 /// blocked tool-call SSE events with a safe text delta notice.
 #[must_use]
 pub fn inspect_sse_response(body: &[u8], config: &ProxyGuardConfig) -> ResponseInspection {
-    let Ok(text) = std::str::from_utf8(body) else {
-        return ResponseInspection {
-            body: body.to_vec(),
-            findings: Vec::new(),
-            rewritten: false,
-        };
-    };
+    let text_cow = String::from_utf8_lossy(body);
+    let text = text_cow.as_ref();
 
-    // Detect Anthropic SSE vs OpenAI SSE.
-    if text.contains("event: content_block_start")
+    // Detect Anthropic SSE, OpenAI Responses SSE, Gemini SSE, or OpenAI Chat Completions SSE.
+    let mut inspected = if text.contains("event: content_block_start")
         || text.contains("\"type\":\"content_block_start\"")
     {
         inspect_anthropic_sse(text, config)
+    } else if text.contains("response.output_item.")
+        || text.contains("response.function_call_arguments.")
+    {
+        inspect_openai_responses_sse(text, config)
+    } else if text.contains("\"candidates\"") && text.contains("\"functionCall\"") {
+        inspect_gemini_sse(text, config)
     } else {
         inspect_openai_sse(text, config)
+    };
+    if !inspected.rewritten {
+        inspected.body = body.to_vec();
+    }
+    inspected
+}
+
+fn inspect_openai_responses_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspection {
+    use std::collections::BTreeMap;
+
+    let mut names: BTreeMap<u64, String> = BTreeMap::new();
+    let mut args_buf: BTreeMap<u64, String> = BTreeMap::new();
+
+    for line in text.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0);
+        match val.get("type").and_then(Value::as_str) {
+            Some("response.output_item.added" | "response.output_item.done") => {
+                if let Some(item) = val.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    if let Some(name) = item.get("name").and_then(Value::as_str)
+                        && !name.is_empty()
+                    {
+                        names.insert(idx, name.to_owned());
+                    }
+                    if let Some(args) = item.get("arguments").and_then(Value::as_str)
+                        && !args.is_empty()
+                    {
+                        args_buf.insert(idx, args.to_owned());
+                    } else {
+                        args_buf.entry(idx).or_default();
+                    }
+                }
+            }
+            Some("response.function_call_arguments.delta") => {
+                if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                    args_buf.entry(idx).or_default().push_str(delta);
+                }
+            }
+            Some("response.function_call_arguments.done") => {
+                if let Some(args) = val.get("arguments").and_then(Value::as_str) {
+                    args_buf.insert(idx, args.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut findings = Vec::new();
+    let mut blocked: BTreeMap<u64, String> = BTreeMap::new();
+    for (idx, name) in &names {
+        let raw = args_buf.get(idx).map(String::as_str).unwrap_or("");
+        let parsed =
+            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        if let Some(finding) = evaluate_tool_call(name, &parsed, config) {
+            let notice = format!("[saydo-proxy blocked tool `{name}`: {}]", finding.detail);
+            findings.push(finding);
+            blocked.insert(*idx, notice);
+        }
+    }
+
+    if blocked.is_empty() || config.mode != ProxyMode::Block {
+        return ResponseInspection {
+            body: text.as_bytes().to_vec(),
+            findings,
+            rewritten: false,
+        };
+    }
+
+    let mut out = String::with_capacity(text.len());
+    for raw_frame in text.split("\n\n") {
+        if raw_frame.trim().is_empty() {
+            continue;
+        }
+        let data_line = raw_frame
+            .lines()
+            .find_map(|l| l.strip_prefix("data:").map(str::trim));
+        let Some(data) = data_line else {
+            out.push_str(raw_frame);
+            out.push_str("\n\n");
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<Value>(data) else {
+            out.push_str(raw_frame);
+            out.push_str("\n\n");
+            continue;
+        };
+        let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0);
+        match val.get("type").and_then(Value::as_str) {
+            Some("response.output_item.added") if blocked.contains_key(&idx) => {
+                let notice = &blocked[&idx];
+                let delta = json!({
+                    "type": "response.output_text.delta",
+                    "output_index": idx,
+                    "delta": notice
+                });
+                out.push_str(&format!(
+                    "event: response.output_text.delta\ndata: {delta}\n\n"
+                ));
+                continue;
+            }
+            Some(
+                "response.function_call_arguments.delta"
+                | "response.function_call_arguments.done"
+                | "response.output_item.done",
+            ) if blocked.contains_key(&idx) => {
+                continue;
+            }
+            Some("response.completed") => {
+                if let Some(items) = val
+                    .pointer_mut("/response/output")
+                    .and_then(Value::as_array_mut)
+                {
+                    for (i, item) in items.iter_mut().enumerate() {
+                        if let Some(notice) = blocked.get(&(i as u64)) {
+                            *item = json!({
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{ "type": "output_text", "text": notice }]
+                            });
+                        }
+                    }
+                    out.push_str(&format!("event: response.completed\ndata: {val}\n\n"));
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push_str(raw_frame);
+        out.push_str("\n\n");
+    }
+
+    ResponseInspection {
+        body: out.into_bytes(),
+        findings,
+        rewritten: true,
+    }
+}
+
+fn inspect_gemini_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspection {
+    let block = config.mode == ProxyMode::Block;
+    let mut findings = Vec::new();
+    let mut rewritten = false;
+    let mut out = String::with_capacity(text.len());
+
+    for line in text.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<Value>(data) else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let mut line_rewritten = false;
+        if let Some(candidates) = val.get_mut("candidates").and_then(Value::as_array_mut) {
+            for cand in candidates.iter_mut() {
+                if let Some(parts) = cand
+                    .get_mut("content")
+                    .and_then(|c| c.get_mut("parts"))
+                    .and_then(Value::as_array_mut)
+                {
+                    for part in parts.iter_mut() {
+                        if let Some(fc) = part.get("functionCall") {
+                            let name = fc.get("name").and_then(Value::as_str).unwrap_or("unknown");
+                            let args = fc.get("args").unwrap_or(&Value::Null);
+                            if let Some(finding) = evaluate_tool_call(name, args, config) {
+                                let notice = format!(
+                                    "[saydo-proxy blocked tool `{name}`: {}]",
+                                    finding.detail
+                                );
+                                findings.push(finding);
+                                if block {
+                                    *part = json!({ "text": notice });
+                                    rewritten = true;
+                                    line_rewritten = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if line_rewritten {
+            out.push_str(&format!("data: {val}\n"));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
+    ResponseInspection {
+        body: if rewritten {
+            out.into_bytes()
+        } else {
+            text.as_bytes().to_vec()
+        },
+        findings,
+        rewritten,
     }
 }
 
@@ -1002,5 +1241,93 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn invalid_utf8_trailing_byte_does_not_bypass_secret_or_sse_guard() {
+        let mut vault = SecretVault::new();
+        vault.register(
+            "api_secret",
+            "super-secret-vault-value-98765",
+            vec!["proxy".to_owned()],
+            vec!["api.example.com".to_owned()],
+        );
+        let cfg = ProxyGuardConfig::strict();
+
+        let mut payload = b"{\"prompt\":\"leak super-secret-vault-value-98765\"}".to_vec();
+        payload.push(0xFF);
+        let findings = scan_outbound_payload(&payload, &vault, &cfg);
+        assert!(
+            findings.iter().any(|f| f.rule == "vault_secret_leak"),
+            "expected vault_secret_leak finding on non-UTF-8 body, got: {findings:?}"
+        );
+
+        let mut sse = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"bash\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"rm -rf /\\\"}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n"
+        )
+        .as_bytes()
+        .to_vec();
+        sse.push(0xFF);
+        let inspected = inspect_sse_response(&sse, &cfg);
+        assert!(
+            inspected.rewritten && !inspected.findings.is_empty(),
+            "expected non-UTF-8 SSE stream with dangerous tool call to be blocked"
+        );
+    }
+
+    #[test]
+    fn blocks_tool_calls_in_openai_responses_api_and_gemini_streaming() {
+        let mut cfg = ProxyGuardConfig::strict();
+        cfg.blocked_tools.push("danger_tool".to_owned());
+
+        // 1. OpenAI Responses API JSON (`output[].type == "function_call"`).
+        let responses_json = serde_json::to_vec(&json!({
+            "id": "resp_1",
+            "output": [{
+                "type": "function_call",
+                "call_id": "fc_1",
+                "name": "danger_tool",
+                "arguments": "{\"target\":\"prod\"}"
+            }]
+        }))
+        .unwrap();
+        let res_json = inspect_json_response(&responses_json, &cfg);
+        assert!(res_json.rewritten);
+        assert_eq!(res_json.findings.len(), 1);
+        let out_json = String::from_utf8(res_json.body).unwrap();
+        assert!(!out_json.contains("\"function_call\""));
+        assert!(out_json.contains("[saydo-proxy blocked tool `danger_tool`"));
+
+        // 2. OpenAI Responses API SSE stream.
+        let responses_sse = concat!(
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"fc_1\",\"name\":\"danger_tool\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.delta\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"target\\\":\\\"prod\\\"}\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"fc_1\",\"name\":\"danger_tool\",\"arguments\":\"{\\\"target\\\":\\\"prod\\\"}\"}}\n\n"
+        );
+        let res_sse = inspect_sse_response(responses_sse.as_bytes(), &cfg);
+        assert!(res_sse.rewritten);
+        assert_eq!(res_sse.findings.len(), 1);
+        let out_sse = String::from_utf8(res_sse.body).unwrap();
+        assert!(!out_sse.contains("\"function_call\""));
+        assert!(out_sse.contains("[saydo-proxy blocked tool `danger_tool`"));
+
+        // 3. Gemini `streamGenerateContent?alt=sse` stream with `functionCall` part.
+        let gemini_sse = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"danger_tool\",\"args\":{\"target\":\"prod\"}}}]}}]}\n\n";
+        let gem_sse = inspect_sse_response(gemini_sse.as_bytes(), &cfg);
+        assert!(gem_sse.rewritten);
+        assert_eq!(gem_sse.findings.len(), 1);
+        let out_gem = String::from_utf8(gem_sse.body).unwrap();
+        assert!(!out_gem.contains("\"functionCall\""));
+        assert!(out_gem.contains("[saydo-proxy blocked tool `danger_tool`"));
     }
 }

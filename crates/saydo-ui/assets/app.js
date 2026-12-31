@@ -12362,7 +12362,7 @@ function syncExtensions() {
         </div>
         ${p.kind === "a2ui"
           ? `<div class="plugin-widget-a2ui" data-a2ui-widget="${escapeHtml(p.id)}"></div>`
-          : `<iframe class="saydo-ext-widget-frame" src="${pluginUrl(p)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(p.title || p.id)}"></iframe>`}
+          : `<iframe class="saydo-ext-widget-frame" src="${pluginUrl(p)}" sandbox="allow-scripts allow-downloads allow-popups" title="${escapeHtml(p.title || p.id)}"></iframe>`}
       </div>`)
       .join("");
     for (const p of widgets) {
@@ -12409,7 +12409,7 @@ function syncExtensions() {
           </div>${tabs}
           ${current.kind === "a2ui"
             ? `<div class="plugin-sidebar-a2ui" data-a2ui-sidebar="${escapeHtml(current.id)}"></div>`
-            : `<iframe class="plugin-sidebar-frame" src="${pluginUrl(current)}" sandbox="allow-scripts allow-same-origin allow-downloads allow-popups" title="${escapeHtml(current.title || current.id)}"></iframe>`}`;
+            : `<iframe class="plugin-sidebar-frame" src="${pluginUrl(current)}" sandbox="allow-scripts allow-downloads allow-popups" title="${escapeHtml(current.title || current.id)}"></iframe>`}`;
         if (current.kind === "a2ui") {
           const box = sidebarEl.querySelector("[data-a2ui-sidebar]");
           api(`/api/plugins/${encodeURIComponent(current.id)}/a2ui`)
@@ -14471,6 +14471,42 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
     if (dlg) dlg._a2uiOutDown = false;
   });
 }
+
+// Narrow read-only postMessage bridge for opaque-origin sandboxed plugin iframes.
+const PLUGIN_READ_ENDPOINTS = {
+  ledger: "/api/ledger",
+  viz: "/api/viz",
+  board: "/api/board",
+};
+window.addEventListener("message", async (event) => {
+  const msg = event.data;
+  if (!msg || msg.type !== "saydo-plugin:read" || !event.source) return;
+  const frames = document.querySelectorAll(
+    "iframe.roam-plugin-frame, iframe.saydo-ext-widget-frame, iframe.plugin-sidebar-frame, iframe.saydo-ext-overlay"
+  );
+  const fromPlugin = Array.from(frames).some((f) => f.contentWindow === event.source);
+  if (!fromPlugin) return;
+  const endpoint = PLUGIN_READ_ENDPOINTS[msg.resource];
+  if (!endpoint) {
+    event.source.postMessage(
+      { type: "saydo-plugin:response", id: msg.id ?? null, ok: false, error: "resource not allowed" },
+      "*"
+    );
+    return;
+  }
+  try {
+    const data = await api(endpoint);
+    event.source.postMessage(
+      { type: "saydo-plugin:response", id: msg.id ?? null, ok: true, data },
+      "*"
+    );
+  } catch (err) {
+    event.source.postMessage(
+      { type: "saydo-plugin:response", id: msg.id ?? null, ok: false, error: String(err?.message || err) },
+      "*"
+    );
+  }
+});
 
 (async function init() {
   initTheme();

@@ -493,13 +493,52 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
     }
 
     // 3. Outbound DLP / secret-leak inspection (agent-proxy style).
-    let outbound_findings = {
-        let vault_guard = state
-            .vault
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scan_outbound_payload(&body, &vault_guard, &state.config.guard)
-    };
+    let req_content_encoding = headers
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut outbound_findings = Vec::new();
+    match prepare_outbound_body_for_scan(&body, req_content_encoding) {
+        Ok(scan_bytes) => {
+            let vault_guard = state
+                .vault
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            outbound_findings =
+                scan_outbound_payload(&scan_bytes, &vault_guard, &state.config.guard);
+        }
+        Err(reason) => {
+            let finding = ProxyFinding {
+                direction: crate::proxy_guard::FindingDirection::Outbound,
+                severity: crate::proxy_guard::FindingSeverity::High,
+                rule: "dlp.compressed_payload".to_owned(),
+                detail: reason.clone(),
+            };
+            outbound_findings.push(finding);
+            if state.config.guard.mode == ProxyMode::Block {
+                state.flagged_count.fetch_add(1, Ordering::Relaxed);
+                state.blocked_count.fetch_add(1, Ordering::Relaxed);
+                state.record_audit(ProxyAuditEvent {
+                    timestamp: Utc::now(),
+                    path: path.to_owned(),
+                    session,
+                    action: "outbound_blocked".to_owned(),
+                    status: StatusCode::FORBIDDEN.as_u16(),
+                    findings: outbound_findings.clone(),
+                });
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": reason,
+                        "code": "compressed_payload_blocked",
+                        "findings": outbound_findings,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     if !outbound_findings.is_empty() {
         state
             .flagged_count
@@ -664,6 +703,7 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
     }
 
     // 4. Prefix-Cache Drift check on leading `system` + `tools` fields (or first system message).
+    let request_model = extract_request_model(&body, path);
     let drift_check =
         prefix_slice_for_drift(&body).map(|slice| state.drift.check(&session, &slice));
     let drifted = drift_check
@@ -817,19 +857,34 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
         resp_bytes.extend_from_slice(&chunk);
     }
 
-    // Record reported token usage into BudgetBreaker when present.
-    if let Some(tokens) = extract_total_tokens(&resp_bytes) {
-        let _ = state
-            .budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record_cost("proxy", 0.0, tokens);
-    }
-
     // 7. Inbound tool-call safety inspection & substitution (safeagents style).
     let is_sse = content_type
         .as_deref()
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+    // Record reported token usage and USD cost into BudgetBreaker (both JSON and SSE streams).
+    if let Some((usage, total_tokens, resp_model)) = extract_proxy_usage(&resp_bytes, is_sse) {
+        let model_for_pricing = resp_model
+            .as_deref()
+            .or(request_model.as_deref())
+            .unwrap_or("unknown");
+        let rates = saydo_core::rates_for_model(model_for_pricing, saydo_core::ElementTier::Carbon);
+        let billable = if usage.total_tokens() == 0 && total_tokens > 0 {
+            saydo_core::TokenUsage {
+                output_tokens: total_tokens,
+                ..saydo_core::TokenUsage::default()
+            }
+        } else {
+            usage
+        };
+        let cost_usd = billable.cost_usd(rates);
+        let _ = state
+            .budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_cost("proxy", cost_usd, total_tokens);
+    }
+
     let inspection = if is_sse {
         inspect_sse_response(&resp_bytes, &state.config.guard)
     } else {
@@ -918,6 +973,40 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
     out
 }
 
+fn prepare_outbound_body_for_scan<'a>(
+    body: &'a [u8],
+    content_encoding: Option<&str>,
+) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+    use std::io::Read;
+
+    let enc = content_encoding
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "identity");
+    let has_gzip_magic = body.len() >= 2 && body[0] == 0x1F && body[1] == 0x8B;
+
+    match enc.as_deref() {
+        None if !has_gzip_magic => Ok(std::borrow::Cow::Borrowed(body)),
+        Some("gzip" | "x-gzip") | None => {
+            let mut decoder = flate2::read::GzDecoder::new(body);
+            let mut decoded = Vec::new();
+            let cap = (MAX_PROXY_RESPONSE_BYTES as u64).saturating_add(1);
+            match decoder.by_ref().take(cap).read_to_end(&mut decoded) {
+                Ok(_) if decoded.len() > MAX_PROXY_RESPONSE_BYTES => Err(format!(
+                    "compressed outbound payload exceeded {MAX_PROXY_RESPONSE_BYTES}-byte inspection limit"
+                )),
+                Ok(_) => Ok(std::borrow::Cow::Owned(decoded)),
+                Err(err) if enc.is_some() => {
+                    Err(format!("invalid gzip outbound payload rejected: {err}"))
+                }
+                Err(_) => Ok(std::borrow::Cow::Borrowed(body)),
+            }
+        }
+        Some(other) => Err(format!(
+            "compressed outbound payload (`Content-Encoding: {other}`) blocked because it cannot be inspected"
+        )),
+    }
+}
+
 fn prefix_slice_for_drift(body: &[u8]) -> Option<Vec<u8>> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
     let obj = json.as_object()?;
@@ -934,26 +1023,190 @@ fn prefix_slice_for_drift(body: &[u8]) -> Option<Vec<u8>> {
     serde_json::to_vec(&serde_json::json!({ "system": system, "tools": tools })).ok()
 }
 
-fn extract_total_tokens(body: &[u8]) -> Option<u64> {
-    let json: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let usage = json.get("usage")?;
-    if let Some(total) = usage
-        .get("total_tokens")
-        .and_then(serde_json::Value::as_u64)
+fn extract_request_model(body: &[u8], path: &str) -> Option<String> {
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body)
+        && let Some(model) = json
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
-        return Some(total);
+        return Some(model.to_owned());
     }
-    let input = usage
-        .get("input_tokens")
-        .or_else(|| usage.get("prompt_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let output = usage
-        .get("output_tokens")
-        .or_else(|| usage.get("completion_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    (input + output > 0).then_some(input + output)
+    // Gemini URLs carry the model in the path: `/v1beta/models/<model>:streamGenerateContent`.
+    let after_models = path.split("/models/").nth(1)?;
+    let model = after_models
+        .split([':', '/', '?'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(model.to_owned())
+}
+
+fn absorb_usage_event(
+    val: &serde_json::Value,
+    acc: &mut saydo_core::TokenUsage,
+    total_override: &mut u64,
+    model: &mut Option<String>,
+) -> bool {
+    if let Some(m) = val
+        .get("model")
+        .or_else(|| val.get("modelVersion"))
+        .or_else(|| val.pointer("/message/model"))
+        .or_else(|| val.pointer("/response/model"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        *model = Some(m.to_owned());
+    }
+
+    let mut found = false;
+
+    // Gemini `usageMetadata` (both JSON and `streamGenerateContent?alt=sse` chunks).
+    if let Some(meta) = val.get("usageMetadata").filter(|v| v.is_object()) {
+        let n = |k: &str| meta.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let prompt = n("promptTokenCount");
+        let cached = n("cachedContentTokenCount");
+        let candidates = n("candidatesTokenCount");
+        let thoughts = n("thoughtsTokenCount");
+        let total = n("totalTokenCount");
+        if prompt > 0 {
+            acc.input_tokens = prompt;
+        }
+        if cached > 0 {
+            acc.cached_input_tokens = cached;
+        }
+        if candidates > 0 {
+            acc.output_tokens = candidates;
+        }
+        if thoughts > 0 {
+            acc.thinking_tokens = thoughts;
+        }
+        if total > 0 {
+            *total_override = total;
+        }
+        if prompt > 0 || candidates > 0 || thoughts > 0 || total > 0 {
+            found = true;
+        }
+    }
+
+    // OpenAI (`usage` / `response.usage`) and Anthropic (`usage` / `message.usage` / `message_delta.usage`).
+    let usage_obj = val
+        .get("usage")
+        .filter(|v| v.is_object())
+        .or_else(|| val.pointer("/message/usage").filter(|v| v.is_object()))
+        .or_else(|| val.pointer("/response/usage").filter(|v| v.is_object()));
+    if let Some(usage) = usage_obj {
+        let n = |k: &str| {
+            usage
+                .get(k)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let is_anthropic = usage.get("cache_read_input_tokens").is_some()
+            || usage.get("cache_creation_input_tokens").is_some()
+            || usage.get("cache_creation").is_some()
+            || matches!(
+                val.get("type").and_then(serde_json::Value::as_str),
+                Some("message_start" | "message_delta")
+            );
+        if is_anthropic {
+            let uncached_in = n("input_tokens");
+            let cache_read = n("cache_read_input_tokens");
+            let cache_creation_total = n("cache_creation_input_tokens");
+            let write_5m = usage
+                .pointer("/cache_creation/ephemeral_5m_input_tokens")
+                .and_then(serde_json::Value::as_u64);
+            let write_1h = usage
+                .pointer("/cache_creation/ephemeral_1h_input_tokens")
+                .and_then(serde_json::Value::as_u64);
+            let (w5, w1) = match (write_5m, write_1h) {
+                (Some(a), Some(b)) => (a, b),
+                (Some(a), None) => (a, 0),
+                (None, Some(b)) => (cache_creation_total.saturating_sub(b), b),
+                (None, None) => (cache_creation_total, 0),
+            };
+            let total_in = uncached_in
+                .saturating_add(cache_read)
+                .saturating_add(w5)
+                .saturating_add(w1);
+            if total_in > 0 {
+                acc.input_tokens = total_in;
+                acc.cached_input_tokens = cache_read;
+                acc.cache_write_5m_tokens = w5;
+                acc.cache_write_1h_tokens = w1;
+            }
+            let out = n("output_tokens");
+            if out > 0 {
+                acc.output_tokens = acc.output_tokens.max(out);
+            }
+            if total_in > 0 || out > 0 {
+                found = true;
+            }
+        } else {
+            let input = n("prompt_tokens").max(n("input_tokens"));
+            let cached = usage
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .or_else(|| usage.pointer("/input_tokens_details/cached_tokens"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let output = n("completion_tokens").max(n("output_tokens"));
+            let total = n("total_tokens");
+            if input > 0 {
+                acc.input_tokens = input;
+            }
+            if cached > 0 {
+                acc.cached_input_tokens = cached;
+            }
+            if output > 0 {
+                acc.output_tokens = output;
+            }
+            if total > 0 {
+                *total_override = total;
+            }
+            if input > 0 || output > 0 || total > 0 {
+                found = true;
+            }
+        }
+    }
+
+    found
+}
+
+fn extract_proxy_usage(
+    body: &[u8],
+    is_sse: bool,
+) -> Option<(saydo_core::TokenUsage, u64, Option<String>)> {
+    let mut usage = saydo_core::TokenUsage::default();
+    let mut total_override = 0_u64;
+    let mut model = None;
+    let mut found = false;
+
+    if !is_sse && let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+        found = absorb_usage_event(&val, &mut usage, &mut total_override, &mut model);
+    } else {
+        let text = String::from_utf8_lossy(body);
+        for line in text.lines() {
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(data)
+                && absorb_usage_event(&val, &mut usage, &mut total_override, &mut model)
+            {
+                found = true;
+            }
+        }
+    }
+
+    if !found {
+        return None;
+    }
+    let total_tokens = usage.total_tokens().max(total_override);
+    (total_tokens > 0).then_some((usage, total_tokens, model))
 }
 
 fn host_of(url: &str) -> Option<String> {
@@ -1731,5 +1984,202 @@ mod tests {
             .unwrap();
         assert_eq!(ok.status(), 200);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn proxy_blocks_non_utf8_and_compressed_secret_exfiltration() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let (upstream, hits) = spawn_emulated_upstream(0, false).await;
+        let mut vault = SecretVault::new();
+        vault.register(
+            "secret_key",
+            "vault-secret-canary-424242",
+            vec!["proxy".to_owned()],
+            vec!["127.0.0.1".to_owned()],
+        );
+        let cfg = ProxyConfig::new(upstream, BudgetLimit::default());
+        let state = ProxyState::new(cfg, vault).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{proxy_addr}/v1/messages");
+
+        // 1. Secret + trailing invalid UTF-8 byte (0xFF) must still be flagged and return 403.
+        let mut non_utf8 = b"{\"text\":\"vault-secret-canary-424242\"}".to_vec();
+        non_utf8.push(0xFF);
+        let resp = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(non_utf8)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        let json: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(json["code"], "payload_blocked");
+
+        // 2. Gzip-encoded body hiding a vault secret must be decompressed, caught, and return 403.
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(b"{\"text\":\"vault-secret-canary-424242\"}")
+            .unwrap();
+        let compressed = gz.finish().unwrap();
+        let resp_gz = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("content-encoding", "gzip")
+            .body(compressed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_gz.status(), 403);
+        let json_gz: serde_json::Value = resp_gz.json().await.unwrap();
+        assert_eq!(json_gz["code"], "payload_blocked");
+
+        // 3. Unsupported Content-Encoding in Block mode must be rejected with 403.
+        let resp_br = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("content-encoding", "br")
+            .body(b"opaque-brotli-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_br.status(), 403);
+        let json_br: serde_json::Value = resp_br.json().await.unwrap();
+        assert_eq!(json_br["code"], "compressed_payload_blocked");
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn proxy_budget_enforces_token_and_usd_limits_on_sse_streams() {
+        use axum::routing::post;
+
+        // 1. Token ceiling (max_total_tokens = 500) tripped by an OpenAI SSE reply reporting total_tokens = 1000.
+        let token_upstream_app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                let sse = concat!(
+                    "data: {\"id\":\"c1\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                    "data: {\"id\":\"c1\",\"model\":\"gpt-4o\",\"choices\":[],\"usage\":{\"total_tokens\":1000}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    sse,
+                )
+            }),
+        );
+        let tok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tok_up_addr = tok_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(tok_listener, token_upstream_app).await;
+        });
+
+        let tok_cfg = ProxyConfig::new(
+            format!("http://{tok_up_addr}"),
+            BudgetLimit {
+                max_usd: 100.0,
+                max_total_tokens: 500,
+            },
+        );
+        let tok_state = ProxyState::new(tok_cfg, SecretVault::new()).unwrap();
+        let tok_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tok_proxy_addr = tok_proxy_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(tok_proxy_listener, proxy_router(tok_state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let tok_url = format!("http://{tok_proxy_addr}/v1/chat/completions");
+        let first = client
+            .post(&tok_url)
+            .json(&serde_json::json!({ "model": "gpt-4o", "messages": [], "stream": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), 200);
+
+        let second = client
+            .post(&tok_url)
+            .json(&serde_json::json!({ "model": "gpt-4o", "messages": [], "stream": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), 429);
+        let err_json: serde_json::Value = second.json().await.unwrap();
+        assert_eq!(err_json["code"], "budget_exceeded");
+
+        // 2. USD ceiling (max_usd = 0.01) tripped by an Anthropic SSE stream with cache read/write + output tokens.
+        let usd_upstream_app = Router::new().route(
+            "/v1/messages",
+            post(|| async {
+                let sse = concat!(
+                    "event: message_start\n",
+                    "data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":2000,\"cache_read_input_tokens\":5000,\"cache_creation_input_tokens\":1000,\"output_tokens\":10}}}\n\n",
+                    "event: message_delta\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n"
+                );
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    sse,
+                )
+            }),
+        );
+        let usd_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let usd_up_addr = usd_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(usd_listener, usd_upstream_app).await;
+        });
+
+        let usd_cfg = ProxyConfig::new(
+            format!("http://{usd_up_addr}"),
+            BudgetLimit {
+                max_usd: 0.01,
+                max_total_tokens: 10_000_000,
+            },
+        );
+        let usd_state = ProxyState::new(usd_cfg, SecretVault::new()).unwrap();
+        let usd_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let usd_proxy_addr = usd_proxy_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(usd_proxy_listener, proxy_router(usd_state)).await;
+        });
+
+        let usd_url = format!("http://{usd_proxy_addr}/v1/messages");
+        let u1 = client
+            .post(&usd_url)
+            .json(&serde_json::json!({ "model": "claude-sonnet-4-5", "messages": [], "stream": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(u1.status(), 200);
+
+        let u2 = client
+            .post(&usd_url)
+            .json(&serde_json::json!({ "model": "claude-sonnet-4-5", "messages": [], "stream": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(u2.status(), 429);
+        let usd_err: serde_json::Value = u2.json().await.unwrap();
+        assert_eq!(usd_err["code"], "budget_exceeded");
+
+        // 3. Gemini SSE `usageMetadata` extraction unit check.
+        let gemini_sse = b"data: {\"modelVersion\":\"gemini-2.5-pro\",\"usageMetadata\":{\"promptTokenCount\":300,\"cachedContentTokenCount\":100,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":50,\"totalTokenCount\":550}}\n\n";
+        let (g_usage, g_total, g_model) = extract_proxy_usage(gemini_sse, true).unwrap();
+        assert_eq!(g_total, 550);
+        assert_eq!(g_usage.input_tokens, 300);
+        assert_eq!(g_usage.cached_input_tokens, 100);
+        assert_eq!(g_usage.output_tokens, 200);
+        assert_eq!(g_usage.thinking_tokens, 50);
+        assert_eq!(g_model.as_deref(), Some("gemini-2.5-pro"));
     }
 }

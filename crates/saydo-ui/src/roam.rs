@@ -627,14 +627,23 @@ pub fn read_approved_plugin_file(
     } else {
         rel_path
     })?;
-    let target = plugin_dir(cell_dir, &manifest.id)?.join(&rel);
+    let base = plugin_dir(cell_dir, &manifest.id)?;
+    let target = base.join(&rel);
     if !target.is_file() {
         return Err(UiError::NotFound(format!(
             "plugin file `{}` not found",
             rel.display()
         )));
     }
-    let bytes = std::fs::read(&target)?;
+    let canon_base = std::fs::canonicalize(&base)?;
+    let canon_target = std::fs::canonicalize(&target)?;
+    if !canon_target.starts_with(&canon_base) {
+        return Err(UiError::BadRequest(format!(
+            "plugin file `{}` escapes plugin directory",
+            rel.display()
+        )));
+    }
+    let bytes = std::fs::read(&canon_target)?;
     let mime = match target
         .extension()
         .and_then(|e| e.to_str())
@@ -2453,5 +2462,84 @@ if (!html.includes("clone.querySelectorAll('[data-saydo-id]').forEach")) throw n
         assert!(res.ok);
         let updated = load_board(dir.path()).unwrap();
         assert_eq!(updated.items.last().unwrap().author, "architect");
+    }
+
+    #[test]
+    fn read_approved_plugin_file_refuses_symlinks_escaping_plugin_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_secret = outside.path().join("secret.txt");
+        std::fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_PLUGIN").unwrap();
+
+        let files = HashMap::from([("index.html".to_owned(), "<p>ok</p>".to_owned())]);
+        save_plugin(
+            dir.path(),
+            "sym-test",
+            Some("Sym Test"),
+            Some("tests symlink refusal"),
+            Some("index.html"),
+            Some("widget"),
+            &files,
+            "human",
+            true,
+        )
+        .unwrap();
+
+        let pdir = plugin_dir(dir.path(), "sym-test").unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = pdir.join("escape.txt");
+            let target = if Path::new("/etc/passwd").exists() {
+                Path::new("/etc/passwd")
+            } else {
+                outside_secret.as_path()
+            };
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let err = read_approved_plugin_file(dir.path(), "sym-test", "escape.txt").unwrap_err();
+            assert!(
+                matches!(err, UiError::BadRequest(ref msg) if msg.contains("escapes plugin directory")),
+                "expected BadRequest symlink escape error, got: {err:?}"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let file_link = pdir.join("escape.txt");
+            if std::os::windows::fs::symlink_file(&outside_secret, &file_link).is_ok() {
+                let err =
+                    read_approved_plugin_file(dir.path(), "sym-test", "escape.txt").unwrap_err();
+                assert!(
+                    matches!(err, UiError::BadRequest(ref msg) if msg.contains("escapes plugin directory")),
+                    "expected BadRequest symlink escape error, got: {err:?}"
+                );
+            } else {
+                // Non-elevated Windows hosts allow NTFS directory junctions without SeCreateSymbolicLinkPrivilege.
+                let junction = pdir.join("linked");
+                let status = std::process::Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &junction.display().to_string(),
+                        &outside.path().display().to_string(),
+                    ])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "failed to create test NTFS junction");
+                let err = read_approved_plugin_file(dir.path(), "sym-test", "linked/secret.txt")
+                    .unwrap_err();
+                assert!(
+                    matches!(err, UiError::BadRequest(ref msg) if msg.contains("escapes plugin directory")),
+                    "expected BadRequest junction escape error, got: {err:?}"
+                );
+            }
+        }
+
+        // Legitimate file inside the plugin directory still loads normally.
+        let (bytes, mime) =
+            read_approved_plugin_file(dir.path(), "sym-test", "index.html").unwrap();
+        assert_eq!(bytes, b"<p>ok</p>");
+        assert!(mime.starts_with("text/html"));
     }
 }

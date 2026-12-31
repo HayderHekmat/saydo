@@ -1466,7 +1466,7 @@ impl ByoaCliAdapter {
 
             if let Some(acp_args) = self.config.preset.acp_args() {
                 return self
-                    .generate_acp_turn(&exe, &exe_label, acp_args, &model_id, request)
+                    .generate_acp_turn(&exe, &exe_label, acp_args, request)
                     .await;
             }
 
@@ -1871,7 +1871,6 @@ impl ByoaCliAdapter {
         exe: &Path,
         exe_label: &str,
         acp_args: &[&str],
-        model_id: &str,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ProviderError> {
         let cwd = self
@@ -1881,11 +1880,14 @@ impl ByoaCliAdapter {
             .or_else(|| std::env::current_dir().ok())
             .map_or_else(|| ".".to_owned(), |p| p.display().to_string());
         let prompt = format_cli_prompt_with_cap(request, MAX_STDIN_CLI_PROMPT_CHARS);
+        let pinned_model = request.choice.model.as_deref();
+        let spawn_pinned = self.config.preset == ByoaPreset::OpenCodeCli && pinned_model.is_some();
         let key = AcpPoolKey {
             exe: exe.to_path_buf(),
             acp_args: acp_args.iter().map(|s| (*s).to_owned()).collect(),
             extra_args: self.config.extra_args.clone(),
             cwd: cwd.clone(),
+            spawn_pinned_model: spawn_pinned.then(|| pinned_model.unwrap_or_default().to_owned()),
         };
         let mut session = take_warm_acp_session(&key).await;
         if session.is_none() {
@@ -1898,6 +1900,12 @@ impl ByoaCliAdapter {
                 .kill_on_drop(true);
             if let Some(dir) = &self.config.working_dir {
                 cmd.current_dir(dir);
+            }
+            if spawn_pinned && let Some(model) = pinned_model {
+                cmd.env(
+                    "OPENCODE_CONFIG_CONTENT",
+                    opencode_config_content_for_model(model),
+                );
             }
             let child = cmd.spawn().map_err(|e| ProviderError::CliFailed {
                 binary: exe_label.to_owned(),
@@ -1914,8 +1922,8 @@ impl ByoaCliAdapter {
             exe_label,
             &cwd,
             &prompt,
-            request.choice.model.as_deref(),
-            model_id,
+            pinned_model,
+            spawn_pinned,
             self.config.timeout_secs,
         )
         .await
@@ -1933,12 +1941,25 @@ impl ByoaCliAdapter {
     }
 }
 
+/// Builds an `OPENCODE_CONFIG_CONTENT` JSON payload that pins `"model"` at spawn time while
+/// preserving any existing JSON object fields from an inherited `OPENCODE_CONFIG_CONTENT`.
+fn opencode_config_content_for_model(model: &str) -> String {
+    let mut obj = std::env::var("OPENCODE_CONFIG_CONTENT")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|val| val.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert("model".to_owned(), Value::String(model.to_owned()));
+    Value::Object(obj).to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AcpPoolKey {
     exe: PathBuf,
     acp_args: Vec<String>,
     extra_args: Vec<String>,
     cwd: String,
+    spawn_pinned_model: Option<String>,
 }
 
 struct WarmAcpSession {
@@ -1987,12 +2008,6 @@ impl WarmAcpSession {
             next_id: 1,
             last_used: Instant::now(),
         })
-    }
-
-    fn alloc_id(&mut self) -> u64 {
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        id
     }
 }
 
@@ -2084,7 +2099,7 @@ async fn run_acp_turn(
     cwd: &str,
     prompt: &str,
     pinned_model: Option<&str>,
-    model_id: &str,
+    spawn_pinned: bool,
     timeout_secs: u64,
 ) -> Result<ModelResponse, ProviderError> {
     let mut warm = WarmAcpSession::spawned(child, exe_label)?;
@@ -2094,7 +2109,7 @@ async fn run_acp_turn(
         cwd,
         prompt,
         pinned_model,
-        model_id,
+        spawn_pinned,
         timeout_secs,
     )
     .await;
@@ -2109,7 +2124,7 @@ async fn run_acp_on_session(
     cwd: &str,
     prompt: &str,
     pinned_model: Option<&str>,
-    model_id: &str,
+    spawn_pinned: bool,
     timeout_secs: u64,
 ) -> Result<ModelResponse, ProviderError> {
     let fail = |reason: String| ProviderError::CliFailed {
@@ -2119,17 +2134,15 @@ async fn run_acp_on_session(
     let idle_timeout = Duration::from_secs(timeout_secs);
     let hard_cap = Duration::from_secs(timeout_secs.saturating_mul(10).max(900));
     let was_initialized = warm.initialized;
-    let init_id = if was_initialized { 0 } else { warm.alloc_id() };
-    let new_id = warm.alloc_id();
-    let set_model_id = if pinned_model.is_some() {
-        warm.alloc_id()
-    } else {
-        0
-    };
-    let prompt_id = warm.alloc_id();
+    let mut next_id = warm.next_id;
     let mut initialized_now = was_initialized;
 
     let run = async {
+        let mut alloc = || {
+            let id = next_id;
+            next_id = next_id.saturating_add(1);
+            id
+        };
         let mut client = AcpClient {
             stdin: &mut warm.stdin,
             lines: &mut warm.lines,
@@ -2141,6 +2154,7 @@ async fn run_acp_on_session(
         let mut text = String::new();
 
         if !was_initialized {
+            let init_id = alloc();
             client
                 .rpc(
                     serde_json::json!({
@@ -2158,10 +2172,11 @@ async fn run_acp_on_session(
                     &mut draft,
                 )
                 .await?
-                .map_err(fail)?;
+                .map_err(|e| fail(e.into_reason()))?;
             initialized_now = true;
         }
 
+        let new_id = alloc();
         let session = client
             .rpc(
                 serde_json::json!({
@@ -2175,7 +2190,7 @@ async fn run_acp_on_session(
                 &mut draft,
             )
             .await?
-            .map_err(fail)?;
+            .map_err(|e| fail(e.into_reason()))?;
         let session_id = session
             .get("sessionId")
             .and_then(Value::as_str)
@@ -2183,26 +2198,116 @@ async fn run_acp_on_session(
             .ok_or_else(|| fail("the ACP server did not return a session id".to_owned()))?
             .to_owned();
 
-        let mut actual_model = acp_model_id(&session).unwrap_or(model_id).to_owned();
+        let session_reported = acp_model_id(&session).map(str::to_owned);
+        let mut actual_model = session_reported.clone();
 
-        if let Some(model) = pinned_model {
-            let set_model_res = client
-                .rpc(
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": set_model_id,
-                        "method": "session/set_model",
-                        "params": { "sessionId": session_id, "modelId": model }
-                    }),
-                    set_model_id,
+        if let Some(model) = pinned_model
+            && session_reported.as_deref() != Some(model)
+        {
+            let config_id = acp_model_config_id(&session).map(str::to_owned);
+            let spawn_pin_ok =
+                spawn_pinned && session_reported.as_deref().is_none_or(|m| m == model);
+
+            if let Some(cfg_id) = config_id {
+                let req_id = alloc();
+                match set_acp_config_option(
+                    &mut client,
+                    req_id,
+                    &session_id,
+                    &cfg_id,
+                    model,
                     &mut text,
                     &mut draft,
                 )
                 .await?
-                .map_err(fail)?;
-            actual_model = acp_model_id(&set_model_res).unwrap_or(model).to_owned();
+                {
+                    Ok(res) => {
+                        actual_model = Some(acp_model_id(&res).unwrap_or(model).to_owned());
+                    }
+                    Err(err) if err.is_method_not_found() => {
+                        let set_model_id = alloc();
+                        match client
+                            .rpc(
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": set_model_id,
+                                    "method": "session/set_model",
+                                    "params": { "sessionId": session_id, "modelId": model }
+                                }),
+                                set_model_id,
+                                &mut text,
+                                &mut draft,
+                            )
+                            .await?
+                        {
+                            Ok(res) => {
+                                actual_model = Some(acp_model_id(&res).unwrap_or(model).to_owned());
+                            }
+                            Err(e2) if e2.is_method_not_found() && spawn_pin_ok => {
+                                actual_model = Some(model.to_owned());
+                            }
+                            Err(e2) if e2.is_method_not_found() => {
+                                return Err(fail(format!(
+                                    "cannot pin model `{model}`: ACP server returned -32601 (Method not found) for session/set_config_option and session/set_model, and no spawn-time model pin is available"
+                                )));
+                            }
+                            Err(e2) => return Err(fail(e2.into_reason())),
+                        }
+                    }
+                    Err(err) => return Err(fail(err.into_reason())),
+                }
+            } else {
+                let set_model_id = alloc();
+                match client
+                    .rpc(
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": set_model_id,
+                            "method": "session/set_model",
+                            "params": { "sessionId": session_id, "modelId": model }
+                        }),
+                        set_model_id,
+                        &mut text,
+                        &mut draft,
+                    )
+                    .await?
+                {
+                    Ok(res) => {
+                        actual_model = Some(acp_model_id(&res).unwrap_or(model).to_owned());
+                    }
+                    Err(err) if err.is_method_not_found() => {
+                        let cfg_req_id = alloc();
+                        match set_acp_config_option(
+                            &mut client,
+                            cfg_req_id,
+                            &session_id,
+                            "model",
+                            model,
+                            &mut text,
+                            &mut draft,
+                        )
+                        .await?
+                        {
+                            Ok(res) => {
+                                actual_model = Some(acp_model_id(&res).unwrap_or(model).to_owned());
+                            }
+                            Err(e2) if e2.is_method_not_found() && spawn_pin_ok => {
+                                actual_model = Some(model.to_owned());
+                            }
+                            Err(e2) if e2.is_method_not_found() => {
+                                return Err(fail(format!(
+                                    "cannot pin model `{model}`: ACP server returned -32601 (Method not found) for session/set_model and session/set_config_option, and no spawn-time model pin is available"
+                                )));
+                            }
+                            Err(e2) => return Err(fail(e2.into_reason())),
+                        }
+                    }
+                    Err(err) => return Err(fail(err.into_reason())),
+                }
+            }
         }
 
+        let prompt_id = alloc();
         let prompt_res = client
             .rpc(
                 serde_json::json!({
@@ -2219,16 +2324,18 @@ async fn run_acp_on_session(
                 &mut draft,
             )
             .await?
-            .map_err(fail)?;
+            .map_err(|e| fail(e.into_reason()))?;
         if let Some(reported) = acp_model_id(&prompt_res) {
-            actual_model = reported.to_owned();
+            actual_model = Some(reported.to_owned());
         }
+        let final_model = actual_model.unwrap_or_else(|| "unknown".to_owned());
         let usage = acp_usage_from_result(&prompt_res);
-        Ok::<_, ProviderError>((text, actual_model, usage))
+        Ok::<_, ProviderError>((text, final_model, usage))
     };
 
     let outcome = timeout(hard_cap, run).await;
     warm.initialized = initialized_now;
+    warm.next_id = next_id;
     let result = match outcome {
         Ok(res) => res,
         Err(_) => {
@@ -2266,19 +2373,92 @@ async fn run_acp_on_session(
     })
 }
 
+async fn set_acp_config_option(
+    client: &mut AcpClient<'_>,
+    req_id: u64,
+    session_id: &str,
+    config_id: &str,
+    value: &str,
+    text: &mut String,
+    draft: &mut DraftWriter,
+) -> Result<Result<Value, AcpRpcError>, ProviderError> {
+    client
+        .rpc(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "session/set_config_option",
+                "params": {
+                    "sessionId": session_id,
+                    "configId": config_id,
+                    "value": value
+                }
+            }),
+            req_id,
+            text,
+            draft,
+        )
+        .await
+}
+
+fn acp_model_config_id(value: &Value) -> Option<&str> {
+    value
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|opts| {
+            opts.iter().find(|opt| {
+                opt.get("id").and_then(Value::as_str) == Some("model")
+                    || opt.get("category").and_then(Value::as_str) == Some("model")
+            })
+        })
+        .and_then(|opt| opt.get("id").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+}
+
 fn acp_model_id(value: &Value) -> Option<&str> {
     value
         .pointer("/models/currentModelId")
         .or_else(|| value.get("modelId"))
         .or_else(|| value.get("model"))
+        .or_else(|| value.pointer("/_meta/modelId"))
+        .or_else(|| value.pointer("/_meta/model"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            value
+                .get("configOptions")
+                .and_then(Value::as_array)
+                .and_then(|opts| {
+                    opts.iter().find(|opt| {
+                        opt.get("id").and_then(Value::as_str) == Some("model")
+                            || opt.get("category").and_then(Value::as_str) == Some("model")
+                    })
+                })
+                .and_then(|opt| opt.get("currentValue").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+        })
+}
+
+#[derive(Debug, Clone)]
+struct AcpRpcError {
+    code: Option<i64>,
+    message: String,
+}
+
+impl AcpRpcError {
+    const fn is_method_not_found(&self) -> bool {
+        matches!(self.code, Some(-32601))
+    }
+
+    fn into_reason(self) -> String {
+        format!("the ACP server returned an error: {}", self.message)
+    }
 }
 
 enum AcpAction {
     Chunk(String),
     Reply(Value),
-    Response(Result<Value, String>),
+    Response(Result<Value, AcpRpcError>),
     Ignore,
 }
 
@@ -2337,11 +2517,12 @@ fn handle_acp_message(msg: &Value, target_id: u64) -> AcpAction {
 
     if id.and_then(Value::as_u64) == Some(target_id) {
         if let Some(err) = msg.get("error") {
-            let detail = err
+            let code = err.get("code").and_then(Value::as_i64);
+            let message = err
                 .get("message")
                 .and_then(Value::as_str)
                 .map_or_else(|| err.to_string(), str::to_owned);
-            return AcpAction::Response(Err(format!("the ACP server returned an error: {detail}")));
+            return AcpAction::Response(Err(AcpRpcError { code, message }));
         }
         return AcpAction::Response(Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
     }
@@ -2383,7 +2564,7 @@ impl AcpClient<'_> {
         target_id: u64,
         text: &mut String,
         draft: &mut DraftWriter,
-    ) -> Result<Result<Value, String>, ProviderError> {
+    ) -> Result<Result<Value, AcpRpcError>, ProviderError> {
         self.write_json(&request).await?;
         loop {
             let Some(line) = with_idle_timeout(
@@ -4090,7 +4271,7 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
             "error": { "code": -32000, "message": "boom" }
         });
         assert!(
-            matches!(handle_acp_message(&err, 4), AcpAction::Response(Err(e)) if e.contains("boom"))
+            matches!(handle_acp_message(&err, 4), AcpAction::Response(Err(e)) if e.message.contains("boom"))
         );
 
         let ok = serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": { "stopReason": "end_turn" } });
@@ -4159,7 +4340,7 @@ sleep 30
                 ".",
                 "hi",
                 None,
-                "fake-model",
+                false,
                 5,
             ),
         )
@@ -4167,7 +4348,7 @@ sleep 30
         .expect("happy-path ACP turn must not hang on open stderr")
         .expect("happy-path ACP turn should succeed");
         assert_eq!(resp.text, "hello acp");
-        assert_eq!(resp.model_id, "fake-model");
+        assert_eq!(resp.model_id, "unknown");
 
         #[cfg(windows)]
         let err_script = r#"
@@ -4194,7 +4375,7 @@ sleep 30
                 ".",
                 "hi",
                 None,
-                "fake-model",
+                false,
                 5,
             ),
         )
@@ -4244,7 +4425,7 @@ sleep 30
                 ".",
                 "hi",
                 Some("requested-model"),
-                "requested-model",
+                false,
                 5,
             ),
         )
@@ -4260,6 +4441,156 @@ sleep 30
             }
             other => panic!("expected CliFailed, got {other:?}"),
         }
+
+        // Regression test (Bug 1): when set_model and set_config_option return -32601
+        // ("Method not found"), a spawn-pinned run succeeds with the pinned model ID,
+        // while an unpinned run fails clearly (never silently falling back).
+        #[cfg(windows)]
+        let set_model_method_not_found_script = r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"Method not found"}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found"}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pinned ok"}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let set_model_method_not_found_script = r#"
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"Method not found"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pinned ok"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
+sleep 30
+"#;
+
+        let spawn_pinned_ok = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(set_model_method_not_found_script),
+                "fake-acp",
+                ".",
+                "hi",
+                Some("opencode/deepseek-v4.1-flash-free"),
+                true,
+                5,
+            ),
+        )
+        .await
+        .expect("spawn-pinned -32601 fallback test must not hang")
+        .expect("spawn-pinned ACP turn should succeed when set_model returns -32601");
+        assert_eq!(spawn_pinned_ok.text, "pinned ok");
+        assert_eq!(
+            spawn_pinned_ok.model_id,
+            "opencode/deepseek-v4.1-flash-free"
+        );
+
+        let unpinned_32601_err = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(set_model_method_not_found_script),
+                "fake-acp",
+                ".",
+                "hi",
+                Some("opencode/deepseek-v4.1-flash-free"),
+                false,
+                5,
+            ),
+        )
+        .await
+        .expect("unpinned -32601 test must not hang")
+        .expect_err(
+            "without a spawn-time pin, -32601 must fail clearly instead of silently falling back",
+        );
+        match unpinned_32601_err {
+            ProviderError::CliFailed { reason, .. } => {
+                assert!(
+                    reason.contains("-32601")
+                        && reason.contains("opencode/deepseek-v4.1-flash-free"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            other => panic!("expected CliFailed, got {other:?}"),
+        }
+
+        // Regression test (Bug 1): OpenCode 2.3 style ACP agent using `configOptions` +
+        // `session/set_config_option` (and returning -32601 if `session/set_model` were called).
+        #[cfg(windows)]
+        let opencode_config_option_script = r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"opencode/default-free"}]}}')
+[Console]::Out.Flush()
+$req3 = [Console]::In.ReadLine()
+if ($req3 -like '*session/set_config_option*' -and $req3 -like '*opencode/deepseek-v4.1-flash-free*') {
+    [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"opencode/deepseek-v4.1-flash-free"}]}}')
+} else {
+    [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"Method not found"}}')
+}
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"via config option"}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let opencode_config_option_script = r#"
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"opencode/default-free"}]}}'
+read req3
+case "$req3" in
+  *session/set_config_option*opencode/deepseek-v4.1-flash-free*)
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"opencode/deepseek-v4.1-flash-free"}]}}'
+    ;;
+  *)
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"Method not found"}}'
+    ;;
+esac
+read _
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"via config option"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+sleep 30
+"#;
+
+        let via_cfg = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(opencode_config_option_script),
+                "fake-acp",
+                ".",
+                "hi",
+                Some("opencode/deepseek-v4.1-flash-free"),
+                true,
+                5,
+            ),
+        )
+        .await
+        .expect("configOptions ACP test must not hang")
+        .expect("ACP turn using session/set_config_option should succeed");
+        assert_eq!(via_cfg.text, "via config option");
+        assert_eq!(via_cfg.model_id, "opencode/deepseek-v4.1-flash-free");
 
         #[cfg(windows)]
         let reported_model_script = r#"
@@ -4295,7 +4626,7 @@ sleep 30
                 ".",
                 "hi",
                 None,
-                "requested-model",
+                false,
                 5,
             ),
         )
@@ -4344,16 +4675,159 @@ sleep 30
 "#;
 
         let mut warm = WarmAcpSession::spawned(spawn_fake_acp(warm_script), "fake-acp").unwrap();
-        let r1 = run_acp_on_session(&mut warm, "fake-acp", ".", "hi", None, "m", 5)
+        let r1 = run_acp_on_session(&mut warm, "fake-acp", ".", "hi", None, false, 5)
             .await
             .unwrap();
-        let r2 = run_acp_on_session(&mut warm, "fake-acp", ".", "hi again", None, "m", 5)
+        let r2 = run_acp_on_session(&mut warm, "fake-acp", ".", "hi again", None, false, 5)
             .await
             .unwrap();
         let _ = warm.child.start_kill();
         warm.stderr_task.abort();
         assert_eq!(r1.text, "turn1");
         assert_eq!(r2.text, "turn2");
+    }
+
+    #[tokio::test]
+    async fn opencode_acp_pins_model_via_spawn_env_and_never_logs_opencode_default() {
+        let dir_path = std::env::temp_dir().join(format!(
+            "saydo-opencode-acp-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir_path).unwrap();
+        #[cfg(windows)]
+        let fake_bin = {
+            let ps1 = dir_path.join("fake-opencode.ps1");
+            std::fs::write(
+                &ps1,
+                r#"
+$cfg = $env:OPENCODE_CONFIG_CONTENT
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}')
+[Console]::Out.Flush()
+while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line) { break }
+    $msg = $line | ConvertFrom-Json
+    if ($msg.method -eq 'session/set_model' -or $msg.method -eq 'session/set_config_option') {
+        [Console]::Out.WriteLine(('{"jsonrpc":"2.0","id":' + $msg.id + ',"error":{"code":-32601,"message":"Method not found"}}'))
+        [Console]::Out.Flush()
+    } elseif ($msg.method -eq 'session/prompt') {
+        $reply = if ($cfg) { "env=$cfg" } else { "env=none" }
+        $chunk = @{
+            jsonrpc = "2.0"
+            method = "session/update"
+            params = @{
+                sessionId = "s1"
+                update = @{
+                    sessionUpdate = "agent_message_chunk"
+                    content = @{ type = "text"; text = $reply }
+                }
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        [Console]::Out.WriteLine($chunk)
+        [Console]::Out.WriteLine(('{"jsonrpc":"2.0","id":' + $msg.id + ',"result":{"stopReason":"end_turn"}}'))
+        [Console]::Out.Flush()
+        break
+    }
+}
+Start-Sleep -Seconds 5
+"#,
+            )
+            .unwrap();
+            let cmd = dir_path.join("fake-opencode.cmd");
+            std::fs::write(
+                &cmd,
+                format!(
+                    "@echo off\r\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" %*\r\n",
+                    ps1.display()
+                ),
+            )
+            .unwrap();
+            cmd
+        };
+        #[cfg(not(windows))]
+        let fake_bin = {
+            use std::os::unix::fs::PermissionsExt;
+            let sh = dir_path.join("fake-opencode.sh");
+            std::fs::write(
+                &sh,
+                r#"#!/bin/sh
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *session/set_model*|*session/set_config_option*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      ;;
+    *session/prompt*)
+      cfg="${OPENCODE_CONFIG_CONTENT:-none}"
+      esc=$(printf '%s' "$cfg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"env=%s"}}}}\n' "$esc"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      break
+      ;;
+  esac
+done
+sleep 5
+"#,
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&sh).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&sh, perms).unwrap();
+            sh
+        };
+
+        let mut cfg = ByoaConfig::new(ByoaPreset::OpenCodeCli);
+        cfg.binary_override = Some(fake_bin.display().to_string());
+        cfg.working_dir = Some(dir_path.clone());
+        cfg.timeout_secs = 10;
+        let adapter = ByoaCliAdapter::new(cfg);
+
+        // 1) Pinned model: passed at spawn time via OPENCODE_CONFIG_CONTENT, succeeds despite -32601,
+        // and reports the pinned model ID (not opencode-default).
+        let mut pinned_req = ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "hi")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: true,
+            choice: saydo_core::ModelChoice {
+                provider: Some(Provider::OpenCodeCli),
+                model: Some("opencode/deepseek-v4.1-flash-free".to_owned()),
+                effort: None,
+            },
+        };
+        let resp = adapter.generate(&pinned_req).await.unwrap();
+        assert!(
+            resp.text.contains("opencode/deepseek-v4.1-flash-free"),
+            "OPENCODE_CONFIG_CONTENT should carry the pinned model, got: {}",
+            resp.text
+        );
+        assert_eq!(
+            resp.model_id,
+            "opencode-cli:opencode/deepseek-v4.1-flash-free"
+        );
+        assert!(!resp.model_id.contains("opencode-default"));
+
+        // 2) Unpinned when server omits model: logs `opencode-cli:unknown`, never `opencode-default`.
+        pinned_req.choice.model = None;
+        let unpinned = adapter.generate(&pinned_req).await.unwrap();
+        assert_eq!(unpinned.model_id, "opencode-cli:unknown");
+        assert!(!unpinned.model_id.contains("opencode-default"));
+
+        let _ = std::fs::remove_dir_all(&dir_path);
     }
 
     #[test]

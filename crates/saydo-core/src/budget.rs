@@ -68,7 +68,8 @@ impl BudgetBreaker {
 
     /// Checks whether a given actor can proceed before issuing a model request.
     pub fn check_can_proceed(&self, actor: &str) -> Result<(), CoreError> {
-        if self.total_usd >= self.global_limit.max_usd
+        if !self.total_usd.is_finite()
+            || self.total_usd >= self.global_limit.max_usd
             || self.total_tokens >= self.global_limit.max_total_tokens
         {
             return Err(CoreError::BudgetExceeded {
@@ -83,7 +84,10 @@ impl BudgetBreaker {
         if let Some(actor_limit) = self.per_actor_limits.get(actor) {
             let spent_usd = self.per_actor_usd.get(actor).copied().unwrap_or(0.0);
             let spent_tokens = self.per_actor_tokens.get(actor).copied().unwrap_or(0);
-            if spent_usd >= actor_limit.max_usd || spent_tokens >= actor_limit.max_total_tokens {
+            if !spent_usd.is_finite()
+                || spent_usd >= actor_limit.max_usd
+                || spent_tokens >= actor_limit.max_total_tokens
+            {
                 return Err(CoreError::BudgetExceeded {
                     scope: actor.to_owned(),
                     spent_usd,
@@ -118,6 +122,16 @@ impl BudgetBreaker {
         turn_usd: f64,
         turn_tokens: u64,
     ) -> Result<BudgetSnapshot, CoreError> {
+        if !turn_usd.is_finite() || turn_usd < 0.0 {
+            return Err(CoreError::BudgetExceeded {
+                scope: actor.to_owned(),
+                spent_usd: self.total_usd,
+                limit_usd: self.global_limit.max_usd,
+                spent_tokens: self.total_tokens,
+                limit_tokens: self.global_limit.max_total_tokens,
+            });
+        }
+
         self.total_usd += turn_usd;
         self.total_tokens = self.total_tokens.saturating_add(turn_tokens);
 
@@ -127,7 +141,8 @@ impl BudgetBreaker {
         let actor_tokens = self.per_actor_tokens.entry(actor.to_owned()).or_insert(0);
         *actor_tokens = actor_tokens.saturating_add(turn_tokens);
 
-        if self.total_usd > self.global_limit.max_usd
+        if !self.total_usd.is_finite()
+            || self.total_usd > self.global_limit.max_usd
             || self.total_tokens > self.global_limit.max_total_tokens
         {
             return Err(CoreError::BudgetExceeded {
@@ -142,7 +157,10 @@ impl BudgetBreaker {
         if let Some(actor_limit) = self.per_actor_limits.get(actor) {
             let spent_usd = *actor_usd;
             let spent_tokens = *actor_tokens;
-            if spent_usd > actor_limit.max_usd || spent_tokens > actor_limit.max_total_tokens {
+            if !spent_usd.is_finite()
+                || spent_usd > actor_limit.max_usd
+                || spent_tokens > actor_limit.max_total_tokens
+            {
                 return Err(CoreError::BudgetExceeded {
                     scope: actor.to_owned(),
                     spent_usd,
@@ -196,6 +214,26 @@ mod tests {
             .record_usage("worker-1", ElementTier::Neon, &heavy_turn)
             .unwrap_err();
         assert!(matches!(err, CoreError::BudgetExceeded { .. }));
+        assert!(breaker.check_can_proceed("worker-1").is_err());
+    }
+
+    #[test]
+    fn nan_infinite_or_negative_cost_is_rejected_and_cannot_bypass_budget() {
+        let mut breaker = BudgetBreaker::new(BudgetLimit {
+            max_usd: 1.0,
+            max_total_tokens: 1_000_000,
+        });
+        breaker.record_cost("worker-1", 0.60, 100).unwrap();
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.50] {
+            let err = breaker.record_cost("worker-1", bad, 10).unwrap_err();
+            assert!(matches!(err, CoreError::BudgetExceeded { .. }));
+            assert!((breaker.snapshot().total_usd - 0.60).abs() < 1e-12);
+        }
+
+        // Valid spend continues to enforce the original max_usd ceiling.
+        let tripped = breaker.record_cost("worker-1", 0.50, 100).unwrap_err();
+        assert!(matches!(tripped, CoreError::BudgetExceeded { .. }));
         assert!(breaker.check_can_proceed("worker-1").is_err());
     }
 }
