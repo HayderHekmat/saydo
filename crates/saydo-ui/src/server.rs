@@ -239,6 +239,8 @@ pub fn build_router_with(state: AppState, access: Access) -> Router {
         .route("/api/dream", post(post_dream))
         .merge(skills::router())
         .route("/api/ledger", get(get_ledger))
+        .route("/api/taint", get(get_taint))
+        .route("/api/taint/clear", post(post_taint_clear))
         .route("/api/ledger/export-sharegpt", get(export_ledger_sharegpt))
         .route("/api/receipts/revert", post(post_receipt_revert))
         .route("/api/routines", get(get_routines).post(post_routine))
@@ -872,6 +874,8 @@ struct StateResponse {
     vcs: Option<VcsSummary>,
     /// Per-session capability token required by `POST /api/chats/{id}/consent`.
     consent_token: String,
+    /// Durable per-cell taint state (`.saydo/taint.json`).
+    taint: saydo_sentinel::TaintState,
 }
 
 /// Teams in the other `known` folders whose folder or worktree is `here`, with the folder that
@@ -1018,7 +1022,52 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         detected_stack: detect_project_stack(&active_cell),
         vcs: vcs_summary(&active_cell).await,
         consent_token: state.consent_token(),
+        taint: saydo_sentinel::load_taint(&saydo_sentinel::taint_file_path(&active_cell)),
     })
+}
+
+async fn get_taint(State(state): State<AppState>) -> Result<Json<serde_json::Value>, UiError> {
+    let cell = state.active_cell().await;
+    let config = load_cell_config(&cell)?;
+    let taint = saydo_sentinel::load_taint(&saydo_sentinel::taint_file_path(&cell));
+    Ok(Json(serde_json::json!({
+        "state": taint,
+        "config": config.taint,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ClearTaintReq {
+    #[serde(default)]
+    token: String,
+}
+
+async fn post_taint_clear(
+    State(state): State<AppState>,
+    Json(req): Json<ClearTaintReq>,
+) -> Result<Json<saydo_sentinel::TaintState>, UiError> {
+    if !state.verify_consent_token(&req.token) {
+        return Err(UiError::Forbidden(
+            "invalid or missing session consent capability token".to_owned(),
+        ));
+    }
+    let cell = state.active_cell().await;
+    let taint_path = saydo_sentinel::taint_file_path(&cell);
+    let prev = saydo_sentinel::load_taint(&taint_path);
+    let cleared = saydo_sentinel::clear_taint(&taint_path)?;
+    let mut ledger = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))?;
+    let prev_labels: Vec<&str> = prev.labels.iter().map(|l| l.as_str()).collect();
+    ledger.append(
+        "user",
+        None,
+        EventKind::TaintCleared,
+        serde_json::json!({
+            "cleared_by": "ui",
+            "previous_labels": prev_labels,
+            "decision": "cleared",
+        }),
+    )?;
+    Ok(Json(cleared))
 }
 
 async fn get_state(State(state): State<AppState>) -> Result<Json<StateResponse>, UiError> {
@@ -1269,6 +1318,9 @@ struct UpdateConfigReq {
     /// Opt-in GateGuard first-touch pre-edit verification and parallel batch-deny.
     #[serde(default)]
     gate_guard: Option<bool>,
+    /// Optional durable taint configuration override; omitted keeps the current one.
+    #[serde(default)]
+    taint: Option<saydo_sentinel::TaintConfig>,
     api_key: Option<String>,
     /// Advisor policy; omitted keeps the current one.
     advisor: Option<AdvisorMode>,
@@ -1356,6 +1408,9 @@ async fn post_config(
     }
     if let Some(gate_guard) = req.gate_guard {
         config.gate_guard = gate_guard;
+    }
+    if let Some(taint) = req.taint {
+        config.taint = taint;
     }
     config.default_budget_usd = req.default_budget_usd;
     config.exec_allowlist = req
@@ -14593,6 +14648,7 @@ mod tests {
             os_sandbox: None,
             hard_block_destructive_shell: None,
             gate_guard: None,
+            taint: None,
             api_key: api_key.map(str::to_owned),
             advisor: None,
             byoa_preset,

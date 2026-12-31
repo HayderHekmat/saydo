@@ -404,6 +404,9 @@ pub struct CellConfig {
     /// Idle seconds after the last interactive turn before background review fires (default `900`).
     #[serde(default = "default_review_idle_secs")]
     pub background_review_idle_secs: u64,
+    /// Durable per-cell taint tracking configuration (defaults to enabled in `log-only` mode).
+    #[serde(default)]
+    pub taint: saydo_sentinel::TaintConfig,
 }
 
 /// Controls event-driven background Dream/Learning consolidation.
@@ -440,12 +443,39 @@ impl CellConfig {
     /// `SAYDO_GATE_GUARD` and `SAYDO_GATE_GUARD_MAX_DENIALS` environment overrides.
     #[must_use]
     pub fn gate_config(&self) -> saydo_sentinel::GateConfig {
+        let mut taint = self.taint.clone();
+        for server in &self.mcp_servers {
+            if server.trusted
+                && !taint
+                    .trusted_mcp_servers
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&server.name))
+            {
+                taint.trusted_mcp_servers.push(server.name.clone());
+            }
+            for tool in &server.sending_tools {
+                let qualified = format!("{}:{tool}", server.name);
+                if !taint
+                    .sending_mcp_tools
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&qualified))
+                {
+                    taint.sending_mcp_tools.push(qualified);
+                }
+            }
+        }
+        for hook in &self.webhooks {
+            if let Some(host) = hook.http_host() {
+                taint.webhook_hosts.insert(hook.name.clone(), host);
+            }
+        }
         saydo_sentinel::GateConfig {
             gate_guard: self.gate_guard || saydo_core::env_flag("SAYDO_GATE_GUARD"),
             max_first_touch_denials: std::env::var("SAYDO_GATE_GUARD_MAX_DENIALS")
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok()),
             code_graph_active: self.code_graph_project.is_some(),
+            taint,
             ..saydo_sentinel::GateConfig::default()
         }
     }
@@ -486,6 +516,7 @@ impl Default for CellConfig {
             background_review: BackgroundReviewMode::Off,
             background_review_turns: default_review_after_turns(),
             background_review_idle_secs: default_review_idle_secs(),
+            taint: saydo_sentinel::TaintConfig::default(),
         }
     }
 }
@@ -2050,6 +2081,7 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
         File::create(&ledger_path)?;
     }
     let _ledger = EventLedger::open(&ledger_path)?;
+    let _taint = saydo_sentinel::init_clean_taint(&saydo_sentinel::taint_file_path(dir))?;
     Ok(())
 }
 
