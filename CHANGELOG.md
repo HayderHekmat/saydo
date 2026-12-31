@@ -19,6 +19,32 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.3] - 2026-12-31
+
+### Security
+
+- **Shell allowlist & destructive-command bypass** (`crates/saydo-sentinel/src/policy.rs`): rejected `\n`, `\r`, `\0`, and single `&` as shell metacharacters in `authorize_exec` and `command_has_prefix`, and split commands on all shell separators inside `destructive_marker` so every segment is checked.
+- **Proxy DLP non-UTF-8 & compressed body bypass** (`crates/saydo-ui/src/proxy_guard.rs`, `crates/saydo-ui/src/proxy.rs`): scanned outbound payloads and SSE streams using `String::from_utf8_lossy` instead of failing open on invalid UTF-8, bounded-decompressed gzip outbound payloads before scanning, and blocked uninspectable `Content-Encoding` bodies in `Block` mode.
+- **Taint `allow_hosts`, sinks & `fs.search` coverage** (`crates/saydo-sentinel/src/taint.rs`, `crates/saydo-sentinel/src/execution_gate.rs`):
+  - Extracted every URL host in text order so multi-URL commands are allow-listed only when at least one host is present and every host matches `allow_hosts`.
+  - Added the `computer_egress` sink (`open_url`, `type_text`, `sequence`, `hotkey`) and detected network calls from `python3`/`node`/`ruby`/`perl`/`php`/`gh`/`aws`.
+  - Inspected `fs.search` / search tool output paths against `config.sources` and workspace boundaries so matches inside `downloads/` or outside the cell set `TaintLabel::Untrusted`.
+- **Approved HTML plugin isolation & symlink containment** (`crates/saydo-ui/src/server.rs`, `crates/saydo-ui/src/roam.rs`, `crates/saydo-ui/assets/index.html`, `crates/saydo-ui/assets/app.js`):
+  - Removed `allow-same-origin` from plugin iframes, switched plugin CSP to opaque `sandbox` with `connect-src 'none'`, rejected `Origin: null` on `/api/*`, and added a narrow read-only `postMessage` bridge (`ledger`, `viz`, `board`).
+  - Canonicalized `read_approved_plugin_file` paths and refused symlinks/junctions escaping the plugin directory.
+- **Proxy tool-call guard for OpenAI Responses API & Gemini streaming** (`crates/saydo-ui/src/proxy_guard.rs`): inspected and rewrote blocked `function_call` items in `/v1/responses` JSON/SSE and `functionCall` parts in Gemini `streamGenerateContent` SSE.
+- **Ledger integrity & cross-process locking** (`crates/saydo-core/src/ledger.rs`): added cross-process advisory file locking (`File::lock`), verified entry SHA-256 hashes alongside `prev_hash` in `catch_up`, and wrote checkpoints atomically via temp file + `sync_all` + rename.
+- **Broadened ledger secret redaction** (`crates/saydo-sentinel/src/vault.rs`, `crates/saydo-sentinel/src/guard.rs`, `crates/saydo-orchestrator/src/engine.rs`): redacted `.env` and secret-named env var values (`*KEY*|*TOKEN*|*SECRET*|*PASSWORD*`), generic `sk-`/`pk-`/`gh*`/`xox*` tokens (≥20 chars), and high-entropy tokens (≥32 chars, preserving UUIDs and 64-hex SHA-256 hashes) across every ledger field on both OpenCode/BYOA and provider routes.
+
+### Fixed
+
+- **Proxy SSE token & USD budget enforcement** (`crates/saydo-ui/src/proxy.rs`): parsed streaming usage from OpenAI (`include_usage`), Anthropic (`message_start` + `message_delta`), and Gemini (`usageMetadata`) SSE responses and computed model-priced USD cost (including cache-read and cache-write rates) instead of recording `$0`.
+- **OpenAI reasoning token double-billing** (`crates/saydo-core/src/domain.rs`, `crates/saydo-gemini/src/openai.rs`): kept `thinking_tokens` as an informational breakdown so `completion_tokens` is billed once.
+- **Non-sandboxed shell output memory cap** (`crates/saydo-tools/src/shell_tool.rs`): capped stdout/stderr capture to 1 MiB head+tail per stream with truncation markers while continuing to drain child pipes until EOF.
+- **NaN/negative budget cost hardening** (`crates/saydo-core/src/budget.rs`): rejected non-finite and negative costs in `BudgetBreaker::record_cost` and failed closed in `check_can_proceed`.
+- **OpenCode 2.3 `--model` pinning & ACP model reporting** (`crates/saydo-gemini/src/byoa.rs`): pinned models at spawn time via `OPENCODE_CONFIG_CONTENT`, supported `session/set_config_option` + `configOptions`, fell back to the spawn-time pin on `-32601`, and recorded the actual ACP-reported model (or `"unknown"` instead of `opencode-default`).
+- **Fresh workspace taint initialization** (`crates/saydo-core/src/ledger.rs`, `crates/saydo-sentinel/src/taint.rs`, `crates/saydo-sentinel/src/execution_gate.rs`, `crates/saydo-orchestrator/src/engine.rs`, `crates/saydo-ui`, `crates/saydo-cli`): initialized a clean `.saydo/taint.json` with a `taint_initialized` ledger entry on brand-new folders while keeping deletion after init fail-closed.
+
 ## [0.18.2] - 2026-12-31
 
 ### Added
