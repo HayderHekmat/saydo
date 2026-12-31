@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.18.0</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.18.2</strong></a> &nbsp;·&nbsp;
   <a href="https://hayderhekmat.github.io/saydo/"><strong>Website &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#safety"><strong>Security</strong></a> &nbsp;·&nbsp;
