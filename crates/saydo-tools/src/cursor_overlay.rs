@@ -5,13 +5,15 @@
 //! controlled over stdin, keeping Rust 100% `#![forbid(unsafe_code)]` with zero external installs.
 
 use std::io::Write;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+use std::process::{Command, Stdio};
 
 /// Windows creation flag hiding any console window for the overlay host.
 #[cfg(windows)]

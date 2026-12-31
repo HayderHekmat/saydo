@@ -1766,19 +1766,17 @@ fn normalize_app_alias(raw: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(windows)]
 fn find_edge_executable() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
-            if let Some(root) = std::env::var_os(var) {
-                let candidate = PathBuf::from(root)
-                    .join("Microsoft")
-                    .join("Edge")
-                    .join("Application")
-                    .join("msedge.exe");
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+    for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Some(root) = std::env::var_os(var) {
+            let candidate = PathBuf::from(root)
+                .join("Microsoft")
+                .join("Edge")
+                .join("Application")
+                .join("msedge.exe");
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
