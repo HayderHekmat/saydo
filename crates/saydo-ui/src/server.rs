@@ -584,11 +584,17 @@ async fn guard_access(State(access): State<Access>, request: Request, next: Next
         let headers = request.headers();
         let header_text = |name| headers.get(name).and_then(|value| value.to_str().ok());
         let host = header_text(header::HOST).unwrap_or_default();
-        let cross_origin = request.method() != Method::GET
-            && header_text(header::ORIGIN).is_some_and(|origin| {
-                let origin_host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
-                !origin_host.eq_ignore_ascii_case(host)
-            });
+        let cross_origin = header_text(header::ORIGIN).is_some_and(|origin| {
+            let opaque = origin.trim().eq_ignore_ascii_case("null");
+            if opaque && request.uri().path().starts_with("/api/") {
+                return true;
+            }
+            if request.method() == Method::GET {
+                return false;
+            }
+            let origin_host = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+            !origin_host.eq_ignore_ascii_case(host)
+        });
         // Browsers send every `*.localhost` name (`saydo.localhost`) to this machine themselves,
         // without DNS, so such a name cannot be rebound to a hostile server.
         let known_host = is_loopback_host(host)
@@ -9255,7 +9261,7 @@ async fn get_plugin_file(
                     (header::CACHE_CONTROL, cache_control),
                     (
                         header::CONTENT_SECURITY_POLICY,
-                        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self'",
+                        "sandbox allow-scripts allow-downloads allow-popups; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data: blob:; connect-src 'none'; frame-ancestors 'self'",
                     ),
                 ],
                 bytes,
@@ -14866,5 +14872,93 @@ mod tests {
             .await
             .unwrap();
         expect_state(&mut feed, true).await;
+    }
+
+    #[tokio::test]
+    async fn approved_plugin_frame_is_sandboxed_with_opaque_origin_and_blocked_from_api() {
+        let dir = tempdir().unwrap();
+        crate::state::ensure_cell_initialized(dir.path()).unwrap();
+        let files = std::collections::HashMap::from([(
+            "index.html".to_owned(),
+            "<!doctype html><script>fetch('/api/state')</script>".to_owned(),
+        )]);
+        crate::roam::save_plugin(
+            dir.path(),
+            "sandbox-check",
+            Some("Sandbox Check"),
+            Some("Verifies plugin iframe isolation"),
+            Some("index.html"),
+            Some("widget"),
+            &files,
+            "test",
+            true,
+        )
+        .unwrap();
+
+        let state = AppState::initialize(dir.path()).unwrap();
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Served plugin HTML enforces opaque sandbox origin and `connect-src 'none'`.
+        let plugin_resp = client
+            .get(format!("{base}/api/plugins/sandbox-check/files/index.html"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(plugin_resp.status(), 200);
+        let csp = plugin_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            csp.contains("connect-src 'none'"),
+            "plugin CSP must block network/API fetches: {csp}"
+        );
+        assert!(
+            !csp.contains("connect-src 'self'"),
+            "plugin CSP must not grant connect-src 'self': {csp}"
+        );
+        assert!(
+            csp.contains("sandbox ") && !csp.contains("allow-same-origin"),
+            "plugin CSP must enforce opaque sandbox without allow-same-origin: {csp}"
+        );
+
+        // 2. UI assets omit `allow-same-origin` on all plugin iframes.
+        assert!(
+            !include_str!("../assets/index.html")
+                .contains("id=\"roam-plugin-frame\" sandbox=\"allow-scripts allow-same-origin"),
+            "roam-plugin-frame must not grant allow-same-origin"
+        );
+        assert!(
+            !include_str!("../assets/app.js").contains("saydo-ext-widget-frame\" src=\"${pluginUrl(p)}\" sandbox=\"allow-scripts allow-same-origin")
+                && !include_str!("../assets/app.js").contains("plugin-sidebar-frame\" src=\"${pluginUrl(current)}\" sandbox=\"allow-scripts allow-same-origin"),
+            "widget and sidebar plugin iframes must not grant allow-same-origin"
+        );
+
+        // 3. Even if a sandboxed opaque-origin frame attempts fetch('/api/...'), Origin: null is rejected.
+        let get_api = client
+            .get(format!("{base}/api/state"))
+            .header(header::ORIGIN, "null")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_api.status(), 403);
+
+        let post_api = client
+            .post(format!("{base}/api/board"))
+            .header(header::ORIGIN, "null")
+            .json(&serde_json::json!({ "action": "clear" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post_api.status(), 403);
     }
 }
