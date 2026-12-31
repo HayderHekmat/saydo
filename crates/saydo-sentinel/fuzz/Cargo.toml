@@ -1,0 +1,38 @@
+[package]
+name = "saydo-sentinel-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+
+[dependencies.saydo-sentinel]
+path = ".."
+
+[[bin]]
+name = "skill_scan"
+path = "fuzz_targets/skill_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_matchers"
+path = "fuzz_targets/policy_matchers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secret_scrub"
+path = "fuzz_targets/secret_scrub.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

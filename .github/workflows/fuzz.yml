@@ -1,0 +1,47 @@
+# Continuous fuzzing for saydo-sentinel security parsers (skill scanner, policy matchers,
+# and secret scrubbing) using cargo-fuzz / libFuzzer.
+name: Fuzzing
+
+on:
+  pull_request:
+    paths:
+      - "crates/saydo-sentinel/**"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    # Sundays 04:00 UTC: weekly fuzzing sweep.
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [skill_scan, policy_matchers, secret_scrub]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust toolchain
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: cargo-fuzz@0.13.2
+
+      - name: Run fuzz target (${{ matrix.target }})
+        working-directory: crates/saydo-sentinel
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${{ matrix.target }}" -- -max_total_time=30

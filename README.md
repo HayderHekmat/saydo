@@ -28,7 +28,7 @@
   <a href="https://www.bestpractices.dev/projects/19095"><img src="https://www.bestpractices.dev/projects/19095/badge" alt="OpenSSF Best Practices" /></a>
   <img src="https://img.shields.io/badge/proxy%20safety-32%2F32%20TPR%20%C2%B7%200%25%20FPR-4ADE80?style=flat&amp;labelColor=09090B" alt="Proxy safety: 32/32 adversarial caught, 0% false positives" />
   <img src="https://img.shields.io/badge/Kani%20proofs-5%2F5%20verified-4ADE80?style=flat&amp;labelColor=09090B" alt="5/5 Kani formal proofs verified" />
-  <img src="https://img.shields.io/badge/UTP%20v0.2-97.45%25%20token%20savings-4ADE80?style=flat&amp;labelColor=09090B" alt="UTP v0.2 offline benchmark: 97.45% token savings" />
+  <img src="https://img.shields.io/badge/UTP-32%2F32%20solved%20%C2%B7%20%E2%88%9228%25%20cost%20in%20heavy%20chat-4ADE80?style=flat&amp;labelColor=09090B" alt="UTP: 32/32 solved, -28% cost in heavy chat" />
   <img src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20forbid(unsafe)-09090B?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust 2024 with unsafe forbidden" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-09090B?style=flat" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-09090B?style=flat" alt="Windows, Linux, and macOS" />
@@ -55,7 +55,7 @@ Most coding agents edit files first and leave you reading chat logs to figure ou
 | **Changes** | Edit immediately; review after | **Plan first** — read-only exploration until you approve |
 | **Proof &amp; undo** | Chat transcript | **SHA-256 receipts**, exact diff, one-click **Revert**, hash-chained `.saydo/ledger.jsonl` |
 | **Isolation** | Full user permissions | **Default-on OS sandbox** (AppContainer, Landlock/seccomp, Seatbelt) + path jail |
-| **Taint tracking** | None or in-memory only | **Durable per-cell taint** (`.saydo/taint.json`, `untrusted` / `secret` labels, fail-closed, ledger-audited; default `log-only` for staged rollout, `block` opt-in) |
+| **Taint tracking** | Most harnesses: none or in-memory only | **Durable per-cell taint** (`.saydo/taint.json`, `untrusted` / `secret` labels, fail-closed, ledger-audited; default `log-only` for staged rollout, `block` opt-in) |
 | **Secrets** | Env vars the agent can read | Memory-only vault (`{{SECRET:name}}`), zeroized on drop, scrubbed from output |
 | **Cost control** | One model, surprise bill | Tier ladder + advisor consult + hard spending limit + **UTP v0.2** references |
 | **Models** | Single vendor | **30 backends** mixed per agent: APIs, local servers, CLIs, and 7 ACP coding agents |
@@ -355,7 +355,7 @@ Three tools, three layers. Hugging Face [safeagents](https://github.com/huggingf
 | Optional judge model | Yes | No (deterministic only) | Not yet |
 | Audit | `~/.safeagents/calls.jsonl` | Tamper-evident trace + optional agent-evidence | Hash-chained `.saydo/ledger.jsonl` + ProxyWatch |
 | Ships with plan-first multi-agent cell | No | No | Yes |
-| Maturity (as of Dec 2026) | Hugging Face, Apache-2.0, judge-bench | v1.0.0 MIT, 0 stars, no Claude/Codex/Cursor validation yet | Active Saydo releases; credit safeagents in NOTICE |
+| Maturity (as of Dec 2026) | Hugging Face, Apache-2.0, judge-bench | early v1.0, MIT, no Claude/Codex/Cursor validation yet | Active Saydo releases; credit safeagents in NOTICE |
 
 **Pick safeagents** for a thin Python proxy in front of an existing harness, with atif-scan plugins and an optional judge.
 
