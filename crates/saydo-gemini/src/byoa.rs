@@ -1993,9 +1993,10 @@ async fn run_acp_turn(
             .ok_or_else(|| fail("the ACP server did not return a session id".to_owned()))?
             .to_owned();
 
-        // shortcut: ignore set_model failure because some ACP agents only expose configOptions.
+        let mut actual_model = acp_model_id(&session).unwrap_or(model_id).to_owned();
+
         if let Some(model) = pinned_model {
-            let _ = client
+            let set_model_res = client
                 .rpc(
                     serde_json::json!({
                         "jsonrpc": "2.0",
@@ -2007,10 +2008,12 @@ async fn run_acp_turn(
                     &mut text,
                     &mut draft,
                 )
-                .await?;
+                .await?
+                .map_err(fail)?;
+            actual_model = acp_model_id(&set_model_res).unwrap_or(model).to_owned();
         }
 
-        client
+        let prompt_res = client
             .rpc(
                 serde_json::json!({
                     "jsonrpc": "2.0",
@@ -2027,7 +2030,10 @@ async fn run_acp_turn(
             )
             .await?
             .map_err(fail)?;
-        Ok::<_, ProviderError>(text)
+        if let Some(reported) = acp_model_id(&prompt_res) {
+            actual_model = reported.to_owned();
+        }
+        Ok::<_, ProviderError>((text, actual_model))
     };
 
     let outcome = timeout(hard_cap, run).await;
@@ -2042,10 +2048,10 @@ async fn run_acp_turn(
             });
         }
     };
-    let text = match result {
-        Ok(t) => {
+    let (text, actual_model) = match result {
+        Ok(pair) => {
             stderr_task.abort();
-            t
+            pair
         }
         Err(ProviderError::CliFailed { binary, reason }) => {
             if timeout(Duration::from_secs(1), &mut stderr_task)
@@ -2075,8 +2081,17 @@ async fn run_acp_turn(
         text: clean_text,
         tool_calls,
         usage: TokenUsage::default(),
-        model_id: model_id.to_owned(),
+        model_id: actual_model,
     })
+}
+
+fn acp_model_id(value: &Value) -> Option<&str> {
+    value
+        .pointer("/models/currentModelId")
+        .or_else(|| value.get("modelId"))
+        .or_else(|| value.get("model"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 enum AcpAction {
@@ -4015,6 +4030,98 @@ sleep 30
             }
             other => panic!("expected CliFailed, got {other:?}"),
         }
+
+        #[cfg(windows)]
+        let set_model_err_script = r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"fallback-model"}}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"model not allowed"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let set_model_err_script = r#"
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"fallback-model"}}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"model not allowed"}}'
+sleep 30
+"#;
+
+        let set_err = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(set_model_err_script),
+                "fake-acp",
+                ".",
+                "hi",
+                Some("requested-model"),
+                "requested-model",
+                5,
+            ),
+        )
+        .await
+        .expect("set_model error test must not hang")
+        .expect_err("failed session/set_model must return an error");
+        match set_err {
+            ProviderError::CliFailed { reason, .. } => {
+                assert!(
+                    reason.contains("model not allowed"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            other => panic!("expected CliFailed, got {other:?}"),
+        }
+
+        #[cfg(windows)]
+        let reported_model_script = r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"actual-model"}}}')
+[Console]::Out.Flush()
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let reported_model_script = r#"
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"actual-model"}}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+sleep 30
+"#;
+
+        let reported = timeout(
+            Duration::from_secs(10),
+            run_acp_turn(
+                spawn_fake_acp(reported_model_script),
+                "fake-acp",
+                ".",
+                "hi",
+                None,
+                "requested-model",
+                5,
+            ),
+        )
+        .await
+        .expect("reported model test must not hang")
+        .expect("reported model turn should succeed");
+        assert_eq!(reported.model_id, "actual-model");
     }
 
     #[test]

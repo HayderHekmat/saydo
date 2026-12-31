@@ -87,7 +87,7 @@ impl AnthropicAdapter {
         let model = Self::model_for(request);
         let mut payload = json!({
             "model": model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": crate::stream::current_max_tokens().unwrap_or(MAX_TOKENS),
             "system": [{
                 "type": "text",
                 "text": request.system_prefix,

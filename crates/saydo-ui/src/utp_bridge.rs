@@ -411,6 +411,7 @@ pub struct UtpProxyAdapter<A> {
     inner: A,
     bridge: UtpBridge,
     enabled: bool,
+    token_pool: u32,
     external_url: Option<String>,
     label: String,
 }
@@ -422,7 +423,7 @@ impl<A> UtpProxyAdapter<A> {
         inner: A,
         bridge: UtpBridge,
         enabled: bool,
-        _token_pool: u32,
+        token_pool: u32,
         external_url: Option<String>,
         label: impl Into<String>,
     ) -> Self {
@@ -430,6 +431,7 @@ impl<A> UtpProxyAdapter<A> {
             inner,
             bridge,
             enabled,
+            token_pool,
             external_url,
             label: label.into(),
         }
@@ -450,7 +452,12 @@ impl<A: ModelAdapter> ModelAdapter for UtpProxyAdapter<A> {
                 let wire_chars = request_payload_chars(outbound);
                 let saved_chars = raw_chars.saturating_sub(wire_chars);
 
-                let response = self.inner.generate(outbound).await?;
+                let response = if self.token_pool > 0 {
+                    saydo_gemini::with_max_tokens(self.token_pool, self.inner.generate(outbound))
+                        .await?
+                } else {
+                    self.inner.generate(outbound).await?
+                };
                 let wall_clock_ms = started.elapsed().as_millis() as u64;
 
                 let req_sha256 = hash_request(outbound);
@@ -794,5 +801,39 @@ mod tests {
         assert!(validate_loopback_proxy_url("not a url").is_err());
         assert!(validate_loopback_proxy_url("ftp://127.0.0.1:8060").is_err());
         assert!(validate_loopback_proxy_url("http://example.com:8060").is_err());
+    }
+
+    #[tokio::test]
+    async fn utp_proxy_adapter_forwards_token_pool_as_max_tokens() {
+        struct MaxTokensCapture;
+        impl ModelAdapter for MaxTokensCapture {
+            fn generate<'a>(&'a self, request: &'a ModelRequest) -> ModelAdapterFuture<'a> {
+                Box::pin(async move {
+                    let cap = saydo_gemini::current_max_tokens();
+                    Ok(ModelResponse {
+                        text: format!("cap={cap:?}"),
+                        tool_calls: Vec::new(),
+                        usage: saydo_core::TokenUsage::default(),
+                        model_id: request.model_id().to_owned(),
+                    })
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = UtpBridge::open(tmp.path().join("utp-ledger.jsonl"));
+        let adapter = UtpProxyAdapter::new(MaxTokensCapture, bridge, true, 60, None, "cap");
+        let req = ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "hi")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: false,
+            choice: ModelChoice::default(),
+        };
+        let resp = adapter.generate(&req).await.unwrap();
+        assert_eq!(resp.text, "cap=Some(60)");
     }
 }

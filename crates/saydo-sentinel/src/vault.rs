@@ -168,8 +168,93 @@ impl SecretVault {
                 sanitized = sanitized.replace(secret, &format!("[REDACTED:{handle}]"));
             }
         }
-        sanitized
+        redact_builtin_secrets(&sanitized)
     }
+}
+
+/// Redacts common unregistered credential formats (PEM keys, provider API tokens, AWS keys).
+fn redact_builtin_secrets(input: &str) -> String {
+    let mut out = input.to_owned();
+
+    // Redact PEM private key blocks.
+    while let Some(start) = out.find("-----BEGIN ") {
+        let Some(header_end) = out[start..].find("PRIVATE KEY-----") else {
+            break;
+        };
+        let body_start = start + header_end + "PRIVATE KEY-----".len();
+        let end = out[body_start..]
+            .find("-----END ")
+            .and_then(|rel| {
+                let tail = body_start + rel;
+                out[tail..]
+                    .find("-----")
+                    .and_then(|_| out[tail + 9..].find("-----").map(|e| tail + 9 + e + 5))
+            })
+            .unwrap_or(out.len());
+        out.replace_range(start..end, "[REDACTED:private_key_pem]");
+    }
+
+    const PREFIX_RULES: &[(&str, usize, &str)] = &[
+        ("sk-ant-api", 20, "anthropic_api_key"),
+        ("sk-proj-", 20, "openai_api_key"),
+        ("sk_live_", 16, "stripe_live_key"),
+        ("rk_live_", 16, "stripe_restricted_key"),
+        ("ghp_", 20, "github_pat"),
+        ("gho_", 20, "github_oauth"),
+        ("ghs_", 20, "github_server_token"),
+        ("github_pat_", 24, "github_fine_grained_pat"),
+        ("AIza", 35, "google_api_key"),
+        ("xoxb-", 20, "slack_bot_token"),
+        ("xoxp-", 20, "slack_user_token"),
+        ("hf_", 24, "huggingface_token"),
+    ];
+
+    let is_token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    for &(prefix, min_suffix, rule) in PREFIX_RULES {
+        let replacement = format!("[REDACTED:{rule}]");
+        let mut cursor = 0;
+        while let Some(rel) = out[cursor..].find(prefix) {
+            let abs = cursor + rel;
+            let bytes = out.as_bytes();
+            let boundary_ok = abs == 0 || !is_token_char(bytes[abs - 1]);
+            let suffix_start = abs + prefix.len();
+            let suffix_len = bytes[suffix_start..]
+                .iter()
+                .take_while(|&&b| is_token_char(b))
+                .count();
+            if boundary_ok && suffix_len >= min_suffix {
+                let end = suffix_start + suffix_len;
+                out.replace_range(abs..end, &replacement);
+                cursor = abs + replacement.len();
+            } else {
+                cursor = suffix_start;
+            }
+        }
+    }
+
+    // AWS Access Key ID: AKIA followed by 16 uppercase alphanumerics.
+    let mut cursor = 0;
+    while let Some(rel) = out[cursor..].find("AKIA") {
+        let abs = cursor + rel;
+        let bytes = out.as_bytes();
+        let start_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let end = abs + 20;
+        if start_ok
+            && end <= bytes.len()
+            && bytes[abs + 4..end]
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
+        {
+            const REPL: &str = "[REDACTED:aws_access_key_id]";
+            out.replace_range(abs..end, REPL);
+            cursor = abs + REPL.len();
+        } else {
+            cursor = abs + 4;
+        }
+    }
+
+    out
 }
 
 /// Fail-closed authorization check for a secret's `(allowed_tools, allowed_targets)` policy.
@@ -269,5 +354,20 @@ mod tests {
             vault.scrub("token sk-abc-def-123"),
             "token [REDACTED:b_long]"
         );
+    }
+
+    #[test]
+    fn scrub_redacts_unregistered_builtin_secret_patterns() {
+        let vault = SecretVault::new();
+        let openai = "sk-proj-1234567890abcdefghijklmnop";
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----";
+        let out = vault.scrub(&format!("k={openai} a={aws} p={pem}"));
+        assert!(!out.contains(openai));
+        assert!(!out.contains(aws));
+        assert!(!out.contains("BEGIN RSA PRIVATE KEY"));
+        assert!(out.contains("[REDACTED:openai_api_key]"));
+        assert!(out.contains("[REDACTED:aws_access_key_id]"));
+        assert!(out.contains("[REDACTED:private_key_pem]"));
     }
 }
