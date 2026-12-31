@@ -451,16 +451,27 @@ Most multi-agent harnesses pass free-form prose and verbose JSON inline across e
 | **Sexagesimal (Base-60)** | Exact budgets (`Q:x/60`) &amp; 60 opcodes (`00–59`) | Zero rounding drift on 2/3/4/5/6/10/12/15/20/30 splits |
 | **Ur III audit seals** | `STS-360` (`SHAKE256`, 360-bit) hash chain | Full 61-char Base-60 ledger seal; 11-char `SIG:` in prompt |
 
+In this example, the **Planner** asks the **Coder** to fix `auth_check`, reading only lines 10–48 of file `#f1` instead of resending the whole file:
+
 ```text
 T#14
-H:P->C OP:20
-B:Q:20/60 PRI:45/60
-R:#f1[10..48] #T13
+H: P->C OP:20
+B: Q:20/60 PRI:45/60
+R: #f1[10..48] #T13
 P:
-  1. READ_REF #f1[10..48]
-  2. PATCH_CODE target=auth_check
-S:COMPILE+RUN_TEST SIG:7kM9pQ2x8a1
+  1. ~#T13 READ_REF #f1[10..48]
+  2. @ PATCH_CODE target=auth_check
+S: COMPILE + RUN_TEST SIG:1KYgqC5-kUy
 ```
+
+| Line | Meaning |
+| :--- | :--- |
+| `T#14` | Unique tablet ID for this message. |
+| `H: P->C OP:20` | Header: Planner (`P`) sending to Coder (`C`) with `OP:20` (`PATCH_CODE` in the `20–29` execution &amp; generation opcode range). |
+| `B: Q:20/60 PRI:45/60` | Base-60 budget: `Q:20/60` reserves **one third** of the session token pool (`20 ÷ 60`), at priority `45/60` (three quarters). |
+| `R: #f1[10..48] #T13` | Pass-by-reference pointers: lines 10–48 of file `#f1` plus earlier tablet `#T13` (content stays in the local ref store). |
+| `P:` | Procedural steps with mandatory v0.2 epistemic stance: `~#T13` attributes step 1 to tablet `#T13`; `@` marks step 2 as the Planner's own commitment (`?` marks an open question). |
+| `S: COMPILE + RUN_TEST SIG:...` | Required checks (`COMPILE` and `RUN_TEST` must pass), followed by an 11-char Base-60 `STS-360` tamper-evident seal chaining to the previous ledger seal (computed here with `utp-core` from `GENESIS_STS360` for reproducible verification). |
 
 - **Four guarantees:** `O(N)` scaling via pass-by-reference line slices (`#f1[10..48]`), exact Base-60 integer division (12 divisors, ~73.8% bit/byte density vs 50% hex), 180-bit collision / 256-bit preimage integrity via NIST FIPS 202 `SHAKE256`, and strict `O(|T|)` `LL(1)` parsing with zero backtracking (malformed frames reject locally with `OP:51` at **0 receiver tokens**).
 - **Peak scaling (`N = 40`, `P = 8,000 B`, `utp-workspace/bench_results.csv`):** `B1_JSON_INLINE` consumes **2,761,298 tokens** (`13,163 ms`) vs `UTP_FULL` at **33,913 tokens** (**98.77% reduction / 81.42×**, `172 ms`, `252.8 µs` parse latency, 100% first-pass validity &amp; Pass@1).

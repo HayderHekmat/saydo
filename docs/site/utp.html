@@ -242,7 +242,7 @@
 						<rect x="778" y="76" width="166" height="96" rx="12" fill="#19191f" stroke="#3f3f46" stroke-width="1.5"/>
 						<text x="861" y="114" text-anchor="middle" fill="#f4f4f5" font-family="Inter, sans-serif" font-size="14" font-weight="600">Receiver Agent</text>
 						<text x="861" y="136" text-anchor="middle" fill="#a1a1aa" font-family="Inter, sans-serif" font-size="11.5">Sealed tablet + slice</text>
-						<text x="861" y="154" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">SIG:7kM9pQ2x8a1</text>
+						<text x="861" y="154" text-anchor="middle" fill="#4ade80" font-family="JetBrains Mono, monospace" font-size="10.5">SIG:1KYgqC5-kUy</text>
 
 						<!-- Arrows -->
 						<line x1="182" y1="124" x2="246" y2="90" stroke="#a1a1aa" stroke-width="1.75" marker-end="url(#u-arr)"/>
@@ -284,17 +284,18 @@
 
 				<div class="split mb-lg">
 					<div class="split-copy">
-						<h3>Canonical v0.1 example</h3>
+						<h3>Canonical v0.2 example</h3>
+						<p class="mt-sm">The Planner asks the Coder to fix <code>auth_check</code>, reading only lines 10–48 of file <code>#f1</code> instead of resending the whole file:</p>
 						<div class="code-block">
-							<pre tabindex="0" role="region" aria-label="Canonical UTP v0.1 tablet example"><code>T#14
-H:P-&gt;C OP:20
-B:Q:20/60 PRI:45/60
-R:#f1[10..48] #T13
+							<pre tabindex="0" role="region" aria-label="Canonical UTP v0.2 tablet example"><code>T#14
+H: P-&gt;C OP:20
+B: Q:20/60 PRI:45/60
+R: #f1[10..48] #T13
 P:
-  1. READ_REF #f1[10..48]
-  2. PATCH_CODE target=auth_check
-S:COMPILE+RUN_TEST SIG:7kM9pQ2x8a1</code></pre>
-							<button type="button" class="copy-btn" aria-label="Copy UTP v0.1 example">Copy</button>
+  1. ~#T13 READ_REF #f1[10..48]
+  2. @ PATCH_CODE target=auth_check
+S: COMPILE + RUN_TEST SIG:1KYgqC5-kUy</code></pre>
+							<button type="button" class="copy-btn" aria-label="Copy UTP v0.2 example">Copy</button>
 						</div>
 						<p class="mt-md"><strong>Roles:</strong> <code>P</code> Planner · <code>C</code> Coder · <code>R</code> Reviewer · <code>T</code> Tester · <code>V</code> Video/Media · <code>X</code> Proxy.</p>
 						<p class="mt-sm"><strong>In UTP v0.2 (in Saydo):</strong> procedural steps add a 1-char epistemic stance prefix — <code>@</code> assert, <code>~#&lt;ref&gt;</code> attribute to peer/source, or <code>?</code> open question — preserving strict LL(1) lookahead. See <a href="https://github.com/HayderHekmat/saydo/blob/main/docs/utp-protocol.md"><code>docs/utp-protocol.md</code></a>.</p>

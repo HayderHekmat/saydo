@@ -24,6 +24,7 @@ UTP addresses this with four core design pillars:
 
 Every UTP v0.2 tablet follows this exact LL(1) line-prefixed grammar:
 
+<!-- utp-example: grammar -->
 ```text
 T#<id>
 H: <FROM>-><TO> OP:<00..59>
@@ -46,7 +47,7 @@ S: <check_1> + <check_2> [SIG:<11-char-handle>]
 
 Because `FIRST("@") = {'@'}`, `FIRST("~" ref) = {'~'}`, and `FIRST("?") = {'?'}` are pairwise disjoint, UTP v0.2 preserves strict **LL(1)** 1-byte lookahead for linear-time proxy validation and `CTRL-CFG` constrained decoding. Missing or malformed stance prefixes fail locally with **`OP:51`** (`SCHEMA_ERR`).
 
-Example `OP:42 REQUEST_FIX` review tablet distinguishing peer attribution (`~#T14`) from reviewer commitment (`@`):
+Example `OP:42 REQUEST_FIX` review tablet distinguishing peer attribution (`~#T14`) from reviewer commitment (`@`) *(uses illustrative `SIG:3a9Kp2mQ8x1` — example seal, not verifiable)*:
 
 ```text
 T#15
