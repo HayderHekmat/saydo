@@ -120,6 +120,8 @@ pub enum TaskStatus {
     /// The model gave a final answer.
     #[default]
     Completed,
+    /// The model stopped with a plan-only reply and did not execute work.
+    Incomplete,
     /// The turn limit was reached without a final answer.
     MaxTurns,
     /// The task stopped on an error (forked workers only; `run_task` returns `Err` instead).
@@ -552,12 +554,15 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             &actor,
             self.root_parent_seq,
             EventKind::TaskStarted,
-            json!({
-                "task_id": task.id,
-                "prompt": task.prompt,
-                "lineage": task.lineage,
-                "prefix_fingerprint": self.compiler.frame().fingerprint,
-            }),
+            scrub_json(
+                &self.sentinel,
+                json!({
+                    "task_id": task.id,
+                    "prompt": task.prompt,
+                    "lineage": task.lineage,
+                    "prefix_fingerprint": self.compiler.frame().fingerprint,
+                }),
+            ),
         )?;
         let parent = Some(start_entry.seq);
 
@@ -578,7 +583,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
 
         let mut steering: Vec<SystemSteering> = Vec::new();
         let advisor_on = self.config.advisor != AdvisorMode::Off;
-        let mut schemas = self.tools.all_schemas();
+        let include_ui_crew = task_mentions_ui_or_crew(task);
+        let mut schemas: Vec<ToolSchema> = self
+            .tools
+            .all_schemas()
+            .into_iter()
+            .filter(|s| include_ui_crew || !is_ui_crew_tool(&s.name))
+            .collect();
         if advisor_on {
             schemas.push(advisor_schema());
         }
@@ -599,6 +610,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             std::collections::HashMap::new();
         let mut edited_since_verify = false;
         let mut nudged_verify = false;
+        let mut nudged_plan_only = false;
         let mut warned_runway = false;
         let mut malformed_tool_retries = 0_usize;
         // Cost of the most expensive model turn so far, for sizing the reserve.
@@ -774,8 +786,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     "prefix_drifted": drift.drifted_from.is_some(),
                     "cache_hit_ratio": response.usage.cache_hit_ratio(),
                     "usage": response.usage,
-                    "text": response.text,
-                    "tool_calls": response.tool_calls,
+                    "text": self.sentinel.scrub_observation(&response.text),
+                    "tool_calls": scrub_json(&self.sentinel, json!(response.tool_calls)),
                 }),
             )?;
 
@@ -814,10 +826,39 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         &actor,
                         parent,
                         EventKind::SteeringInjected,
-                        json!(steer),
+                        scrub_json(&self.sentinel, json!(steer)),
                     )?;
                     steering.push(steer);
                     continue 'turns;
+                }
+                // Don't treat a plan-only reply with no tool calls as Completed: nudge once,
+                // and mark Incomplete if the model still stops without doing any work.
+                if response.tool_calls.is_empty()
+                    && !schemas.is_empty()
+                    && distinct_tools.is_empty()
+                    && looks_like_plan_only(&response.text)
+                {
+                    if !nudged_plan_only && !tools_off && !last_turn && budget_trip.is_none() {
+                        nudged_plan_only = true;
+                        let steer = SystemSteering {
+                            reason: "plan_only".to_owned(),
+                            directive: "You stated a plan without calling any tool. Execute the \
+                                        plan now using your tools; do not stop until the work is \
+                                        done or report why you are blocked."
+                                .to_owned(),
+                        };
+                        self.ledger.append(
+                            &actor,
+                            parent,
+                            EventKind::SteeringInjected,
+                            scrub_json(&self.sentinel, json!(steer)),
+                        )?;
+                        steering.push(steer);
+                        continue 'turns;
+                    }
+                    outcome.answer = response.text;
+                    outcome.status = TaskStatus::Incomplete;
+                    break;
                 }
                 // gitagent-style check: nudge once if files were edited with no verification run.
                 let allowed_exec = self.sentinel.exec_allowlist();
@@ -849,7 +890,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                         &actor,
                         parent,
                         EventKind::SteeringInjected,
-                        json!(steer),
+                        scrub_json(&self.sentinel, json!(steer)),
                     )?;
                     steering.push(steer);
                     continue 'turns;
@@ -1221,7 +1262,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             EventKind::TaskCompleted,
             json!({
                 "task_id": task.id,
-                "answer": outcome.answer,
+                "answer": self.sentinel.scrub_observation(&outcome.answer),
                 "status": outcome.status,
                 "turns_executed": outcome.turns_executed,
                 "total_cost_usd": outcome.total_cost_usd,
@@ -1413,6 +1454,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         };
 
         let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
+        let logged = self.sentinel.scrub_observation(&logged);
         let payload = if matches!(kind, EventKind::ToolDenied) {
             json!({ "tool": call.name, "call_id": call.id, "reason": logged })
         } else {
@@ -1424,7 +1466,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                 "output_chars": output.chars().count(),
             });
             if let Some(receipt) = &receipt {
-                payload["receipt"] = receipt.clone();
+                payload["receipt"] = scrub_json(&self.sentinel, receipt.clone());
             }
             payload
         };
@@ -1527,8 +1569,8 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             json!({
                 "tier": tier,
                 "trigger": trigger,
-                "question": question,
-                "advice": shot.text,
+                "question": self.sentinel.scrub_observation(&question),
+                "advice": self.sentinel.scrub_observation(&shot.text),
                 "brief_chars": brief_chars,
                 "model_id": shot.model_id,
                 "usage": shot.usage,
@@ -1835,6 +1877,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
                     ),
                 };
                 let (logged, _) = clip_middle(&output, LEDGER_OUTPUT_CHARS);
+                let logged = read_only_sentinel.scrub_observation(&logged);
                 let payload = if matches!(kind, EventKind::ToolDenied) {
                     json!({
                         "tool": call.name,
@@ -2595,6 +2638,100 @@ fn render_recent(turns: &[Message], count: usize, per_message: usize) -> String 
         }
     }
     out
+}
+
+fn is_ui_crew_tool(name: &str) -> bool {
+    matches!(name, "agents" | "teams" | "plugins" | "board" | "a2ui")
+}
+
+fn task_mentions_ui_or_crew(task: &TaskSpec) -> bool {
+    if !task.prior_turns.is_empty() {
+        return true;
+    }
+    let lower = task.prompt.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "agent",
+        "team",
+        "roster",
+        "coworker",
+        "subagent",
+        "sub-agent",
+        "worker",
+        "delegate",
+        "spawn",
+        "hire",
+        "crew",
+        "plugin",
+        "board",
+        "whiteboard",
+        "diagram",
+        "canvas",
+        "sketch",
+        "draw",
+        "a2ui",
+        "widget",
+        "chart",
+        "dashboard",
+        "card",
+        "form",
+        "table",
+        "surface",
+        "roam",
+        "panel",
+        "layout",
+        "ui",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+fn scrub_json(sentinel: &Sentinel, value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(sentinel.scrub_observation(&s)),
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(|v| scrub_json(sentinel, v)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, scrub_json(sentinel, v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn looks_like_plan_only(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 400 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PLAN_PREFIXES: &[&str] = &[
+        "i'll start by",
+        "i will start by",
+        "i'll begin by",
+        "i will begin by",
+        "let me start by",
+        "let me inspect",
+        "let me check",
+        "let me read",
+        "let me examine",
+        "let me look",
+        "i'll inspect",
+        "i will inspect",
+        "i'll check",
+        "i will check",
+        "i'll read",
+        "i will read",
+        "i'll examine",
+        "i will examine",
+        "i'll look",
+        "i will look",
+        "first, i'll",
+        "first, i will",
+        "first i'll",
+        "first i will",
+    ];
+    PLAN_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 #[cfg(test)]
@@ -5225,5 +5362,94 @@ mod tests {
             out4.prefix_drift_count, 0,
             "wrap-up turn with tools_disabled=true must not cause false drift on the next message"
         );
+    }
+
+    #[tokio::test]
+    async fn plan_only_reply_is_nudged_and_marked_incomplete_if_still_no_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("sys", Vec::new(), tools.compact_catalog());
+        let plan = "I'll start by inspecting the repository structure and the target files.";
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![
+            ModelResponse {
+                text: plan.to_owned(),
+                tool_calls: Vec::new(),
+                usage: TokenUsage::default(),
+                model_id: "m".to_owned(),
+            },
+            ModelResponse {
+                text: plan.to_owned(),
+                tool_calls: Vec::new(),
+                usage: TokenUsage::default(),
+                model_id: "m".to_owned(),
+            },
+        ]));
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let outcome = orch
+            .run_task(&TaskSpec::new("t-plan", "fix bug"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, TaskStatus::Incomplete);
+        assert_eq!(outcome.turns_executed, 2);
+        assert!(
+            orch.ledger().entries().iter().any(
+                |e| e.kind == EventKind::SteeringInjected && e.payload["reason"] == "plan_only"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn ledger_scrubs_unregistered_secrets_in_prompt_and_model_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = Sentinel::for_workspace(dir.path()).unwrap();
+        let tools = ToolRegistry::with_standard_tools(dir.path());
+        let frame = PrefixFrame::new("sys", Vec::new(), tools.compact_catalog());
+        let canary = "sk-proj-1234567890abcdefghijklmnop";
+        let adapter = Arc::new(MockScriptedAdapter::new(vec![ModelResponse {
+            text: format!("Done. Found key {canary}"),
+            tool_calls: Vec::new(),
+            usage: TokenUsage::default(),
+            model_id: "m".to_owned(),
+        }]));
+        let mut orch = Orchestrator::new(
+            adapter,
+            sentinel,
+            tools,
+            frame,
+            EventLedger::in_memory(),
+            OrchestratorConfig::default(),
+        );
+        let _ = orch
+            .run_task(&TaskSpec::new("t-sec", format!("check {canary}")))
+            .await
+            .unwrap();
+        for entry in orch.ledger().entries() {
+            let raw = entry.payload.to_string();
+            assert!(
+                !raw.contains(canary),
+                "ledger entry {:?} leaked secret: {raw}",
+                entry.kind
+            );
+        }
+    }
+
+    #[test]
+    fn ui_crew_tools_are_only_hydrated_when_mentioned() {
+        assert!(is_ui_crew_tool("agents"));
+        assert!(is_ui_crew_tool("a2ui"));
+        assert!(!is_ui_crew_tool("fs"));
+        assert!(!task_mentions_ui_or_crew(&TaskSpec::new("t1", "who are you")));
+        assert!(task_mentions_ui_or_crew(&TaskSpec::new(
+            "t2",
+            "create a new team agent"
+        )));
     }
 }

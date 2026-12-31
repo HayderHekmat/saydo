@@ -11,7 +11,13 @@ For security vulnerabilities, do not open an issue or a pull request. Follow [SE
 
 ## Set up
 
-You need Git and a current stable Rust toolchain from [rustup.rs](https://rustup.rs). Saydo is built and tested with Rust 1.98 and the 2024 edition, on Windows 11. Linux and macOS are untested; reports from those systems are welcome.
+You need Git and a current stable Rust toolchain from [rustup.rs](https://rustup.rs). Saydo uses Rust 2024 edition (tested on Rust 1.98). Windows 11 x64 is the primary tested platform; Linux x64 is tested headless on Ubuntu 24.04; Windows ARM64 and macOS ARM64 binaries are built in CI and untested on hardware (reports from those systems are welcome).
+
+On Linux, install the system build headers first:
+
+```bash
+sudo apt-get install build-essential pkg-config libwayland-dev libpipewire-0.3-dev libegl-dev libgbm-dev libclang-dev
+```
 
 ```powershell
 git clone https://github.com/HayderHekmat/saydo
@@ -22,7 +28,9 @@ cargo run -p saydo-cli -- ui --dir ./tmp-dev-cell
 
 No API key is needed: without one the UI runs in demo mode with scripted replies.
 
-## Checks every change must pass
+## Running tests and checks
+
+Every change must pass formatting, strict Clippy lints, and the full workspace test suite:
 
 ```powershell
 cargo fmt --all --check
@@ -30,13 +38,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-- A change to the web UI (`crates/saydo-ui/assets/`) also runs the browser smoke test. See [Checks in the README](README.md#checks) for how to start it, including the Stop checks.
-- A change that touches the code graph or the live Gemini path can run the opt-in checks described in the same section.
-- `.github/workflows/security.yml` runs `cargo audit` and gitleaks on every push and pull request. A new dependency with a known advisory, or a committed secret, fails the pull request.
+Targeted and specialized test suites:
+
+- **Single crate:** `cargo test -p saydo-sentinel` (or any crate under `crates/`)
+- **Offline proxy safety & latency suite:** `cargo test -p saydo-ui --test proxy_benchmark -- --nocapture`
+- **Formal verification (Linux/macOS with Kani installed):** `cargo kani -p saydo-sentinel`
+- **Dependency advisories & policy:** `cargo audit` and `cargo deny check` (enforcing [`deny.toml`](deny.toml) for advisories, licenses, duplicates, and crates.io-only sources)
+- **Web UI smoke test:** Any change to `crates/saydo-ui/assets/` should also run the headless browser smoke test (`scripts/ui-smoke.mjs`); see [Checks in the README](README.md#checks), including the Stop checks.
+- **Opt-in live E2E tests:** Changes touching the code graph or live Gemini paths can run the opt-in checks described in [Checks in the README](README.md#checks).
+- **CI workflows:** `.github/workflows/security.yml` runs `cargo audit`, `gitleaks`, the proxy safety benchmark, and Kani formal proofs on pushes and pull requests. `.github/workflows/codeql.yml` runs static analysis on Rust, JavaScript, and Actions.
 
 ## Rules for the code
 
-- **No unsafe code.** Every crate has `#![forbid(unsafe_code)]`. Do not remove it.
+- **No unsafe code.** Workspace lints in `Cargo.toml` set `unsafe_code = "forbid"`, `unwrap_used = "warn"`, and `expect_used = "warn"`, and every crate enforces `#![forbid(unsafe_code)]`. Do not weaken or remove these lints.
 - **Everything an agent does goes into the activity log.** A new tool or a new action records its call, its result or its refusal in the hash-chained ledger, the same way the existing tools do.
 - **Secrets never reach the model.** Agents use `{{SECRET:name}}` placeholders. Do not add a path that puts a real key into a prompt, a log or a receipt.
 - **Few dependencies.** Prefer the standard library and the crates already in the workspace. Explain any new dependency in the pull request.
@@ -50,6 +64,7 @@ cargo test --workspace
 
 ## Commits and pull requests
 
+- Fork the repository (or create a feature branch off `main`), make focused changes, run the checks above, and open a pull request targeting `main`.
 - Write the commit subject as a short sentence in the imperative, for example "Show the model that answered on the activity map". Explain the why in the body when it is not obvious.
 - Keep one topic per pull request. Describe what changed, why, and which checks you ran. Add a screenshot for a visible UI change.
 - Never commit keys, tokens, `.env` files or a working folder with chats and logs (`saydo-cell/`, `tmp-*`).

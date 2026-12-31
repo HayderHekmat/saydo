@@ -355,7 +355,10 @@ pub fn save_plugin_with_kind(
     if let Some(e) = entry.map(str::trim).filter(|s| !s.is_empty()) {
         let rel = safe_plugin_rel_path(e)?;
         manifest.entry = rel.to_string_lossy().replace('\\', "/");
-    } else if manifest.kind == "a2ui" && manifest.entry == "index.html" && !files.contains_key("index.html") {
+    } else if manifest.kind == "a2ui"
+        && manifest.entry == "index.html"
+        && !files.contains_key("index.html")
+    {
         manifest.entry = "surface.jsonl".to_owned();
     }
     if let Some(m) = normalize_mount(mount) {

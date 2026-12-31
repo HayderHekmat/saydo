@@ -36,4 +36,4 @@ pub use skill_scan::{
     SkillScanVerdict, scan_skill_file, scan_skill_file_with_threshold, scan_skill_markdown,
     scan_skill_markdown_with_threshold, scan_skill_parts, scan_skill_parts_with_threshold,
 };
-pub use vault::SecretVault;
+pub use vault::{BUILTIN_SECRET_RULES, SecretVault, scan_builtin_secret_patterns};

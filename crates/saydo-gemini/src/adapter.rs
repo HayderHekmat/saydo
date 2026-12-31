@@ -382,6 +382,9 @@ fn interactions_payload(request: &ModelRequest, replay: &ReplayStore) -> Value {
             }
         },
     });
+    if let Some(max_tokens) = crate::stream::current_max_tokens() {
+        payload["generation_config"]["max_output_tokens"] = json!(max_tokens);
+    }
     if !request.hydrated_tools.is_empty() {
         let tools: Vec<Value> = tool_declarations(request)
             .into_iter()
@@ -425,6 +428,9 @@ fn generate_content_payload(request: &ModelRequest, replay: &ReplayStore) -> Val
             }
         }
     });
+    if let Some(max_tokens) = crate::stream::current_max_tokens() {
+        payload["generationConfig"]["maxOutputTokens"] = json!(max_tokens);
+    }
 
     if !request.hydrated_tools.is_empty() {
         payload["tools"] = json!([{ "functionDeclarations": tool_declarations(request) }]);

@@ -367,7 +367,11 @@ impl ComputerTool {
                 .map_err(|e| Self::err(format!("invalid screenshot base64: {e}")))?;
             let dir = self.cell_dir.join(".saydo").join("screenshots");
             fs::create_dir_all(&dir)?;
-            let file_name = format!("shot-{}-{}.png", Utc::now().format("%H%M%S"), Uuid::new_v4());
+            let file_name = format!(
+                "shot-{}-{}.png",
+                Utc::now().format("%H%M%S"),
+                Uuid::new_v4()
+            );
             let abs_path = dir.join(&file_name);
             fs::write(&abs_path, &png)?;
             let w = body.get("width").and_then(Value::as_u64).unwrap_or(1280) as u32;
@@ -3834,11 +3838,12 @@ mod tests {
             }
             fn resolve_container(
                 &self,
-            ) -> std::pin::Pin<Box<dyn Future<Output = ContainerResolution> + Send + '_>> {
+            ) -> std::pin::Pin<Box<dyn Future<Output = ContainerResolution> + Send + '_>>
+            {
                 let current = self.0.lock().unwrap().clone();
-                Box::pin(async move {
-                    Some(current.ok_or_else(|| "dynamic unavailable".to_owned()))
-                })
+                Box::pin(
+                    async move { Some(current.ok_or_else(|| "dynamic unavailable".to_owned())) },
+                )
             }
         }
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -3854,7 +3859,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("dynamic unavailable"));
-        *slot.lock().unwrap() = Some(("http://127.0.0.1:6081".to_owned(), "tok123456789".to_owned()));
+        *slot.lock().unwrap() = Some((
+            "http://127.0.0.1:6081".to_owned(),
+            "tok123456789".to_owned(),
+        ));
         // Dry run succeeds once dynamic resolver returns a live endpoint.
         let ok = dyn_tool
             .execute(

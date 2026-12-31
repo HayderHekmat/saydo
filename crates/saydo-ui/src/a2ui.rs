@@ -28,7 +28,11 @@ const MAX_FUNC_CALL_DEPTH: usize = 5;
 pub struct ClientCapabilities {
     #[serde(default, rename = "supportedCatalogIds")]
     pub supported_catalog_ids: Vec<String>,
-    #[serde(default, rename = "inlineCatalogs", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "inlineCatalogs",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub inline_catalogs: Vec<Value>,
 }
 
@@ -314,7 +318,10 @@ fn is_safe_media_url(raw: &str) -> bool {
         return true;
     }
     let lower = s.to_ascii_lowercase();
-    if SAFE_DATA_IMAGE_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+    if SAFE_DATA_IMAGE_PREFIXES
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
         return true;
     }
     if lower.starts_with("http://")
@@ -736,9 +743,8 @@ pub fn parse_and_validate_messages(raw: &str) -> Result<Vec<A2uiMessage>, UiErro
             }
             let mut parsed = Vec::with_capacity(lines.len());
             for line in lines {
-                let mut items = parse_and_fix(line).map_err(|e| {
-                    UiError::BadRequest(format!("Invalid A2UI JSONL line: {e}"))
-                })?;
+                let mut items = parse_and_fix(line)
+                    .map_err(|e| UiError::BadRequest(format!("Invalid A2UI JSONL line: {e}")))?;
                 parsed.append(&mut items);
             }
             parsed
@@ -876,9 +882,8 @@ fn write_surface_atomic(path: &Path, surface: &A2uiSurfaceState) -> Result<(), U
 /// Loads one surface from disk.
 pub fn load_surface(cell_dir: &Path, surface_id: &str) -> Result<A2uiSurfaceState, UiError> {
     let path = surface_path(cell_dir, surface_id)?;
-    let raw = std::fs::read_to_string(&path).map_err(|_| {
-        UiError::NotFound(format!("A2UI surface `{surface_id}` was not found"))
-    })?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|_| UiError::NotFound(format!("A2UI surface `{surface_id}` was not found")))?;
     let surface: A2uiSurfaceState = serde_json::from_str(saydo_core::strip_utf8_bom(&raw))?;
     Ok(surface)
 }
@@ -900,7 +905,8 @@ pub fn load_surfaces(
             continue;
         }
         if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(surface) = serde_json::from_str::<A2uiSurfaceState>(saydo_core::strip_utf8_bom(&raw))
+            && let Ok(surface) =
+                serde_json::from_str::<A2uiSurfaceState>(saydo_core::strip_utf8_bom(&raw))
         {
             if let Some(ch) = channel_filter
                 && surface.channel_id != ch
@@ -1009,7 +1015,9 @@ fn load_surface_unlocked(
 ) -> A2uiSurfaceState {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<A2uiSurfaceState>(saydo_core::strip_utf8_bom(&raw)).ok())
+        .and_then(|raw| {
+            serde_json::from_str::<A2uiSurfaceState>(saydo_core::strip_utf8_bom(&raw)).ok()
+        })
         .unwrap_or_else(|| A2uiSurfaceState {
             schema_version: A2UI_PROTOCOL_VERSION.to_owned(),
             surface_id: surface_id.to_owned(),
@@ -1160,9 +1168,8 @@ pub async fn hydrate_saydo_widgets_with_ledger(
         let root_canon = std::fs::canonicalize(cell_dir).ok();
         let mut files_map = Map::new();
         for raw in file_refs {
-            let clean_ok = !Path::new(&raw).is_absolute()
-                && !raw.contains("..")
-                && !raw.contains('\\');
+            let clean_ok =
+                !Path::new(&raw).is_absolute() && !raw.contains("..") && !raw.contains('\\');
             if !clean_ok {
                 files_map.insert(raw, json!({ "allowed": false, "exists": false }));
                 continue;
@@ -1245,7 +1252,8 @@ impl Tool for A2uiTool {
     fn descriptor(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "ui".to_owned(),
-            summary: "Render interactive A2UI v1.0 cards, forms, tabs, or Saydo widgets inline.".to_owned(),
+            summary: "Render interactive A2UI v1.0 cards, forms, tabs, or Saydo widgets inline."
+                .to_owned(),
             actions: vec![
                 "create_surface".to_owned(),
                 "update_components".to_owned(),
@@ -1286,8 +1294,7 @@ impl Tool for A2uiTool {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let actor = saydo_tools::current_tool_actor()
-                .unwrap_or_else(|| self.actor.clone());
+            let actor = saydo_tools::current_tool_actor().unwrap_or_else(|| self.actor.clone());
             let cell = self.cell_dir.clone();
             let channel = if self.channel_id.is_empty() {
                 "crew".to_owned()
@@ -1304,8 +1311,7 @@ impl Tool for A2uiTool {
 
             match action {
                 "list_surfaces" => {
-                    let surfaces = load_surfaces(&cell, None)
-                        .map_err(|e| bad(e.to_string()))?;
+                    let surfaces = load_surfaces(&cell, None).map_err(|e| bad(e.to_string()))?;
                     let items: Vec<Value> = surfaces
                         .into_iter()
                         .map(|s| {
@@ -1518,7 +1524,10 @@ mod tests {
             changed: 2,
         })
         .unwrap();
-        assert_eq!(sample, json!({ "kind": "git", "head": "main", "changed": 2 }));
+        assert_eq!(
+            sample,
+            json!({ "kind": "git", "head": "main", "changed": 2 })
+        );
     }
 
     #[tokio::test]

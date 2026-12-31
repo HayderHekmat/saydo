@@ -19,6 +19,34 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.2] - 2026-12-31
+
+### Added
+
+- **Supply-chain & enterprise trust signals**:
+  - Added OpenSSF Scorecard workflow (`.github/workflows/scorecard.yml`, uploading SARIF to code scanning and publishing badge results) and added the Scorecard badge plus an OpenSSF Best Practices badge placeholder to `README.md`.
+  - Added `cargo-deny` policy (`deny.toml` covering advisories, permissive license allow-list, duplicate-crate warnings, and crates.io-only sources) and a `cargo deny check` CI job in `.github/workflows/security.yml`.
+  - Added `cargo-auditable` release builds, CycloneDX 1.5 JSON SBOM generation (`saydo-<tag>-sbom.cdx.json`, included in `SHA256SUMS.txt`), and SLSA build provenance attestations (`actions/attest-build-provenance`) in `.github/workflows/release.yml`, with `gh attestation verify` instructions in `README.md`.
+  - Added [`IT-SECURITY-SHEET.md`](IT-SECURITY-SHEET.md) for IT and Datenschutz reviewers, linked from `README.md` and `SECURITY.md`.
+  - Documented the offline reproducible proxy safety benchmark command (`cargo test -p saydo-ui --test proxy_benchmark -- --nocapture`) in `README.md`.
+
+### Changed
+
+- **Workflow & policy hardening**: added top-level `permissions: contents: read` and `persist-credentials: false` to `.github/workflows/codeql.yml`, aligned pinned `github/codeql-action` SHAs, updated `.github/dependabot.yml` to weekly `cargo` and `github-actions` schedules, and documented vulnerability response timelines and test/lint procedures in `SECURITY.md` and `CONTRIBUTING.md`.
+- **Leaner defaults & prompt/session optimizations**:
+  - Pooled warm ACP child processes across turns with periodic idle reaping (`crates/saydo-gemini/src/byoa.rs`) and parsed reported ACP `usage` fields into `TokenUsage`.
+  - Omitted unused UI/crew tool schemas (`agents`, `teams`, `plugins`, `board`, `a2ui`) on tasks that do not mention them (`crates/saydo-orchestrator/src/engine.rs`), keeping core tools declared and prompt caching stable.
+  - Defaulted `CellConfig` to `context_profile: "lean@1"` and `advisor: "off"`, composed `DEFAULT_CONSTITUTION` sections conditionally for active tools, and cached `SkillTool::discover()` directory walks by `(mtime, size, count)` stamp (`crates/saydo-ui/src/state.rs`).
+  - Deduplicated built-in secret pattern detectors between `saydo-sentinel` (`vault.rs`) and `saydo-ui` (`proxy_guard.rs`).
+
+### Fixed
+
+- **OpenCode ACP model pinning & reporting** (`crates/saydo-gemini/src/byoa.rs`): propagated `session/set_model` errors instead of ignoring them and recorded the model ID returned by the ACP server.
+- **Premature `completed` status on plan-only replies** (`crates/saydo-orchestrator/src/engine.rs`, `crates/saydo-cli/src/main.rs`): added `TaskStatus::Incomplete`, nudged once on short plan-only replies with no tool calls, and exited non-zero from `saydo run` when `status != Completed`.
+- **Secret redaction in ledger and provider path** (`crates/saydo-sentinel/src/vault.rs`, `crates/saydo-orchestrator/src/engine.rs`): redacted built-in secret patterns (`sk-proj-*`, `sk-ant-api*`, `ghp_*`, `AKIA*`, PEM keys) inside `SecretVault::scrub` and scrubbed `ledger.append` payloads (including `TaskStarted.lineage`).
+- **UTP token quota forwarding** (`crates/saydo-ui/src/utp_bridge.rs`, `crates/saydo-gemini`): wired `utp_token_pool` through a `task_local!` scope into `max_tokens` / `max_output_tokens` / `maxOutputTokens`.
+- **Voice barge-in & interrupt handling** (`crates/saydo-ui/assets/app.js`): exempted interrupt commands from echo filtering, shortened the post-speech echo window from 15s to 3s, detected interrupts on interim speech results, supported short multi-word interrupt phrases, and interrupted active turns on new spoken commands.
+
 ## [0.18.1] - 2026-12-30
 
 ### Fixed

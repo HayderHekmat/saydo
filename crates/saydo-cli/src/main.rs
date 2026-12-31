@@ -1594,6 +1594,9 @@ async fn cmd_run(
         let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
         let outcome = orch.run_task(&task).await?;
         print_outcome(&outcome, true);
+        if outcome.status != saydo_orchestrator::TaskStatus::Completed {
+            anyhow::bail!("task ended with status {:?}", outcome.status);
+        }
         return Ok(());
     }
 
@@ -1602,6 +1605,9 @@ async fn cmd_run(
         let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
         let outcome = orch.run_task(&task).await?;
         print_outcome(&outcome, false);
+        if outcome.status != saydo_orchestrator::TaskStatus::Completed {
+            anyhow::bail!("task ended with status {:?}", outcome.status);
+        }
         return Ok(());
     }
 
@@ -1611,6 +1617,9 @@ async fn cmd_run(
             let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
             let outcome = orch.run_task(&task).await?;
             print_outcome(&outcome, false);
+            if outcome.status != saydo_orchestrator::TaskStatus::Completed {
+                anyhow::bail!("task ended with status {:?}", outcome.status);
+            }
             Ok(())
         }
         Err(api_err) => {
@@ -1620,6 +1629,9 @@ async fn cmd_run(
                 let mut orch = build_orchestrator(dir, adapter, budget_usd)?;
                 let outcome = orch.run_task(&task).await?;
                 print_outcome(&outcome, false);
+                if outcome.status != saydo_orchestrator::TaskStatus::Completed {
+                    anyhow::bail!("task ended with status {:?}", outcome.status);
+                }
                 Ok(())
             } else {
                 Err(api_err.into())

@@ -21,6 +21,7 @@ const STATUS_EVERY: Duration = Duration::from_millis(500);
 tokio::task_local! {
     static DRAFT_SINK: DraftSink;
     static STATUS_SINK: StatusSink;
+    static MAX_TOKENS: u32;
 }
 
 /// Runs `call` with `sink` receiving the text of any model call made inside it.
@@ -31,6 +32,17 @@ pub async fn with_draft_sink<F: Future>(sink: DraftSink, call: F) -> F::Output {
 /// Runs `call` with `sink` receiving live status lines of any model call made inside it.
 pub async fn with_status_sink<F: Future>(sink: StatusSink, call: F) -> F::Output {
     STATUS_SINK.scope(sink, call).await
+}
+
+/// Runs `call` with an output-token cap forwarded to provider adapters as `max_tokens`.
+pub async fn with_max_tokens<F: Future>(max_tokens: u32, call: F) -> F::Output {
+    MAX_TOKENS.scope(max_tokens, call).await
+}
+
+/// Returns the active output-token cap for the current model call, if any.
+#[must_use]
+pub fn current_max_tokens() -> Option<u32> {
+    MAX_TOKENS.try_with(|&n| n).ok()
 }
 
 /// Collects streamed text and passes the visible part on, at most every [`DRAFT_EVERY`].

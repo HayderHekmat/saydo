@@ -10215,23 +10215,63 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
   };
 
   const isEchoOfAgent = (candidate) => {
-		// The recogniser finalises the reply's tail after it ends, so the window runs from the end.
+		// Never swallow an explicit interrupt command as echo of the agent's own speech.
+		if (isInterruptPhrase(candidate) || stripLeadingInterrupt(candidate).preempt) return false;
+		// The recogniser finalises the reply's tail after it ends, so keep a short tail window.
 		const spokeAt = Math.max(lastSpokenAt, lastSpeechEndAt);
-		if (!lastSpokenNorm || (!voiceSpeaking && Date.now() - spokeAt > 15_000)) return false;
+		if (!lastSpokenNorm || (!voiceSpeaking && Date.now() - spokeAt > 3_000)) return false;
     const cand = normalizeTokens(candidate);
     if (!cand || cand.length < 3) return false;
-    if (lastSpokenNorm.includes(cand) || cand.includes(lastSpokenNorm)) return true;
-    const a = new Set(cand.split(" ").filter((w) => w.length >= 2));
+    const candWords = cand.split(" ").filter((w) => w.length >= 2);
+    // Only do substring matching for longer phrases so short commands aren't dropped inside a reply.
+    if ((cand.length >= 12 || candWords.length >= 3) && (lastSpokenNorm.includes(cand) || cand.includes(lastSpokenNorm))) {
+      return true;
+    }
+    const a = new Set(candWords);
     const b = new Set(lastSpokenNorm.split(" ").filter((w) => w.length >= 2));
-    if (!a.size || !b.size) return false;
+    if (a.size < 2 || !b.size) return false;
     let shared = 0;
     for (const w of a) if (b.has(w)) shared += 1;
     return shared / Math.min(a.size, b.size) >= 0.55;
   };
 
+  const INTERRUPT_ATTENTION_WORDS = new Set(["hey", "ok", "okay", "please", "um", "uh"]);
+  const INTERRUPT_TAIL_WORDS = new Set([
+    "talking",
+    "speaking",
+    "now",
+    "please",
+    "that",
+    "it",
+    "this",
+    "all",
+    "everything",
+    "immediately",
+    "right",
+    "the",
+    "agent",
+    "turn",
+    "response",
+    "reading",
+  ]);
+
   const isInterruptPhrase = (candidate) => {
     const clean = normalizeTokens(candidate);
-    return Boolean(clean && INTERRUPT_WORDS.has(clean));
+    if (!clean) return false;
+    if (INTERRUPT_WORDS.has(clean)) return true;
+    const words = clean.split(" ");
+    let start = 0;
+    while (start < words.length && INTERRUPT_ATTENTION_WORDS.has(words[start])) start += 1;
+    const trimmed = words.slice(start).join(" ");
+    if (!trimmed) return false;
+    if (INTERRUPT_WORDS.has(trimmed)) return true;
+    for (const trigger of INTERRUPT_WORDS) {
+      if (trimmed.startsWith(`${trigger} `)) {
+        const tail = trimmed.slice(trigger.length + 1).split(" ");
+        if (tail.length <= 3 && tail.every((w) => INTERRUPT_TAIL_WORDS.has(w))) return true;
+      }
+    }
+    return false;
   };
 
   const stripLeadingInterrupt = (candidate) => {
@@ -10764,8 +10804,11 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
 			const busy = state.busy.has(state.activeChannel);
 			if (voiceSpeaking || busy || Date.now() < voiceCooldownUntil) {
 				const finals = [];
+				const interims = [];
 				for (let i = startIdx; i < event.results.length; i++) {
-					if (event.results[i].isFinal) finals.push(event.results[i][0]?.transcript);
+					const t = event.results[i][0]?.transcript;
+					if (event.results[i].isFinal) finals.push(t);
+					else interims.push(t);
 				}
 				const { action, heard } = voiceBargeIn(finals, {
 					busy,
@@ -10777,17 +10820,27 @@ function confirmCloseDirtyDialog(dlg, key, onDiscard) {
 					interruptActiveWork({ stopTts: true, stopAgent: true });
 					return;
 				}
-				if (action === "ignore") return;
+				if (action === "ignore") {
+					const interimInterrupt = interims
+						.map((p) => extractWakeCommand(String(p || "").trim()).command)
+						.some((cmd) => cmd && isInterruptPhrase(cmd));
+					if (interimInterrupt) {
+						interruptActiveWork({ stopTts: true, stopAgent: true });
+					}
+					return;
+				}
 				stopSpeaking();
 				if (action === "queue") {
 					consumedResultIndex = event.results.length;
+					state.queuedCommands.delete(state.activeChannel);
 					enqueueChannelCommand(state.activeChannel, {
 						text: heard,
 						plan: document.getElementById("opt-plan").checked,
 						review: document.getElementById("opt-review").checked,
 						voiceLang: activeVoiceLangForRequest(),
 					});
-					syncVoiceBarState("Queued — runs when this turn ends");
+					syncVoiceBarState("Interrupting — switching to your command…");
+					sendQueuedNow(state.activeChannel);
 					return;
 				}
 				// "barge": the speech is cut and the phrase below becomes the next command.

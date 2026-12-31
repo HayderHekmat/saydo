@@ -43,7 +43,8 @@ pub use prefix::{
     SkillTriggerRule, VolatileSuffix, route_deferred_skills,
 };
 pub use stream::{
-    DraftSink, DraftWriter, StatusSink, StatusWriter, with_draft_sink, with_status_sink,
+    DraftSink, DraftWriter, StatusSink, StatusWriter, current_max_tokens, with_draft_sink,
+    with_max_tokens, with_status_sink,
 };
 pub use types::{
     GeminiApiMode, ImageAttachment, Message, ModelRequest, ModelResponse, Role, SystemSteering,

@@ -99,7 +99,10 @@ async fn get_library_export(
         .find(|t| t.id == clean_id)
         .ok_or_else(|| UiError::NotFound(format!("library template `{clean_id}` not found")))?;
     let raw_secrets = rt.raw_secret_values().await;
-    Ok(Json(library::export_template_json(&template, &raw_secrets)?))
+    Ok(Json(library::export_template_json(
+        &template,
+        &raw_secrets,
+    )?))
 }
 
 async fn post_library_from_agent(

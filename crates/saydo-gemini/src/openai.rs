@@ -377,6 +377,9 @@ impl OpenAiCompatAdapter {
             }
         }
         let mut payload = json!({"model": model, "messages": messages});
+        if let Some(max_tokens) = crate::stream::current_max_tokens() {
+            payload["max_tokens"] = json!(max_tokens);
+        }
         if !request.hydrated_tools.is_empty() {
             payload["tools"] = request
                 .hydrated_tools

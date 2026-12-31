@@ -450,10 +450,19 @@ mod tests {
         let secret = "whsec_dGVzdC1zZWNyZXQta2V5LTEyMzQ1";
         let sig = sign_standard_webhook(secret, "msg_1", now, body);
         let ts = now.to_string();
-        assert!(verify_standard_webhook(secret, "msg_1", &ts, &sig, body, now));
+        assert!(verify_standard_webhook(
+            secret, "msg_1", &ts, &sig, body, now
+        ));
         // Multiple space-separated signatures (key rotation).
         let rotated = format!("v1,invalid== {sig}");
-        assert!(verify_standard_webhook(secret, "msg_1", &ts, &rotated, body, now + 120));
+        assert!(verify_standard_webhook(
+            secret,
+            "msg_1",
+            &ts,
+            &rotated,
+            body,
+            now + 120
+        ));
         // Outside ±300s window is rejected.
         assert!(!verify_standard_webhook(
             secret,
@@ -464,7 +473,9 @@ mod tests {
             now + STANDARD_WEBHOOK_MAX_SKEW_SECS + 1
         ));
         // Wrong body fails.
-        assert!(!verify_standard_webhook(secret, "msg_1", &ts, &sig, b"{}", now));
+        assert!(!verify_standard_webhook(
+            secret, "msg_1", &ts, &sig, b"{}", now
+        ));
         // Missing message id fails.
         assert!(!verify_standard_webhook(secret, "", &ts, &sig, body, now));
     }

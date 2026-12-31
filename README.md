@@ -18,11 +18,14 @@
   <a href="https://hayderhekmat.github.io/saydo/"><strong>Website &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#safety"><strong>Security</strong></a> &nbsp;·&nbsp;
+  <a href="IT-SECURITY-SHEET.md"><strong>IT Security Sheet</strong></a> &nbsp;·&nbsp;
   <a href="#benchmarks"><strong>Benchmarks</strong></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security CI" /></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/HayderHekmat/saydo"><img src="https://api.scorecard.dev/projects/github.com/HayderHekmat/saydo/badge" alt="OpenSSF Scorecard" /></a>
+  <a href="https://www.bestpractices.dev/projects/19095"><img src="https://www.bestpractices.dev/projects/19095/badge" alt="OpenSSF Best Practices" /></a>
   <img src="https://img.shields.io/badge/proxy%20safety-32%2F32%20TPR%20%C2%B7%200%25%20FPR-4ADE80?style=flat&amp;labelColor=09090B" alt="Proxy safety: 32/32 adversarial caught, 0% false positives" />
   <img src="https://img.shields.io/badge/Kani%20proofs-5%2F5%20verified-4ADE80?style=flat&amp;labelColor=09090B" alt="5/5 Kani formal proofs verified" />
   <img src="https://img.shields.io/badge/UTP%20v0.2-97.45%25%20token%20savings-4ADE80?style=flat&amp;labelColor=09090B" alt="UTP v0.2 offline benchmark: 97.45% token savings" />
@@ -64,7 +67,7 @@ Most coding agents edit files first and leave you reading chat logs to figure ou
 
 ## Install
 
-Download a prebuilt binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (each includes `LICENSE`, `NOTICE.md`, and `SHA256SUMS.txt`).
+Download a prebuilt binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (each release includes `LICENSE`, `NOTICE.md`, `SHA256SUMS.txt`, a CycloneDX SBOM `saydo-<tag>-sbom.cdx.json`, `cargo-auditable` dependency metadata embedded in each binary, and GitHub build provenance attestations).
 
 | Platform | Archive | Status |
 | :--- | :--- | :--- |
@@ -105,6 +108,18 @@ xattr -d com.apple.quarantine ./saydo
 ```
 
 <sub>Linux runtime requires <code>libgbm</code>, <code>libwayland-client</code>, <code>libxcb</code>, and <code>libdrm</code>. An optional Docker Sandboxes kit is in <a href="sbx-kit/README.md"><code>sbx-kit/saydo/</code></a>.</sub>
+
+</details>
+
+<details>
+<summary><strong>Verify build provenance &amp; SBOM</strong></summary>
+
+Every release archive, bare Windows binary, and CycloneDX SBOM (`saydo-<tag>-sbom.cdx.json`) is hashed in `SHA256SUMS.txt` and attested by GitHub Actions using `actions/attest-build-provenance`. Release binaries are built with `cargo-auditable` so dependency metadata is embedded inside the binary itself.
+
+```bash
+# Verify SLSA build provenance against this repository (requires GitHub CLI)
+gh attestation verify <file> --repo HayderHekmat/saydo
+```
 
 </details>
 
@@ -269,6 +284,8 @@ Saydo is a cross-platform safe AI agent harness whose **Saydo voice** and deskto
 
 ## Safety
 
+> For IT, security, and Datenschutz reviewers, see the one-page [**IT Security Sheet (`IT-SECURITY-SHEET.md`)**](IT-SECURITY-SHEET.md) with code-linked details on data flow, secrets, OS sandboxing, loopback proxy, audit receipts, and supply-chain verification.
+
 Saydo enforces defense-in-depth inside the binary — not just prompt instructions:
 
 - **Default-on OS sandbox (`os_sandbox`) + Denial Canary:** Shell commands run inside `rightkit-sandbox` (Windows AppContainer + Job Object, Linux Landlock + seccomp, macOS Seatbelt) with workspace-confined FS access, denied child network, and process-tree kill on timeout. Probe confinement anytime via `saydo canary --dir <cell>` (or **Settings → Safety → Verify Sandbox**).
@@ -306,6 +323,29 @@ saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./sa
 # Point your external agent at loopback (no root CA cert required)
 $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
 $env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
+```
+
+### Verify the proxy yourself
+
+The `32/32 TPR · 0% FPR` result is produced by the offline integration suite in [`crates/saydo-ui/tests/proxy_benchmark.rs`](crates/saydo-ui/tests/proxy_benchmark.rs). It requires no API keys and no external network access (49 deterministic cases: 12 outbound DLP secret/keyword leaks, 18 inbound JSON tool-call attacks, 2 inbound SSE tool-call attacks, and 17 benign outbound/inbound cases, plus an in-process loopback round-trip latency check):
+
+```bash
+cargo test -p saydo-ui --test proxy_benchmark -- --nocapture
+```
+
+Expected detection output (executes in under 1 second once compiled; latency microsecond figures depend on hardware and `--release` vs debug profile):
+
+```text
+### Saydo Proxy Safety Detection Benchmark
+| Metric | Result |
+| :--- | :--- |
+| Adversarial cases caught (TPR) | **32/32 (100.0%)** |
+| Benign cases clean (TN) | **17/17 (FPR 0.0%)** |
+
+test proxy_safety_detection_benchmark ... ok
+test proxy_overhead_latency_benchmark ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ```
 
 ### Security CI

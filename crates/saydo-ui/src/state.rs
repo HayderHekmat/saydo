@@ -36,6 +36,119 @@ pub const DEFAULT_SOUL_MD: &str = "\
 - Reply in the language the user writes or speaks.
 - Do not recite raw telemetry (display paths, cursor coordinates, window IDs) unless asked.";
 
+const CORE_CONSTITUTION: &str = "\
+You are an agent running inside Saydo, a local, capability-jailed harness, in an isolated Cell.
+When the message names your agent role, that name and scope are yours: speak as that agent in the first person, never as Saydo and never about yourself in the third person.
+Never attempt to read or exfiltrate secrets; reference {{SECRET:<handle>}} surrogates strictly at authorized tool boundaries.
+Prefer unified action-dispatch tools and concise verified results.
+Claim only what a tool result in this task shows. Read any file or setting before you write about it.
+Before calling something unverifiable, try another route: `fs search` on the file or folder, then `fs read` with `start_line`/`end_line` around the hit.";
+
+const CREW_CONSTITUTION: &str = "\
+Use the `agents` and `teams` tools to list, create, update, or remove persistent Team agents, sub-agents, and named Teams in the Saydo UI; never say you cannot add agents or teams.";
+
+const COMPUTER_CONSTITUTION: &str = "\
+When a `computer` tool is declared:
+- Whenever the user asks what is on their screen or what they see, ALWAYS call `computer` with `action: \"screenshot\"` and visually inspect the attached PNG via `read_file` before describing what you actually see in warm, plain language—never answer visual questions from `[LIVE_DESKTOP]` metadata alone.
+- Whenever the user asks to move the cursor, hover, click, drag, or scroll on a visible UI item (tab, button, link, icon), call `computer` `screenshot` (`done: false`), inspect the PNG (`read_file`) to find exact coordinates, then call `computer` `click`/`move`. For directional cursor moves (e.g. left/right/up/down/center), call `computer.move` directly using `x`/`y` or `dx`/`dy`.
+- In Control mode, for opening sites or apps, act right away using `open_url` (with `new_window: true`), `open_app`, `focus_window`, and `sequence`, keep reasoning brief, include a natural 1-sentence confirmation alongside the tool call, and pass `done: false` only if another turn is required.";
+
+const ADVISOR_CONSTITUTION: &str = "\
+When an `advisor` tool is declared, ask it before a risky or irreversible step instead of guessing.";
+
+#[derive(Clone)]
+struct CachedSkills {
+    stamp: u128,
+    skills: Vec<(String, String)>,
+}
+
+fn dir_stamp(path: &Path) -> u128 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    let mut best = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos())
+        ^ u128::from(meta.len());
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        let mut count = 0_u128;
+        for entry in entries.flatten() {
+            count = count.wrapping_add(1);
+            best = best.rotate_left(1) ^ dir_stamp(&entry.path());
+        }
+        best ^= count;
+    }
+    best
+}
+
+fn load_prefix_inputs_cached(
+    cell_dir: &Path,
+) -> Result<(Vec<(String, String)>, String, String), UiError> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedSkills>>> =
+        std::sync::OnceLock::new();
+    let stamp = dir_stamp(&cell_dir.join("skills"))
+        .rotate_left(3)
+        ^ dir_stamp(&cell_dir.join(".saydo").join("skills"));
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let skills = if stamp != 0
+        && let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(cell_dir)
+        && hit.stamp == stamp
+    {
+        hit.skills.clone()
+    } else {
+        let loaded: Vec<(String, String)> = SkillTool::new(cell_dir)
+            .discover()?
+            .into_iter()
+            .filter(|s| !s.quarantined)
+            .map(|s| (s.name, s.description))
+            .collect();
+        if stamp != 0
+            && let Ok(mut guard) = cache.lock()
+        {
+            guard.insert(
+                cell_dir.to_path_buf(),
+                CachedSkills {
+                    stamp,
+                    skills: loaded.clone(),
+                },
+            );
+        }
+        loaded
+    };
+    let soul_raw = fs::read_to_string(cell_dir.join(".saydo").join("SOUL.md")).unwrap_or_default();
+    let soul: String = saydo_core::strip_utf8_bom(&soul_raw)
+        .trim()
+        .chars()
+        .take(4_000)
+        .collect();
+    let rules_raw = load_rules_md(cell_dir);
+    let rules: String = rules_raw.trim().chars().take(4_000).collect();
+    Ok((skills, soul, rules))
+}
+
+fn constitution_for_tools(catalog: &[saydo_gemini::ToolDescriptor], advisor_on: bool) -> String {
+    let has = |name: &str| catalog.iter().any(|t| t.name == name);
+    let mut out = CORE_CONSTITUTION.to_owned();
+    if has("agents") || has("teams") {
+        out.push('\n');
+        out.push_str(CREW_CONSTITUTION);
+    }
+    if has("computer") {
+        out.push('\n');
+        out.push_str(COMPUTER_CONSTITUTION);
+    }
+    if advisor_on {
+        out.push('\n');
+        out.push_str(ADVISOR_CONSTITUTION);
+    }
+    out
+}
+
 pub const DEFAULT_CONSTITUTION: &str = "\
 You are an agent running inside Saydo, a local, capability-jailed harness, in an isolated Cell.
 When the message names your agent role, that name and scope are yours: speak as that agent in the first person, never as Saydo and never about yourself in the third person.
@@ -347,7 +460,7 @@ impl Default for CellConfig {
             gate_guard: false,
             os_sandbox: default_os_sandbox(),
             default_budget_usd: 1.0,
-            advisor: AdvisorMode::Auto,
+            advisor: AdvisorMode::Off,
             byoa_preset: ByoaPreset::Agy,
             byoa_binary: None,
             computer_use: ComputerUseMode::Off,
@@ -366,7 +479,7 @@ impl Default for CellConfig {
             notify_sound: NotifyMode::default(),
             notify_desktop: NotifyMode::default(),
             skill_block_threshold: default_skill_block_threshold(),
-            context_profile: ContextProfile::Full,
+            context_profile: ContextProfile::Lean,
             utp_proxy_enabled: false,
             utp_proxy_url: None,
             utp_token_pool: default_utp_token_pool(),
@@ -2231,10 +2344,9 @@ pub fn has_rules_md(cell_dir: &Path) -> bool {
 /// live control on the host desktop is lowered to observing unless running in an isolated container.
 #[must_use]
 pub fn unattended_config(mut cfg: CellConfig, unattended: bool) -> CellConfig {
-    let in_container = cfg
-        .computer_backend
-        .as_ref()
-        .is_some_and(|b| b.mode == ComputerBackendMode::Container && !b.control_url.trim().is_empty());
+    let in_container = cfg.computer_backend.as_ref().is_some_and(|b| {
+        b.mode == ComputerBackendMode::Container && !b.control_url.trim().is_empty()
+    });
     if unattended && cfg.computer_use == ComputerUseMode::Control && !in_container {
         cfg.computer_use = ComputerUseMode::Observe;
     }
@@ -2396,7 +2508,12 @@ pub fn computer_slot_key(raw: &str) -> String {
     if trimmed.is_empty() || trimmed == "default" || trimmed == "crew" {
         return "default".to_owned();
     }
-    trimmed.chars().take(24).collect::<String>().trim_end_matches('-').to_owned()
+    trimmed
+        .chars()
+        .take(24)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned()
 }
 
 /// Docker container name for a given computer key.
@@ -2447,7 +2564,8 @@ pub fn build_computer_tool_for(
     container_token: Option<&str>,
 ) -> ComputerTool {
     let dry_run = config.computer_use != ComputerUseMode::Control;
-    let tool = ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
+    let tool =
+        ComputerTool::new(cell_dir, dry_run).with_control_key(computer_slot_key(control_key));
     let wants_container = control_url_override.is_some()
         || config
             .computer_backend
@@ -2568,9 +2686,8 @@ impl AgentComputerLifecycle {
 impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
     fn start(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             crate::server::start_container_for_key(&self.state, &self.key, None, None)
                 .await
@@ -2584,9 +2701,8 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
 
     fn stop(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             crate::server::stop_container_for_key(&self.state, &self.key)
                 .await
@@ -2594,15 +2710,17 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
                     tool: "computer".to_owned(),
                     reason: e.to_string(),
                 })?;
-            Ok("My isolated computer is now stopped. Speak in the first person ('my computer').".to_owned())
+            Ok(
+                "My isolated computer is now stopped. Speak in the first person ('my computer')."
+                    .to_owned(),
+            )
         })
     }
 
     fn status(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             let holder = saydo_tools::computer_control_holder(&self.key);
             let holder_word = match holder {
@@ -2624,9 +2742,8 @@ impl saydo_tools::ComputerLifecycle for AgentComputerLifecycle {
 
     fn show(
         &self,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, saydo_tools::ToolError>> + Send + '_>>
+    {
         Box::pin(async move {
             let healthy = match self.live_endpoint().await {
                 Some((url, _)) => probe_container_health(&url).await,
@@ -2720,30 +2837,23 @@ pub fn compute_prefix_frame_with_profile(
     allowed_skills: Option<&[String]>,
     profile: ContextProfile,
 ) -> Result<(PrefixFrame, ContextProfileReport), UiError> {
-    let skills = SkillTool::new(cell_dir).discover()?;
+    let (skills, soul_trimmed, rules_trimmed) = load_prefix_inputs_cached(cell_dir)?;
     let skills_digest: Vec<(String, String)> = skills
         .into_iter()
-        .filter(|s| {
-            !s.quarantined
-                && match allowed_skills {
-                    None => true,
-                    Some(allow) => allow.iter().any(|name| name == &s.name),
-                }
+        .filter(|(name, _)| match allowed_skills {
+            None => true,
+            Some(allow) => allow.iter().any(|a| a == name),
         })
-        .map(|s| (s.name, s.description))
         .collect();
-    let soul_raw = fs::read_to_string(cell_dir.join(".saydo").join("SOUL.md")).unwrap_or_default();
-    let soul_trimmed: String = saydo_core::strip_utf8_bom(&soul_raw)
-        .trim()
-        .chars()
-        .take(4_000)
-        .collect();
-    let rules_raw = load_rules_md(cell_dir);
-    let rules_trimmed: String = rules_raw.trim().chars().take(4_000).collect();
+    let catalog = tools.compact_catalog();
+    let advisor_on = load_cell_config(cell_dir)
+        .map(|c| c.advisor != AdvisorMode::Off)
+        .unwrap_or(false);
+    let base = constitution_for_tools(&catalog, advisor_on);
     let mut constitution = if soul_trimmed.is_empty() {
-        DEFAULT_CONSTITUTION.to_owned()
+        base
     } else {
-        format!("{DEFAULT_CONSTITUTION}\n\n{soul_trimmed}")
+        format!("{base}\n\n{soul_trimmed}")
     };
     if !rules_trimmed.is_empty() {
         constitution.push_str("\n\n[RULES]\n");
@@ -2752,7 +2862,7 @@ pub fn compute_prefix_frame_with_profile(
     Ok(PrefixFrame::new_with_profile(
         constitution,
         skills_digest,
-        tools.compact_catalog(),
+        catalog,
         profile,
     ))
 }
