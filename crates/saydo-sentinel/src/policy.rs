@@ -563,16 +563,20 @@ impl SentinelPolicy {
 }
 
 fn contains_shell_metacharacters(cmd: &str) -> bool {
-    cmd.contains('\n')
-        || cmd.contains('\r')
-        || cmd.contains('\0')
-        || cmd.contains('&')
-        || cmd.contains(';')
-        || cmd.contains('|')
-        || cmd.contains('`')
-        || cmd.contains("$(")
-        || cmd.contains('>')
-        || cmd.contains('<')
+    let bytes = cmd.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if matches!(
+            b,
+            b'\n' | b'\r' | b'\0' | b'&' | b';' | b'|' | b'`' | b'>' | b'<'
+        ) || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Splits a command string on every shell command separator (`\n`, `\r`, `\0`, `;`, `&`, `|`).
