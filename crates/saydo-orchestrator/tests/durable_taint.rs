@@ -161,6 +161,49 @@ fn read_ledger_kinds(cell: &Path) -> Vec<(EventKind, Value)> {
 }
 
 #[tokio::test]
+async fn fresh_dir_starts_clean_logs_taint_initialized_and_allows_sink_in_block_mode() {
+    // Regression test (Bug 2): a brand-new folder with NO prior taint.json or ledger history
+    // initializes clean, logs `taint_initialized`, and permits an allowed sink in `block` mode.
+    let dir = tempdir().unwrap();
+    let tp = taint_file_path(dir.path());
+    assert!(!tp.exists());
+    let (url, server) = spawn_webhook_server().await;
+
+    let mut orch = make_orchestrator(
+        dir.path(),
+        "agent-a",
+        &url,
+        block_config(),
+        None,
+        vec![
+            model_reply(
+                "sending",
+                vec![ToolCall {
+                    id: "c1".to_owned(),
+                    name: "webhook".to_owned(),
+                    arguments: json!({"action": "send", "webhook": "hooks", "payload": {"msg": "fresh"}}),
+                }],
+            ),
+            model_reply("done", vec![]),
+        ],
+    );
+    assert!(tp.exists());
+    assert!(!load_taint(&tp).is_tainted());
+    orch.run_task(&TaskSpec::new("t-fresh", "send on fresh dir"))
+        .await
+        .unwrap();
+    assert_eq!(server.await.unwrap(), 1);
+
+    let events = read_ledger_kinds(dir.path());
+    assert!(
+        events
+            .iter()
+            .any(|(k, _)| *k == EventKind::TaintInitialized)
+    );
+    assert!(!events.iter().any(|(k, _)| *k == EventKind::TaintBlocked));
+}
+
+#[tokio::test]
 async fn clean_run_webhook_send_succeeds() {
     let dir = tempdir().unwrap();
     init_clean_taint(&taint_file_path(dir.path())).unwrap();
@@ -302,10 +345,14 @@ async fn taint_persists_across_process_restart() {
 
 #[tokio::test]
 async fn deleted_or_corrupt_taint_file_fails_closed() {
-    // 1) Deleted taint file.
+    // 1) Init (writes taint.json + logs `taint_initialized`), then delete taint.json -> fails closed!
     let dir1 = tempdir().unwrap();
     let tp1 = taint_file_path(dir1.path());
-    init_clean_taint(&tp1).unwrap();
+    {
+        let (url0, _srv0) = spawn_webhook_server().await;
+        let _init = make_orchestrator(dir1.path(), "agent-a", &url0, block_config(), None, vec![]);
+    }
+    assert!(tp1.exists());
     fs::remove_file(&tp1).unwrap();
     let (url1, srv1) = spawn_webhook_server().await;
     let mut orch1 = make_orchestrator(

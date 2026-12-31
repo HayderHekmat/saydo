@@ -64,6 +64,8 @@ pub enum EventKind {
     ContextCompacted,
     /// A second co-worker reviewed a finished answer.
     PeerReviewed,
+    /// Per-cell durable taint state was freshly initialized clean for a new workspace.
+    TaintInitialized,
     /// Per-cell durable taint label was set from a source tool or proxy inspection.
     TaintSet,
     /// A tainted sink action was blocked (or held pending approval).
@@ -650,6 +652,21 @@ impl EventLedger {
     #[must_use]
     pub fn entries(&self) -> &[LedgerEntry] {
         &self.entries
+    }
+
+    /// Returns `true` if this ledger records any prior taint initialization or taint lifecycle event.
+    #[must_use]
+    pub fn has_taint_history(&self) -> bool {
+        self.entries.iter().any(|e| {
+            matches!(
+                e.kind,
+                EventKind::TaintInitialized
+                    | EventKind::TaintSet
+                    | EventKind::TaintBlocked
+                    | EventKind::TaintAllowed
+                    | EventKind::TaintCleared
+            )
+        })
     }
 
     /// Returns the most recent sequence number, if any.

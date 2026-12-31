@@ -348,7 +348,7 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
         sentinel: Sentinel,
         tools: ToolRegistry,
         frame: PrefixFrame,
-        ledger: EventLedger,
+        mut ledger: EventLedger,
         config: OrchestratorConfig,
     ) -> Self {
         let budget = BudgetBreaker::new(config.budget_limit);
@@ -365,7 +365,19 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
             .and_then(std::path::Path::parent)
             .map(|p| p.join("taint.json"))
         {
-            execution_gate = execution_gate.with_taint_path(taint_path);
+            let had_taint_history = ledger.has_taint_history();
+            execution_gate = execution_gate.with_taint_path_history(taint_path, had_taint_history);
+            if execution_gate.take_taint_initialized() {
+                let _ = ledger.append(
+                    "system",
+                    None,
+                    EventKind::TaintInitialized,
+                    json!({
+                        "initialized_by": "orchestrator",
+                        "decision": "initialized",
+                    }),
+                );
+            }
         }
         Self {
             adapter,

@@ -387,6 +387,68 @@ pub fn init_clean_taint(path: &Path) -> Result<TaintState, std::io::Error> {
     Ok(clean)
 }
 
+/// Returns `true` if the sibling `ledger.jsonl` next to `taint_path` records any prior taint
+/// initialization or taint lifecycle event (or is unreadable/corrupt, failing closed).
+#[must_use]
+pub fn ledger_has_taint_history(taint_path: &Path) -> bool {
+    let ledger_path = taint_path.with_file_name("ledger.jsonl");
+    if !ledger_path.exists() {
+        return false;
+    }
+    let Ok(bytes) = fs::read(&ledger_path) else {
+        return true;
+    };
+    for line in bytes.split(|b| *b == b'\n') {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<Value>(line) else {
+            return true;
+        };
+        if matches!(
+            val.get("kind").and_then(Value::as_str),
+            Some(
+                "taint_initialized"
+                    | "taint_set"
+                    | "taint_blocked"
+                    | "taint_allowed"
+                    | "taint_cleared"
+            )
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Loads taint state from `path`, distinguishing a never-initialized workspace from tampering:
+/// - If `path` exists, loads it (failing closed on corrupt/unreadable files).
+/// - If `path` is missing AND `previously_initialized` or the sibling `ledger.jsonl` records any
+///   prior taint event, fails closed as `Untrusted` (tampering / deleted after init).
+/// - If `path` is missing AND the workspace was never initialized for taint, writes a clean state
+///   to `path` and returns `(TaintState::clean(), true)` so the caller can append a
+///   `taint_initialized` entry to the ledger.
+#[must_use]
+pub fn load_or_init_taint(path: &Path, previously_initialized: bool) -> (TaintState, bool) {
+    let _guard = lock_taint_files();
+    if path.exists() {
+        return (load_taint_unlocked(path), false);
+    }
+    if previously_initialized || ledger_has_taint_history(path) {
+        return (load_taint_unlocked(path), false);
+    }
+    let clean = TaintState::clean();
+    match save_taint_unlocked(path, &clean) {
+        Ok(()) => (clean, true),
+        Err(err) => (
+            TaintState::fail_closed(format!(
+                "taint state file could not be initialized ({err}); failing closed as untrusted"
+            )),
+            false,
+        ),
+    }
+}
+
 /// Loads taint state from `path`. Missing, unreadable, or corrupt JSON **fails closed**
 /// as `TaintLabel::Untrusted` so tampering or deletion never silently clears taint.
 #[must_use]
@@ -1147,6 +1209,44 @@ mod tests {
         let cleared = clear_taint(&path).unwrap();
         assert!(!cleared.is_tainted());
         assert!(!load_taint(&path).is_tainted());
+    }
+
+    #[test]
+    fn load_or_init_distinguishes_fresh_workspace_from_deleted_after_init() {
+        let dir = tempdir().unwrap();
+        let path = taint_file_path(dir.path());
+        let ledger_path = path.with_file_name("ledger.jsonl");
+
+        // 1. Fresh dir (no taint file, no ledger taint history): initializes clean and reports initialized_now = true.
+        let (state, initialized_now) = load_or_init_taint(&path, false);
+        assert!(!state.is_tainted());
+        assert!(initialized_now);
+        assert!(path.exists());
+
+        // Second call sees existing clean file and does not re-initialize.
+        let (state2, init2) = load_or_init_taint(&path, false);
+        assert!(!state2.is_tainted());
+        assert!(!init2);
+
+        // 2. Simulate ledger recording `taint_initialized`, then deleting taint.json -> fails closed as Untrusted!
+        fs::write(
+            &ledger_path,
+            "{\"seq\":1,\"kind\":\"taint_initialized\",\"payload\":{}}\n",
+        )
+        .unwrap();
+        fs::remove_file(&path).unwrap();
+        let (tampered, init3) = load_or_init_taint(&path, false);
+        assert!(tampered.has(TaintLabel::Untrusted));
+        assert!(tampered.fail_closed_reason.is_some());
+        assert!(!init3);
+        assert!(!path.exists());
+
+        // 3. Corrupt taint.json still fails closed.
+        fs::write(&path, "{broken json").unwrap();
+        let (corrupt, init4) = load_or_init_taint(&path, false);
+        assert!(corrupt.has(TaintLabel::Untrusted));
+        assert!(corrupt.fail_closed_reason.is_some());
+        assert!(!init4);
     }
 
     #[test]

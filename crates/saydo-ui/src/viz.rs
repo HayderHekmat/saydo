@@ -387,6 +387,9 @@ pub fn build_visualization_snapshot(
                 let saved = entry.payload["saved_chars"].as_u64().unwrap_or(0);
                 summary = format!("Dropped {saved} chars of old tool output from the prompt");
             }
+            EventKind::TaintInitialized => {
+                summary = "Taint state initialized (clean)".to_owned();
+            }
             EventKind::TaintSet => {
                 let label = entry.payload["label"].as_str().unwrap_or("untrusted");
                 let src = entry.payload["source_tool"].as_str().unwrap_or("source");

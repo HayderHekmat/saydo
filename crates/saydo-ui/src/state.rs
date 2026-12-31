@@ -2080,8 +2080,22 @@ pub fn ensure_cell_initialized(dir: &Path) -> Result<(), UiError> {
     if !ledger_path.exists() {
         File::create(&ledger_path)?;
     }
-    let _ledger = EventLedger::open(&ledger_path)?;
-    let _taint = saydo_sentinel::init_clean_taint(&saydo_sentinel::taint_file_path(dir))?;
+    let mut ledger = EventLedger::open(&ledger_path)?;
+    let (_taint, taint_initialized) = saydo_sentinel::load_or_init_taint(
+        &saydo_sentinel::taint_file_path(dir),
+        ledger.has_taint_history(),
+    );
+    if taint_initialized {
+        ledger.append(
+            "system",
+            None,
+            saydo_core::EventKind::TaintInitialized,
+            serde_json::json!({
+                "initialized_by": "cell_init",
+                "decision": "initialized",
+            }),
+        )?;
+    }
     Ok(())
 }
 

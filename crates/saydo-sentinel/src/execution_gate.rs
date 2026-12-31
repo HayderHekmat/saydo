@@ -11,7 +11,7 @@ use crate::policy::SentinelPolicy;
 use crate::taint::{
     TaintAuditEvent, TaintAuditKind, TaintConfig, TaintLabel, TaintOutcome, TaintState,
     call_touched_secret, classify_search_output_taint, classify_taint_sink, classify_taint_source,
-    evaluate_taint, load_taint, payload_contains_secret, record_taint_decision,
+    evaluate_taint, load_or_init_taint, load_taint, payload_contains_secret, record_taint_decision,
     record_taint_source,
 };
 use crate::vault::SecretVault;
@@ -201,6 +201,8 @@ pub struct ExecutionGate {
     taint_path: Option<PathBuf>,
     /// Current per-cell taint state (reloaded from `taint_path` when file-backed).
     taint_state: TaintState,
+    /// `true` if attaching `taint_path` freshly initialized a clean `taint.json` on disk.
+    taint_initialized_now: bool,
     /// Pending taint audit events to be appended to the hash-chained `EventLedger` by the caller.
     taint_events: Vec<TaintAuditEvent>,
 }
@@ -220,18 +222,39 @@ impl ExecutionGate {
             denials_issued: 0,
             taint_path: None,
             taint_state: TaintState::clean(),
+            taint_initialized_now: false,
             taint_events: Vec::new(),
         }
     }
 
     /// Attaches a durable per-cell taint state file (`<cell>/.saydo/taint.json`).
-    /// Fails closed as `Untrusted` if the file is missing or corrupted.
+    /// Initializes a clean file for a never-initialized workspace; fails closed as `Untrusted`
+    /// if the file was deleted after prior taint history or is corrupted.
     #[must_use]
-    pub fn with_taint_path(mut self, path: impl AsRef<Path>) -> Self {
+    pub fn with_taint_path(self, path: impl AsRef<Path>) -> Self {
+        self.with_taint_path_history(path, false)
+    }
+
+    /// Same as [`Self::with_taint_path`], supplying whether the caller's ledger already records
+    /// prior taint initialization or taint events for this workspace.
+    #[must_use]
+    pub fn with_taint_path_history(
+        mut self,
+        path: impl AsRef<Path>,
+        previously_initialized: bool,
+    ) -> Self {
         let p = path.as_ref().to_path_buf();
-        self.taint_state = load_taint(&p);
+        let (state, initialized_now) = load_or_init_taint(&p, previously_initialized);
+        self.taint_state = state;
+        self.taint_initialized_now = initialized_now;
         self.taint_path = Some(p);
         self
+    }
+
+    /// Returns `true` once if attaching `taint_path` created a brand-new clean `taint.json`
+    /// so the caller can append a `taint_initialized` entry to `EventLedger`.
+    pub fn take_taint_initialized(&mut self) -> bool {
+        std::mem::replace(&mut self.taint_initialized_now, false)
     }
 
     /// Reloads taint state from disk when file-backed and returns a reference to it.

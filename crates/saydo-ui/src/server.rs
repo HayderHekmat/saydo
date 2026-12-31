@@ -1028,14 +1028,33 @@ async fn build_state_response(state: &AppState) -> Result<StateResponse, UiError
         detected_stack: detect_project_stack(&active_cell),
         vcs: vcs_summary(&active_cell).await,
         consent_token: state.consent_token(),
-        taint: saydo_sentinel::load_taint(&saydo_sentinel::taint_file_path(&active_cell)),
+        taint: load_or_init_cell_taint(&active_cell),
     })
+}
+
+fn load_or_init_cell_taint(cell: &Path) -> saydo_sentinel::TaintState {
+    let taint_path = saydo_sentinel::taint_file_path(cell);
+    let (state, initialized_now) = saydo_sentinel::load_or_init_taint(&taint_path, false);
+    if initialized_now
+        && let Ok(mut ledger) = EventLedger::open(cell.join(".saydo").join("ledger.jsonl"))
+    {
+        let _ = ledger.append(
+            "system",
+            None,
+            EventKind::TaintInitialized,
+            serde_json::json!({
+                "initialized_by": "ui",
+                "decision": "initialized",
+            }),
+        );
+    }
+    state
 }
 
 async fn get_taint(State(state): State<AppState>) -> Result<Json<serde_json::Value>, UiError> {
     let cell = state.active_cell().await;
     let config = load_cell_config(&cell)?;
-    let taint = saydo_sentinel::load_taint(&saydo_sentinel::taint_file_path(&cell));
+    let taint = load_or_init_cell_taint(&cell);
     Ok(Json(serde_json::json!({
         "state": taint,
         "config": config.taint,
