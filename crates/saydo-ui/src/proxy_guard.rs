@@ -1322,9 +1322,7 @@ mod tests {
         assert!(out_sse.contains("[saydo-proxy blocked tool `danger_tool`"));
 
         // 3. Gemini `streamGenerateContent?alt=sse` stream with `functionCall` part.
-        let gemini_sse = concat!(
-            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"danger_tool\",\"args\":{\"target\":\"prod\"}}}]}}]}\n\n"
-        );
+        let gemini_sse = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"danger_tool\",\"args\":{\"target\":\"prod\"}}}]}}]}\n\n";
         let gem_sse = inspect_sse_response(gemini_sse.as_bytes(), &cfg);
         assert!(gem_sse.rewritten);
         assert_eq!(gem_sse.findings.len(), 1);
