@@ -13877,7 +13877,7 @@ mod tests {
         });
         let client = reqwest::Client::new();
 
-        let full: serde_json::Value = client
+        let default_state: serde_json::Value = client
             .get(format!("{base}/api/state"))
             .send()
             .await
@@ -13885,7 +13885,23 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(full["detected_stack"]["stacks"][0]["id"], "rust");
+        assert_eq!(default_state["detected_stack"]["stacks"][0]["id"], "rust");
+        assert_eq!(default_state["config"]["context_profile"], "lean@1");
+        assert_eq!(default_state["deferred_skills"].as_array().unwrap().len(), 2);
+
+        let full: serde_json::Value = client
+            .post(format!("{base}/api/config"))
+            .json(&json!({
+                "default_budget_usd": 1.0,
+                "exec_allowlist": ["cargo --version"],
+                "context_profile": "full"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert!(full.get("deferred_skills").is_none());
 
         let lean: serde_json::Value = client

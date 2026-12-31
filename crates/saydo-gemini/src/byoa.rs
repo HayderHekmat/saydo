@@ -1863,7 +1863,6 @@ impl ByoaCliAdapter {
         Ok((parsed, session_id))
     }
 
-    // shortcut: one-shot ACP session per turn; pool warm ACP sessions if multi-turn startup latency matters.
     async fn generate_acp_turn(
         &self,
         exe: &Path,
@@ -1872,20 +1871,6 @@ impl ByoaCliAdapter {
         model_id: &str,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ProviderError> {
-        let mut cmd = Command::new(exe);
-        cmd.args(acp_args)
-            .args(&self.config.extra_args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(dir) = &self.config.working_dir {
-            cmd.current_dir(dir);
-        }
-        let child = cmd.spawn().map_err(|e| ProviderError::CliFailed {
-            binary: exe_label.to_owned(),
-            reason: e.to_string(),
-        })?;
         let cwd = self
             .config
             .working_dir
@@ -1893,8 +1878,36 @@ impl ByoaCliAdapter {
             .or_else(|| std::env::current_dir().ok())
             .map_or_else(|| ".".to_owned(), |p| p.display().to_string());
         let prompt = format_cli_prompt_with_cap(request, MAX_STDIN_CLI_PROMPT_CHARS);
-        run_acp_turn(
-            child,
+        let key = AcpPoolKey {
+            exe: exe.to_path_buf(),
+            acp_args: acp_args.iter().map(|s| (*s).to_owned()).collect(),
+            extra_args: self.config.extra_args.clone(),
+            cwd: cwd.clone(),
+        };
+        let mut session = take_warm_acp_session(&key).await;
+        if session.is_none() {
+            let mut cmd = Command::new(exe);
+            cmd.args(acp_args)
+                .args(&self.config.extra_args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if let Some(dir) = &self.config.working_dir {
+                cmd.current_dir(dir);
+            }
+            let child = cmd.spawn().map_err(|e| ProviderError::CliFailed {
+                binary: exe_label.to_owned(),
+                reason: e.to_string(),
+            })?;
+            session = Some(WarmAcpSession::spawned(child, exe_label)?);
+        }
+        let mut warm = session.ok_or_else(|| ProviderError::CliFailed {
+            binary: exe_label.to_owned(),
+            reason: "failed to acquire ACP session".to_owned(),
+        })?;
+        match run_acp_on_session(
+            &mut warm,
             exe_label,
             &cwd,
             &prompt,
@@ -1903,11 +1916,151 @@ impl ByoaCliAdapter {
             self.config.timeout_secs,
         )
         .await
+        {
+            Ok(resp) => {
+                return_warm_acp_session(key, warm).await;
+                Ok(resp)
+            }
+            Err(err) => {
+                let _ = warm.child.start_kill();
+                warm.stderr_task.abort();
+                Err(err)
+            }
+        }
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AcpPoolKey {
+    exe: PathBuf,
+    acp_args: Vec<String>,
+    extra_args: Vec<String>,
+    cwd: String,
+}
+
+struct WarmAcpSession {
+    child: Child,
+    stdin: ChildStdin,
+    lines: tokio::io::Lines<BufReader<ChildStdout>>,
+    stderr_tail: Arc<std::sync::Mutex<String>>,
+    stderr_task: tokio::task::JoinHandle<()>,
+    initialized: bool,
+    next_id: u64,
+    last_used: Instant,
+}
+
+impl WarmAcpSession {
+    fn spawned(mut child: Child, exe_label: &str) -> Result<Self, ProviderError> {
+        let (Some(stdin), Some(stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.start_kill();
+            return Err(ProviderError::CliFailed {
+                binary: exe_label.to_owned(),
+                reason: "could not open the CLI's pipes".to_owned(),
+            });
+        };
+        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+        let tail_ref = Arc::clone(&stderr_tail);
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                if let Ok(mut guard) = tail_ref.lock() {
+                    append_stderr_tail(&mut guard, &chunk);
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+            stderr_tail,
+            stderr_task,
+            initialized: false,
+            next_id: 1,
+            last_used: Instant::now(),
+        })
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+}
+
+impl Drop for WarmAcpSession {
+    fn drop(&mut self) {
+        self.stderr_task.abort();
+    }
+}
+
+static ACP_PROCESS_POOL: OnceLock<Mutex<HashMap<AcpPoolKey, WarmAcpSession>>> = OnceLock::new();
+
+fn acp_process_pool() -> &'static Mutex<HashMap<AcpPoolKey, WarmAcpSession>> {
+    ACP_PROCESS_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn take_warm_acp_session(key: &AcpPoolKey) -> Option<WarmAcpSession> {
+    let mut pool = acp_process_pool().lock().await;
+    let mut session = pool.remove(key)?;
+    if matches!(session.child.try_wait(), Ok(None))
+        && session.last_used.elapsed() < AGY_IDLE_TTL
+    {
+        Some(session)
+    } else {
+        let _ = session.child.start_kill();
+        session.stderr_task.abort();
+        None
+    }
+}
+
+async fn return_warm_acp_session(key: AcpPoolKey, mut session: WarmAcpSession) {
+    if !matches!(session.child.try_wait(), Ok(None)) {
+        let _ = session.child.start_kill();
+        session.stderr_task.abort();
+        return;
+    }
+    session.last_used = Instant::now();
+    let mut pool = acp_process_pool().lock().await;
+    if let Some(mut old) = pool.insert(key, session) {
+        let _ = old.child.start_kill();
+        old.stderr_task.abort();
+    }
+}
+
+#[cfg(test)]
 async fn run_acp_turn(
-    mut child: Child,
+    child: Child,
+    exe_label: &str,
+    cwd: &str,
+    prompt: &str,
+    pinned_model: Option<&str>,
+    model_id: &str,
+    timeout_secs: u64,
+) -> Result<ModelResponse, ProviderError> {
+    let mut warm = WarmAcpSession::spawned(child, exe_label)?;
+    let res = run_acp_on_session(
+        &mut warm,
+        exe_label,
+        cwd,
+        prompt,
+        pinned_model,
+        model_id,
+        timeout_secs,
+    )
+    .await;
+    let _ = warm.child.start_kill();
+    warm.stderr_task.abort();
+    res
+}
+
+async fn run_acp_on_session(
+    warm: &mut WarmAcpSession,
     exe_label: &str,
     cwd: &str,
     prompt: &str,
@@ -1919,33 +2072,23 @@ async fn run_acp_turn(
         binary: exe_label.to_owned(),
         reason,
     };
-    let (Some(stdin), Some(stdout), Some(mut stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        let _ = child.start_kill();
-        return Err(fail("could not open the CLI's pipes".to_owned()));
-    };
-    let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
-    let tail_ref = Arc::clone(&stderr_tail);
-    let mut stderr_task = tokio::spawn(async move {
-        let mut buf = [0u8; 1024];
-        while let Ok(n) = stderr.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            let chunk = String::from_utf8_lossy(&buf[..n]);
-            if let Ok(mut guard) = tail_ref.lock() {
-                append_stderr_tail(&mut guard, &chunk);
-            }
-        }
-    });
     let idle_timeout = Duration::from_secs(timeout_secs);
     let hard_cap = Duration::from_secs(timeout_secs.saturating_mul(10).max(900));
+    let was_initialized = warm.initialized;
+    let init_id = if was_initialized { 0 } else { warm.alloc_id() };
+    let new_id = warm.alloc_id();
+    let set_model_id = if pinned_model.is_some() {
+        warm.alloc_id()
+    } else {
+        0
+    };
+    let prompt_id = warm.alloc_id();
+    let mut initialized_now = was_initialized;
 
     let run = async {
         let mut client = AcpClient {
-            stdin,
-            lines: BufReader::new(stdout).lines(),
+            stdin: &mut warm.stdin,
+            lines: &mut warm.lines,
             idle_timeout,
             exe_label,
             timeout_secs,
@@ -1953,34 +2096,37 @@ async fn run_acp_turn(
         let mut draft = DraftWriter::current();
         let mut text = String::new();
 
-        client
-            .rpc(
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": 1,
-                        "clientCapabilities": {},
-                        "clientInfo": { "name": "saydo", "version": "1" }
-                    }
-                }),
-                1,
-                &mut text,
-                &mut draft,
-            )
-            .await?
-            .map_err(fail)?;
+        if !was_initialized {
+            client
+                .rpc(
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": init_id,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": 1,
+                            "clientCapabilities": {},
+                            "clientInfo": { "name": "saydo", "version": "1" }
+                        }
+                    }),
+                    init_id,
+                    &mut text,
+                    &mut draft,
+                )
+                .await?
+                .map_err(fail)?;
+            initialized_now = true;
+        }
 
         let session = client
             .rpc(
                 serde_json::json!({
                     "jsonrpc": "2.0",
-                    "id": 2,
+                    "id": new_id,
                     "method": "session/new",
                     "params": { "cwd": cwd, "mcpServers": [] }
                 }),
-                2,
+                new_id,
                 &mut text,
                 &mut draft,
             )
@@ -2000,11 +2146,11 @@ async fn run_acp_turn(
                 .rpc(
                     serde_json::json!({
                         "jsonrpc": "2.0",
-                        "id": 3,
+                        "id": set_model_id,
                         "method": "session/set_model",
                         "params": { "sessionId": session_id, "modelId": model }
                     }),
-                    3,
+                    set_model_id,
                     &mut text,
                     &mut draft,
                 )
@@ -2017,14 +2163,14 @@ async fn run_acp_turn(
             .rpc(
                 serde_json::json!({
                     "jsonrpc": "2.0",
-                    "id": 4,
+                    "id": prompt_id,
                     "method": "session/prompt",
                     "params": {
                         "sessionId": session_id,
                         "prompt": [{ "type": "text", "text": prompt }]
                     }
                 }),
-                4,
+                prompt_id,
                 &mut text,
                 &mut draft,
             )
@@ -2037,11 +2183,10 @@ async fn run_acp_turn(
     };
 
     let outcome = timeout(hard_cap, run).await;
-    let _ = child.start_kill();
+    warm.initialized = initialized_now;
     let result = match outcome {
         Ok(res) => res,
         Err(_) => {
-            stderr_task.abort();
             return Err(ProviderError::CliTimeout {
                 binary: exe_label.to_owned(),
                 timeout_secs: hard_cap.as_secs(),
@@ -2049,25 +2194,16 @@ async fn run_acp_turn(
         }
     };
     let (text, actual_model) = match result {
-        Ok(pair) => {
-            stderr_task.abort();
-            pair
-        }
+        Ok(pair) => pair,
         Err(ProviderError::CliFailed { binary, reason }) => {
-            if timeout(Duration::from_secs(1), &mut stderr_task)
-                .await
-                .is_err()
-            {
-                stderr_task.abort();
-            }
-            let suffix = format_agy_stderr_suffix(&stderr_tail);
+            let _ = timeout(Duration::from_millis(200), &mut warm.stderr_task).await;
+            let suffix = format_agy_stderr_suffix(&warm.stderr_tail);
             return Err(ProviderError::CliFailed {
                 binary,
                 reason: format!("{reason}{suffix}"),
             });
         }
         Err(err) => {
-            stderr_task.abort();
             return Err(err);
         }
     };
@@ -2169,8 +2305,8 @@ fn handle_acp_message(msg: &Value, target_id: u64) -> AcpAction {
 }
 
 struct AcpClient<'a> {
-    stdin: ChildStdin,
-    lines: tokio::io::Lines<BufReader<ChildStdout>>,
+    stdin: &'a mut ChildStdin,
+    lines: &'a mut tokio::io::Lines<BufReader<ChildStdout>>,
     idle_timeout: Duration,
     exe_label: &'a str,
     timeout_secs: u64,
@@ -3953,7 +4089,7 @@ claude-opus-5-5-low\tClaude Opus 5.5 (Low)
 [Console]::In.ReadLine() | Out-Null
 [Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello "}}}}')
 [Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp"}}}}')
-[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}')
 [Console]::Out.Flush()
 Start-Sleep -Seconds 30
 "#;
@@ -3966,7 +4102,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
 read _
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello "}}}}'
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp"}}}}'
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 sleep 30
 "#;
 
@@ -4090,7 +4226,7 @@ sleep 30
 [Console]::Out.Flush()
 [Console]::In.ReadLine() | Out-Null
 [Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}')
-[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}')
 [Console]::Out.Flush()
 Start-Sleep -Seconds 30
 "#;
@@ -4102,7 +4238,7 @@ read _
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"actual-model"}}}'
 read _
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 sleep 30
 "#;
 
@@ -4122,6 +4258,57 @@ sleep 30
         .expect("reported model test must not hang")
         .expect("reported model turn should succeed");
         assert_eq!(reported.model_id, "actual-model");
+
+        // Verify a warm ACP session reuses one initialized child across two turns.
+        #[cfg(windows)]
+        let warm_script = r#"
+$in1 = [Console]::In.ReadLine()
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+$in2 = [Console]::In.ReadLine()
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}')
+[Console]::Out.Flush()
+$in3 = [Console]::In.ReadLine()
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn1"}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.Flush()
+$in4 = [Console]::In.ReadLine()
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":4,"result":{"sessionId":"s2"}}')
+[Console]::Out.Flush()
+$in5 = [Console]::In.ReadLine()
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn2"}}}}')
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 30
+"#;
+        #[cfg(not(windows))]
+        let warm_script = r#"
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn1"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"sessionId":"s2"}}'
+read _
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn2"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
+sleep 30
+"#;
+
+        let mut warm = WarmAcpSession::spawned(spawn_fake_acp(warm_script), "fake-acp").unwrap();
+        let r1 = run_acp_on_session(&mut warm, "fake-acp", ".", "hi", None, "m", 5)
+            .await
+            .unwrap();
+        let r2 = run_acp_on_session(&mut warm, "fake-acp", ".", "hi again", None, "m", 5)
+            .await
+            .unwrap();
+        let _ = warm.child.start_kill();
+        warm.stderr_task.abort();
+        assert_eq!(r1.text, "turn1");
+        assert_eq!(r2.text, "turn2");
     }
 
     #[test]

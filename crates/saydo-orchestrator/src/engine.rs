@@ -583,7 +583,13 @@ impl<A: ModelAdapter + 'static> Orchestrator<A> {
 
         let mut steering: Vec<SystemSteering> = Vec::new();
         let advisor_on = self.config.advisor != AdvisorMode::Off;
-        let mut schemas = self.tools.all_schemas();
+        let include_ui_crew = task_mentions_ui_or_crew(task);
+        let mut schemas: Vec<ToolSchema> = self
+            .tools
+            .all_schemas()
+            .into_iter()
+            .filter(|s| include_ui_crew || !is_ui_crew_tool(&s.name))
+            .collect();
         if advisor_on {
             schemas.push(advisor_schema());
         }
@@ -2632,6 +2638,50 @@ fn render_recent(turns: &[Message], count: usize, per_message: usize) -> String 
         }
     }
     out
+}
+
+fn is_ui_crew_tool(name: &str) -> bool {
+    matches!(name, "agents" | "teams" | "plugins" | "board" | "a2ui")
+}
+
+fn task_mentions_ui_or_crew(task: &TaskSpec) -> bool {
+    if !task.prior_turns.is_empty() {
+        return true;
+    }
+    let lower = task.prompt.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "agent",
+        "team",
+        "roster",
+        "coworker",
+        "subagent",
+        "sub-agent",
+        "worker",
+        "delegate",
+        "spawn",
+        "hire",
+        "crew",
+        "plugin",
+        "board",
+        "whiteboard",
+        "diagram",
+        "canvas",
+        "sketch",
+        "draw",
+        "a2ui",
+        "widget",
+        "chart",
+        "dashboard",
+        "card",
+        "form",
+        "table",
+        "surface",
+        "roam",
+        "panel",
+        "layout",
+        "ui",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
 fn scrub_json(sentinel: &Sentinel, value: Value) -> Value {
@@ -5389,5 +5439,17 @@ mod tests {
                 entry.kind
             );
         }
+    }
+
+    #[test]
+    fn ui_crew_tools_are_only_hydrated_when_mentioned() {
+        assert!(is_ui_crew_tool("agents"));
+        assert!(is_ui_crew_tool("a2ui"));
+        assert!(!is_ui_crew_tool("fs"));
+        assert!(!task_mentions_ui_or_crew(&TaskSpec::new("t1", "who are you")));
+        assert!(task_mentions_ui_or_crew(&TaskSpec::new(
+            "t2",
+            "create a new team agent"
+        )));
     }
 }
