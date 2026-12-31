@@ -5446,7 +5446,10 @@ mod tests {
         assert!(is_ui_crew_tool("agents"));
         assert!(is_ui_crew_tool("a2ui"));
         assert!(!is_ui_crew_tool("fs"));
-        assert!(!task_mentions_ui_or_crew(&TaskSpec::new("t1", "who are you")));
+        assert!(!task_mentions_ui_or_crew(&TaskSpec::new(
+            "t1",
+            "who are you"
+        )));
         assert!(task_mentions_ui_or_crew(&TaskSpec::new(
             "t2",
             "create a new team agent"

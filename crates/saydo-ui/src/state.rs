@@ -85,13 +85,12 @@ fn dir_stamp(path: &Path) -> u128 {
     best
 }
 
-fn load_prefix_inputs_cached(
-    cell_dir: &Path,
-) -> Result<(Vec<(String, String)>, String, String), UiError> {
+type PrefixInputs = (Vec<(String, String)>, String, String);
+
+fn load_prefix_inputs_cached(cell_dir: &Path) -> Result<PrefixInputs, UiError> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedSkills>>> =
         std::sync::OnceLock::new();
-    let stamp = dir_stamp(&cell_dir.join("skills"))
-        .rotate_left(3)
+    let stamp = dir_stamp(&cell_dir.join("skills")).rotate_left(3)
         ^ dir_stamp(&cell_dir.join(".saydo").join("skills"));
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let skills = if stamp != 0

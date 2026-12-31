@@ -2011,9 +2011,7 @@ fn acp_process_pool() -> &'static Mutex<HashMap<AcpPoolKey, WarmAcpSession>> {
 async fn take_warm_acp_session(key: &AcpPoolKey) -> Option<WarmAcpSession> {
     let mut pool = acp_process_pool().lock().await;
     let mut session = pool.remove(key)?;
-    if matches!(session.child.try_wait(), Ok(None))
-        && session.last_used.elapsed() < AGY_IDLE_TTL
-    {
+    if matches!(session.child.try_wait(), Ok(None)) && session.last_used.elapsed() < AGY_IDLE_TTL {
         Some(session)
     } else {
         let _ = session.child.start_kill();
@@ -2043,7 +2041,12 @@ fn acp_usage_from_result(value: &Value) -> TokenUsage {
             .unwrap_or(0)
     };
     TokenUsage {
-        input_tokens: num(&["inputTokens", "promptTokens", "input_tokens", "prompt_tokens"]),
+        input_tokens: num(&[
+            "inputTokens",
+            "promptTokens",
+            "input_tokens",
+            "prompt_tokens",
+        ]),
         cached_input_tokens: num(&[
             "cachedReadTokens",
             "cachedTokens",
