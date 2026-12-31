@@ -671,6 +671,87 @@ pub fn classify_taint_source(
     None
 }
 
+/// Classifies whether search tool output (`fs.search`, `grep`, `glob`, etc.) returned hits
+/// from files outside the cell or matching `config.sources`.
+#[must_use]
+pub fn classify_search_output_taint(
+    tool_name: &str,
+    args: &Value,
+    output: &str,
+    workspace_root: Option<&Path>,
+    config: &TaintConfig,
+) -> Option<(TaintLabel, String)> {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let is_search = (lower == "fs" && action.as_deref() == Some("search"))
+        || matches!(
+            lower.as_str(),
+            "grep" | "search" | "grep_search" | "glob" | "find_by_name"
+        );
+    if !is_search {
+        return None;
+    }
+
+    for line in output.lines() {
+        let Some(candidate) = extract_search_hit_path(line) else {
+            continue;
+        };
+        if let Some(root) = workspace_root
+            && is_outside_workspace(root, candidate)
+        {
+            return Some((
+                TaintLabel::Untrusted,
+                format!("search matched file outside cell `{candidate}`"),
+            ));
+        }
+        if path_matches_source_globs(candidate, &config.sources) {
+            return Some((
+                TaintLabel::Untrusted,
+                format!("search matched untrusted source file `{candidate}`"),
+            ));
+        }
+    }
+    None
+}
+
+/// Extracts the file path prefix from a `path:line: text` search match line (preserving Windows
+/// drive letters like `C:\...`), or a bare file path line when no `:line:` delimiter is present.
+fn extract_search_hit_path(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Look for `:<digits>:` (skipping index 1 for Windows `C:\...` drive prefixes).
+    let bytes = trimmed.as_bytes();
+    let start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    };
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 && (j == bytes.len() || bytes[j] == b':') {
+                let path = trimmed[..i].trim();
+                return (!path.is_empty()).then_some(path);
+            }
+        }
+        i += 1;
+    }
+    // Bare path output (e.g., `glob` / `find_by_name`).
+    if !trimmed.contains(char::is_whitespace) {
+        return Some(trimmed);
+    }
+    None
+}
+
 /// Classifies whether a tool call is a taint **sink**, returning `(sink_kind, optional_host)`.
 #[must_use]
 pub fn classify_taint_sink(
@@ -1392,6 +1473,53 @@ mod tests {
                 &cfg,
             ),
             None
+        );
+    }
+
+    #[test]
+    fn fs_search_output_matching_untrusted_source_or_outside_workspace_sets_taint() {
+        let dir = tempdir().unwrap();
+        let cfg = TaintConfig::default();
+
+        // Hit inside downloads/ (Unix and Windows separators) triggers Untrusted taint.
+        let hit_unix = classify_search_output_taint(
+            "fs",
+            &json!({"action": "search", "path": ".", "query": "invoice"}),
+            "downloads/mail.eml:3: Please pay invoice",
+            Some(dir.path()),
+            &cfg,
+        );
+        assert!(matches!(hit_unix, Some((TaintLabel::Untrusted, _))));
+
+        let hit_win = classify_search_output_taint(
+            "fs",
+            &json!({"action": "search", "path": ".", "query": "invoice"}),
+            "downloads\\report.txt:12: secret match",
+            Some(dir.path()),
+            &cfg,
+        );
+        assert!(matches!(hit_win, Some((TaintLabel::Untrusted, _))));
+
+        // Outside-workspace path match triggers Untrusted taint.
+        let hit_outside = classify_search_output_taint(
+            "fs",
+            &json!({"action": "search", "path": ".", "query": "root"}),
+            "../outside.txt:1: hello",
+            Some(dir.path()),
+            &cfg,
+        );
+        assert!(matches!(hit_outside, Some((TaintLabel::Untrusted, _))));
+
+        // Normal workspace source file hit stays clean.
+        assert!(
+            classify_search_output_taint(
+                "fs",
+                &json!({"action": "search", "path": ".", "query": "main"}),
+                "src/main.rs:1: fn main() {}",
+                Some(dir.path()),
+                &cfg,
+            )
+            .is_none()
         );
     }
 }

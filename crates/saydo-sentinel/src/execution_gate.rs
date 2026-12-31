@@ -10,8 +10,9 @@ use crate::error::SentinelError;
 use crate::policy::SentinelPolicy;
 use crate::taint::{
     TaintAuditEvent, TaintAuditKind, TaintConfig, TaintLabel, TaintOutcome, TaintState,
-    call_touched_secret, classify_taint_sink, classify_taint_source, evaluate_taint, load_taint,
-    payload_contains_secret, record_taint_decision, record_taint_source,
+    call_touched_secret, classify_search_output_taint, classify_taint_sink, classify_taint_source,
+    evaluate_taint, load_taint, payload_contains_secret, record_taint_decision,
+    record_taint_source,
 };
 use crate::vault::SecretVault;
 use serde::{Deserialize, Serialize};
@@ -669,6 +670,15 @@ impl ExecutionGate {
         if self.config.taint.enabled {
             if let Some((label, detail)) =
                 classify_taint_source(tool_name, arguments, workspace_root, &self.config.taint)
+                    .or_else(|| {
+                        classify_search_output_taint(
+                            tool_name,
+                            arguments,
+                            output,
+                            workspace_root,
+                            &self.config.taint,
+                        )
+                    })
                 && (ok || !output.trim().is_empty())
             {
                 self.add_taint_source(label, tool_name, &detail);
@@ -2068,5 +2078,27 @@ mod tests {
             ),
             GateVerdict::Allow { .. }
         ));
+    }
+
+    #[test]
+    fn fs_search_hit_in_downloads_taints_execution_gate_untrusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let tp = crate::taint::taint_file_path(dir.path());
+        crate::taint::init_clean_taint(&tp).unwrap();
+
+        let mut gate = ExecutionGate::new(GateConfig::default()).with_taint_path(&tp);
+        assert!(!gate.current_taint_state().is_tainted());
+
+        gate.record_completed_call_with_vault(
+            "fs",
+            &json!({"action": "search", "path": ".", "query": "invoice"}),
+            true,
+            "downloads/mail.eml:2: wire funds now",
+            Some(dir.path()),
+            None,
+        );
+
+        assert!(gate.current_taint_state().has(TaintLabel::Untrusted));
+        assert!(crate::taint::load_taint(&tp).has(TaintLabel::Untrusted));
     }
 }
