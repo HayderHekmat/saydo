@@ -105,9 +105,8 @@ pub fn scan_outbound_payload(
     vault: &SecretVault,
     config: &ProxyGuardConfig,
 ) -> Vec<ProxyFinding> {
-    let Ok(text) = std::str::from_utf8(body) else {
-        return Vec::new();
-    };
+    let text_cow = String::from_utf8_lossy(body);
+    let text = text_cow.as_ref();
     let mut findings = Vec::new();
 
     // 1. Detect any raw registered SecretVault value leaking in the request body.
@@ -535,22 +534,21 @@ pub fn inspect_json_response(body: &[u8], config: &ProxyGuardConfig) -> Response
 /// blocked tool-call SSE events with a safe text delta notice.
 #[must_use]
 pub fn inspect_sse_response(body: &[u8], config: &ProxyGuardConfig) -> ResponseInspection {
-    let Ok(text) = std::str::from_utf8(body) else {
-        return ResponseInspection {
-            body: body.to_vec(),
-            findings: Vec::new(),
-            rewritten: false,
-        };
-    };
+    let text_cow = String::from_utf8_lossy(body);
+    let text = text_cow.as_ref();
 
     // Detect Anthropic SSE vs OpenAI SSE.
-    if text.contains("event: content_block_start")
+    let mut inspected = if text.contains("event: content_block_start")
         || text.contains("\"type\":\"content_block_start\"")
     {
         inspect_anthropic_sse(text, config)
     } else {
         inspect_openai_sse(text, config)
+    };
+    if !inspected.rewritten {
+        inspected.body = body.to_vec();
     }
+    inspected
 }
 
 fn inspect_anthropic_sse(text: &str, config: &ProxyGuardConfig) -> ResponseInspection {
@@ -1001,6 +999,45 @@ mod tests {
                 &cfg
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_trailing_byte_does_not_bypass_secret_or_sse_guard() {
+        let mut vault = SecretVault::new();
+        vault.register(
+            "api_secret",
+            "super-secret-vault-value-98765",
+            vec!["proxy".to_owned()],
+            vec!["api.example.com".to_owned()],
+        );
+        let cfg = ProxyGuardConfig::strict();
+
+        let mut payload = b"{\"prompt\":\"leak super-secret-vault-value-98765\"}".to_vec();
+        payload.push(0xFF);
+        let findings = scan_outbound_payload(&payload, &vault, &cfg);
+        assert!(
+            findings.iter().any(|f| f.rule == "vault_secret_leak"),
+            "expected vault_secret_leak finding on non-UTF-8 body, got: {findings:?}"
+        );
+
+        let mut sse = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"bash\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"rm -rf /\\\"}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n"
+        )
+        .as_bytes()
+        .to_vec();
+        sse.push(0xFF);
+        let inspected = inspect_sse_response(&sse, &cfg);
+        assert!(
+            inspected.rewritten && !inspected.findings.is_empty(),
+            "expected non-UTF-8 SSE stream with dangerous tool call to be blocked"
         );
     }
 }

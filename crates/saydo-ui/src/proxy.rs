@@ -493,13 +493,52 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
     }
 
     // 3. Outbound DLP / secret-leak inspection (agent-proxy style).
-    let outbound_findings = {
-        let vault_guard = state
-            .vault
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scan_outbound_payload(&body, &vault_guard, &state.config.guard)
-    };
+    let req_content_encoding = headers
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut outbound_findings = Vec::new();
+    match prepare_outbound_body_for_scan(&body, req_content_encoding) {
+        Ok(scan_bytes) => {
+            let vault_guard = state
+                .vault
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            outbound_findings =
+                scan_outbound_payload(&scan_bytes, &vault_guard, &state.config.guard);
+        }
+        Err(reason) => {
+            let finding = ProxyFinding {
+                direction: crate::proxy_guard::FindingDirection::Outbound,
+                severity: crate::proxy_guard::FindingSeverity::High,
+                rule: "dlp.compressed_payload".to_owned(),
+                detail: reason.clone(),
+            };
+            outbound_findings.push(finding);
+            if state.config.guard.mode == ProxyMode::Block {
+                state.flagged_count.fetch_add(1, Ordering::Relaxed);
+                state.blocked_count.fetch_add(1, Ordering::Relaxed);
+                state.record_audit(ProxyAuditEvent {
+                    timestamp: Utc::now(),
+                    path: path.to_owned(),
+                    session,
+                    action: "outbound_blocked".to_owned(),
+                    status: StatusCode::FORBIDDEN.as_u16(),
+                    findings: outbound_findings.clone(),
+                });
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": reason,
+                        "code": "compressed_payload_blocked",
+                        "findings": outbound_findings,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     if !outbound_findings.is_empty() {
         state
             .flagged_count
@@ -916,6 +955,40 @@ async fn forward_to(state: &ProxyState, path: &str, headers: HeaderMap, body: By
         );
     }
     out
+}
+
+fn prepare_outbound_body_for_scan<'a>(
+    body: &'a [u8],
+    content_encoding: Option<&str>,
+) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+    use std::io::Read;
+
+    let enc = content_encoding
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "identity");
+    let has_gzip_magic = body.len() >= 2 && body[0] == 0x1F && body[1] == 0x8B;
+
+    match enc.as_deref() {
+        None if !has_gzip_magic => Ok(std::borrow::Cow::Borrowed(body)),
+        Some("gzip" | "x-gzip") | None => {
+            let mut decoder = flate2::read::GzDecoder::new(body);
+            let mut decoded = Vec::new();
+            let cap = (MAX_PROXY_RESPONSE_BYTES as u64).saturating_add(1);
+            match decoder.by_ref().take(cap).read_to_end(&mut decoded) {
+                Ok(_) if decoded.len() > MAX_PROXY_RESPONSE_BYTES => Err(format!(
+                    "compressed outbound payload exceeded {MAX_PROXY_RESPONSE_BYTES}-byte inspection limit"
+                )),
+                Ok(_) => Ok(std::borrow::Cow::Owned(decoded)),
+                Err(err) if enc.is_some() => {
+                    Err(format!("invalid gzip outbound payload rejected: {err}"))
+                }
+                Err(_) => Ok(std::borrow::Cow::Borrowed(body)),
+            }
+        }
+        Some(other) => Err(format!(
+            "compressed outbound payload (`Content-Encoding: {other}`) blocked because it cannot be inspected"
+        )),
+    }
 }
 
 fn prefix_slice_for_drift(body: &[u8]) -> Option<Vec<u8>> {
@@ -1731,5 +1804,77 @@ mod tests {
             .unwrap();
         assert_eq!(ok.status(), 200);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn proxy_blocks_non_utf8_and_compressed_secret_exfiltration() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let (upstream, hits) = spawn_emulated_upstream(0, false).await;
+        let mut vault = SecretVault::new();
+        vault.register(
+            "secret_key",
+            "vault-secret-canary-424242",
+            vec!["proxy".to_owned()],
+            vec!["127.0.0.1".to_owned()],
+        );
+        let cfg = ProxyConfig::new(upstream, BudgetLimit::default());
+        let state = ProxyState::new(cfg, vault).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{proxy_addr}/v1/messages");
+
+        // 1. Secret + trailing invalid UTF-8 byte (0xFF) must still be flagged and return 403.
+        let mut non_utf8 = b"{\"text\":\"vault-secret-canary-424242\"}".to_vec();
+        non_utf8.push(0xFF);
+        let resp = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(non_utf8)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        let json: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(json["code"], "payload_blocked");
+
+        // 2. Gzip-encoded body hiding a vault secret must be decompressed, caught, and return 403.
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(b"{\"text\":\"vault-secret-canary-424242\"}")
+            .unwrap();
+        let compressed = gz.finish().unwrap();
+        let resp_gz = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("content-encoding", "gzip")
+            .body(compressed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_gz.status(), 403);
+        let json_gz: serde_json::Value = resp_gz.json().await.unwrap();
+        assert_eq!(json_gz["code"], "payload_blocked");
+
+        // 3. Unsupported Content-Encoding in Block mode must be rejected with 403.
+        let resp_br = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("content-encoding", "br")
+            .body(b"opaque-brotli-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_br.status(), 403);
+        let json_br: serde_json::Value = resp_br.json().await.unwrap();
+        assert_eq!(json_br["code"], "compressed_payload_blocked");
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }
