@@ -502,6 +502,8 @@ impl OpenAiCompatAdapter {
             };
         }
         let n = |path: &str| body.pointer(path).and_then(Value::as_u64).unwrap_or(0);
+        // OpenAI `completion_tokens` already includes `completion_tokens_details.reasoning_tokens`;
+        // `thinking_tokens` is retained as an informational breakdown and never billed twice.
         let usage = TokenUsage {
             input_tokens: n("/usage/prompt_tokens"),
             cached_input_tokens: n("/usage/prompt_tokens_details/cached_tokens"),
@@ -577,6 +579,7 @@ impl OpenAiCompatAdapter {
             }
             if event.get("usage").is_some_and(Value::is_object) {
                 let n = |path: &str| event.pointer(path).and_then(Value::as_u64).unwrap_or(0);
+                // `completion_tokens` already includes `reasoning_tokens`; `thinking_tokens` is informational.
                 usage = TokenUsage {
                     input_tokens: n("/usage/prompt_tokens"),
                     cached_input_tokens: n("/usage/prompt_tokens_details/cached_tokens"),
@@ -2306,5 +2309,38 @@ mod tests {
             Some((ReasoningField::Reasoning, "Thinking.".to_owned()))
         );
         assert!(streamed.usage.output_tokens > 0);
+    }
+
+    #[test]
+    fn openai_reasoning_tokens_are_not_double_billed() {
+        let adapter =
+            OpenAiCompatAdapter::new(Provider::OpenAi, "https://api.openai.com/v1", None).unwrap();
+        let body = json!({
+            "model": "gpt-5.4",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "done" },
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 100,
+                "completion_tokens_details": { "reasoning_tokens": 60 }
+            }
+        });
+        let resp = adapter.parse_response("gpt-5.4", &body).unwrap();
+        assert_eq!(resp.usage.output_tokens, 100);
+        assert_eq!(resp.usage.thinking_tokens, 60);
+        assert_eq!(resp.usage.total_tokens(), 100);
+
+        let rates = saydo_core::CostRates {
+            input_per_million: 1.0,
+            cached_input_per_million: 0.1,
+            cache_write_5m_per_million: 1.0,
+            cache_write_1h_per_million: 1.0,
+            output_per_million: 10.0,
+        };
+        let expected = 100.0 / 1_000_000.0 * 10.0;
+        assert!((resp.usage.cost_usd(rates) - expected).abs() < 1e-12);
     }
 }
