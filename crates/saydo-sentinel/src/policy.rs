@@ -423,7 +423,7 @@ impl SentinelPolicy {
                 reason: "this session is read-only (plan mode or read-only agent): shell commands are not allowed until the plan is approved".to_owned(),
             });
         }
-        if contains_shell_metacharacters(trimmed) {
+        if command.contains(['\n', '\r', '\0']) || contains_shell_metacharacters(trimmed) {
             return Err(SentinelError::CapabilityDenied {
                 action: "shell.exec".to_owned(),
                 reason:
@@ -563,8 +563,10 @@ impl SentinelPolicy {
 }
 
 fn contains_shell_metacharacters(cmd: &str) -> bool {
-    cmd.contains("&&")
-        || cmd.contains("||")
+    cmd.contains('\n')
+        || cmd.contains('\r')
+        || cmd.contains('\0')
+        || cmd.contains('&')
         || cmd.contains(';')
         || cmd.contains('|')
         || cmd.contains('`')
@@ -573,9 +575,20 @@ fn contains_shell_metacharacters(cmd: &str) -> bool {
         || cmd.contains('<')
 }
 
+/// Splits a command string on every shell command separator (`\n`, `\r`, `\0`, `;`, `&`, `|`).
+fn split_shell_segments(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .split(['\n', '\r', '\0', ';', '&', '|'])
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty())
+}
+
 /// Whether `command` is `prefix` itself or `prefix` followed by whitespace (whole leading
-/// tokens). An empty prefix matches nothing.
+/// tokens) and contains no shell chaining/separator metacharacters. An empty prefix matches nothing.
 pub(crate) fn command_has_prefix(command: &str, prefix: &str) -> bool {
+    if contains_shell_metacharacters(command) {
+        return false;
+    }
     let (command, prefix) = (command.trim(), prefix.trim());
     !prefix.is_empty()
         && (command == prefix
@@ -783,8 +796,20 @@ fn find_destructive_flag(tokens: &[String]) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
-/// The destructive form `command` runs, if any; inside a wrapper, any command it names.
+/// The destructive form `command` runs, if any; checks every shell-separated segment and,
+/// inside a wrapper, any command it names.
 fn destructive_marker(command: &str) -> Option<&'static str> {
+    let mut segments = split_shell_segments(command).peekable();
+    let first = segments.next()?;
+    if segments.peek().is_some() {
+        return std::iter::once(first)
+            .chain(segments)
+            .find_map(destructive_marker_segment);
+    }
+    destructive_marker_segment(first)
+}
+
+fn destructive_marker_segment(command: &str) -> Option<&'static str> {
     if git_overrides(command) {
         return Some("git -c");
     }
@@ -1569,5 +1594,56 @@ mod tests {
                 "expected CapabilityDenied for `{blocked}`, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn exec_allowlist_and_destructive_block_reject_newline_cr_nul_and_single_ampersand() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path())
+            .unwrap()
+            .with_hard_block_destructive_shell(true);
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git status".to_owned(),
+        });
+
+        // Plain allowlisted command still succeeds.
+        assert!(policy.authorize_exec("git status").is_ok());
+
+        // Bypass attempts via \n, \r\n, \0, single &, and combinations must be rejected.
+        for bypass in [
+            "git status\nrm -rf src",
+            "git status\r\nrm -rf src",
+            "git status\0rm -rf src",
+            "git status & rm -rf src",
+            "git status\rrm -rf src",
+            "git status & echo hi\nrm -rf src",
+            "git status\0",
+        ] {
+            assert!(
+                matches!(
+                    policy.authorize_exec(bypass),
+                    Err(SentinelError::CapabilityDenied { ref action, .. }) if action == "shell.exec"
+                ),
+                "expected CapabilityDenied for bypass `{bypass:?}`"
+            );
+            assert!(
+                !command_has_prefix(bypass, "git status"),
+                "command_has_prefix must reject metacharacter bypass `{bypass:?}`"
+            );
+        }
+
+        // destructive_marker also inspects every separated segment, not just the first program token.
+        assert_eq!(
+            destructive_marker("git status\nrm -rf src"),
+            Some("rm -r -f")
+        );
+        assert_eq!(
+            destructive_marker("git status & rm -rf src"),
+            Some("rm -r -f")
+        );
+        assert_eq!(
+            destructive_marker("sh -c \"git status\nrm -rf src\""),
+            Some("rm -r -f")
+        );
     }
 }
