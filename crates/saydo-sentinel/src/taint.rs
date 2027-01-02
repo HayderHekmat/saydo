@@ -733,8 +733,118 @@ pub fn classify_taint_source(
     None
 }
 
-/// Classifies whether search tool output (`fs.search`, `grep`, `glob`, etc.) returned hits
-/// from files outside the cell or matching `config.sources`.
+/// Classifies whether a shell command reads an untrusted source file (matching `config.sources`)
+/// or a path outside `workspace_root` BEFORE the command executes.
+#[must_use]
+pub fn classify_shell_pre_exec_taint(
+    command: &str,
+    workspace_root: Option<&Path>,
+    config: &TaintConfig,
+) -> Option<(TaintLabel, String)> {
+    let (prog, args) = crate::policy::effective_program(command)?;
+    let family = interpreter_family(&prog);
+    let is_find_exec = prog == "find" && args.iter().any(|a| matches!(a.as_str(), "-exec" | "-execdir"));
+    let is_interpreter = matches!(
+        family,
+        "python" | "py" | "node" | "nodejs" | "deno" | "bun" | "ruby" | "perl" | "php"
+    );
+    let is_reader = is_find_exec
+        || is_interpreter
+        || matches!(
+            prog.as_str(),
+            "cat"
+                | "head"
+                | "tail"
+                | "less"
+                | "more"
+                | "grep"
+                | "rg"
+                | "ripgrep"
+                | "egrep"
+                | "fgrep"
+                | "awk"
+                | "gawk"
+                | "sed"
+                | "xxd"
+                | "strings"
+                | "type"
+                | "get-content"
+                | "gc"
+                | "select-string"
+                | "sls"
+        );
+    if !is_reader {
+        return None;
+    }
+
+    let check_candidate = |raw: &str| -> Option<(TaintLabel, String)> {
+        let cleaned = raw
+            .trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '{' | '}'))
+            .trim();
+        if cleaned.is_empty() {
+            return None;
+        }
+        if path_matches_source_globs(cleaned, &config.sources) {
+            return Some((
+                TaintLabel::Untrusted,
+                format!("shell read of untrusted source file `{cleaned}`"),
+            ));
+        }
+        if let Some(root) = workspace_root
+            && looks_like_explicit_path(cleaned)
+            && is_outside_workspace(root, cleaned)
+        {
+            return Some((
+                TaintLabel::Untrusted,
+                format!("shell read outside cell `{cleaned}`"),
+            ));
+        }
+        None
+    };
+
+    for arg in &args {
+        if arg.starts_with('-') && arg != "-" {
+            // Skip flags unless they contain `=path` (e.g. `--file=downloads/mail.eml`).
+            if let Some((_, val)) = arg.split_once('=')
+                && let Some(hit) = check_candidate(val)
+            {
+                return Some(hit);
+            }
+            continue;
+        }
+        if let Some(hit) = check_candidate(arg) {
+            return Some(hit);
+        }
+        if is_interpreter || is_find_exec {
+            for sub in arg.split(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')' | ',' | ';' | '[' | ']')
+            }) {
+                if let Some(hit) = check_candidate(sub) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_explicit_path(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    token.starts_with('/')
+        || token.starts_with('~')
+        || token.starts_with("..")
+        || token.contains("/../")
+        || token.contains("\\..\\")
+        || token.ends_with("/..")
+        || token.ends_with("\\..")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
+/// Classifies whether search tool output (`fs.search`, `grep`, `glob`, etc.) or `shell` stdout
+/// returned hits from files outside the cell or matching `config.sources`.
 #[must_use]
 pub fn classify_search_output_taint(
     tool_name: &str,
@@ -748,7 +858,9 @@ pub fn classify_search_output_taint(
         .get("action")
         .and_then(Value::as_str)
         .map(str::to_ascii_lowercase);
-    let is_search = (lower == "fs" && action.as_deref() == Some("search"))
+    let is_shell = is_shell_tool(&lower);
+    let is_search = is_shell
+        || (lower == "fs" && action.as_deref() == Some("search"))
         || matches!(
             lower.as_str(),
             "grep" | "search" | "grep_search" | "glob" | "find_by_name"
@@ -758,21 +870,24 @@ pub fn classify_search_output_taint(
     }
 
     for line in output.lines() {
-        let Some(candidate) = extract_search_hit_path(line) else {
+        let Some((candidate, has_line_delim)) = extract_search_hit_path_with_kind(line) else {
             continue;
         };
-        if let Some(root) = workspace_root
+        if path_matches_source_globs(candidate, &config.sources) {
+            return Some((
+                TaintLabel::Untrusted,
+                format!("search matched untrusted source file `{candidate}`"),
+            ));
+        }
+        let check_outside =
+            !is_shell || has_line_delim || candidate.contains('/') || candidate.contains('\\');
+        if check_outside
+            && let Some(root) = workspace_root
             && is_outside_workspace(root, candidate)
         {
             return Some((
                 TaintLabel::Untrusted,
                 format!("search matched file outside cell `{candidate}`"),
-            ));
-        }
-        if path_matches_source_globs(candidate, &config.sources) {
-            return Some((
-                TaintLabel::Untrusted,
-                format!("search matched untrusted source file `{candidate}`"),
             ));
         }
     }
@@ -781,7 +896,8 @@ pub fn classify_search_output_taint(
 
 /// Extracts the file path prefix from a `path:line: text` search match line (preserving Windows
 /// drive letters like `C:\...`), or a bare file path line when no `:line:` delimiter is present.
-fn extract_search_hit_path(line: &str) -> Option<&str> {
+/// Returns `(path, has_line_delim)`.
+fn extract_search_hit_path_with_kind(line: &str) -> Option<(&str, bool)> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -802,14 +918,14 @@ fn extract_search_hit_path(line: &str) -> Option<&str> {
             }
             if j > i + 1 && (j == bytes.len() || bytes[j] == b':') {
                 let path = trimmed[..i].trim();
-                return (!path.is_empty()).then_some(path);
+                return (!path.is_empty()).then_some((path, true));
             }
         }
         i += 1;
     }
     // Bare path output (e.g., `glob` / `find_by_name`).
     if !trimmed.contains(char::is_whitespace) {
-        return Some(trimmed);
+        return Some((trimmed, false));
     }
     None
 }
