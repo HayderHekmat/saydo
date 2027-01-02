@@ -1636,6 +1636,25 @@ fn with_routed_skills(dir: &Path, prompt: &str) -> String {
     format!("{prompt}{hint}")
 }
 
+fn canonicalize_working_dir(dir: &Path) -> Result<PathBuf> {
+    let canon = fs::canonicalize(dir).with_context(|| {
+        format!(
+            "working directory `{}` does not exist or cannot be accessed",
+            dir.display()
+        )
+    })?;
+    if !canon.is_dir() {
+        anyhow::bail!("working directory `{}` is not a directory", dir.display());
+    }
+    #[cfg(windows)]
+    if let Some(raw) = canon.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && !raw.starts_with(r"UNC\")
+    {
+        return Ok(PathBuf::from(raw));
+    }
+    Ok(canon)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     dir: &Path,
@@ -1648,6 +1667,8 @@ async fn cmd_run(
     byoa_bin: Option<String>,
     choice: ModelChoice,
 ) -> Result<()> {
+    let workspace = canonicalize_working_dir(dir)?;
+    let dir = workspace.as_path();
     let mut task = TaskSpec::new(
         format!("task-{}", Uuid::new_v4()),
         with_routed_skills(dir, prompt),
@@ -1715,6 +1736,8 @@ async fn cmd_fork(
     byoa: Option<ByoaPreset>,
     byoa_bin: Option<String>,
 ) -> Result<()> {
+    let workspace = canonicalize_working_dir(dir)?;
+    let dir = workspace.as_path();
     let subtasks: Vec<TaskSpec> = prompts
         .iter()
         .enumerate()
