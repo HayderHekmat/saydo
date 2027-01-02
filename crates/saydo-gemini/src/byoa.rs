@@ -4984,7 +4984,10 @@ sleep 2
         cfg.binary_override = Some(fake_bin.display().to_string());
         cfg.working_dir = Some(PathBuf::from("."));
         cfg.timeout_secs = 10;
-        let resp_dot = ByoaCliAdapter::new(cfg).generate(&make_req()).await.unwrap();
+        let resp_dot = ByoaCliAdapter::new(cfg)
+            .generate(&make_req())
+            .await
+            .unwrap();
         let reported_dot = resp_dot.text.strip_prefix("cwd=").unwrap().trim();
         assert!(
             Path::new(reported_dot).is_absolute(),

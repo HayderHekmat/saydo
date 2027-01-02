@@ -573,10 +573,7 @@ fn contains_shell_metacharacters(cmd: &str) -> bool {
                 in_single_quote = !in_single_quote;
             } else if (b < 0x20 && b != b'\t')
                 || b == 0x7f
-                || matches!(
-                    b,
-                    b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')'
-                )
+                || matches!(b, b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')')
                 || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
             {
                 return true;
@@ -816,7 +813,10 @@ pub(crate) fn effective_program(command: &str) -> Option<(String, Vec<String>)> 
                         idx += 1;
                         break;
                     }
-                    if matches!(w, "-c" | "-n" | "-p" | "-P" | "-u" | "--class" | "--classdata") {
+                    if matches!(
+                        w,
+                        "-c" | "-n" | "-p" | "-P" | "-u" | "--class" | "--classdata"
+                    ) {
                         idx += 2;
                     } else if w.starts_with('-') && w != "-" {
                         idx += 1;
@@ -2047,7 +2047,12 @@ mod tests {
         }
 
         // Plain allowlisted ASCII commands remain allowed.
-        for allowed in ["git status", "git log --oneline -5", "ls -la", "echo 'café'"] {
+        for allowed in [
+            "git status",
+            "git log --oneline -5",
+            "ls -la",
+            "echo 'café'",
+        ] {
             assert!(
                 policy.authorize_exec(allowed).is_ok(),
                 "expected `{allowed}` to remain allowed"

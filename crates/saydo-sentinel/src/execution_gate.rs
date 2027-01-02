@@ -395,8 +395,11 @@ impl ExecutionGate {
         if self.config.taint.enabled {
             let workspace_root = policy.map(SentinelPolicy::workspace_root);
             if let ToolCallKind::ShellExec { command } = &kind
-                && let Some((label, detail)) =
-                    crate::taint::classify_shell_pre_exec_taint(command, workspace_root, &self.config.taint)
+                && let Some((label, detail)) = crate::taint::classify_shell_pre_exec_taint(
+                    command,
+                    workspace_root,
+                    &self.config.taint,
+                )
             {
                 self.add_taint_source(label, tool_name, &detail);
             }

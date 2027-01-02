@@ -41,10 +41,9 @@ pub use taint::{
     DEFAULT_TAINT_SINKS, DEFAULT_TAINT_SOURCES, TaintAuditEvent, TaintAuditKind, TaintConfig,
     TaintDecisionRecord, TaintLabel, TaintMode, TaintOutcome, TaintSourceRecord, TaintState,
     call_touched_secret, classify_search_output_taint, classify_shell_pre_exec_taint,
-    classify_taint_sink, classify_taint_source,
-    clear_taint, evaluate_taint, init_clean_taint, ledger_has_taint_history, load_or_init_taint,
-    load_taint, payload_contains_secret, record_taint_decision, record_taint_source, save_taint,
-    taint_file_path,
+    classify_taint_sink, classify_taint_source, clear_taint, evaluate_taint, init_clean_taint,
+    ledger_has_taint_history, load_or_init_taint, load_taint, payload_contains_secret,
+    record_taint_decision, record_taint_source, save_taint, taint_file_path,
 };
 pub use vault::{
     BUILTIN_SECRET_RULES, SecretVault, is_secret_env_name, scan_builtin_secret_patterns,

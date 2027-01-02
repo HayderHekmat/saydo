@@ -743,7 +743,10 @@ pub fn classify_shell_pre_exec_taint(
 ) -> Option<(TaintLabel, String)> {
     let (prog, args) = crate::policy::effective_program(command)?;
     let family = interpreter_family(&prog);
-    let is_find_exec = prog == "find" && args.iter().any(|a| matches!(a.as_str(), "-exec" | "-execdir"));
+    let is_find_exec = prog == "find"
+        && args
+            .iter()
+            .any(|a| matches!(a.as_str(), "-exec" | "-execdir"));
     let is_interpreter = matches!(
         family,
         "python" | "py" | "node" | "nodejs" | "deno" | "bun" | "ruby" | "perl" | "php"
@@ -1113,10 +1116,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 fn interpreter_family(prog: &str) -> &str {
     for base in ["python", "ruby", "perl", "php", "node"] {
         if let Some(rest) = prog.strip_prefix(base)
-            && (rest.is_empty()
-                || rest
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == '.'))
+            && (rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
         {
             return base;
         }
