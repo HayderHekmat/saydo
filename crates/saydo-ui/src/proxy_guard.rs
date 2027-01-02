@@ -97,6 +97,28 @@ impl ProxyGuardConfig {
     }
 }
 
+fn collect_json_strings(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(s);
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_json_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_json_strings(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Scans an outbound request body for leaked `SecretVault` values, built-in credential formats,
 /// and custom blocked keywords.
 #[must_use]
@@ -106,11 +128,20 @@ pub fn scan_outbound_payload(
     config: &ProxyGuardConfig,
 ) -> Vec<ProxyFinding> {
     let text_cow = String::from_utf8_lossy(body);
-    let text = text_cow.as_ref();
+    let raw_text = text_cow.as_ref();
+    let decoded_json = serde_json::from_slice::<Value>(body).ok().map(|val| {
+        let mut buf = String::new();
+        collect_json_strings(&val, &mut buf);
+        buf
+    });
+    let scan_texts: Vec<&str> = match decoded_json.as_deref() {
+        Some(decoded) if !decoded.is_empty() && decoded != raw_text => vec![raw_text, decoded],
+        _ => vec![raw_text],
+    };
     let mut findings = Vec::new();
 
     // 1. Detect any raw registered SecretVault value leaking in the request body.
-    if vault.scrub(text) != text {
+    if scan_texts.iter().any(|t| vault.scrub(t) != *t) {
         findings.push(ProxyFinding {
             direction: FindingDirection::Outbound,
             severity: FindingSeverity::High,
@@ -121,21 +152,33 @@ pub fn scan_outbound_payload(
 
     // 2. Built-in high-confidence credential/key patterns (zero-regex, linear scan).
     if config.scan_builtin_secrets {
-        scan_builtin_secret_patterns(text, &mut findings);
+        let mut seen_rules = std::collections::HashSet::new();
+        for t in &scan_texts {
+            let mut found = Vec::new();
+            scan_builtin_secret_patterns(t, &mut found);
+            for f in found {
+                if seen_rules.insert(f.rule.clone()) {
+                    findings.push(f);
+                }
+            }
+        }
     }
 
     // 3. Operator-configured blocked keywords (case-insensitive).
     if !config.blocked_keywords.is_empty() {
-        let lower = text.to_ascii_lowercase();
+        let lowers: Vec<String> = scan_texts.iter().map(|t| t.to_ascii_lowercase()).collect();
         for kw in &config.blocked_keywords {
             let trimmed = kw.trim();
-            if !trimmed.is_empty() && lower.contains(&trimmed.to_ascii_lowercase()) {
-                findings.push(ProxyFinding {
-                    direction: FindingDirection::Outbound,
-                    severity: FindingSeverity::Medium,
-                    rule: "dlp.blocked_keyword".to_owned(),
-                    detail: format!("matched blocked keyword `{trimmed}`"),
-                });
+            if !trimmed.is_empty() {
+                let needle = trimmed.to_ascii_lowercase();
+                if lowers.iter().any(|l| l.contains(&needle)) {
+                    findings.push(ProxyFinding {
+                        direction: FindingDirection::Outbound,
+                        severity: FindingSeverity::Medium,
+                        rule: "dlp.blocked_keyword".to_owned(),
+                        detail: format!("matched blocked keyword `{trimmed}`"),
+                    });
+                }
             }
         }
     }
@@ -1329,5 +1372,28 @@ mod tests {
         let out_gem = String::from_utf8(gem_sse.body).unwrap();
         assert!(!out_gem.contains("\"functionCall\""));
         assert!(out_gem.contains("[saydo-proxy blocked tool `danger_tool`"));
+    }
+
+    #[test]
+    fn outbound_blocks_aws_key_after_json_newline_and_unicode_escape() {
+        let vault = SecretVault::new();
+        let cfg = ProxyGuardConfig::strict();
+        let aws_fake = "AKIAIOSFODNN7EXAMPLE";
+
+        // 1. Standard `.env` layout serialized in JSON (`\n` immediately before `AKIA...`).
+        let json_nl = format!(r#"{{"messages":[{{"role":"user","content":"ENV=dev\n{aws_fake}\nOTHER=1"}}]}}"#);
+        let findings = scan_outbound_payload(json_nl.as_bytes(), &vault, &cfg);
+        assert!(
+            findings.iter().any(|f| f.rule == "aws_access_key_id"),
+            "expected aws_access_key_id finding for JSON \\n-prefixed key, got {findings:?}"
+        );
+
+        // 2. Unicode-escaped leading `A` (`\u0041KIA...`) decoded before scanning.
+        let json_u = r#"{"messages":[{"role":"user","content":"\u0041KIAIOSFODNN7EXAMPLE"}]}"#;
+        let findings_u = scan_outbound_payload(json_u.as_bytes(), &vault, &cfg);
+        assert!(
+            findings_u.iter().any(|f| f.rule == "aws_access_key_id"),
+            "expected aws_access_key_id finding for Unicode-escaped key, got {findings_u:?}"
+        );
     }
 }

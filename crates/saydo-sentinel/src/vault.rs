@@ -285,12 +285,29 @@ fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
 }
 
+/// Returns `true` if `bytes[pos]` is immediately preceded by an escaped JSON whitespace sequence
+/// (`\n`, `\r`, or `\t`, with an odd count of preceding backslashes so `\\n` is excluded).
+fn is_escaped_json_whitespace_before(bytes: &[u8], pos: usize) -> bool {
+    if pos < 2 || !matches!(bytes[pos - 1], b'n' | b'r' | b't') {
+        return false;
+    }
+    let mut backslashes = 0usize;
+    let mut idx = pos - 1;
+    while idx > 0 && bytes[idx - 1] == b'\\' {
+        backslashes += 1;
+        idx -= 1;
+    }
+    backslashes % 2 == 1
+}
+
 fn has_token_with_prefix(text: &str, prefix: &str, min_suffix_len: usize) -> bool {
     let bytes = text.as_bytes();
     let mut offset = 0;
     while let Some(pos) = text[offset..].find(prefix) {
         let abs = offset + pos;
-        let boundary_ok = abs == 0 || !is_token_char(bytes[abs - 1]);
+        let boundary_ok = abs == 0
+            || !is_token_char(bytes[abs - 1])
+            || is_escaped_json_whitespace_before(bytes, abs);
         let suffix_start = abs + prefix.len();
         let suffix_len = bytes[suffix_start..]
             .iter()
@@ -309,7 +326,9 @@ fn has_aws_access_key(text: &str) -> bool {
     let mut offset = 0;
     while let Some(pos) = text[offset..].find("AKIA") {
         let abs = offset + pos;
-        let start_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let start_ok = abs == 0
+            || !bytes[abs - 1].is_ascii_alphanumeric()
+            || is_escaped_json_whitespace_before(bytes, abs);
         let end = abs + 20;
         if start_ok
             && end <= bytes.len()
@@ -702,7 +721,9 @@ fn redact_builtin_secrets(input: &str) -> String {
         while let Some(rel) = out[cursor..].find(prefix) {
             let abs = cursor + rel;
             let bytes = out.as_bytes();
-            let boundary_ok = abs == 0 || !is_token_char(bytes[abs - 1]);
+            let boundary_ok = abs == 0
+                || !is_token_char(bytes[abs - 1])
+                || is_escaped_json_whitespace_before(bytes, abs);
             let suffix_start = abs + prefix.len();
             let suffix_len = bytes[suffix_start..]
                 .iter()
@@ -726,7 +747,9 @@ fn redact_builtin_secrets(input: &str) -> String {
     while let Some(rel) = out[cursor..].find("AKIA") {
         let abs = cursor + rel;
         let bytes = out.as_bytes();
-        let start_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let start_ok = abs == 0
+            || !bytes[abs - 1].is_ascii_alphanumeric()
+            || is_escaped_json_whitespace_before(bytes, abs);
         let end = abs + 20;
         if start_ok
             && end <= bytes.len()
@@ -752,7 +775,9 @@ fn redact_builtin_secrets(input: &str) -> String {
         while let Some(rel) = out[cursor..].find(prefix) {
             let abs = cursor + rel;
             let bytes = out.as_bytes();
-            let boundary_ok = abs == 0 || !is_token_char(bytes[abs - 1]);
+            let boundary_ok = abs == 0
+                || !is_token_char(bytes[abs - 1])
+                || is_escaped_json_whitespace_before(bytes, abs);
             let suffix_start = abs + prefix.len();
             let suffix_len = bytes[suffix_start..]
                 .iter()
@@ -949,6 +974,38 @@ mod tests {
             vault
                 .resolve_placeholders("shell", "echo", "{{SECRET:env_secret}}")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn aws_and_prefix_keys_detected_after_json_escaped_newline() {
+        let aws_fake = "AKIAIOSFODNN7EXAMPLE";
+        let ant_fake = "sk-ant-api03-1234567890abcdefghijklmnop";
+        for escaped in [
+            format!(r#"{{"content":"FOO=1\n{aws_fake}"}}"#),
+            format!(r#"{{"content":"FOO=1\r\n{aws_fake}"}}"#),
+            format!(r#"{{"content":"FOO=1\t{aws_fake}"}}"#),
+        ] {
+            let hits = scan_builtin_secret_patterns(&escaped);
+            assert!(
+                hits.iter().any(|(r, _)| *r == "aws_access_key_id"),
+                "expected aws_access_key_id hit for raw JSON `{escaped}`"
+            );
+            assert!(!redact_builtin_secrets(&escaped).contains(aws_fake));
+        }
+
+        // Prefix rule after JSON-escaped `\n` is also detected and redacted.
+        let ant_json = format!(r#"{{"content":"header\n{ant_fake}"}}"#);
+        let hits = scan_builtin_secret_patterns(&ant_json);
+        assert!(hits.iter().any(|(r, _)| *r == "anthropic_api_key"));
+        assert!(!redact_builtin_secrets(&ant_json).contains(ant_fake));
+
+        // Escaped literal backslash + `n` (`\\n`) is not treated as a newline boundary.
+        let escaped_backslash = format!(r#"path\\n{aws_fake}"#);
+        assert!(
+            !scan_builtin_secret_patterns(&escaped_backslash)
+                .iter()
+                .any(|(r, _)| *r == "aws_access_key_id")
         );
     }
 }
