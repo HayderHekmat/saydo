@@ -19,6 +19,20 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.4] - 2027-01-02
+
+### Security
+
+- **Upgrade `zbus` to `6.12.0` (`RUSTSEC-2026-0752`)** (`Cargo.lock`): bumped `zbus` and `zbus_macros` `6.11.0` → `6.12.0` and `zbus_utils` `6.2.1` → `6.3.0` to resolve the D-Bus service deadlock advisory published `2026-12-31` and restore clean `cargo audit` and `cargo deny` checks.
+
+### Fixed
+
+- **Kani timeout in `contains_shell_metacharacters`** (`crates/saydo-sentinel/src/policy.rs`): replaced 10 sequential `str::contains` scans with a single-pass ASCII byte scan (semantically identical for UTF-8) so `prove_command_prefix_no_partial_token_bypass` completes well inside the 90s timeout (`5/5` formal proofs verified).
+
+### Changed
+
+- **Updated README benchmark & security tables** (`README.md`): refreshed `v0.18.3` proxy latency and UTP v0.2 benchmark figures and default-branch security check results (including `5/5` Kani proofs verified).
+
 ## [0.18.3] - 2026-12-31
 
 ### Security
