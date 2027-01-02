@@ -1,6 +1,6 @@
 # Saydo
 
-Saydo puts a safety layer around AI coding agents like Claude Code, Codex, or a local model, so they can't leak your secrets or change files you didn't approve.
+Saydo puts a safety layer around AI coding agents like Claude Code or a local model, so they can't leak your secrets or change files you didn't approve.
 
 - It only works inside the one folder you pick.
 - It shows you a plan and waits for your OK before editing anything.
@@ -102,15 +102,15 @@ cargo build --release --locked -p saydo-cli
 
 ## Use the proxy on its own
 
-You don't need to switch to a new UI to try Saydo. Run `saydo proxy` in front of Claude Code, Codex, OpenCode, or Gemini CLI with one command — no root CA certificate required:
+You don't need to switch to a new UI to try Saydo. Run `saydo proxy` in front of Claude Code, OpenCode, or Gemini CLI with one command — no root CA certificate required:
 
 ```bash
 # 1. Start the local loopback firewall (block mode + workspace policy)
 saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-project
 
-# 2. Point your agent at 127.0.0.1:8788
-export ANTHROPIC_BASE_URL="http://127.0.0.1:8788"     # Claude Code
-export OPENAI_BASE_URL="http://127.0.0.1:8788/v1"     # Codex / OpenAI-compatible
+# 2. Point Claude Code at 127.0.0.1:8788
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8788"
+export CLAUDE_CODE_MAX_RETRIES=0   # stop 45s+ retries when a key is wrong
 ```
 
 On Windows PowerShell:
@@ -118,19 +118,19 @@ On Windows PowerShell:
 ```powershell
 saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-project
 $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
-$env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
+$env:CLAUDE_CODE_MAX_RETRIES = "0"   # stop 45s+ retries when a key is wrong
 ```
 
 What happens on every request and reply:
 
 - **Outbound secret blocking:** scans requests for `.env`/env secrets, API keys, PEM blocks, and high-entropy tokens (including non-UTF-8 and gzipped bodies) and returns `403 payload_blocked` before anything leaves your machine.
-- **Inbound tool-call firewall:** checks JSON and SSE responses (Anthropic, OpenAI Chat Completions &amp; Responses API, Gemini) and rewrites unsafe tool calls to a refusal notice before your agent runs them.
+- **Inbound tool-call firewall:** checks JSON and SSE responses (Anthropic, OpenAI Chat Completions, Gemini) and rewrites unsafe tool calls to a refusal notice before your agent runs them.
 - **Hard caps &amp; host pinning:** enforces USD/token budgets (including streaming replies), egress byte/request quotas, `--pin-host`, and DNS-rebinding defense.
 - **Local audit log:** writes every block and rewrite to `.saydo/ledger.jsonl` with secrets redacted and SHA-256 hash chaining.
 
 ```mermaid
 flowchart LR
-    A["External Coding Agent<br/>(Claude Code, Codex, OpenCode, Gemini CLI)"] -->|"ANTHROPIC / OPENAI / GEMINI BASE_URL"| B["saydo proxy<br/>127.0.0.1:8788"]
+    A["External Coding Agent<br/>(Claude Code, OpenCode, Gemini CLI)"] -->|"ANTHROPIC / OPENAI / GEMINI BASE_URL"| B["saydo proxy<br/>127.0.0.1:8788"]
     subgraph Outbound["Outbound Guard (Request)"]
         B --> O1["Quota · Budget · Host Pin"]
         O1 --> O2["Secret & DLP Scanner"]
