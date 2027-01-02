@@ -562,56 +562,76 @@ impl SentinelPolicy {
     }
 }
 
+const ASCII_SHELL_META: [bool; 128] = {
+    let mut table = [false; 128];
+    let mut b = 0usize;
+    while b < 0x20 {
+        if b != b'\t' as usize {
+            table[b] = true;
+        }
+        b += 1;
+    }
+    table[0x7f] = true;
+    table[b'&' as usize] = true;
+    table[b';' as usize] = true;
+    table[b'|' as usize] = true;
+    table[b'`' as usize] = true;
+    table[b'>' as usize] = true;
+    table[b'<' as usize] = true;
+    table[b'(' as usize] = true;
+    table[b')' as usize] = true;
+    table
+};
+
+/// Exact match for `ch.is_whitespace() || ch.is_control()` on non-ASCII Unicode scalar values,
+/// avoiding `std::unicode` binary-search table expansion in Kani/CBMC.
+const fn is_non_ascii_whitespace_or_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0080}'..='\u{009F}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+    )
+}
+
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     let bytes = cmd.as_bytes();
     let mut i = 0;
+    let mut has_non_ascii = false;
     while i < bytes.len() {
         let b = bytes[i];
         if b >= 0x80 {
-            return contains_non_ascii_or_invalid(cmd);
-        }
-        if (b < 0x20 && b != b'\t')
-            || b == 0x7f
-            || matches!(b, b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')')
+            has_non_ascii = true;
+        } else if ASCII_SHELL_META[b as usize]
             || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
         {
             return true;
         }
         i += 1;
     }
-    false
+    if has_non_ascii {
+        contains_disallowed_non_ascii(cmd)
+    } else {
+        false
+    }
 }
 
-/// Slow path called only when `cmd` contains a byte `>= 0x80`: keeps the ASCII fast path above
-/// free of quote-tracking state and Unicode lookup tables for both runtime speed and Kani.
-fn contains_non_ascii_or_invalid(cmd: &str) -> bool {
-    let bytes = cmd.as_bytes();
-    let mut i = 0;
+/// Validates non-ASCII bytes after the ASCII fast path above has already rejected all ASCII
+/// metacharacters and control bytes: non-ASCII characters are permitted only inside single quotes
+/// and never when they are Unicode whitespace or C1 control characters.
+fn contains_disallowed_non_ascii(cmd: &str) -> bool {
     let mut in_single_quote = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b < 0x80 {
-            if b == b'\'' {
-                in_single_quote = !in_single_quote;
-            } else if (b < 0x20 && b != b'\t')
-                || b == 0x7f
-                || matches!(b, b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')')
-                || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
-            {
-                return true;
-            }
-            i += 1;
-        } else {
-            if !in_single_quote {
-                return true;
-            }
-            let Some(ch) = cmd[i..].chars().next() else {
-                return true;
-            };
-            if ch.is_whitespace() || ch.is_control() {
-                return true;
-            }
-            i += ch.len_utf8();
+    for ch in cmd.chars() {
+        if ch == '\'' {
+            in_single_quote = !in_single_quote;
+        } else if !ch.is_ascii() && (!in_single_quote || is_non_ascii_whitespace_or_control(ch)) {
+            return true;
         }
     }
     false
@@ -2123,5 +2143,15 @@ mod tests {
             destructive_marker("git status\u{2028}rm -rf src"),
             Some("rm -r -f")
         );
+
+        // Exhaustively confirm our compact non-ASCII table matches std Unicode tables.
+        for ch in '\u{0080}'..=char::MAX {
+            assert_eq!(
+                is_non_ascii_whitespace_or_control(ch),
+                ch.is_whitespace() || ch.is_control(),
+                "mismatch for U+{:04X}",
+                ch as u32
+            );
+        }
     }
 }
