@@ -994,23 +994,29 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
+fn interpreter_family(prog: &str) -> &str {
+    for base in ["python", "ruby", "perl", "php", "node"] {
+        if let Some(rest) = prog.strip_prefix(base)
+            && (rest.is_empty()
+                || rest
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.'))
+        {
+            return base;
+        }
+    }
+    prog
+}
+
 fn is_git_push(cmd: &str) -> bool {
-    let words: Vec<String> = cmd
-        .split_whitespace()
-        .map(|w| {
-            w.trim_matches(|c| matches!(c, '"' | '\''))
-                .to_ascii_lowercase()
-        })
-        .collect();
-    let Some(first) = words.first() else {
+    let Some((prog, args)) = crate::policy::effective_program(cmd) else {
         return false;
     };
-    let prog = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    if prog != "git" && prog != "git.exe" {
+    if prog != "git" {
         return false;
     }
     let mut skip_next = false;
-    for w in words.iter().skip(1) {
+    for w in args.iter().map(|s| s.to_ascii_lowercase()) {
         if skip_next {
             skip_next = false;
             continue;
@@ -1031,18 +1037,13 @@ fn is_git_push(cmd: &str) -> bool {
 }
 
 fn shell_reaches_network(cmd: &str) -> bool {
-    let lower = cmd.to_ascii_lowercase();
-    let Some(first) = lower.split_whitespace().next() else {
+    let Some((prog, args)) = crate::policy::effective_program(cmd) else {
         return false;
     };
-    let prog = first
-        .trim_matches(|c| matches!(c, '"' | '\''))
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(first);
-    let prog = prog.strip_suffix(".exe").unwrap_or(prog);
+    let family = interpreter_family(&prog);
+    let lower = cmd.to_ascii_lowercase();
     if matches!(
-        prog,
+        prog.as_str(),
         "curl"
             | "wget"
             | "nc"
@@ -1064,8 +1065,8 @@ fn shell_reaches_network(cmd: &str) -> bool {
         return true;
     }
     if matches!(
-        prog,
-        "python" | "python3" | "py" | "node" | "nodejs" | "deno" | "bun" | "ruby" | "perl" | "php"
+        family,
+        "python" | "py" | "node" | "nodejs" | "deno" | "bun" | "ruby" | "perl" | "php"
     ) && (lower.contains("http://")
         || lower.contains("https://")
         || lower.contains("urllib")
@@ -1084,7 +1085,7 @@ fn shell_reaches_network(cmd: &str) -> bool {
     {
         return true;
     }
-    if matches!(prog, "powershell" | "pwsh" | "cmd" | "bash" | "sh")
+    if matches!(prog.as_str(), "powershell" | "pwsh" | "cmd" | "bash" | "sh")
         && (lower.contains("http://")
             || lower.contains("https://")
             || lower.contains("invoke-webrequest")
@@ -1094,7 +1095,8 @@ fn shell_reaches_network(cmd: &str) -> bool {
             || lower.contains("urllib")
             || lower.contains("requests")
             || lower.contains("fetch(")
-            || lower.contains("socket"))
+            || lower.contains("socket")
+            || (0..args.len()).any(|i| shell_reaches_network(&args[i..].join(" "))))
     {
         return true;
     }
@@ -1621,5 +1623,46 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn wrapped_interpreters_and_versioned_binaries_are_classified_as_network_sinks() {
+        let dir = tempdir().unwrap();
+        let cfg = TaintConfig::default();
+
+        for cmd in [
+            "env python3 -c 'import socket'",
+            "/usr/bin/env -i /usr/bin/python3.12 -c 'import urllib.request'",
+            "nohup node -e \"fetch('http://x')\"",
+            "FOO=1 timeout 5 python3 -c 'import requests'",
+            "sudo git push origin main",
+            "env -u FOO nice -n 5 /usr/bin/curl http://example.com",
+            "busybox wget http://example.com",
+        ] {
+            let sink = classify_taint_sink(
+                "shell",
+                &json!({"action": "exec", "command": cmd}),
+                Some(dir.path()),
+                &cfg,
+            );
+            assert!(
+                sink.is_some(),
+                "expected network/git_push taint sink for wrapped command `{cmd}`"
+            );
+        }
+
+        // Wrapped non-network commands stay clean.
+        for benign in ["env", "env FOO=1 git status", "timeout 5 ls -la"] {
+            assert!(
+                classify_taint_sink(
+                    "shell",
+                    &json!({"action": "exec", "command": benign}),
+                    Some(dir.path()),
+                    &cfg,
+                )
+                .is_none(),
+                "expected no sink for benign command `{benign}`"
+            );
+        }
     }
 }
