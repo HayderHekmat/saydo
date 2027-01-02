@@ -562,35 +562,6 @@ impl SentinelPolicy {
     }
 }
 
-const ASCII_META_LO: u64 = {
-    let mut mask = 0u64;
-    let mut b = 0u8;
-    while b < 0x20 {
-        if b != b'\t' {
-            mask |= 1u64 << b;
-        }
-        b += 1;
-    }
-    mask |= (1u64 << b'&')
-        | (1u64 << b'(')
-        | (1u64 << b')')
-        | (1u64 << b';')
-        | (1u64 << b'<')
-        | (1u64 << b'>');
-    mask
-};
-
-const ASCII_META_HI: u64 = (1u64 << (b'`' - 64)) | (1u64 << (b'|' - 64)) | (1u64 << (0x7f - 64));
-
-#[inline]
-const fn is_ascii_shell_meta(b: u8) -> bool {
-    if b < 64 {
-        ((ASCII_META_LO >> b) & 1) != 0
-    } else {
-        ((ASCII_META_HI >> (b - 64)) & 1) != 0
-    }
-}
-
 /// Checks a non-ASCII UTF-8 sequence starting at `bytes[i]` against the exact Unicode
 /// `White_Space | C1 Control` set (for `ch >= U+0080`), returning `(is_sep, byte_len)`.
 fn is_non_ascii_sep_utf8(bytes: &[u8], i: usize) -> (bool, usize) {
@@ -618,35 +589,20 @@ fn is_non_ascii_sep_utf8(bytes: &[u8], i: usize) -> (bool, usize) {
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     let bytes = cmd.as_bytes();
     let mut i = 0;
-    let mut has_non_ascii = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b >= 0x80 {
-            has_non_ascii = true;
-        } else if is_ascii_shell_meta(b)
-            || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
-        {
-            return true;
-        }
-        i += 1;
-    }
-    if has_non_ascii {
-        contains_disallowed_non_ascii(bytes)
-    } else {
-        false
-    }
-}
-
-/// Pure-byte validator for non-ASCII UTF-8 sequences (called only when `has_non_ascii` is true,
-/// avoiding `std::str::Chars` and Unicode binary-search tables in Kani/CBMC).
-fn contains_disallowed_non_ascii(bytes: &[u8]) -> bool {
-    let mut i = 0;
     let mut in_single_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
         if b < 0x80 {
             if b == b'\'' {
                 in_single_quote = !in_single_quote;
+            } else if (b < 0x20 && b != b'\t')
+                || matches!(
+                    b,
+                    b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')' | 0x7f
+                )
+                || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
+            {
+                return true;
             }
             i += 1;
         } else {
@@ -678,12 +634,14 @@ pub(crate) fn command_has_prefix(command: &str, prefix: &str) -> bool {
     if contains_shell_metacharacters(command) {
         return false;
     }
-    let (command, prefix) = (command.trim(), prefix.trim());
+    // Safe to use ASCII trimming here: `contains_shell_metacharacters` already rejected all
+    // non-ASCII whitespace and all control characters other than ASCII tab.
+    let (command, prefix) = (command.trim_ascii(), prefix.trim_ascii());
     !prefix.is_empty()
         && (command == prefix
             || command
                 .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with(char::is_whitespace)))
+                .is_some_and(|rest| matches!(rest.as_bytes().first(), Some(b' ' | b'\t'))))
 }
 
 /// Command forms that delete, replace or end something. A grant must spell the form out
