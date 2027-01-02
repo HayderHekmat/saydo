@@ -2288,6 +2288,9 @@ mod tests {
         assert_eq!(guarded.status(), 200);
         let body = guarded.text().await.unwrap();
         assert!(!body.contains("\"function_call\""), "got: {body}");
-        assert!(body.contains("[saydo-proxy blocked tool `shell`"), "got: {body}");
+        assert!(
+            body.contains("[saydo-proxy blocked tool `shell`"),
+            "got: {body}"
+        );
     }
 }

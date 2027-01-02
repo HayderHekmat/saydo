@@ -222,6 +222,19 @@ impl SecretVault {
         Ok(result)
     }
 
+    /// Returns `true` if `text` contains any registered vault secret or scrub-only `.env`/env value
+    /// (excluding built-in pattern detectors).
+    #[must_use]
+    pub fn contains_registered_secret(&self, text: &str) -> bool {
+        self.entries
+            .values()
+            .any(|e| !e.value.as_str().is_empty() && text.contains(e.value.as_str()))
+            || self
+                .scrub_only
+                .iter()
+                .any(|s| !s.as_str().is_empty() && text.contains(s.as_str()))
+    }
+
     /// Returns `true` if `text` contains any registered vault secret or built-in secret pattern.
     #[must_use]
     pub fn contains_secret(&self, text: &str) -> bool {

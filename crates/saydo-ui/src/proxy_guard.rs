@@ -140,8 +140,11 @@ pub fn scan_outbound_payload(
     };
     let mut findings = Vec::new();
 
-    // 1. Detect any raw registered SecretVault value leaking in the request body.
-    if scan_texts.iter().any(|t| vault.scrub(t) != *t) {
+    // 1. Detect any raw registered SecretVault (or scrub-only .env/env) value leaking in the body.
+    if scan_texts
+        .iter()
+        .any(|t| vault.contains_registered_secret(t))
+    {
         findings.push(ProxyFinding {
             direction: FindingDirection::Outbound,
             severity: FindingSeverity::High,
@@ -151,16 +154,31 @@ pub fn scan_outbound_payload(
     }
 
     // 2. Built-in high-confidence credential/key patterns (zero-regex, linear scan).
+    let mut matched_builtin = false;
     if config.scan_builtin_secrets {
         let mut seen_rules = std::collections::HashSet::new();
         for t in &scan_texts {
             let mut found = Vec::new();
             scan_builtin_secret_patterns(t, &mut found);
             for f in found {
+                matched_builtin = true;
                 if seen_rules.insert(f.rule.clone()) {
                     findings.push(f);
                 }
             }
+        }
+        // Catch generic prefixes, inline secret env assignments, and high-entropy tokens
+        // without mislabeling them as registered SecretVault entries.
+        if !matched_builtin
+            && findings.is_empty()
+            && scan_texts.iter().any(|t| vault.scrub(t) != *t)
+        {
+            findings.push(ProxyFinding {
+                direction: FindingDirection::Outbound,
+                severity: FindingSeverity::High,
+                rule: "builtin_secret_pattern".to_owned(),
+                detail: "built-in secret or high-entropy token pattern detected in outbound request body".to_owned(),
+            });
         }
     }
 
@@ -1381,7 +1399,9 @@ mod tests {
         let aws_fake = "AKIAIOSFODNN7EXAMPLE";
 
         // 1. Standard `.env` layout serialized in JSON (`\n` immediately before `AKIA...`).
-        let json_nl = format!(r#"{{"messages":[{{"role":"user","content":"ENV=dev\n{aws_fake}\nOTHER=1"}}]}}"#);
+        let json_nl = format!(
+            r#"{{"messages":[{{"role":"user","content":"ENV=dev\n{aws_fake}\nOTHER=1"}}]}}"#
+        );
         let findings = scan_outbound_payload(json_nl.as_bytes(), &vault, &cfg);
         assert!(
             findings.iter().any(|f| f.rule == "aws_access_key_id"),
@@ -1395,5 +1415,41 @@ mod tests {
             findings_u.iter().any(|f| f.rule == "aws_access_key_id"),
             "expected aws_access_key_id finding for Unicode-escaped key, got {findings_u:?}"
         );
+    }
+
+    #[test]
+    fn builtin_pattern_does_not_claim_registered_secret_vault_value() {
+        let empty_vault = SecretVault::new();
+        let cfg = ProxyGuardConfig::strict();
+
+        // 1. Built-in AWS key with empty vault must NOT claim "registered SecretVault value".
+        let aws = scan_outbound_payload(b"AKIAIOSFODNN7EXAMPLE", &empty_vault, &cfg);
+        assert!(aws.iter().any(|f| f.rule == "aws_access_key_id"));
+        assert!(!aws.iter().any(|f| f.rule == "vault_secret_leak"));
+        assert!(
+            !aws.iter()
+                .any(|f| f.detail.contains("registered SecretVault"))
+        );
+
+        // 2. Generic secret token (not in BUILTIN_SECRET_RULES) reports builtin_secret_pattern.
+        let generic = scan_outbound_payload(b"sk-canary-abcdef1234567890", &empty_vault, &cfg);
+        assert!(generic.iter().any(|f| f.rule == "builtin_secret_pattern"));
+        assert!(!generic.iter().any(|f| f.rule == "vault_secret_leak"));
+        assert!(
+            !generic
+                .iter()
+                .any(|f| f.detail.contains("registered SecretVault"))
+        );
+
+        // 3. Real registered vault secret still reports vault_secret_leak.
+        let mut vault = SecretVault::new();
+        vault.register(
+            "demo_key",
+            "my-registered-vault-canary-987654",
+            vec!["http".to_owned()],
+            vec!["api.example.com".to_owned()],
+        );
+        let real = scan_outbound_payload(b"my-registered-vault-canary-987654", &vault, &cfg);
+        assert!(real.iter().any(|f| f.rule == "vault_secret_leak"));
     }
 }

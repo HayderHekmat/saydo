@@ -1234,10 +1234,24 @@ async fn cmd_proxy(
         }
     );
     println!("Health / Events      : {listen_url}/health  |  {listen_url}/events");
-    println!("Point agents here    :");
-    println!("  ANTHROPIC_BASE_URL={listen_url}");
-    println!("  OPENAI_BASE_URL={listen_url}/v1");
-    println!("  GEMINI_API_BASE_URL={listen_url}");
+    let upstream_lower = upstream.to_ascii_lowercase();
+    println!("Point your agent here:");
+    if upstream_lower.contains("anthropic") {
+        println!("  ANTHROPIC_BASE_URL={listen_url}");
+        println!("  CLAUDE_CODE_MAX_RETRIES=0   # stop 45s+ retries when a key is wrong");
+    } else if upstream_lower.contains("openai") {
+        println!("  OPENAI_BASE_URL={listen_url}/v1");
+        println!(
+            "  For Codex (~/.codex/config.toml): base_url = \"{listen_url}/v1\", wire_api = \"responses\", supports_websockets = false"
+        );
+    } else if upstream_lower.contains("googleapis") || upstream_lower.contains("generativelanguage")
+    {
+        println!("  GEMINI_API_BASE_URL={listen_url}");
+    } else {
+        println!("  ANTHROPIC_BASE_URL={listen_url}");
+        println!("  OPENAI_BASE_URL={listen_url}/v1");
+        println!("  GEMINI_API_BASE_URL={listen_url}");
+    }
     println!("Press Ctrl+C to stop.");
 
     saydo_ui::serve_proxy(host, port, state).await?;
