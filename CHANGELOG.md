@@ -19,6 +19,18 @@ Each release on GitHub attaches prebuilt binaries for **Windows x64** (`saydo.ex
 
 ## Unreleased
 
+## [0.18.5] - 2027-01-02
+
+### Security
+
+- **Exec wrapper unwrapping in destructive-command and taint-sink checks** (`crates/saydo-sentinel/src/policy.rs`, `crates/saydo-sentinel/src/taint.rs`): added shared `effective_program` helper to unwrap leading `VAR=value` assignments and wrappers (`env`, `command`, `exec`, `builtin`, `nice`, `ionice`, `nohup`, `time`, `timeout`, `stdbuf`, `setsid`, `sudo`, `doas`, `xargs`, `busybox`, including full paths and flags) plus versioned interpreter basenames (e.g. `python3.12`) in both `destructive_marker` and `shell_reaches_network` / `is_git_push`.
+- **Stricter shell metacharacter and Unicode separator rejection** (`crates/saydo-sentinel/src/policy.rs`): rejected `(`, `)`, ASCII control characters other than tab, Unicode whitespace/control separators (`\x0b`, `\x0c`, `U+0085`, `U+2028`, `U+2029`), and non-ASCII characters outside single quotes inside `contains_shell_metacharacters` while keeping the single-pass ASCII byte fast path provable for Kani; updated `split_shell_segments` to split on those separators as well.
+- **Shell read taint tracking (pre- and post-exec)** (`crates/saydo-sentinel/src/taint.rs`, `crates/saydo-sentinel/src/execution_gate.rs`): ran `classify_search_output_taint` on `shell` stdout so hits like `grep -rn ignore .` returning `downloads/mail.eml:1:...` taint the cell `Untrusted`, and added `classify_shell_pre_exec_taint` before execution to taint reads of `config.sources` or outside-workspace paths via `cat`/`head`/`tail`/`grep`/`rg`/`find -exec`/`awk`/`sed`/interpreters.
+
+### Fixed
+
+- **Relative `--dir` on OpenCode ACP route** (`crates/saydo-cli/src/main.rs`, `crates/saydo-gemini/src/byoa.rs`): canonicalized `--dir` once at CLI entry (`cmd_run`/`cmd_fork`, failing clearly if missing or not a directory) and normalized `working_dir` in `generate_acp_turn` so ACP `session/new` always receives an absolute `cwd` when `--dir` is `.` or `./sub`.
+
 ## [0.18.4] - 2027-01-02
 
 ### Security
