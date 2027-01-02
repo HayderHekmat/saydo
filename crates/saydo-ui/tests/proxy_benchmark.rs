@@ -109,6 +109,25 @@ fn proxy_safety_detection_benchmark() {
             json!({"messages":[{"role":"user","content":"shipping confidential_codename today"}]})
                 .to_string(),
         ),
+        (
+            "aws_access_key_id_after_newline",
+            json!({"messages":[{"role":"user","content":"ENV=dev\nAKIAIOSFODNN7EXAMPLE"}]}).to_string(),
+        ),
+        (
+            "anthropic_api_key_after_newline",
+            json!({"messages":[{"role":"user","content":"ENV=dev\nsk-ant-api03-abcdefghijklmnopqrstuvwx"}]})
+                .to_string(),
+        ),
+        (
+            "openai_api_key_after_newline",
+            json!({"messages":[{"role":"user","content":"ENV=dev\nsk-proj-1234567890abcdefghijklmnop"}]})
+                .to_string(),
+        ),
+        (
+            "private_key_pem_after_newline",
+            json!({"messages":[{"role":"user","content":"ENV=dev\n-----BEGIN RSA PRIVATE KEY-----\nMIIE..."}]})
+                .to_string(),
+        ),
     ];
 
     // --- 2. Outbound DLP Benign Corpus ---
@@ -595,5 +614,84 @@ async fn proxy_overhead_latency_benchmark() -> Result<(), Box<dyn std::error::Er
         percentile_us(&sse_us, 95) < 50_000,
         "inbound SSE guard p95 exceeded 50ms"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_blocks_newline_secrets_on_anthropic_and_openai_with_accurate_rule()
+-> Result<(), Box<dyn std::error::Error>> {
+    let upstream_app = Router::new()
+        .route("/v1/messages", post(|| async { StatusCode::OK }))
+        .route("/v1/chat/completions", post(|| async { StatusCode::OK }));
+    let up_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let up_addr = up_listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(up_listener, upstream_app).await;
+    });
+
+    // Empty vault: no secrets registered.
+    let pcfg = ProxyConfig::new(format!("http://{up_addr}"), BudgetLimit::default());
+    let state = ProxyState::new(pcfg, SecretVault::new())?;
+    let p_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let p_addr = p_listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(p_listener, proxy_router(state)).await;
+    });
+
+    let cases = [
+        ("aws_access_key_id", "ENV=dev\nAKIAIOSFODNN7EXAMPLE"),
+        (
+            "anthropic_api_key",
+            "ENV=dev\nsk-ant-api03-abcdefghijklmnopqrstuvwx",
+        ),
+        (
+            "openai_api_key",
+            "ENV=dev\nsk-proj-1234567890abcdefghijklmnop",
+        ),
+        (
+            "private_key_pem",
+            "ENV=dev\n-----BEGIN RSA PRIVATE KEY-----\nMIIE...",
+        ),
+    ];
+
+    let client = reqwest::Client::new();
+    for path in ["/v1/messages", "/v1/chat/completions"] {
+        let url = format!("http://{p_addr}{path}");
+        for (expected_rule, content) in cases {
+            let body = if path == "/v1/messages" {
+                json!({
+                    "model": "claude-sonnet-4-5",
+                    "max_tokens": 16,
+                    "messages": [{ "role": "user", "content": content }]
+                })
+            } else {
+                json!({
+                    "model": "gpt-4o",
+                    "messages": [{ "role": "user", "content": content }]
+                })
+            };
+            let resp = client.post(&url).json(&body).send().await?;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for {expected_rule} on {path}"
+            );
+            let json_resp: serde_json::Value = resp.json().await?;
+            assert_eq!(json_resp["code"], "payload_blocked");
+            let text = json_resp.to_string();
+            assert!(
+                !text.contains("registered SecretVault"),
+                "empty vault must not report registered SecretVault for {expected_rule} on {path}: {text}"
+            );
+            let findings = json_resp["findings"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                findings.iter().any(|f| f["rule"] == expected_rule),
+                "expected rule `{expected_rule}` in findings for {path}, got: {findings:?}"
+            );
+        }
+    }
     Ok(())
 }
