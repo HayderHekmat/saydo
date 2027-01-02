@@ -423,7 +423,7 @@ impl SentinelPolicy {
                 reason: "this session is read-only (plan mode or read-only agent): shell commands are not allowed until the plan is approved".to_owned(),
             });
         }
-        if command.contains(['\n', '\r', '\0']) || contains_shell_metacharacters(trimmed) {
+        if contains_shell_metacharacters(command) {
             return Err(SentinelError::CapabilityDenied {
                 action: "shell.exec".to_owned(),
                 reason:
@@ -565,24 +565,47 @@ impl SentinelPolicy {
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     let bytes = cmd.as_bytes();
     let mut i = 0;
+    let mut in_single_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if matches!(
-            b,
-            b'\n' | b'\r' | b'\0' | b'&' | b';' | b'|' | b'`' | b'>' | b'<'
-        ) || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
-        {
-            return true;
+        if b < 0x80 {
+            if b == b'\'' {
+                in_single_quote = !in_single_quote;
+            } else if (b < 0x20 && b != b'\t')
+                || b == 0x7f
+                || matches!(
+                    b,
+                    b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')'
+                )
+                || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
+            {
+                return true;
+            }
+            i += 1;
+        } else {
+            if !in_single_quote {
+                return true;
+            }
+            let Some(ch) = cmd[i..].chars().next() else {
+                return true;
+            };
+            if ch.is_whitespace() || ch.is_control() {
+                return true;
+            }
+            i += ch.len_utf8();
         }
-        i += 1;
     }
     false
 }
 
-/// Splits a command string on every shell command separator (`\n`, `\r`, `\0`, `;`, `&`, `|`).
+/// Splits a command string on every shell command separator (control/whitespace separators,
+/// `;`, `&`, `|`, `(`, `)`).
 fn split_shell_segments(command: &str) -> impl Iterator<Item = &str> {
     command
-        .split(['\n', '\r', '\0', ';', '&', '|'])
+        .split(|c: char| {
+            matches!(c, ';' | '&' | '|' | '(' | ')')
+                || ((c.is_control() || c.is_whitespace()) && !matches!(c, ' ' | '\t'))
+        })
         .map(str::trim)
         .filter(|seg| !seg.is_empty())
 }
@@ -2009,5 +2032,69 @@ mod tests {
         });
         assert!(policy.authorize_exec("git status").is_ok());
         assert!(policy.authorize_exec("env rm -rf src").is_err());
+    }
+
+    #[test]
+    fn metacharacters_reject_parens_control_chars_and_unicode_separators() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path())
+            .unwrap()
+            .with_hard_block_destructive_shell(true);
+        for prefix in ["git status", "git log", "ls", "echo"] {
+            policy.add_grant(CapabilityGrant::ExecPrefix {
+                prefix: prefix.to_owned(),
+            });
+        }
+
+        // Plain allowlisted ASCII commands remain allowed.
+        for allowed in ["git status", "git log --oneline -5", "ls -la", "echo 'café'"] {
+            assert!(
+                policy.authorize_exec(allowed).is_ok(),
+                "expected `{allowed}` to remain allowed"
+            );
+            assert!(
+                !contains_shell_metacharacters(allowed),
+                "expected no metacharacters in `{allowed}`"
+            );
+        }
+
+        // Parentheses, vertical tab, form feed, Unicode line breaks/controls, and unquoted non-ASCII are rejected.
+        for bypass in [
+            "git status (rm -rf src)",
+            "git status\x0brm -rf src",
+            "git status\x0crm -rf src",
+            "git status\u{2028}rm -rf src",
+            "git status\u{2029}rm -rf src",
+            "git status\u{0085}rm -rf src",
+            "git status\u{00a0}rm -rf src",
+            "echo café",
+            "echo 'a\u{2028}b'",
+        ] {
+            assert!(
+                matches!(
+                    policy.authorize_exec(bypass),
+                    Err(SentinelError::CapabilityDenied { ref action, .. }) if action == "shell.exec"
+                ),
+                "expected CapabilityDenied for bypass `{bypass:?}`"
+            );
+            assert!(
+                contains_shell_metacharacters(bypass),
+                "expected contains_shell_metacharacters to reject `{bypass:?}`"
+            );
+        }
+
+        // Leading/trailing control or Unicode separators are not hidden by trim().
+        assert!(policy.authorize_exec("\u{2028}git status").is_err());
+        assert!(policy.authorize_exec("git status\x0c").is_err());
+
+        // split_shell_segments also isolates destructive segments separated by parens/Unicode breaks.
+        assert_eq!(
+            destructive_marker("git status (rm -rf src)"),
+            Some("rm -r -f")
+        );
+        assert_eq!(
+            destructive_marker("git status\u{2028}rm -rf src"),
+            Some("rm -r -f")
+        );
     }
 }
