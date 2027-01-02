@@ -423,7 +423,7 @@ impl SentinelPolicy {
                 reason: "this session is read-only (plan mode or read-only agent): shell commands are not allowed until the plan is approved".to_owned(),
             });
         }
-        if command.contains(['\n', '\r', '\0']) || contains_shell_metacharacters(trimmed) {
+        if contains_shell_metacharacters(command) {
             return Err(SentinelError::CapabilityDenied {
                 action: "shell.exec".to_owned(),
                 reason:
@@ -562,27 +562,68 @@ impl SentinelPolicy {
     }
 }
 
+/// Checks a non-ASCII UTF-8 sequence starting at `bytes[i]` against the exact Unicode
+/// `White_Space | C1 Control` set (for `ch >= U+0080`), returning `(is_sep, byte_len)`.
+fn is_non_ascii_sep_utf8(bytes: &[u8], i: usize) -> (bool, usize) {
+    let b0 = bytes[i];
+    if b0 < 0xE0 {
+        let sep = b0 == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] <= 0xA0;
+        (sep, 2)
+    } else if b0 < 0xF0 {
+        if i + 2 >= bytes.len() {
+            return (true, bytes.len() - i);
+        }
+        let b1 = bytes[i + 1];
+        let b2 = bytes[i + 2];
+        let sep = (b0 == 0xE1 && b1 == 0x9A && b2 == 0x80)
+            || (b0 == 0xE2
+                && ((b1 == 0x80 && (b2 <= 0x8A || matches!(b2, 0xA8 | 0xA9 | 0xAF)))
+                    || (b1 == 0x81 && b2 == 0x9F)))
+            || (b0 == 0xE3 && b1 == 0x80 && b2 == 0x80);
+        (sep, 3)
+    } else {
+        (false, 4)
+    }
+}
+
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     let bytes = cmd.as_bytes();
     let mut i = 0;
+    let mut in_single_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if matches!(
-            b,
-            b'\n' | b'\r' | b'\0' | b'&' | b';' | b'|' | b'`' | b'>' | b'<'
-        ) || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
-        {
-            return true;
+        if b < 0x80 {
+            if b == b'\'' {
+                in_single_quote = !in_single_quote;
+            } else if (b < 0x20 && b != b'\t')
+                || matches!(
+                    b,
+                    b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')' | 0x7f
+                )
+                || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
+            {
+                return true;
+            }
+            i += 1;
+        } else {
+            let (is_sep, step) = is_non_ascii_sep_utf8(bytes, i);
+            if !in_single_quote || is_sep {
+                return true;
+            }
+            i += step;
         }
-        i += 1;
     }
     false
 }
 
-/// Splits a command string on every shell command separator (`\n`, `\r`, `\0`, `;`, `&`, `|`).
+/// Splits a command string on every shell command separator (control/whitespace separators,
+/// `;`, `&`, `|`, `(`, `)`).
 fn split_shell_segments(command: &str) -> impl Iterator<Item = &str> {
     command
-        .split(['\n', '\r', '\0', ';', '&', '|'])
+        .split(|c: char| {
+            matches!(c, ';' | '&' | '|' | '(' | ')')
+                || ((c.is_control() || c.is_whitespace()) && !matches!(c, ' ' | '\t'))
+        })
         .map(str::trim)
         .filter(|seg| !seg.is_empty())
 }
@@ -593,12 +634,14 @@ pub(crate) fn command_has_prefix(command: &str, prefix: &str) -> bool {
     if contains_shell_metacharacters(command) {
         return false;
     }
-    let (command, prefix) = (command.trim(), prefix.trim());
+    // Safe to use ASCII trimming here: `contains_shell_metacharacters` already rejected all
+    // non-ASCII whitespace and all control characters other than ASCII tab.
+    let (command, prefix) = (command.trim_ascii(), prefix.trim_ascii());
     !prefix.is_empty()
         && (command == prefix
             || command
                 .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with(char::is_whitespace)))
+                .is_some_and(|rest| matches!(rest.as_bytes().first(), Some(b' ' | b'\t'))))
 }
 
 /// Command forms that delete, replace or end something. A grant must spell the form out
@@ -663,6 +706,325 @@ const DESTRUCTIVE_FORMS: &[&str] = &[
 /// Programs that run the command line given to them.
 const WRAPPERS: &[&str] = &["cmd", "powershell", "pwsh", "bash", "sh"];
 
+/// Leading command wrappers that delegate execution to another program on their command line.
+const EXEC_WRAPPERS: &[&str] = &[
+    "env", "command", "exec", "builtin", "nice", "ionice", "nohup", "time", "timeout", "stdbuf",
+    "setsid", "sudo", "doas", "xargs", "busybox",
+];
+
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Unwraps leading `VAR=value` assignments and exec wrappers (`env`, `command`, `exec`,
+/// `builtin`, `nice`, `ionice`, `nohup`, `time`, `timeout`, `stdbuf`, `setsid`, `sudo`,
+/// `doas`, `xargs`, `busybox`) along with their options, returning the effective program
+/// basename (lowercase, without `.exe`) and its remaining arguments.
+/// Returns `None` when the command is empty or consists only of wrappers/assignments (e.g. bare `env`).
+pub(crate) fn effective_program(command: &str) -> Option<(String, Vec<String>)> {
+    let mut words = split_words(command);
+    let mut idx = 0usize;
+
+    while idx < words.len() {
+        if is_env_assignment(&words[idx]) {
+            idx += 1;
+            continue;
+        }
+        let prog = program_name(&words[idx]);
+        if !EXEC_WRAPPERS.contains(&prog.as_str()) {
+            return Some((prog, words[idx + 1..].to_vec()));
+        }
+        idx += 1;
+        match prog.as_str() {
+            "env" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(w, "-u" | "-C" | "-P" | "-a" | "--unset" | "--chdir") {
+                        idx += 2;
+                        continue;
+                    }
+                    if w == "-S" || w == "--split-string" {
+                        if let Some(split_arg) = words.get(idx + 1).cloned() {
+                            let mut expanded = split_words(&split_arg);
+                            expanded.extend_from_slice(&words[idx + 2..]);
+                            words = expanded;
+                            idx = 0;
+                        } else {
+                            idx += 1;
+                        }
+                        break;
+                    }
+                    if let Some(val) = w
+                        .strip_prefix("-S")
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| w.strip_prefix("--split-string="))
+                    {
+                        let mut expanded = split_words(val);
+                        expanded.extend_from_slice(&words[idx + 1..]);
+                        words = expanded;
+                        idx = 0;
+                        break;
+                    }
+                    if w.starts_with('-') || is_env_assignment(w) {
+                        idx += 1;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            "command" | "builtin" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "exec" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if w == "-a" {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "nice" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if w == "-n" || w == "--adjustment" {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "ionice" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(
+                        w,
+                        "-c" | "-n" | "-p" | "-P" | "-u" | "--class" | "--classdata"
+                    ) {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "nohup" | "setsid" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "time" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(w, "-f" | "-o") {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "timeout" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(w, "-k" | "-s" | "--kill-after" | "--signal") {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                // Skip the mandatory duration argument after timeout options.
+                if idx < words.len() {
+                    idx += 1;
+                }
+            }
+            "stdbuf" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(w, "-i" | "-o" | "-e") {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "sudo" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(
+                        w,
+                        "-u" | "-g"
+                            | "-h"
+                            | "-p"
+                            | "-r"
+                            | "-t"
+                            | "-C"
+                            | "-D"
+                            | "-R"
+                            | "-U"
+                            | "-T"
+                            | "--user"
+                            | "--group"
+                            | "--host"
+                            | "--prompt"
+                            | "--role"
+                            | "--type"
+                            | "--close-from"
+                            | "--chdir"
+                            | "--chroot"
+                            | "--other-user"
+                            | "--command-timeout"
+                    ) {
+                        idx += 2;
+                    } else if (w.starts_with('-') && w != "-") || is_env_assignment(w) {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "doas" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(w, "-u" | "-C" | "-a") {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "xargs" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if matches!(
+                        w,
+                        "-a" | "-d"
+                            | "-E"
+                            | "-e"
+                            | "-I"
+                            | "-i"
+                            | "-L"
+                            | "-l"
+                            | "-n"
+                            | "-P"
+                            | "-s"
+                            | "--arg-file"
+                            | "--delimiter"
+                            | "--eof"
+                            | "--replace"
+                            | "--max-lines"
+                            | "--max-args"
+                            | "--max-procs"
+                            | "--max-chars"
+                    ) {
+                        idx += 2;
+                    } else if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            "busybox" => {
+                while idx < words.len() {
+                    let w = words[idx].as_str();
+                    if w == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if w.starts_with('-') && w != "-" {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The program's base name, lowercase, without `.exe`.
 fn program_name(token: &str) -> String {
     let lower = token.to_ascii_lowercase();
@@ -704,13 +1066,8 @@ fn split_words(command: &str) -> Vec<String> {
 
 /// Whole tokens of a command line, lowercase, quotes removed, the first reduced to the
 /// program's base name, and git's value-taking global options dropped.
-fn command_tokens(command: &str) -> Vec<String> {
-    let words = split_words(command);
-    let Some((program, rest)) = words.split_first() else {
-        return Vec::new();
-    };
-    let program = program_name(program);
-    let mut tokens = vec![program.clone()];
+fn command_tokens_from_words(program: &str, rest: &[String]) -> Vec<String> {
+    let mut tokens = vec![program.to_owned()];
     let mut skip_value = false;
     for word in rest {
         if skip_value {
@@ -733,11 +1090,10 @@ fn command_tokens(command: &str) -> Vec<String> {
     tokens
 }
 
-/// Whether `command` is `git` with an option that can redirect what any subcommand does.
-fn git_overrides(command: &str) -> bool {
-    let words = split_words(command);
-    words.first().is_some_and(|p| program_name(p) == "git")
-        && words.iter().skip(1).any(|w| {
+/// Whether `program` + `args` is `git` with an option that can redirect what any subcommand does.
+fn git_overrides_words(program: &str, args: &[String]) -> bool {
+    program == "git"
+        && args.iter().any(|w| {
             GIT_OVERRIDE_OPTIONS
                 .iter()
                 .any(|o| w == o || w.strip_prefix(o).is_some_and(|v| v.starts_with('=')))
@@ -814,25 +1170,22 @@ fn destructive_marker(command: &str) -> Option<&'static str> {
 }
 
 fn destructive_marker_segment(command: &str) -> Option<&'static str> {
-    if git_overrides(command) {
+    let (program, args) = effective_program(command)?;
+    if git_overrides_words(&program, &args) {
         return Some("git -c");
     }
-    let tokens = command_tokens(command);
+    let tokens = command_tokens_from_words(&program, &args);
     if let Some(flag) = find_destructive_flag(&tokens) {
         return Some(flag);
     }
     if let Some(form) = find_form(&tokens) {
         return Some(form);
     }
-    if !tokens
-        .first()
-        .is_some_and(|t| WRAPPERS.contains(&t.as_str()))
-    {
+    if !WRAPPERS.contains(&program.as_str()) {
         return None;
     }
     // A quoted inner command is one word here; joining re-splits it on its own spaces.
-    let words = split_words(command);
-    (1..words.len()).find_map(|start| destructive_marker(&words[start..].join(" ")))
+    (0..args.len()).find_map(|start| destructive_marker(&args[start..].join(" ")))
 }
 
 /// Whether a granted `prefix` names the destructive `marker` itself, so that whoever wrote
@@ -1649,5 +2002,141 @@ mod tests {
             destructive_marker("sh -c \"git status\nrm -rf src\""),
             Some("rm -r -f")
         );
+    }
+
+    #[test]
+    fn exec_wrappers_cannot_bypass_destructive_block() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path())
+            .unwrap()
+            .with_hard_block_destructive_shell(true);
+        policy.set_allow_non_destructive_exec(true);
+
+        for wrapped in [
+            "env rm -rf src",
+            "/usr/bin/env -i rm -rf src",
+            "FOO=1 rm -rf src",
+            "nice -n 5 rm -rf src",
+            "timeout 5 rm -rf src",
+            "command rm -rf src",
+            "sudo rm -rf src",
+            "busybox rm -rf src",
+            "env -S \"rm -rf src\"",
+            "env -u PATH FOO=1 ionice -c 3 nohup stdbuf -o0 setsid doas xargs rm -rf src",
+        ] {
+            assert!(
+                matches!(
+                    policy.authorize_exec(wrapped),
+                    Err(SentinelError::CapabilityDenied { ref action, ref reason })
+                        if action == "shell.exec" && reason.contains("hard-blocked")
+                ),
+                "expected hard-block CapabilityDenied for `{wrapped}`"
+            );
+            assert!(
+                destructive_marker(wrapped).is_some(),
+                "expected destructive_marker for `{wrapped}`"
+            );
+        }
+
+        // Bare `env` and wrapped non-destructive commands remain allowed.
+        assert_eq!(effective_program("env"), None);
+        assert_eq!(destructive_marker("env"), None);
+        assert!(policy.authorize_exec("env").is_ok());
+
+        let git_status = effective_program("env FOO=1 git status").unwrap();
+        assert_eq!(git_status.0, "git");
+        assert_eq!(destructive_marker("env FOO=1 git status"), None);
+        assert!(policy.authorize_exec("env FOO=1 git status").is_ok());
+
+        // Strict allowlist still rejects arbitrary env overrides on a `git status`-only grant.
+        policy.set_allow_non_destructive_exec(false);
+        policy.add_grant(CapabilityGrant::ExecPrefix {
+            prefix: "git status".to_owned(),
+        });
+        assert!(policy.authorize_exec("git status").is_ok());
+        assert!(policy.authorize_exec("env rm -rf src").is_err());
+    }
+
+    #[test]
+    fn metacharacters_reject_parens_control_chars_and_unicode_separators() {
+        let dir = tempdir().unwrap();
+        let mut policy = SentinelPolicy::for_workspace(dir.path())
+            .unwrap()
+            .with_hard_block_destructive_shell(true);
+        for prefix in ["git status", "git log", "ls", "echo"] {
+            policy.add_grant(CapabilityGrant::ExecPrefix {
+                prefix: prefix.to_owned(),
+            });
+        }
+
+        // Plain allowlisted ASCII commands remain allowed.
+        for allowed in [
+            "git status",
+            "git log --oneline -5",
+            "ls -la",
+            "echo 'café'",
+        ] {
+            assert!(
+                policy.authorize_exec(allowed).is_ok(),
+                "expected `{allowed}` to remain allowed"
+            );
+            assert!(
+                !contains_shell_metacharacters(allowed),
+                "expected no metacharacters in `{allowed}`"
+            );
+        }
+
+        // Parentheses, vertical tab, form feed, Unicode line breaks/controls, and unquoted non-ASCII are rejected.
+        for bypass in [
+            "git status (rm -rf src)",
+            "git status\x0brm -rf src",
+            "git status\x0crm -rf src",
+            "git status\u{2028}rm -rf src",
+            "git status\u{2029}rm -rf src",
+            "git status\u{0085}rm -rf src",
+            "git status\u{00a0}rm -rf src",
+            "echo café",
+            "echo 'a\u{2028}b'",
+        ] {
+            assert!(
+                matches!(
+                    policy.authorize_exec(bypass),
+                    Err(SentinelError::CapabilityDenied { ref action, .. }) if action == "shell.exec"
+                ),
+                "expected CapabilityDenied for bypass `{bypass:?}`"
+            );
+            assert!(
+                contains_shell_metacharacters(bypass),
+                "expected contains_shell_metacharacters to reject `{bypass:?}`"
+            );
+        }
+
+        // Leading/trailing control or Unicode separators are not hidden by trim().
+        assert!(policy.authorize_exec("\u{2028}git status").is_err());
+        assert!(policy.authorize_exec("git status\x0c").is_err());
+
+        // split_shell_segments also isolates destructive segments separated by parens/Unicode breaks.
+        assert_eq!(
+            destructive_marker("git status (rm -rf src)"),
+            Some("rm -r -f")
+        );
+        assert_eq!(
+            destructive_marker("git status\u{2028}rm -rf src"),
+            Some("rm -r -f")
+        );
+
+        // Exhaustively confirm our compact non-ASCII UTF-8 matcher matches std Unicode tables.
+        let mut buf = [0u8; 4];
+        for ch in '\u{0080}'..=char::MAX {
+            let encoded = ch.encode_utf8(&mut buf);
+            let (is_sep, step) = is_non_ascii_sep_utf8(encoded.as_bytes(), 0);
+            assert_eq!(step, encoded.len(), "step mismatch for U+{:04X}", ch as u32);
+            assert_eq!(
+                is_sep,
+                ch.is_whitespace() || ch.is_control(),
+                "mismatch for U+{:04X}",
+                ch as u32
+            );
+        }
     }
 }

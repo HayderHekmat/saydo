@@ -1873,12 +1873,7 @@ impl ByoaCliAdapter {
         acp_args: &[&str],
         request: &ModelRequest,
     ) -> Result<ModelResponse, ProviderError> {
-        let cwd = self
-            .config
-            .working_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .map_or_else(|| ".".to_owned(), |p| p.display().to_string());
+        let cwd = resolve_acp_cwd(self.config.working_dir.as_deref(), exe_label)?;
         let prompt = format_cli_prompt_with_cap(request, MAX_STDIN_CLI_PROMPT_CHARS);
         let pinned_model = request.choice.model.as_deref();
         let spawn_pinned = self.config.preset == ByoaPreset::OpenCodeCli && pinned_model.is_some();
@@ -2076,6 +2071,36 @@ fn acp_usage_from_result(value: &Value) -> TokenUsage {
         ]),
         ..TokenUsage::default()
     }
+}
+
+fn resolve_acp_cwd(working_dir: Option<&Path>, exe_label: &str) -> Result<String, ProviderError> {
+    let raw = match working_dir {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| ProviderError::CliFailed {
+            binary: exe_label.to_owned(),
+            reason: format!("failed to determine current working directory: {e}"),
+        })?,
+    };
+    let canon = std::fs::canonicalize(&raw).map_err(|e| ProviderError::CliFailed {
+        binary: exe_label.to_owned(),
+        reason: format!(
+            "working directory `{}` does not exist or cannot be accessed: {e}",
+            raw.display()
+        ),
+    })?;
+    if !canon.is_dir() {
+        return Err(ProviderError::CliFailed {
+            binary: exe_label.to_owned(),
+            reason: format!("working directory `{}` is not a directory", raw.display()),
+        });
+    }
+    #[cfg(windows)]
+    if let Some(s) = canon.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && !s.starts_with(r"UNC\")
+    {
+        return Ok(s.to_owned());
+    }
+    Ok(canon.display().to_string())
 }
 
 async fn return_warm_acp_session(key: AcpPoolKey, mut session: WarmAcpSession) {
@@ -4828,6 +4853,163 @@ sleep 5
         assert!(!unpinned.model_id.contains("opencode-default"));
 
         let _ = std::fs::remove_dir_all(&dir_path);
+    }
+
+    #[tokio::test]
+    async fn opencode_acp_canonicalizes_relative_cwd_for_session_new() {
+        let base = std::env::temp_dir().join(format!(
+            "saydo-opencode-cwd-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        #[cfg(windows)]
+        let fake_bin = {
+            let ps1 = base.join("fake-opencode-cwd.ps1");
+            std::fs::write(
+                &ps1,
+                r#"
+[Console]::In.ReadLine() | Out-Null
+[Console]::Out.WriteLine('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}')
+[Console]::Out.Flush()
+$newLine = [Console]::In.ReadLine()
+$newMsg = $newLine | ConvertFrom-Json
+$cwd = [string]$newMsg.params.cwd
+if (-not [System.IO.Path]::IsPathRooted($cwd) -or $cwd -eq '.' -or $cwd.StartsWith('./') -or $cwd.StartsWith('.\')) {
+    $err = @{ jsonrpc = "2.0"; id = $newMsg.id; error = @{ code = -32602; message = "Invalid params: cwd must be an absolute path: $cwd" } } | ConvertTo-Json -Compress -Depth 5
+    [Console]::Out.WriteLine($err)
+    [Console]::Out.Flush()
+    exit 0
+}
+[Console]::Out.WriteLine(('{"jsonrpc":"2.0","id":' + $newMsg.id + ',"result":{"sessionId":"s1"}}'))
+[Console]::Out.Flush()
+while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line) { break }
+    $msg = $line | ConvertFrom-Json
+    if ($msg.method -eq 'session/prompt') {
+        $chunk = @{
+            jsonrpc = "2.0"
+            method = "session/update"
+            params = @{
+                sessionId = "s1"
+                update = @{
+                    sessionUpdate = "agent_message_chunk"
+                    content = @{ type = "text"; text = "cwd=$cwd" }
+                }
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        [Console]::Out.WriteLine($chunk)
+        [Console]::Out.WriteLine(('{"jsonrpc":"2.0","id":' + $msg.id + ',"result":{"stopReason":"end_turn"}}'))
+        [Console]::Out.Flush()
+        break
+    }
+}
+Start-Sleep -Seconds 2
+"#,
+            )
+            .unwrap();
+            let cmd = base.join("fake-opencode-cwd.cmd");
+            std::fs::write(
+                &cmd,
+                format!(
+                    "@echo off\r\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" %*\r\n",
+                    ps1.display()
+                ),
+            )
+            .unwrap();
+            cmd
+        };
+        #[cfg(not(windows))]
+        let fake_bin = {
+            use std::os::unix::fs::PermissionsExt;
+            let sh = base.join("fake-opencode-cwd.sh");
+            std::fs::write(
+                &sh,
+                r#"#!/bin/sh
+read _
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+IFS= read -r new_line
+cwd=$(printf '%s' "$new_line" | sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p')
+case "$cwd" in
+  /*)
+    printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}\n'
+    ;;
+  *)
+    printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Invalid params: cwd must be an absolute path: %s"}}\n' "$cwd"
+    exit 0
+    ;;
+esac
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *session/prompt*)
+      esc=$(printf '%s' "$cwd" | sed 's/\\/\\\\/g; s/"/\\"/g')
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"cwd=%s"}}}}\n' "$esc"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      break
+      ;;
+  esac
+done
+sleep 2
+"#,
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&sh).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&sh, perms).unwrap();
+            sh
+        };
+
+        let make_req = || ModelRequest {
+            tier: ElementTier::Hydrogen,
+            thinking_level: ThinkingLevel::Low,
+            system_prefix: "sys".to_owned(),
+            prefix_fingerprint: "fp".to_owned(),
+            messages: vec![Message::text(Role::User, "hi")],
+            hydrated_tools: Vec::new(),
+            tools_disabled: true,
+            choice: saydo_core::ModelChoice {
+                provider: Some(Provider::OpenCodeCli),
+                model: None,
+                effort: None,
+            },
+        };
+
+        // 1) `.` resolves to an absolute path.
+        let mut cfg = ByoaConfig::new(ByoaPreset::OpenCodeCli);
+        cfg.binary_override = Some(fake_bin.display().to_string());
+        cfg.working_dir = Some(PathBuf::from("."));
+        cfg.timeout_secs = 10;
+        let resp_dot = ByoaCliAdapter::new(cfg)
+            .generate(&make_req())
+            .await
+            .unwrap();
+        let reported_dot = resp_dot.text.strip_prefix("cwd=").unwrap().trim();
+        assert!(
+            Path::new(reported_dot).is_absolute(),
+            "expected absolute cwd for `.`, got `{reported_dot}`"
+        );
+
+        // 2) Relative `./src` resolves to an absolute path.
+        let mut cfg_sub = ByoaConfig::new(ByoaPreset::OpenCodeCli);
+        cfg_sub.binary_override = Some(fake_bin.display().to_string());
+        cfg_sub.working_dir = Some(PathBuf::from("./src"));
+        cfg_sub.timeout_secs = 10;
+        let resp_sub = ByoaCliAdapter::new(cfg_sub)
+            .generate(&make_req())
+            .await
+            .unwrap();
+        let reported_sub = resp_sub.text.strip_prefix("cwd=").unwrap().trim();
+        assert!(
+            Path::new(reported_sub).is_absolute() && reported_sub.ends_with("src"),
+            "expected absolute cwd ending in `src`, got `{reported_sub}`"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

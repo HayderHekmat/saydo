@@ -1234,10 +1234,24 @@ async fn cmd_proxy(
         }
     );
     println!("Health / Events      : {listen_url}/health  |  {listen_url}/events");
-    println!("Point agents here    :");
-    println!("  ANTHROPIC_BASE_URL={listen_url}");
-    println!("  OPENAI_BASE_URL={listen_url}/v1");
-    println!("  GEMINI_API_BASE_URL={listen_url}");
+    let upstream_lower = upstream.to_ascii_lowercase();
+    println!("Point your agent here:");
+    if upstream_lower.contains("anthropic") {
+        println!("  ANTHROPIC_BASE_URL={listen_url}");
+        println!("  CLAUDE_CODE_MAX_RETRIES=0   # stop 45s+ retries when a key is wrong");
+    } else if upstream_lower.contains("openai") {
+        println!("  OPENAI_BASE_URL={listen_url}/v1");
+        println!(
+            "  For Codex (~/.codex/config.toml): base_url = \"{listen_url}/v1\", wire_api = \"responses\", supports_websockets = false"
+        );
+    } else if upstream_lower.contains("googleapis") || upstream_lower.contains("generativelanguage")
+    {
+        println!("  GEMINI_API_BASE_URL={listen_url}");
+    } else {
+        println!("  ANTHROPIC_BASE_URL={listen_url}");
+        println!("  OPENAI_BASE_URL={listen_url}/v1");
+        println!("  GEMINI_API_BASE_URL={listen_url}");
+    }
     println!("Press Ctrl+C to stop.");
 
     saydo_ui::serve_proxy(host, port, state).await?;
@@ -1636,6 +1650,25 @@ fn with_routed_skills(dir: &Path, prompt: &str) -> String {
     format!("{prompt}{hint}")
 }
 
+fn canonicalize_working_dir(dir: &Path) -> Result<PathBuf> {
+    let canon = fs::canonicalize(dir).with_context(|| {
+        format!(
+            "working directory `{}` does not exist or cannot be accessed",
+            dir.display()
+        )
+    })?;
+    if !canon.is_dir() {
+        anyhow::bail!("working directory `{}` is not a directory", dir.display());
+    }
+    #[cfg(windows)]
+    if let Some(raw) = canon.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && !raw.starts_with(r"UNC\")
+    {
+        return Ok(PathBuf::from(raw));
+    }
+    Ok(canon)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     dir: &Path,
@@ -1648,6 +1681,8 @@ async fn cmd_run(
     byoa_bin: Option<String>,
     choice: ModelChoice,
 ) -> Result<()> {
+    let workspace = canonicalize_working_dir(dir)?;
+    let dir = workspace.as_path();
     let mut task = TaskSpec::new(
         format!("task-{}", Uuid::new_v4()),
         with_routed_skills(dir, prompt),
@@ -1715,6 +1750,8 @@ async fn cmd_fork(
     byoa: Option<ByoaPreset>,
     byoa_bin: Option<String>,
 ) -> Result<()> {
+    let workspace = canonicalize_working_dir(dir)?;
+    let dir = workspace.as_path();
     let subtasks: Vec<TaskSpec> = prompts
         .iter()
         .enumerate()
