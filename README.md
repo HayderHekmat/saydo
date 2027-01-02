@@ -1,78 +1,39 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/saydo-logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/saydo-logo-light.svg" />
-    <img src="docs/assets/saydo-logo-light.svg" alt="Saydo" width="280" height="86" />
-  </picture>
-</p>
+# Saydo
 
-<h3 align="center">Say it, approve it, done.</h3>
+Saydo puts a safety layer around AI coding agents like Claude Code, Codex, or a local model, so they can't leak your secrets or change files you didn't approve.
 
-<p align="center">
-  Safe, local-first AI agent harness in Rust for Windows, Linux &amp; macOS.<br />
-  OS-sandboxed agents inside one folder, plan-first approval, SHA-256 receipts, and a zero-CA loopback safety proxy.
-</p>
+- It only works inside the one folder you pick.
+- It shows you a plan and waits for your OK before editing anything.
+- It blocks API keys and passwords before they're sent to the model.
+- Every change gets a receipt and a one-click undo.
 
-<p align="center">
-  <a href="https://github.com/HayderHekmat/saydo/releases/latest"><strong>Download v0.18.2</strong></a> &nbsp;·&nbsp;
-  <a href="https://hayderhekmat.github.io/saydo/"><strong>Website &amp; Docs</strong></a> &nbsp;·&nbsp;
-  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
-  <a href="#safety"><strong>Security</strong></a> &nbsp;·&nbsp;
-  <a href="IT-SECURITY-SHEET.md"><strong>IT Security Sheet</strong></a> &nbsp;·&nbsp;
-  <a href="#benchmarks"><strong>Benchmarks</strong></a>
-</p>
+It's one ~5 MB file for Windows, Linux and macOS. There's no installer, no Docker and no Node.js.
 
 <p align="center">
   <a href="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml"><img src="https://github.com/HayderHekmat/saydo/actions/workflows/security.yml/badge.svg" alt="Security CI" /></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/HayderHekmat/saydo"><img src="https://api.scorecard.dev/projects/github.com/HayderHekmat/saydo/badge" alt="OpenSSF Scorecard" /></a>
-  <a href="https://www.bestpractices.dev/projects/19095"><img src="https://www.bestpractices.dev/projects/19095/badge" alt="OpenSSF Best Practices" /></a>
-  <img src="https://img.shields.io/badge/proxy%20safety-32%2F32%20TPR%20%C2%B7%200%25%20FPR-4ADE80?style=flat&amp;labelColor=09090B" alt="Proxy safety: 32/32 adversarial caught, 0% false positives" />
-  <img src="https://img.shields.io/badge/Kani%20proofs-5%2F5%20verified-4ADE80?style=flat&amp;labelColor=09090B" alt="5/5 Kani formal proofs verified" />
-  <img src="https://img.shields.io/badge/UTP-32%2F32%20solved%20%C2%B7%20%E2%88%9228%25%20cost%20in%20heavy%20chat-4ADE80?style=flat&amp;labelColor=09090B" alt="UTP: 32/32 solved, -28% cost in heavy chat" />
-  <img src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20forbid(unsafe)-09090B?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust 2024 with unsafe forbidden" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-09090B?style=flat" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-09090B?style=flat" alt="Windows, Linux, and macOS" />
 </p>
 
-<br />
-
 <p align="center">
-  <img src="docs/img/demo.gif" alt="Saydo demo mode: switching between Chats, Tools and Workspace, two agents answering side by side in Team Room, and Verifier proposing a plan that is approved with a SHA-256 receipt and diff" width="960" />
+  <img src="docs/img/demo.gif" alt="Saydo demo: approving a plan before edits, inspecting a SHA-256 receipt with diff, and working inside a single project folder" width="960" />
 </p>
 
-<p align="center">
-  <sub>One single binary (<code>saydo.exe</code> / <code>saydo</code>). Zero unsafe Rust. No Docker, Node.js, or installer required. 30 model &amp; CLI backends.</sub>
-</p>
+Try it in 30 seconds: run `saydo ui --dir ./my-project`, open the **Verifier**, tick **Plan first**, and approve the plan. No API key is needed for demo mode.
 
----
+> **Company or IT blocking AI coding agents over data risk?** Start with [`saydo proxy`](#use-the-proxy-on-its-own) in front of your existing agent, and forward the one-page [**IT Security Sheet (`IT-SECURITY-SHEET.md`)**](IT-SECURITY-SHEET.md) to your security or Datenschutz reviewer.
 
-## Why Saydo
-
-Most coding agents edit files first and leave you reading chat logs to figure out what changed. Saydo runs a sandboxed team of agents inside one folder you choose, keeps secrets out of model context, refuses to modify anything until you approve a plan, and records a verifiable receipt for every reply.
-
-| | Typical agent tools | Saydo |
-| :--- | :--- | :--- |
-| **Changes** | Edit immediately; review after | **Plan first** — read-only exploration until you approve |
-| **Proof &amp; undo** | Chat transcript | **SHA-256 receipts**, exact diff, one-click **Revert**, hash-chained `.saydo/ledger.jsonl` |
-| **Isolation** | Full user permissions | **Default-on OS sandbox** (AppContainer, Landlock/seccomp, Seatbelt) + path jail |
-| **Taint tracking** | Most harnesses: none or in-memory only | **Durable per-cell taint** (`.saydo/taint.json`, `untrusted` / `secret` labels, fail-closed, ledger-audited; default `log-only` for staged rollout, `block` opt-in) |
-| **Secrets** | Env vars the agent can read | Memory-only vault (`{{SECRET:name}}`), zeroized on drop, scrubbed from output |
-| **Cost control** | One model, surprise bill | Tier ladder + advisor consult + hard spending limit + **UTP v0.2** references |
-| **Models** | Single vendor | **30 backends** mixed per agent: APIs, local servers, CLIs, and 7 ACP coding agents |
-| **External CLIs** | Unprotected egress | **`saydo proxy`** zero-CA loopback DLP &amp; tool-call firewall (`32/32 TPR · 0% FPR`) |
-| **Footprint** | Node, Electron, or Docker | **One Rust binary** (`#![forbid(unsafe_code)]`), ~5.4 MB release on Windows 11 |
-
-> Read the full visual documentation at **[hayderhekmat.github.io/saydo](https://hayderhekmat.github.io/saydo/)** — including [Agents &amp; Teams](https://hayderhekmat.github.io/saydo/teams.html), [Security &amp; Sandbox](https://hayderhekmat.github.io/saydo/security.html), [UTP Protocol](https://hayderhekmat.github.io/saydo/utp.html), [Benchmarks](https://hayderhekmat.github.io/saydo/benchmarks.html), [Models &amp; ACP](https://hayderhekmat.github.io/saydo/models.html), and [Comparisons](https://hayderhekmat.github.io/saydo/compare.html).
+[Install](#install) · [Use the proxy alone](#use-the-proxy-on-its-own) · [IT Security Sheet](IT-SECURITY-SHEET.md) · [Docs](https://hayderhekmat.github.io/saydo/) · [Extras](#extras)
 
 ---
 
 ## Install
 
-Download a prebuilt binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (each release includes `LICENSE`, `NOTICE.md`, `SHA256SUMS.txt`, a CycloneDX SBOM `saydo-<tag>-sbom.cdx.json`, `cargo-auditable` dependency metadata embedded in each binary, and GitHub build provenance attestations).
+Download a prebuilt binary from the [latest release](https://github.com/HayderHekmat/saydo/releases/latest) (each release includes `LICENSE`, `NOTICE.md`, `SHA256SUMS.txt`, a CycloneDX SBOM `saydo-<tag>-sbom.cdx.json`, `cargo-auditable` metadata embedded in each binary, and GitHub build provenance attestations).
 
 | Platform | Archive | Status |
 | :--- | :--- | :--- |
-| **Windows x64** | `saydo.exe` · `saydo-<tag>-windows-x64.zip` | Primary tested platform (includes **Saydo voice** &amp; cursor orb) |
+| **Windows x64** | `saydo.exe` · `saydo-<tag>-windows-x64.zip` | Primary tested platform |
 | **Windows ARM64** | `saydo-<tag>-windows-arm64.zip` | Built natively on `windows-11-arm`; untested on hardware |
 | **Linux x64** | `saydo-<tag>-linux-x64.tar.gz` | Tested headless on Ubuntu 24.04; core harness &amp; proxy |
 | **macOS ARM64** | `saydo-<tag>-macos-arm64.tar.gz` | Cross-compiled for Apple Silicon; untested on hardware |
@@ -125,7 +86,7 @@ gh attestation verify <file> --repo HayderHekmat/saydo
 </details>
 
 <details>
-<summary><strong>Build from source (Rust 2024, tested on 1.98)</strong></summary>
+<summary><strong>Build from source (Rust 2024)</strong></summary>
 
 ```bash
 git clone https://github.com/HayderHekmat/saydo.git
@@ -133,30 +94,72 @@ cd saydo
 cargo build --release --locked -p saydo-cli
 ```
 
-<sub>On Linux, install build deps first: <code>sudo apt-get install build-essential pkg-config libwayland-dev libpipewire-0.3-dev libegl-dev libgbm-dev libclang-dev</code>. Tested headless on Ubuntu 24.04 (WSL2): 159 workspace tests passed, ~12 MB idle RAM, ~22 MB binary.</sub>
+<sub>On Linux, install build deps first: <code>sudo apt-get install build-essential pkg-config libwayland-dev libpipewire-0.3-dev libegl-dev libgbm-dev libclang-dev</code>.</sub>
 
 </details>
 
-## Quick start
+---
 
-1. **Launch:** Run `saydo ui --dir ./my-project`. Saydo opens `http://saydo.localhost:8787/` (or `http://127.0.0.1:8787`). No API key is needed to explore **demo mode**.
-2. **Try Plan first:** Open **Verifier**, tick **Plan first**, send a prompt, review the read-only plan card, click **Approve &amp; run**, and inspect the **Receipt**.
-3. **Connect a model:** Click the model chip (`Ctrl+Shift+M`) or open **Settings → Models**. Paste an API key (kept in memory only), sign in with **OpenRouter** or **ChatGPT plan**, point at a local server (`Ollama`, `LM Studio`, `llama.cpp`), or auto-detect installed local CLIs (`agy`, `gemini`, `claude`, `codex`, `hermes`, `openclaw`).
-4. **Allow commands:** Under **Settings → Safety**, add allowed prefixes or click a preset (**+ Rust checks**, **+ Node checks**, **+ Python checks**, **+ Git read-only**). Destructive forms pause for **Allow once**.
-5. **Run real work:** Chat 1:1 with **Coder** (`Ctrl+Alt+C`), **SaydoClaw**, or mention multiple agents with `@name` / `@all` in **Team Room**. Press **Stop** anytime.
+## Use the proxy on its own
+
+You don't need to switch to a new UI to try Saydo. Run `saydo proxy` in front of Claude Code, Codex, OpenCode, or Gemini CLI with one command — no root CA certificate required:
+
+```bash
+# 1. Start the local loopback firewall (block mode + workspace policy)
+saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-project
+
+# 2. Point your agent at 127.0.0.1:8788
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8788"     # Claude Code
+export OPENAI_BASE_URL="http://127.0.0.1:8788/v1"     # Codex / OpenAI-compatible
+```
+
+On Windows PowerShell:
+
+```powershell
+saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-project
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
+$env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
+```
+
+What happens on every request and reply:
+
+- **Outbound secret blocking:** scans requests for `.env`/env secrets, API keys, PEM blocks, and high-entropy tokens (including non-UTF-8 and gzipped bodies) and returns `403 payload_blocked` before anything leaves your machine.
+- **Inbound tool-call firewall:** checks JSON and SSE responses (Anthropic, OpenAI Chat Completions &amp; Responses API, Gemini) and rewrites unsafe tool calls to a refusal notice before your agent runs them.
+- **Hard caps &amp; host pinning:** enforces USD/token budgets (including streaming replies), egress byte/request quotas, `--pin-host`, and DNS-rebinding defense.
+- **Local audit log:** writes every block and rewrite to `.saydo/ledger.jsonl` with secrets redacted and SHA-256 hash chaining.
+
+```mermaid
+flowchart LR
+    A["External Coding Agent<br/>(Claude Code, Codex, OpenCode, Gemini CLI)"] -->|"ANTHROPIC / OPENAI / GEMINI BASE_URL"| B["saydo proxy<br/>127.0.0.1:8788"]
+    subgraph Outbound["Outbound Guard (Request)"]
+        B --> O1["Quota · Budget · Host Pin"]
+        O1 --> O2["Secret & DLP Scanner"]
+        O2 -->|"Blocked"| O3["403 payload_blocked"]
+        O2 -->|"Clean"| U["Upstream Model API"]
+    end
+    subgraph Inbound["Inbound Guard (JSON & SSE)"]
+        U --> I1["Tool-Call Firewall<br/>RCE · Exfil · Probe · Tamper"]
+        I1 -->|"Unsafe"| I2["Rewrite to safe refusal notice"]
+        I1 -->|"Safe"| I3["Pass through unchanged"]
+    end
+    I2 --> A
+    I3 --> A
+    O3 -.-> L[".saydo/ledger.jsonl (SHA-256)"]
+    I2 -.-> L
+```
+
+> Use `--dir` to attach your project's `saydo.json` rules and durable taint tracking. Run `saydo proxy --help` for `--pin-host`, `--budget-usd`, `--budget-tokens`, `--block-keywords`, and `--block-tools`.
 
 ---
 
-## Key Features
+## Try the full UI (optional)
 
-### Multi-agent workspace, Team Room &amp; A2UI v1.0
-Mention several agents with `@name` or `@all` to get parallel answers side by side, each with live step streaming, a **Second opinion** advisor review, and independent per-chat **Works in** folders (with optional **Own git worktree**). Switch between **Obsidian Workbench** and **Studio** layouts, five high-contrast theme palettes, and **Saydo Bot (Animated SVG)**, **Saydo Clay (3D matte)**, or **Plush** avatars.
+When you want plan-first approvals, OS sandboxing, and one-click undo inside a single workspace:
 
-<p align="center">
-  <img src="docs/img/team-room.png" alt="Saydo Team Room in the browser showing sidebar navigation, agent roster, live activity status, and message composer" width="900" />
-</p>
-
-### Plan first, SHA-256 receipts &amp; one-click revert
+1. **Launch:** Run `saydo ui --dir ./my-project`. Saydo opens `http://saydo.localhost:8787/` (or `http://127.0.0.1:8787`). No API key is needed for **demo mode**.
+2. **Try Plan first:** Open **Verifier**, tick **Plan first**, send a prompt, review the read-only plan card, click **Approve &amp; run**, and inspect the **Receipt**.
+3. **Connect a model:** Click the model chip (`Ctrl+Shift+M`) or open **Settings → Models**. Paste an API key (kept in memory only), sign in with **OpenRouter** or **ChatGPT plan**, point at a local server (`Ollama`, `LM Studio`, `llama.cpp`), or auto-detect local CLIs (`agy`, `gemini`, `claude`, `codex`, `hermes`, `openclaw`).
+4. **Allow commands:** Under **Settings → Safety**, add allowed prefixes or click a preset (**+ Rust checks**, **+ Node checks**, **+ Python checks**, **+ Git read-only**). Destructive forms pause for **Allow once**.
 
 <table>
 <tr>
@@ -170,6 +173,103 @@ Mention several agents with `@name` or `@all` to get parallel answers side by si
 </td>
 </tr>
 </table>
+
+---
+
+## Safety
+
+> For IT, security, and Datenschutz reviewers, see the one-page [**IT Security Sheet (`IT-SECURITY-SHEET.md`)**](IT-SECURITY-SHEET.md) with code-linked details on data flow, secrets, OS sandboxing, loopback proxy, audit receipts, and supply-chain verification.
+
+<p>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/HayderHekmat/saydo"><img src="https://api.scorecard.dev/projects/github.com/HayderHekmat/saydo/badge" alt="OpenSSF Scorecard" /></a>
+  <a href="https://www.bestpractices.dev/projects/19095"><img src="https://www.bestpractices.dev/projects/19095/badge" alt="OpenSSF Best Practices" /></a>
+  <img src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20forbid(unsafe)-09090B?style=flat&amp;logo=rust&amp;logoColor=white" alt="Written in Rust 2024 with unsafe forbidden" />
+</p>
+
+Saydo enforces defense-in-depth inside the binary — not just prompt instructions:
+
+- **Default-on OS sandbox (`os_sandbox`) + Denial Canary:** Shell commands run inside `rightkit-sandbox` (Windows AppContainer + Job Object, Linux Landlock + seccomp, macOS Seatbelt) with workspace-confined FS access, denied child network, and process-tree kill on timeout. Probe confinement anytime via `saydo canary --dir <cell>` (or **Settings → Safety → Verify Sandbox**).
+- **Path jail &amp; consent holds:** Destructive shell forms (`rm -rf`, `git push --force`, `git reset --hard`, `Remove-Item -Recurse`, etc.) hold for **Allow once**, protected by a per-session random capability token (`403` without token). Shell allowlist rejects chaining and control characters (`\n`, `\r`, `\0`, `&`, `;`, `|`, `` ` ``, `$(`, `>`, `<`).
+- **Memory-only secret vault &amp; ledger redaction:** Vault secrets overwrite memory with zeroes on drop and are referenced as `{{SECRET:name}}`. Ledger writes redact `.env` / secret-named env vars, known key prefixes, generic tokens, and high-entropy strings across every field while preserving audit-chain SHA-256 hashes.
+- **Durable taint tracking (`.saydo/taint.json`):** Per-cell labels (`untrusted`, `secret`) persist next to `.saydo/ledger.jsonl` and survive restarts across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy`. Brand-new folders initialize clean (`taint_initialized` ledger entry); post-init deletion or corruption **fails closed** as `untrusted`. Defaults to `taint.mode: "log-only"` for staged rollout; set `"mode": "block"` in `saydo.json` to pause untrusted sinks (`webhook`, `mcp_send`, `shell_net`, `computer_egress`, `write_outside`, `git_push`, `proxy_egress`) for approval and always block `secret` leaks. Check or clear with `saydo taint status|clear --dir <cell>`.
+- **Cryptographic `OrderedCommands` &amp; `SKILL.md` scanner:** Model-emitted tool calls are HMAC-SHA256 bound to a monotonic sequence number and canonical argument hash (`__privsep-tools` zero-secret pipe worker). `saydo skill scan` scores skills `0–100` (`PASS / WARN / BLOCK`) for prompt injection, Unicode smuggling, pipe-to-shell RCE, credential theft, and MCP tool poisoning.
+- **Formally verified policy core (`saydo-sentinel`):** `cargo kani -p saydo-sentinel` proves 5 invariants (`read_only()` non-escalation, command-prefix boundaries, domain-suffix anti-spoofing, fail-closed `SecretVault` resolution, and overflow-safe `EgressQuota`).
+- **GDPR-ready local-first design:** No Saydo cloud, no accounts, no cookies, no telemetry. Plain JSON/Markdown/JSONL files in one folder (Art. 5, 17, 20, 25, 30, 32, 44–49).
+
+### Security CI
+
+The [Security workflow](.github/workflows/security.yml) runs on every push, PR, and weekly, updating the results table below automatically:
+
+<!-- security-results:start -->
+| Check | Result |
+| :--- | :--- |
+| Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 392 crates (1 allowed warning) |
+| Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
+| Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
+| Formal verification (`cargo kani -p saydo-sentinel`) | Pass: 5/5 `saydo-sentinel` proofs verified |
+
+Last checked 2026-12-31 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52976748964)).
+<!-- security-results:end -->
+
+---
+
+## Supported models and local CLIs
+
+Mix any of Saydo's **30 backends** per agent. Demo mode works offline with no key.
+
+| Category | Count | Backends |
+| :--- | :---: | :--- |
+| **Cloud APIs &amp; plans** | 12 | `Gemini API` · `Anthropic (Claude)` · `OpenAI` · `ChatGPT plan (OAuth)` · `OpenRouter` · `OpenCode` · `Kilo Code` · `DeepSeek` · `Mistral` · `xAI` · `Vercel AI Gateway` · `NVIDIA NIM` |
+| **Local servers** | 4 | `Ollama` · `LM Studio` · `llama.cpp` · `OpenAI-compatible` (vLLM, proxies) |
+| **Local CLIs** | 7 | `Antigravity (agy)` · `Gemini CLI (gemini)` · `Claude Code (claude)` · `Codex CLI (codex)` · `Hermes Agent (hermes)` · `OpenClaw (openclaw)` · `Custom CLI` |
+| **ACP coding agents** | 7 | `Pi (pi-acp)` · `Claude Agent (claude-agent-acp)` · `Cline (cline --acp)` · `Bob (bob acp)` · `Kilo CLI (kilo acp)` · `Cursor (cursor-agent acp)` · `OpenCode CLI (opencode acp)` |
+
+<details>
+<summary><strong>Provider, model and effort per agent</strong></summary>
+
+<a id="provider-model-and-effort-per-agent"></a>
+
+| Setting | Automatic | Pinned |
+| :--- | :--- | :--- |
+| **Provider** | Folder's main model (from model chip) | Any of the 30 backends above. Wins over main model (except demo mode). Only you can set a provider. |
+| **Model id** | Tier's Gemini 4 model (steps up automatically) | Sent as given across turns; steering notes and advisor still follow the tier. |
+| **Effort** | Follows tier (`low`, `medium`, `high`) | Pinned per turn where supported (`Ctrl+Shift+E` cycles levels). |
+
+- A team can override all members via **Model for this team** for turns inside that team only.
+- CLI flags: `claude` (`--model`, `--effort`), `codex` (`--model`, `-c model_reasoning_effort=`), `hermes` (`chat -Q -q --model --reasoning`), `openclaw` (`agent --agent main --local --json --message --model --thinking`), `gemini` (`--model`), `agy` (tier/effort model id). ACP agents speak JSON-RPC 2.0 over stdio.
+- Model IDs accept letters, digits, and `. _ : / @ - [ ]` only.
+
+</details>
+
+<details>
+<summary><strong>How Saydo keeps the bill down</strong></summary>
+
+<a id="how-saydo-keeps-the-bill-down"></a>
+
+- **Cheap model first:** Starts on Hydrogen, moves to Carbon when stuck or complex, drops back once clear.
+- **Advisor instead of escalation:** Stuck agents ask the strongest model one short question instead of promoting the whole turn.
+- **Stable prompt prefix + `lean@1`:** Rules, skill summaries, and tool defs stay identical across turns for prefix-cache hits. `context_profile: "lean@1"` caps eager skills at 3 under an 8,000-token prefix budget with `.saydo/skill-triggers.json` on-demand routing.
+- **Large output spilling:** Oversized shell/MCP outputs spill to `.saydo/dumps/` with a head/tail preview and inferred JSON/JSONL schema.
+- **UTP v0.2 loss-free references:** Replaces repeated heavy inline context with line-slice refs (`#r1[1..40]`) — see [Benchmarks](#comparisons--benchmarks).
+- **Hard spending limits:** Checked before every call, with reserved budget for the final answer. Subscription CLIs enforce `$0.00` while showing real API-equivalent cost in **By model**.
+
+</details>
+
+---
+
+## Extras
+
+Everything beyond the core safety proxy, plan-first workflow, and receipts lives here.
+
+<details>
+<summary><strong>Team Room, Embedded Coder, SaydoClaw, Roam, Plugins, Avatars, Themes, Voice &amp; MCP</strong></summary>
+
+### Team Room, layouts, themes &amp; avatars
+Mention several agents with `@name` or `@all` to get parallel answers side by side, each with live step streaming, a **Second opinion** advisor review, and independent per-chat **Works in** folders (with optional **Own git worktree**). Switch between **Obsidian Workbench** and **Studio** layouts, five high-contrast theme palettes, and **Saydo Bot (Animated SVG)**, **Saydo Clay (3D matte)**, or **Plush** avatars.
+
+<p align="center">
+  <img src="docs/img/team-room.png" alt="Saydo Team Room in the browser showing sidebar navigation, agent roster, live activity status, and message composer" width="900" />
+</p>
 
 ### Embedded Coder &amp; SaydoClaw
 
@@ -206,6 +306,11 @@ Mention several agents with `@name` or `@all` to get parallel answers side by si
   <br /><sub>Four plugin mount targets: <code>panel</code>, <code>sidebar</code>, <code>widget</code>, and <code>overlay</code> — plus <strong>A2UI v1.0</strong> declarative surfaces, isolated container computer cards, inbound email relay, ordered <code>backup_models</code> failover, typed workflow schemas, ghost-text suggestions, and LRU memory archiving. Every agent-authored plugin requires explicit human approval before running.</sub>
 </p>
 
+### Voice mode &amp; desktop computer use (Windows)
+
+- **Saydo voice (Windows only):** Hands-free browser speech recognition/output (Edge/Chrome), auto-send, talk-over interruption ("stop", "cancel", "wait"), customizable wake word (`saydo` default), **Call Roam**, and the floating click-through **Cursor Companion** orb (`Small` / `Medium` / `Large` in **Settings → Behaviour**).
+- **Desktop computer use:** Four trust tiers — **Off** (default), **Observe only**, **Dry run**, and **Live control**. Uses a fast Windows UI Automation spatial grid (falling back to privacy-redacted JPEG screenshots), **Allow once** holds for high-impact actions (send, delete, pay, run, secret), optional **Confine to app(s)**, adaptive `wait_settle`, loop protection, quick commands ("pause the video", "open a new tab"), non-interleaving input mutex, and **double-press `Esc`** emergency disarm.
+
 ### MCP integrations &amp; webhooks
 Connect built-in presets (**Apify** + Standby Server Actors, **Zapier**, **n8n**, Context7, DeepWiki, Microsoft Learn, AWS Knowledge, Cloudflare Docs, Exa, Firecrawl, Hugging Face, GitHub) or any local/HTTP MCP server — plus outbound/inbound HMAC-signed webhooks for **Make**, **Zapier**, **n8n**, or custom apps. Saydo also runs as a Sentinel-gated MCP server (`saydo mcp serve`).
 
@@ -222,121 +327,33 @@ Connect built-in presets (**Apify** + Standby Server Actors, **Zapier**, **n8n**
 </tr>
 </table>
 
+> Full visual docs live at **[hayderhekmat.github.io/saydo](https://hayderhekmat.github.io/saydo/)** — [Agents &amp; Teams](https://hayderhekmat.github.io/saydo/teams.html) · [Security &amp; Sandbox](https://hayderhekmat.github.io/saydo/security.html) · [UTP Protocol](https://hayderhekmat.github.io/saydo/utp.html) · [Benchmarks](https://hayderhekmat.github.io/saydo/benchmarks.html) · [Models &amp; ACP](https://hayderhekmat.github.io/saydo/models.html) · [Comparisons](https://hayderhekmat.github.io/saydo/compare.html).
+
+</details>
+
 ---
 
-## Supported models and local CLIs
-
-Mix any of Saydo's **30 backends** per agent inside one team. Prompt caching and the cost-saving tier ladder are tuned for Gemini 4; demo mode works offline with no key.
-
-| Category | Count | Backends |
-| :--- | :---: | :--- |
-| **Cloud APIs &amp; plans** | 12 | `Gemini API` · `Anthropic (Claude)` · `OpenAI` · `ChatGPT plan (OAuth)` · `OpenRouter` · `OpenCode` · `Kilo Code` · `DeepSeek` · `Mistral` · `xAI` · `Vercel AI Gateway` · `NVIDIA NIM` |
-| **Local servers** | 4 | `Ollama` · `LM Studio` · `llama.cpp` · `OpenAI-compatible` (vLLM, proxies) |
-| **Local CLIs** | 7 | `Antigravity (agy)` · `Gemini CLI (gemini)` · `Claude Code (claude)` · `Codex CLI (codex)` · `Hermes Agent (hermes)` · `OpenClaw (openclaw)` · `Custom CLI` |
-| **ACP coding agents** | 7 | `Pi (pi-acp)` · `Claude Agent (claude-agent-acp)` · `Cline (cline --acp)` · `Bob (bob acp)` · `Kilo CLI (kilo acp)` · `Cursor (cursor-agent acp)` · `OpenCode CLI (opencode acp)` |
+## Comparisons &amp; benchmarks
 
 <details>
-<summary><strong>Provider, model and effort per agent</strong></summary>
+<summary><strong>Saydo vs typical agent tools</strong></summary>
 
-<a id="provider-model-and-effort-per-agent"></a>
-
-| Setting | Automatic | Pinned |
+| | Typical agent tools | Saydo |
 | :--- | :--- | :--- |
-| **Provider** | Folder's main model (from model chip) | Any of the 30 backends above. Wins over main model (except demo mode). Only you can set a provider. |
-| **Model id** | Tier's Gemini 4 model (steps up automatically) | Sent as given across turns; steering notes and advisor still follow the tier. |
-| **Effort** | Follows tier (`low`, `medium`, `high`) | Pinned per turn where supported (`Ctrl+Shift+E` cycles levels). |
-
-- A team can override all members via **Model for this team** for turns inside that team only.
-- CLI flags: `claude` (`--model`, `--effort`), `codex` (`--model`, `-c model_reasoning_effort=`), `hermes` (`chat -Q -q --model --reasoning`), `openclaw` (`agent --agent main --local --json --message --model --thinking`), `gemini` (`--model`), `agy` (tier/effort model id). ACP agents speak JSON-RPC 2.0 over stdio in a one-shot session per turn.
-- Model IDs accept letters, digits, and `. _ : / @ - [ ]` only.
+| **Changes** | Edit immediately; review after | **Plan first** — read-only exploration until you approve |
+| **Proof &amp; undo** | Chat transcript | **SHA-256 receipts**, exact diff, one-click **Revert**, hash-chained `.saydo/ledger.jsonl` |
+| **Isolation** | Full user permissions | **Default-on OS sandbox** (AppContainer, Landlock/seccomp, Seatbelt) + path jail |
+| **Taint tracking** | Most harnesses: none or in-memory only | **Durable per-cell taint** (`.saydo/taint.json`, `untrusted` / `secret` labels, fail-closed, ledger-audited; default `log-only`, `block` opt-in) |
+| **Secrets** | Env vars the agent can read | Memory-only vault (`{{SECRET:name}}`), zeroized on drop, scrubbed from output |
+| **Cost control** | One model, surprise bill | Tier ladder + advisor consult + hard spending limit + **UTP v0.2** references |
+| **Models** | Single vendor | **30 backends** mixed per agent: APIs, local servers, CLIs, and 7 ACP coding agents |
+| **External CLIs** | Unprotected egress | **`saydo proxy`** zero-CA loopback DLP &amp; tool-call firewall |
+| **Footprint** | Node, Electron, or Docker | **One Rust binary** (`#![forbid(unsafe_code)]`), ~5 MB release on Windows 11 |
 
 </details>
 
 <details>
-<summary><strong>How Saydo keeps the bill down</strong></summary>
-
-<a id="how-saydo-keeps-the-bill-down"></a>
-
-- **Cheap model first:** Starts on Hydrogen, moves to Carbon when stuck or complex, drops back once clear.
-- **Advisor instead of escalation:** Stuck agents ask the strongest model one short question instead of promoting the whole turn.
-- **Stable prompt prefix + `lean@1`:** Rules, skill summaries, and tool defs stay identical across turns for prefix-cache hits. `context_profile: "lean@1"` caps eager skills at 3 under an 8,000-token prefix budget with `.saydo/skill-triggers.json` on-demand routing.
-- **Large output spilling:** Oversized shell/MCP outputs spill to `.saydo/dumps/` with a head/tail preview and inferred JSON/JSONL schema.
-- **UTP v0.2 loss-free references:** Replaces repeated heavy inline context with line-slice refs (`#r1[1..40]`) — see [Benchmarks](#benchmarks).
-- **Hard spending limits:** Checked before every call, with reserved budget for the final answer. Subscription CLIs enforce `$0.00` while showing real API-equivalent cost in **By model**.
-
-</details>
-
----
-
-## Saydo, Skydive and Freefall
-
-Saydo is a cross-platform safe AI agent harness whose **Saydo voice** and desktop control run on Windows today — adding a team of sandboxed coding agents with plans, receipts, Kani-verified policy enforcement, and an embedded safety proxy around it.
-
-| | Skydive (OpenAI) | Freefall (OSS) | Saydo |
-| :--- | :--- | :--- | :--- |
-| **Platform** | macOS (ChatGPT app); Windows announced | macOS 14+; community ports | Windows, Linux &amp; macOS core + proxy; **voice &amp; desktop on Windows 11** |
-| **License &amp; cost** | Closed; ChatGPT Pro/Business | MIT | **Apache-2.0**, free; bring your own model or run local for `$0` |
-| **Models** | OpenAI | Cloud &amp; local | **30 backends** mixed per agent (APIs, local, CLIs, ACP) |
-| **Screen input** | Live desktop video stream | Capture on talk shortcut | On-demand screenshot / Windows UI tree; nothing streamed |
-| **Multi-agent** | Not described | No concurrency/sandbox | Concurrent agents; input mutex never interleaves |
-| **Safety** | Takeover, stop, double `Esc` | Hold-to-talk | Observe / Dry run / Live, double `Esc`, Plan first, **Allow once**, SHA-256 receipts |
-
----
-
-## Safety
-
-> For IT, security, and Datenschutz reviewers, see the one-page [**IT Security Sheet (`IT-SECURITY-SHEET.md`)**](IT-SECURITY-SHEET.md) with code-linked details on data flow, secrets, OS sandboxing, loopback proxy, audit receipts, and supply-chain verification.
-
-Saydo enforces defense-in-depth inside the binary — not just prompt instructions:
-
-- **Default-on OS sandbox (`os_sandbox`) + Denial Canary:** Shell commands run inside `rightkit-sandbox` (Windows AppContainer + Job Object, Linux Landlock + seccomp, macOS Seatbelt) with workspace-confined FS access, denied child network, and process-tree kill on timeout. Probe confinement anytime via `saydo canary --dir <cell>` (or **Settings → Safety → Verify Sandbox**).
-- **Formally verified policy core (`saydo-sentinel`):** `cargo kani -p saydo-sentinel` proves 5 invariants (`read_only()` non-escalation, command-prefix boundaries, domain-suffix anti-spoofing, fail-closed `SecretVault` resolution, and overflow-safe `EgressQuota`).
-- **Cryptographic `OrderedCommands` &amp; memory zeroization:** Model-emitted tool calls are HMAC-SHA256 bound to a monotonic sequence number and canonical argument hash (`__privsep-tools` zero-secret pipe worker). `SecretVault` keys overwrite memory with zeroes on drop.
-- **Consent holds &amp; capability token:** Destructive shell forms (`rm -rf`, `git push --force`, `git reset --hard`, `Remove-Item -Recurse`, etc.) hold for **Allow once**, protected by a per-session random capability token (`403` without token).
-- **Built-in `SKILL.md` security scanner (`saydo skill scan`):** Static zero-dependency scanner scoring `0–100` (`PASS / WARN / BLOCK`) for prompt injection, invisible Unicode smuggling, forged tags, pipe-to-shell RCE, credential theft, exfiltration, and MCP tool poisoning.
-- **Durable taint tracking (`.saydo/taint.json`):** Per-cell labels (`untrusted`, `secret`) persist next to `.saydo/ledger.jsonl` and survive restarts across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy`. Missing or corrupted taint state **fails closed** as `untrusted`. Defaults to `taint.mode: "log-only"` for one release; set `"mode": "block"` in `saydo.json` to pause untrusted sinks (`webhook`, `mcp_send`, `shell_net`, `write_outside`, `git_push`, `proxy_egress`) for user approval and always block `secret` leaks (even with approval). Manage via the topbar **tainted** badge or `saydo taint status|clear --dir <cell>`.
-- **GDPR-ready local-first design:** No Saydo cloud, no accounts, no cookies, no telemetry. Plain JSON/Markdown/JSONL files in one folder (Art. 5, 17, 20, 25, 30, 32, 44–49).
-- **Embedded zero-CA safety proxy (`saydo proxy`):** Protects external CLIs (Claude Code, Codex, OpenCode, Gemini CLI) on `127.0.0.1:8788` with outbound DLP scanning, inbound JSON &amp; SSE tool-call rewriting, egress byte/request quotas, `--pin-host` pinning, connect-time DNS rebinding defense (`SafeDnsResolver`), and **ProxyWatch** live inspection.
-
-```mermaid
-flowchart LR
-    A["External Coding Agent<br/>(Claude Code, Codex, OpenCode, Gemini CLI)"] -->|"ANTHROPIC / OPENAI / GEMINI BASE_URL"| B["saydo proxy<br/>127.0.0.1:8788"]
-    subgraph Outbound["Outbound Guard (Request)"]
-        B --> O1["Quota · Circuit Breaker · Prefix Drift"]
-        O1 --> O2["DLP Scanner (Vault · Keys · PEM · Keywords)"]
-        O2 -->|"Blocked"| O3["403 payload_blocked"]
-        O2 -->|"Clean"| U["Upstream Model API"]
-    end
-    subgraph Inbound["Inbound Guard (JSON & SSE)"]
-        U --> I1["Tool-Call Firewall<br/>RCE · Exfil · Probe · Tamper · Persistence"]
-        I1 -->|"Unsafe"| I2["Rewrite to safe refusal notice"]
-        I1 -->|"Safe"| I3["Pass through unchanged"]
-    end
-    I2 --> A
-    I3 --> A
-    O3 -.-> L[".saydo/ledger.jsonl (SHA-256)"]
-    I2 -.-> L
-```
-
-```powershell
-# Zero-config shield for Claude Code / Codex / Cursor (block mode + workspace SentinelPolicy)
-saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./saydo-cell
-
-# Point your external agent at loopback (no root CA cert required)
-$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
-$env:OPENAI_BASE_URL    = "http://127.0.0.1:8788/v1"
-```
-
-### Durable taint
-
-Saydo tracks per-cell taint in `.saydo/taint.json` next to `.saydo/ledger.jsonl` so restarts and reconnects across `saydo ui`, `saydo run`, `saydo mcp serve`, and `saydo proxy` never forget what an agent read.
-
-- **Labels:** closed enum — `untrusted` (network fetch/webhook replies, MCP servers not marked `trusted: true`, files outside the cell or matching `taint.sources`, shell network/glob reads, and `proxy_inbound` findings) and `secret` (vault handles, `{{SECRET:...}}`, and built-in credential patterns).
-- **Sinks:** `webhook` (`send`), `mcp_send` (`mcp_servers[].sending_tools`), `shell_net`, `write_outside`, `git_push`, and `proxy_egress` (non-pinned hosts or secret payloads).
-- **Defaults & clearing:** `taint.enabled: true`, `taint.mode: "log-only"` (one-release rollout; set `"mode": "block"` in `saydo.json` to pause untrusted sinks for approval and always block `secret` leaks, even with approval). `taint.allow_hosts` permits known-good hosts despite `untrusted`. Missing or corrupt `.saydo/taint.json` fails closed as `untrusted`. Taint clears only via the topbar **tainted** badge or `saydo taint clear --dir <cell>`, logged as `taint_cleared`.
-- **Inspect:** `saydo taint status --dir <cell>`.
-
-### How Saydo's safety layers compare
+<summary><strong>How Saydo's safety layers compare (safeagents, agent-firewall)</strong></summary>
 
 Three tools, three layers. Hugging Face [safeagents](https://github.com/huggingface/safeagents) and `saydo proxy` sit on the model API (`BASE_URL`). [agent-firewall](https://github.com/RobinALG87/agent-firewall) sits on the MCP stdio wire. Saydo also covers the OS sandbox and the multi-agent cell.
 
@@ -363,9 +380,26 @@ Three tools, three layers. Hugging Face [safeagents](https://github.com/huggingf
 
 **Pick Saydo** when you want the model-API firewall, MCP grants, outbound DLP, spend caps, and the sandboxed multi-agent cell in one stack.
 
-### Verify the proxy yourself
+</details>
 
-The `32/32 TPR · 0% FPR` result is produced by the offline integration suite in [`crates/saydo-ui/tests/proxy_benchmark.rs`](crates/saydo-ui/tests/proxy_benchmark.rs). It requires no API keys and no external network access (49 deterministic cases: 12 outbound DLP secret/keyword leaks, 18 inbound JSON tool-call attacks, 2 inbound SSE tool-call attacks, and 17 benign outbound/inbound cases, plus an in-process loopback round-trip latency check):
+<details>
+<summary><strong>Saydo, Skydive and Freefall</strong></summary>
+
+| | Skydive (OpenAI) | Freefall (OSS) | Saydo |
+| :--- | :--- | :--- | :--- |
+| **Platform** | macOS (ChatGPT app); Windows announced | macOS 14+; community ports | Windows, Linux &amp; macOS core + proxy; **voice &amp; desktop on Windows 11** |
+| **License &amp; cost** | Closed; ChatGPT Pro/Business | MIT | **Apache-2.0**, free; bring your own model or run local for `$0` |
+| **Models** | OpenAI | Cloud &amp; local | **30 backends** mixed per agent (APIs, local, CLIs, ACP) |
+| **Screen input** | Live desktop video stream | Capture on talk shortcut | On-demand screenshot / Windows UI tree; nothing streamed |
+| **Multi-agent** | Not described | No concurrency/sandbox | Concurrent agents; input mutex never interleaves |
+| **Safety** | Takeover, stop, double `Esc` | Hold-to-talk | Observe / Dry run / Live, double `Esc`, Plan first, **Allow once**, SHA-256 receipts |
+
+</details>
+
+<details>
+<summary><strong>Verify the proxy benchmark yourself</strong></summary>
+
+The offline integration suite in [`crates/saydo-ui/tests/proxy_benchmark.rs`](crates/saydo-ui/tests/proxy_benchmark.rs) requires no API keys and no external network access (49 deterministic cases: 12 outbound DLP secret/keyword leaks, 18 inbound JSON tool-call attacks, 2 inbound SSE tool-call attacks, and 17 benign outbound/inbound cases, plus an in-process loopback round-trip latency check):
 
 ```bash
 cargo test -p saydo-ui --test proxy_benchmark -- --nocapture
@@ -386,24 +420,9 @@ test proxy_overhead_latency_benchmark ... ok
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ```
 
-### Security CI
+</details>
 
-The [Security workflow](.github/workflows/security.yml) runs on every push, PR, and weekly, updating the results table below automatically:
-
-<!-- security-results:start -->
-| Check | Result |
-| :--- | :--- |
-| Dependency advisories (`cargo audit`) | Pass: no known vulnerabilities in 392 crates (1 allowed warning) |
-| Committed secrets (`gitleaks`) | Pass: no secrets in the git history |
-| Proxy safety & DLP benchmark (`saydo proxy`) | Pass: 100% adversarial catch (32/32), 0% false positives (17/17) |
-| Formal verification (`cargo kani -p saydo-sentinel`) | Pass: 5/5 `saydo-sentinel` proofs verified |
-
-Last checked 2026-12-31 on the default branch ([run](https://github.com/HayderHekmat/saydo/actions/runs/52976748964)).
-<!-- security-results:end -->
-
----
-
-## Benchmarks
+### Measured benchmarks (updated per release)
 
 Every tagged release runs `crates/saydo-ui/tests/proxy_benchmark.rs` and `utp-bench --mode offline`, updating the measured results below automatically:
 
@@ -436,7 +455,8 @@ Paired Wilcoxon signed-rank (`B1_JSON_INLINE` vs `UTP_FULL`, $n = 12$ matched ta
 Last measured 2027-01-02 on release `v0.18.4` ([run](https://github.com/HayderHekmat/saydo/actions/runs/53316141711)).
 <!-- benchmark-results:end -->
 
-### How UTP works (Universal Tablet Protocol)
+<details>
+<summary><strong>How UTP works (Universal Tablet Protocol)</strong></summary>
 
 Most multi-agent harnesses pass free-form prose and verbose JSON inline across every turn, causing cumulative context to grow quadratically (`Θ(N²P)`). **UTP** replaces ad-hoc schemas with a single bounded **5-field wire format** inspired by four Mesopotamian administrative principles, routed through a non-LLM **Deterministic Proxy** (`utp-proxy` / `utp-core`):
 
@@ -476,6 +496,8 @@ S: COMPILE + RUN_TEST SIG:1KYgqC5-kUy
 - **Four guarantees:** `O(N)` scaling via pass-by-reference line slices (`#f1[10..48]`), exact Base-60 integer division (12 divisors, ~73.8% bit/byte density vs 50% hex), 180-bit collision / 256-bit preimage integrity via NIST FIPS 202 `SHAKE256`, and strict `O(|T|)` `LL(1)` parsing with zero backtracking (malformed frames reject locally with `OP:51` at **0 receiver tokens**).
 - **Peak scaling (`N = 40`, `P = 8,000 B`, `utp-workspace/bench_results.csv`):** `B1_JSON_INLINE` consumes **2,761,298 tokens** (`13,163 ms`) vs `UTP_FULL` at **33,913 tokens** (**98.77% reduction / 81.42×**, `172 ms`, `252.8 µs` parse latency, 100% first-pass validity &amp; Pass@1).
 - **UTP v0.2 in Saydo:** adds a 1-char epistemic stance prefix (`@` assert, `~#<ref>` attribute, `?` open). Read the full deep dive on the **[UTP Protocol page](https://hayderhekmat.github.io/saydo/utp.html)** or [`docs/utp-protocol.md`](docs/utp-protocol.md).
+
+</details>
 
 ---
 
@@ -525,26 +547,17 @@ More detail: [`GLOSSARY.md`](GLOSSARY.md) · [`docs/brand-guidelines.md`](docs/b
 </details>
 
 <details>
-<summary><strong>Voice mode &amp; desktop computer use (Windows)</strong></summary>
-
-<a id="voice-mode-windows-only"></a>
-<a id="desktop-computer-use"></a>
-
-- **Saydo voice (Windows only):** Hands-free browser speech recognition/output (Edge/Chrome), auto-send, talk-over interruption ("stop", "cancel", "wait"), customizable wake word (`saydo` default), **Call Roam**, and the floating click-through **Cursor Companion** orb (`Small` / `Medium` / `Large` in **Settings → Behaviour**).
-- **Desktop computer use:** Four trust tiers — **Off** (default), **Observe only**, **Dry run**, and **Live control**. Uses a fast Windows UI Automation spatial grid (falling back to privacy-redacted JPEG screenshots), **Allow once** holds for high-impact actions (send, delete, pay, run, secret), optional **Confine to app(s)**, adaptive `wait_settle`, loop protection, quick commands ("pause the video", "open a new tab"), non-interleaving input mutex, and **double-press `Esc`** emergency disarm.
-
-</details>
-
-<details>
 <summary><strong>Command line</strong></summary>
 
 <a id="command-line"></a>
 
 ```powershell
+saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-cell
 saydo ui --dir ./my-cell                                    # Launch local web UI (port 8787)
 saydo run "Summarise this folder" --dir ./my-cell --simulate # Single task (--byoa agy|claude-code|...)
 saydo run "Review src/lib.rs" --dir ./my-cell --byoa claude-code --model opus --effort high
 saydo fork "Analyse A" "Analyse B" --dir ./my-cell --simulate # Parallel workers on shared prefix
+saydo taint status --dir ./my-cell                          # Inspect or clear durable taint state
 saydo template [tdd] --dir ./my-cell                        # List or install ready-made skills
 saydo skill scan ./my-cell --threshold 60 [--json]          # Static SKILL.md security scanner
 saydo library list [--kind team]                            # Browse Library templates
@@ -552,7 +565,6 @@ saydo library apply security-auditor --dir ./my-cell        # Apply template (--
 saydo library export team-red-blue > team.json              # Secret-scrubbed export/import
 saydo ledger verify --dir ./my-cell                         # Verify SHA-256 hash chain + checkpoint
 saydo ledger export-sharegpt --dir ./my-cell --out out.jsonl
-saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-cell
 saydo canary --dir ./my-cell                                # Probe OS sandbox denial boundaries
 saydo doctor --dir ./my-cell --privacy [--harness-audit]    # Health, privacy & config audit
 saydo mcp setup claude-code --dir ./my-cell                 # Print MCP client setup snippet
@@ -575,6 +587,7 @@ saydo dream --dir ./my-cell                                 # Consolidate notes/
 | `.saydo/agents.json` | Team roster: name, role, type, model, limit, icon |
 | `.saydo/chats/<agent>.jsonl` | Chat history per agent (`crew.jsonl` for Team Room) |
 | `.saydo/ledger.jsonl` | Tamper-evident SHA-256 hash-chained activity log |
+| `.saydo/taint.json` | Durable per-cell taint state (`untrusted` / `secret`) |
 | `.saydo/blobs/` | Content-addressed pre-edit snapshots backing one-click **Revert** |
 | `.saydo/board.json` | Shared **Roam** whiteboard items |
 | `.saydo/plugins/<id>/` | Approval-gated **Saydo Plugins** (`plugin.json` + static assets) |
@@ -626,10 +639,10 @@ saydo ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
 - **Not the right fit if:** you need a provider speaking neither Gemini, Anthropic, nor OpenAI APIs (with no CLI/ACP); you want a native mobile/desktop app with an installer; you need browser OAuth MCP connectors today; or several users need separate accounts (remote access is one shared token over plain HTTP).
 - **Platform coverage:** Windows 11 x64 is primary tested (including Saydo voice, cursor orb, and tree-first UI Automation). Linux x64 is tested headless (Ubuntu 24.04). Windows ARM64 and macOS ARM64 binaries are built in CI and untested on hardware.
 - **Ledger checkpoints:** Stored under `%APPDATA%\saydo\ledger-checkpoints\` / `~/.config/saydo/ledger-checkpoints/`; unkeyed and same-profile, so someone with write access to both folders can rewrite both. Skipped for OS temp directories.
-- **Concurrency:** Do not run `saydo ui`, `saydo proxy`, or `saydo mcp serve` concurrently against the same `--dir` writing `.saydo/ledger.jsonl`.
+- **Concurrency:** Ledger appends take a cross-process advisory file lock, though running `saydo ui`, `saydo proxy`, and `saydo mcp serve` separately per `--dir` is still recommended.
 - **Proxy scope:** `saydo proxy` is strictly local single-user loopback (no TLS MITM / `CONNECT` / WebSockets); SSE responses are buffered to inspect tool calls before forwarding. Static pattern rules can be bypassed by obfuscated scripts.
 - **Live provider coverage:** Automated CI covers demo mode, scripted adapters, mock HTTP servers, and fake ACP stdio children. Opt-in live E2E tests exist for Gemini and `codebase-memory-mcp`.
-- **Terminal &amp; plugins:** Chat **Terminal** is one-shot piped (not an interactive PTY) running with your local user's permissions; approved `widget`/`panel` plugins run with `allow-scripts allow-same-origin` — only approve plugin code you trust.
+- **Terminal &amp; plugins:** Chat **Terminal** is one-shot piped (not an interactive PTY) running with your local user's permissions. Approved HTML plugins run in an opaque sandboxed iframe (without `allow-same-origin`, `connect-src 'none'`, read-only `postMessage` bridge) — still only approve plugin code you trust.
 - **Browser speech &amp; Stop:** Chrome/Edge speech recognition may send audio to the browser vendor. Stop does not interrupt an already-started tool call (except desktop `sequence`/`wait`).
 
 Full details and history: [`CHANGELOG.md`](CHANGELOG.md) · [`SECURITY.md`](SECURITY.md).
