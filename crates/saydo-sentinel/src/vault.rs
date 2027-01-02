@@ -479,14 +479,20 @@ fn extract_dotenv_value(raw: &str) -> String {
 }
 
 fn is_inside_redaction_or_placeholder(text: &str, start: usize) -> bool {
-    let prefix = &text[..start];
-    if let Some(open) = prefix.rfind("[REDACTED:")
-        && !prefix[open..].contains(']')
+    // Markers (`[REDACTED:...]`, `{{SECRET:...}}`) are short; bounding the backward scan to
+    // 128 bytes keeps scrubbing O(N) instead of O(N^2) on large prompts (e.g. 200 KB–2 MiB).
+    let mut win_start = start.saturating_sub(128);
+    while win_start > 0 && !text.is_char_boundary(win_start) {
+        win_start -= 1;
+    }
+    let window = &text[win_start..start];
+    if let Some(open) = window.rfind("[REDACTED:")
+        && !window[open..].contains(']')
     {
         return true;
     }
-    if let Some(open) = prefix.rfind("{{SECRET:")
-        && !prefix[open..].contains("}}")
+    if let Some(open) = window.rfind("{{SECRET:")
+        && !window[open..].contains("}}")
     {
         return true;
     }
@@ -1019,6 +1025,20 @@ mod tests {
             !scan_builtin_secret_patterns(&escaped_backslash)
                 .iter()
                 .any(|(r, _)| *r == "aws_access_key_id")
+        );
+    }
+
+    #[test]
+    fn large_payload_scrubbing_scales_linearly() {
+        let vault = SecretVault::new();
+        let big = "alpha_beta_gamma=1234567890 ".repeat(8_000); // ~224 KB
+        let start = std::time::Instant::now();
+        let out = vault.scrub(&big);
+        assert_eq!(out.len(), big.len());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "scrubbing 224 KB took {:?} (expected linear < 2s even in debug)",
+            start.elapsed()
         );
     }
 }

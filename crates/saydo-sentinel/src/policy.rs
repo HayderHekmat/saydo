@@ -565,6 +565,28 @@ impl SentinelPolicy {
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     let bytes = cmd.as_bytes();
     let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b >= 0x80 {
+            return contains_non_ascii_or_invalid(cmd);
+        }
+        if (b < 0x20 && b != b'\t')
+            || b == 0x7f
+            || matches!(b, b'&' | b';' | b'|' | b'`' | b'>' | b'<' | b'(' | b')')
+            || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Slow path called only when `cmd` contains a byte `>= 0x80`: keeps the ASCII fast path above
+/// free of quote-tracking state and Unicode lookup tables for both runtime speed and Kani.
+fn contains_non_ascii_or_invalid(cmd: &str) -> bool {
+    let bytes = cmd.as_bytes();
+    let mut i = 0;
     let mut in_single_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
