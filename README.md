@@ -1,11 +1,16 @@
 # Saydo
 
-Saydo puts a safety layer around AI coding agents like Claude Code or a local model, so they can't leak your secrets or change files you didn't approve.
+Saydo is a safety layer for AI coding agents like Claude Code or a local model.
 
-- It only works inside the one folder you pick.
-- It shows you a plan and waits for your OK before editing anything.
-- It blocks API keys and passwords before they're sent to the model.
-- Every change gets a receipt and a one-click undo.
+**Put it in front of your existing agent (`saydo proxy`):**
+- Blocks API keys, private keys and passwords before they're sent to the model.
+- Stops dangerous tool calls (like remote code execution or data exfiltration) before your agent runs them.
+- Logs every block to a tamper-evident file in your project, with secrets redacted.
+
+**Or run agents inside the Saydo UI for more control:**
+- Agents stay locked to the one folder you pick, inside an OS sandbox.
+- They show you a plan and wait for your OK before editing anything.
+- Every change gets a SHA-256 receipt and a one-click undo.
 
 It's one ~5 MB file for Windows, Linux and macOS. There's no installer, no Docker and no Node.js.
 
@@ -15,11 +20,17 @@ It's one ~5 MB file for Windows, Linux and macOS. There's no installer, no Docke
   <img src="https://img.shields.io/badge/OS-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-09090B?style=flat" alt="Windows, Linux, and macOS" />
 </p>
 
+**Protect Claude Code in 2 commands:**
+```bash
+saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-project
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8788"   # then run `claude` as usual
+```
+
 <p align="center">
   <img src="docs/img/demo.gif" alt="Saydo demo: approving a plan before edits, inspecting a SHA-256 receipt with diff, and working inside a single project folder" width="960" />
 </p>
 
-Try it in 30 seconds: run `saydo ui --dir ./my-project`, open the **Verifier**, tick **Plan first**, and approve the plan. No API key is needed for demo mode.
+Prefer the full UI? Try it in 30 seconds: run `saydo ui --dir ./my-project`, open the **Verifier**, tick **Plan first**, and approve the plan. No API key is needed for demo mode.
 
 > **Company or IT blocking AI coding agents over data risk?** Start with [`saydo proxy`](#use-the-proxy-on-its-own) in front of your existing agent, and forward the one-page [**IT Security Sheet (`IT-SECURITY-SHEET.md`)**](IT-SECURITY-SHEET.md) to your security or Datenschutz reviewer.
 
@@ -118,8 +129,12 @@ On Windows PowerShell:
 ```powershell
 saydo proxy --shield --upstream https://api.anthropic.com --port 8788 --dir ./my-project
 $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"
-$env:CLAUDE_CODE_MAX_RETRIES = "0"   # stop 45s+ retries when a key is wrong
+$env:CLAUDE_CODE_MAX_RETRIES = "0"
 ```
+
+Tip: set `CLAUDE_CODE_MAX_RETRIES=0` while testing so a wrong key fails fast.
+
+OpenAI Chat Completions clients work with `--upstream https://api.openai.com` and `OPENAI_BASE_URL=http://127.0.0.1:8788/v1`. Codex CLI isn't supported yet because it uses the Responses API.
 
 What happens on every request and reply:
 
@@ -149,6 +164,17 @@ flowchart LR
 ```
 
 > Use `--dir` to attach your project's `saydo.json` rules and durable taint tracking. Run `saydo proxy --help` for `--pin-host`, `--budget-usd`, `--budget-tokens`, `--block-keywords`, and `--block-tools`.
+
+---
+
+## What's inside
+
+- **OS sandbox:** agent commands run locked to your folder (Windows AppContainer, Linux Landlock + seccomp, macOS Seatbelt). See [Safety](#safety).
+- **Plan first + receipts:** nothing changes until you approve; every edit gets a SHA-256 receipt and undo. See [Full UI](#try-the-full-ui-optional).
+- **Durable taint:** once an agent reads untrusted content, later risky sends need your approval. See [Safety](#safety).
+- **Multi-agent Team Room:** several agents, each with its own model, side by side. See [Extras](#extras).
+- **30 model backends:** cloud APIs, Ollama / LM Studio / llama.cpp, Claude Code, Gemini CLI and ACP agents. See [Models](#supported-models-and-local-clis).
+- **MCP + webhooks:** Apify, Zapier, n8n and any MCP server. See [Extras](#extras).
 
 ---
 
@@ -335,7 +361,7 @@ Connect built-in presets (**Apify** + Standby Server Actors, **Zapier**, **n8n**
 
 ## Comparisons &amp; benchmarks
 
-<details>
+<details open>
 <summary><strong>Saydo vs typical agent tools</strong></summary>
 
 | | Typical agent tools | Saydo |
@@ -379,20 +405,6 @@ Three tools, three layers. Hugging Face [safeagents](https://github.com/huggingf
 **Pick agent-firewall** when the risk is a local MCP server advertising too many tools or leaking untrusted data into later calls.
 
 **Pick Saydo** when you want the model-API firewall, MCP grants, outbound DLP, spend caps, and the sandboxed multi-agent cell in one stack.
-
-</details>
-
-<details>
-<summary><strong>Saydo, Skydive and Freefall</strong></summary>
-
-| | Skydive (OpenAI) | Freefall (OSS) | Saydo |
-| :--- | :--- | :--- | :--- |
-| **Platform** | macOS (ChatGPT app); Windows announced | macOS 14+; community ports | Windows, Linux &amp; macOS core + proxy; **voice &amp; desktop on Windows 11** |
-| **License &amp; cost** | Closed; ChatGPT Pro/Business | MIT | **Apache-2.0**, free; bring your own model or run local for `$0` |
-| **Models** | OpenAI | Cloud &amp; local | **30 backends** mixed per agent (APIs, local, CLIs, ACP) |
-| **Screen input** | Live desktop video stream | Capture on talk shortcut | On-demand screenshot / Windows UI tree; nothing streamed |
-| **Multi-agent** | Not described | No concurrency/sandbox | Concurrent agents; input mutex never interleaves |
-| **Safety** | Takeover, stop, double `Esc` | Hold-to-talk | Observe / Dry run / Live, double `Esc`, Plan first, **Allow once**, SHA-256 receipts |
 
 </details>
 
@@ -640,7 +652,7 @@ saydo ui --host 0.0.0.0 --port 8787 --dir ./my-cell --no-open
 - **Platform coverage:** Windows 11 x64 is primary tested (including Saydo voice, cursor orb, and tree-first UI Automation). Linux x64 is tested headless (Ubuntu 24.04). Windows ARM64 and macOS ARM64 binaries are built in CI and untested on hardware.
 - **Ledger checkpoints:** Stored under `%APPDATA%\saydo\ledger-checkpoints\` / `~/.config/saydo/ledger-checkpoints/`; unkeyed and same-profile, so someone with write access to both folders can rewrite both. Skipped for OS temp directories.
 - **Concurrency:** Ledger appends take a cross-process advisory file lock, though running `saydo ui`, `saydo proxy`, and `saydo mcp serve` separately per `--dir` is still recommended.
-- **Proxy scope:** `saydo proxy` is strictly local single-user loopback (no TLS MITM / `CONNECT` / WebSockets); SSE responses are buffered to inspect tool calls before forwarding. Static pattern rules can be bypassed by obfuscated scripts.
+- **Proxy scope:** `saydo proxy` is strictly local single-user loopback (no TLS MITM / `CONNECT` / WebSockets); SSE responses are buffered to inspect tool calls before forwarding. Codex CLI isn't supported yet (Responses API). Detection is pattern-based; report any missed secret format as an issue.
 - **Live provider coverage:** Automated CI covers demo mode, scripted adapters, mock HTTP servers, and fake ACP stdio children. Opt-in live E2E tests exist for Gemini and `codebase-memory-mcp`.
 - **Terminal &amp; plugins:** Chat **Terminal** is one-shot piped (not an interactive PTY) running with your local user's permissions. Approved HTML plugins run in an opaque sandboxed iframe (without `allow-same-origin`, `connect-src 'none'`, read-only `postMessage` bridge) — still only approve plugin code you trust.
 - **Browser speech &amp; Stop:** Chrome/Edge speech recognition may send audio to the browser vendor. Stop does not interrupt an already-started tool call (except desktop `sequence`/`wait`).
