@@ -562,42 +562,57 @@ impl SentinelPolicy {
     }
 }
 
-const ASCII_SHELL_META: [bool; 128] = {
-    let mut table = [false; 128];
-    let mut b = 0usize;
+const ASCII_META_LO: u64 = {
+    let mut mask = 0u64;
+    let mut b = 0u8;
     while b < 0x20 {
-        if b != b'\t' as usize {
-            table[b] = true;
+        if b != b'\t' {
+            mask |= 1u64 << b;
         }
         b += 1;
     }
-    table[0x7f] = true;
-    table[b'&' as usize] = true;
-    table[b';' as usize] = true;
-    table[b'|' as usize] = true;
-    table[b'`' as usize] = true;
-    table[b'>' as usize] = true;
-    table[b'<' as usize] = true;
-    table[b'(' as usize] = true;
-    table[b')' as usize] = true;
-    table
+    mask |= (1u64 << b'&')
+        | (1u64 << b'(')
+        | (1u64 << b')')
+        | (1u64 << b';')
+        | (1u64 << b'<')
+        | (1u64 << b'>');
+    mask
 };
 
-/// Exact match for `ch.is_whitespace() || ch.is_control()` on non-ASCII Unicode scalar values,
-/// avoiding `std::unicode` binary-search table expansion in Kani/CBMC.
-const fn is_non_ascii_whitespace_or_control(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0080}'..='\u{009F}'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-    )
+const ASCII_META_HI: u64 = (1u64 << (b'`' - 64)) | (1u64 << (b'|' - 64)) | (1u64 << (0x7f - 64));
+
+#[inline]
+const fn is_ascii_shell_meta(b: u8) -> bool {
+    if b < 64 {
+        ((ASCII_META_LO >> b) & 1) != 0
+    } else {
+        ((ASCII_META_HI >> (b - 64)) & 1) != 0
+    }
+}
+
+/// Checks a non-ASCII UTF-8 sequence starting at `bytes[i]` against the exact Unicode
+/// `White_Space | C1 Control` set (for `ch >= U+0080`), returning `(is_sep, byte_len)`.
+fn is_non_ascii_sep_utf8(bytes: &[u8], i: usize) -> (bool, usize) {
+    let b0 = bytes[i];
+    if b0 < 0xE0 {
+        let sep = b0 == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] <= 0xA0;
+        (sep, 2)
+    } else if b0 < 0xF0 {
+        if i + 2 >= bytes.len() {
+            return (true, bytes.len() - i);
+        }
+        let b1 = bytes[i + 1];
+        let b2 = bytes[i + 2];
+        let sep = (b0 == 0xE1 && b1 == 0x9A && b2 == 0x80)
+            || (b0 == 0xE2
+                && ((b1 == 0x80 && (b2 <= 0x8A || matches!(b2, 0xA8 | 0xA9 | 0xAF)))
+                    || (b1 == 0x81 && b2 == 0x9F)))
+            || (b0 == 0xE3 && b1 == 0x80 && b2 == 0x80);
+        (sep, 3)
+    } else {
+        (false, 4)
+    }
 }
 
 fn contains_shell_metacharacters(cmd: &str) -> bool {
@@ -608,7 +623,7 @@ fn contains_shell_metacharacters(cmd: &str) -> bool {
         let b = bytes[i];
         if b >= 0x80 {
             has_non_ascii = true;
-        } else if ASCII_SHELL_META[b as usize]
+        } else if is_ascii_shell_meta(b)
             || (b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(')
         {
             return true;
@@ -616,22 +631,30 @@ fn contains_shell_metacharacters(cmd: &str) -> bool {
         i += 1;
     }
     if has_non_ascii {
-        contains_disallowed_non_ascii(cmd)
+        contains_disallowed_non_ascii(bytes)
     } else {
         false
     }
 }
 
-/// Validates non-ASCII bytes after the ASCII fast path above has already rejected all ASCII
-/// metacharacters and control bytes: non-ASCII characters are permitted only inside single quotes
-/// and never when they are Unicode whitespace or C1 control characters.
-fn contains_disallowed_non_ascii(cmd: &str) -> bool {
+/// Pure-byte validator for non-ASCII UTF-8 sequences (called only when `has_non_ascii` is true,
+/// avoiding `std::str::Chars` and Unicode binary-search tables in Kani/CBMC).
+fn contains_disallowed_non_ascii(bytes: &[u8]) -> bool {
+    let mut i = 0;
     let mut in_single_quote = false;
-    for ch in cmd.chars() {
-        if ch == '\'' {
-            in_single_quote = !in_single_quote;
-        } else if !ch.is_ascii() && (!in_single_quote || is_non_ascii_whitespace_or_control(ch)) {
-            return true;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b == b'\'' {
+                in_single_quote = !in_single_quote;
+            }
+            i += 1;
+        } else {
+            let (is_sep, step) = is_non_ascii_sep_utf8(bytes, i);
+            if !in_single_quote || is_sep {
+                return true;
+            }
+            i += step;
         }
     }
     false
@@ -2144,10 +2167,14 @@ mod tests {
             Some("rm -r -f")
         );
 
-        // Exhaustively confirm our compact non-ASCII table matches std Unicode tables.
+        // Exhaustively confirm our compact non-ASCII UTF-8 matcher matches std Unicode tables.
+        let mut buf = [0u8; 4];
         for ch in '\u{0080}'..=char::MAX {
+            let encoded = ch.encode_utf8(&mut buf);
+            let (is_sep, step) = is_non_ascii_sep_utf8(encoded.as_bytes(), 0);
+            assert_eq!(step, encoded.len(), "step mismatch for U+{:04X}", ch as u32);
             assert_eq!(
-                is_non_ascii_whitespace_or_control(ch),
+                is_sep,
                 ch.is_whitespace() || ch.is_control(),
                 "mismatch for U+{:04X}",
                 ch as u32
